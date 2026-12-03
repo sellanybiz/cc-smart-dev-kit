@@ -32,7 +32,12 @@ import { omnirouteDoctorLine } from "../omniroute/commands";
 import type { RegistryFetch } from "../omniroute/registry";
 import type { PortalState } from "../portal/health";
 import { DEFAULT_PORTAL_PORT } from "../ports";
-import { autoMemoryLine, autoMemoryOff, autoMemoryState } from "../setup/auto-memory";
+import {
+  type AutoMemoryNote,
+  autoMemoryLine,
+  autoMemoryOff,
+  autoMemoryState,
+} from "../setup/auto-memory";
 import { AUTO_UPDATE_KEY, type AutoUpdateState, autoUpdateState } from "../setup/auto-update";
 import { findUserInstall } from "../setup/installed-plugins";
 import {
@@ -537,7 +542,7 @@ export async function autoMemoryChecks(
     text: `auto memory is off here: ${entry.text}`,
     fix: entry.fix,
   }));
-  let line: ReturnType<typeof autoMemoryLine>;
+  let line: AutoMemoryNote;
   try {
     line = autoMemoryLine(autoMemoryState(paths.settingsFile, paths.stateDir), file);
   } catch (error) {
