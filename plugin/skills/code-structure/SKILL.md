@@ -28,8 +28,8 @@ then the feature folders:
 
 1. **By name** (`Grep` as a whole word), then by the words it shows: the sentence, label or
    message a user sees, and the domain words.
-2. **By what it does:** the same job under another name. claude-mem's `smart_search` lists
-   matching functions and types; when absent or unhelpful, use `Grep`.
+2. **By what it does:** the same job under another name. `Grep` whole-word patterns for the
+   verbs and types it works with; for a wide sweep, hand it to `Explore`.
 3. **By structure:** one distinctive line of the body, such as a literal or a call chain.
 
 If one exists, import it.
