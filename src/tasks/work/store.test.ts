@@ -1,12 +1,10 @@
-import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { legacyCreateTask as createTask } from "../../testing/claude-mem-db";
+import { legacyCreateTask as createTask } from "../../testing/legacy-tasks";
 import { subprocessGuard } from "../../testing/port-guard";
 import { cleanGitEnv, tempDir } from "../../testing/temp";
 import { NEWER_STORE, openWorkDb, workDbFile, writeWork } from "./db";
-import { importClaudeMem } from "./import-claude-mem";
 import {
   claimHeldBy,
   claimState,
@@ -251,52 +249,4 @@ test("ten processes allocate exactly 500 project numbers", async () => {
   expect(rows[499]?.number).toBe(500);
   expect(new Set(rows.map((r) => r.number)).size).toBe(500);
   read.close();
-});
-test("claude-mem folding, deletion, skips, dry run, import markers and schema refusal", () => {
-  const file = join(tempDir(), "mem.db");
-  const mem = new Database(file);
-  mem.run(
-    "CREATE TABLE work_state_entries(id INTEGER PRIMARY KEY, project TEXT, list_name TEXT, fields TEXT)",
-  );
-  const insert = mem.query(
-    "INSERT INTO work_state_entries(project,list_name,fields) VALUES ('mem',?,?)",
-  );
-  for (const [list, fields] of [
-    ["List", { status: "doing", remove: "old" }],
-    ["List", { remove: null, keep: "yes" }],
-    ["List", { task: "item", status: "doing", extra: "value" }],
-    ["List", { task: "item", extra: null }],
-    ["List", { task: "closed", status: "done" }],
-    ["Closed", { status: "done" }],
-  ] as const)
-    insert.run(list, JSON.stringify(fields));
-  mem.close();
-  const { db } = setup();
-  const args = { claudeMemDb: file, workDb: db, project: "p", claudeMemProject: "mem", now: 10 };
-  const dry = value(importClaudeMem({ ...args, dryRun: true }));
-  expect(dry.imported.length).toBe(2);
-  expect(listTasks(db, { project: "p", openOnly: true })).toEqual([]);
-  expect(value(importClaudeMem({ ...args, dryRun: false })).imported.length).toBe(2);
-  expect(value(importClaudeMem({ ...args, dryRun: false }))).toEqual({
-    imported: [],
-    dropped: [],
-    kept: [],
-    skipped: [],
-    open: 1,
-  });
-  // An older claude-mem has no entry times: the task keeps the time of the import.
-  expect(getTask(db, "p", "1")?.createdAt).toBe(10);
-  expect(getTask(db, "p", "1")?.updatedAt).toBe(10);
-  expect(getTask(db, "p", "1")?.description).toBe("keep: yes");
-  expect(getTask(db, "p", "2")?.description).toBe("");
-  expect(getTask(db, "p", "3")?.status).toBe("in_progress");
-  const bad = join(tempDir(), "bad.db");
-  const other = new Database(bad);
-  other.run("CREATE TABLE work_state_entries(id INTEGER)");
-  other.close();
-  expect(importClaudeMem({ ...args, claudeMemDb: bad, dryRun: false })).toEqual({
-    ok: false,
-    why: "work_state_entries has unsupported columns: id",
-  });
-  db.close();
 });

@@ -226,7 +226,7 @@ export function runningTasksOf(all: readonly WorkTask[], plan: string | null): W
  * Whether a task is some session's work: a session made it (`createdBy`, or its process,
  * `creator`) or a process claims it. A session's own start always stores one of them: a task it
  * makes keeps its session id, and a start by a process claims the task. A task with none is no
- * session's (`ownerOf` gives it to none): an imported claude-mem item, or one a terminal with no
+ * session's (`ownerOf` gives it to none): a task an older import made, or one a terminal with no
  * Claude identity made and started.
  */
 function isSessionWork(task: WorkTask): boolean {
@@ -237,7 +237,7 @@ function isSessionWork(task: WorkTask): boolean {
  * Whether a phase or a step of the plan is `in_progress` as a session's work: work running now,
  * whatever the plan task says. A step counts like a phase: work in the plan is work in the plan,
  * and a plan that runs holds its files (`heldPlansIn`) whichever task of it was started. A task
- * no session runs (`isSessionWork`) holds nothing: an import must not hold a plan no one builds.
+ * no session runs (`isSessionWork`) holds nothing: a plan no one builds is not held.
  */
 function hasRunningTask(all: readonly WorkTask[], plan: WorkTask): boolean {
   return runningTasksOf(all, plan.plan).some(isSessionWork);

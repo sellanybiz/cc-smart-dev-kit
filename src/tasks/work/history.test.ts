@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { legacyCreateTask as createTask } from "../../testing/claude-mem-db";
 import { hookEnv } from "../../testing/hooks";
+import { legacyCreateTask as createTask } from "../../testing/legacy-tasks";
 import { git, tempDir } from "../../testing/temp";
 import { scanDeployTasks } from "../deploy/files";
 import { createTaskOps } from "../ops";
