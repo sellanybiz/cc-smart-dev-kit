@@ -3,12 +3,13 @@
  * (`taken`, `was`, `wasSha256`) and no writer makes any more, so a test that needs one writes it
  * here, in the shape an older setup left.
  */
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hashOf, type OwnedRecord } from "../setup/managed-json";
 
-/** Writes `owned.json`: each file's records, as an older setup left them. */
+/** Writes `owned.json`, replacing it: each file's records, as an older setup left them. */
 export function writeOwnedRecords(stateDir: string, owned: Record<string, OwnedRecord[]>): void {
+  mkdirSync(stateDir, { recursive: true });
   writeFileSync(join(stateDir, "owned.json"), `${JSON.stringify(owned, null, 2)}\n`);
 }
 

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -12,9 +12,9 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { COMMAND, MARKETPLACE_SOURCE, VERSION } from "../build-info";
-import { claudeDefaultsMarkerFile } from "../gateway/claude-defaults";
 import { USAGE as GATEWAY_USAGE } from "../gateway/commands";
 import { localDay } from "../gateway/safety-checks";
+import { type Companion, companionChecks, companionPlan } from "../machine/companions";
 import { type Machine, TEST_HOST_VAR } from "../machine/machine";
 import { recordMcpServer } from "../mcp/records";
 import { serenaLeftoverPaths } from "../mcp/retired";
@@ -60,7 +60,7 @@ interface SetupOptions {
   /** The version in the marketplace's local copy. Default: VERSION. null: no manifest there. */
   marketplaceVersion?: string | null;
   /**
-   * The companion plugins (claude-mem, frontend-design) as `claude plugin install` leaves
+   * The companion plugin (frontend-design) as `claude plugin install` leaves
    * them when their marketplaces were added first. Default: there. false: neither the
    * marketplaces nor the plugins.
    */
@@ -97,7 +97,6 @@ const PLAYWRIGHT_EXTENSION_ID = "mmlmfjhmonkocbjadbfplnigmagldckm";
 
 /** The companions' marketplaces, as Claude Code lists them once added. */
 const COMPANION_MARKETPLACES = {
-  thedotmack: { source: { source: "github", repo: "thedotmack/claude-mem" } },
   "claude-plugins-official": {
     source: { source: "github", repo: "anthropics/claude-plugins-official" },
   },
@@ -117,10 +116,7 @@ function setup(options: SetupOptions = {}) {
     model: "opus",
     enabledPlugins: {
       "cc-smart-dev-kit@cc-smart-dev-kit": true,
-      ...(companions && {
-        "claude-mem@thedotmack": true,
-        "frontend-design@claude-plugins-official": true,
-      }),
+      ...(companions && { "frontend-design@claude-plugins-official": true }),
     },
   };
   if (options.marketplace !== false) {
@@ -145,11 +141,8 @@ function setup(options: SetupOptions = {}) {
     "cc-smart-dev-kit@cc-smart-dev-kit": [{ scope: "user", installPath, version: VERSION }],
   };
   if (companions) {
-    const memPath = join(configDir, "plugins", "cache", "thedotmack", "claude-mem", "15.5.0");
     const designPath = join(configDir, "plugins", "cache", "official", "frontend-design", "abc");
-    mkdirSync(memPath, { recursive: true });
     mkdirSync(designPath, { recursive: true });
-    plugins["claude-mem@thedotmack"] = [{ scope: "user", installPath: memPath, version: "15.5.0" }];
     plugins["frontend-design@claude-plugins-official"] = [
       { scope: "user", installPath: designPath, version: "8f814f49002f" },
     ];
@@ -474,8 +467,6 @@ const UP_TO_DATE = "! Nothing to change. Setup is up to date, with 1 warning to 
 /** The next step after a change a running Claude Code session does not see. */
 const RESTART_STEP =
   "Start a new Claude Code session (and restart the ones running): a session reads its settings, instructions, plugins and MCP servers when it starts.";
-/** The same step when claude-mem's settings changed too. */
-const RESTART_WITH_CLAUDE_MEM = `${RESTART_STEP} claude-mem's start hook reads its new settings then too, and its worker reads them when it starts.`;
 
 /**
  * The whole of setup's stdout, the way it prints it: the heading, a blank line, the sections,
@@ -501,13 +492,6 @@ function setupStdout(
     "",
   ].join("\n");
 }
-
-/** The companions' section of a first setup: claude-mem's memory-use block off (D68), with no work-state change. */
-const CLAUDE_MEM_OFF = [
-  "✓ Companion plugins     2 changes",
-  '  ~ ~/.claude-mem/settings.json: CLAUDE_MEM_WORK_STATE_ENABLED: (none) -> "false"',
-  '  ~ ~/.claude-mem/settings.json: CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: (none) -> "false"',
-];
 
 /** A re-run with nothing to change on a machine with no Tavily key: what it prints, whole. */
 const NOTHING_TO_CHANGE = setupStdout(SETUP_HEADING, MCP_TAVILY_ONLY, [UP_TO_DATE]);
@@ -581,13 +565,12 @@ describe("cc-smart-dev-kit setup", () => {
           SUBAGENT_CAP_NOTE,
           "✓ Instructions          3 changes",
           ...INSTRUCTIONS_CREATED,
-          ...CLAUDE_MEM_OFF,
           "! MCP servers           4 changes, 1 warning",
           ...MCP_REGISTERED,
           TAVILY_SKIPPED,
         ],
-        [`! Done: 23 changes, with 1 warning to read above. ${BACKUPS}`],
-        [RESTART_WITH_CLAUDE_MEM],
+        [`! Done: 21 changes, with 1 warning to read above. ${BACKUPS}`],
+        [RESTART_STEP],
       ),
     );
     expect(existsSync(launcher)).toBe(true);
@@ -602,7 +585,6 @@ describe("cc-smart-dev-kit setup", () => {
       env: { ...WATCHDOG_ENV, ...SUBAGENT_CAP_ENV },
       enabledPlugins: {
         "cc-smart-dev-kit@cc-smart-dev-kit": true,
-        "claude-mem@thedotmack": true,
         "frontend-design@claude-plugins-official": true,
       },
       extraKnownMarketplaces: {
@@ -736,13 +718,11 @@ describe("cc-smart-dev-kit setup", () => {
           SUBAGENT_CAP_DRY_NOTE,
           "· Instructions          3 to change",
           ...INSTRUCTIONS_CREATED,
-          "· Companion plugins     2 to change",
-          ...CLAUDE_MEM_OFF.slice(1),
           "! MCP servers           4 to change, 1 warning",
           ...mcpDryRunLines(home),
           TAVILY_SKIPPED,
         ],
-        ["· A real run makes 23 changes.", "Dry run: nothing was written or run."],
+        ["· A real run makes 21 changes.", "Dry run: nothing was written or run."],
       ),
     );
     expect(readFileSync(settingsFile, "utf8")).toBe(before);
@@ -1005,13 +985,12 @@ describe("cc-smart-dev-kit setup: the instructions", () => {
           SUBAGENT_CAP_NOTE,
           "✓ Instructions          1 change",
           OPT_OUT_STORED,
-          ...CLAUDE_MEM_OFF,
           "! MCP servers           4 changes, 1 warning",
           ...MCP_REGISTERED,
           TAVILY_SKIPPED,
         ],
-        [`! Done: 21 changes, with 1 warning to read above. ${BACKUPS}`],
-        [RESTART_WITH_CLAUDE_MEM],
+        [`! Done: 19 changes, with 1 warning to read above. ${BACKUPS}`],
+        [RESTART_STEP],
       ),
     );
     expect(existsSync(join(configDir, "CLAUDE.md"))).toBe(false);
@@ -1183,9 +1162,7 @@ describe("cc-smart-dev-kit doctor", () => {
         "✓ Updates            3 passed, 1 note",
         // The self-update has not checked yet: information, not a failure.
         "  · background update: no check yet (a new Claude session checks, at most once an hour)",
-        "✓ Companion plugins  3 passed, 1 note",
-        // claude-mem 15.x has My Work: its auto-refresh runs agents outside the kit's route.
-        '  · claude-mem\'s My Work auto-refresh is on (default). It can run logged-in agents outside the note-taker route shown by the kit. To turn it off: set CLAUDE_MEM_WORK_VIEW_AUTO_REFRESH to "false" in ~/.claude-mem/settings.json',
+        "✓ Companion plugins  1 passed",
         "✓ MCP servers        4 passed, 1 note",
         // Tavily is optional: without a key its server is skipped, never a failure.
         `  ${tavilyDoctorSkipped(home)}`,
@@ -1207,8 +1184,8 @@ describe("cc-smart-dev-kit doctor", () => {
         "· Herdr sessions     1 note",
         "  · Herdr: hc is not installed; session orchestration is optional.",
         "",
-        "! Nothing to fix: 24 passed, and 1 warning to read above.",
-        "To see the 23 lines that passed too: cc-smart-dev-kit doctor --verbose",
+        "! Nothing to fix: 22 passed, and 1 warning to read above.",
+        "To see the 21 lines that passed too: cc-smart-dev-kit doctor --verbose",
         "",
       ].join("\n"),
     );
@@ -1228,10 +1205,8 @@ describe("cc-smart-dev-kit doctor", () => {
       "✓ Claude Code's own plugin auto-update is off: cc-smart-dev-kit's own check updates the plugin",
       "✓ plugin updates are on",
       "✓ no other enabled plugin is named cc-smart-dev-kit",
-      "✓ claude-mem@thedotmack 15.5.0 is installed and on",
       "✓ frontend-design@claude-plugins-official 8f814f49002f is installed and on",
-      // D68: claude-mem's memory-use block off, and Claude Code's own task tools on.
-      "✓ claude-mem's start blocks in ~/.claude-mem/settings.json: work state is off (set by cc-smart-dev-kit setup), memory-use block is off (set by cc-smart-dev-kit setup)",
+      // D68: Claude Code's own task tools.
       "✓ task tools: the kit's tools are allowed and the built-in task lists are hidden",
       ...MCP_DOCTOR_OK,
       // The browser's own lines. This world's Chrome is the path it claims (host.exists is
@@ -1246,7 +1221,7 @@ describe("cc-smart-dev-kit doctor", () => {
       expect(verbose).toContain(`\n  ${line}\n`);
     }
     expect(verbose).not.toContain("--verbose");
-    expect(verbose).toEndWith("\n! Nothing to fix: 24 passed, and 1 warning to read above.\n");
+    expect(verbose).toEndWith("\n! Nothing to fix: 22 passed, and 1 warning to read above.\n");
     // git is asked for the user's own ssh command, then told never to ask for a password.
     // Then which project the folder is in (this fake git says: none) — once for the project
     // group, once by the gateway's project list (the portal's own reader, GP4a: the doctor
@@ -1437,13 +1412,7 @@ describe("cc-smart-dev-kit doctor", () => {
         "  ✓ no other enabled plugin is named cc-smart-dev-kit",
         "✓ Updates            3 passed, 1 note",
         "  · background update: no check yet (a new Claude session checks, at most once an hour)",
-        "✗ Companion plugins  1 to fix, 2 passed, 1 note",
-        "  ✓ claude-mem@thedotmack 15.5.0 is installed and on",
-        "  ✓ frontend-design@claude-plugins-official 8f814f49002f is installed and on",
-        // No setup ran here: claude-mem's memory-use block is still on (D68).
-        "  ✗ claude-mem's start blocks in ~/.claude-mem/settings.json: work state is on (claude-mem's default), memory-use block is on (claude-mem's default). The memory-use block must be off so the kit owns instruction routing; it still points at work_state_write. Work state must be off so the kit owns the task list",
-        "    Fix: cc-smart-dev-kit setup",
-        '  · claude-mem\'s My Work auto-refresh is on (default). It can run logged-in agents outside the note-taker route shown by the kit. To turn it off: set CLAUDE_MEM_WORK_VIEW_AUTO_REFRESH to "false" in ~/.claude-mem/settings.json',
+        "✓ Companion plugins  1 passed",
         "! Alerts and limits  1 warning, 3 notes",
         "  · retry watchdog: off, so a session fails at a limit instead of waiting; to turn it on, run: cc-smart-dev-kit setup --retry-watchdog",
         "  · max subagents: Claude Code's own default; to use the kit's 10, run: cc-smart-dev-kit setup",
@@ -1453,8 +1422,8 @@ describe("cc-smart-dev-kit doctor", () => {
         "· Gateway            1 note",
         "  · gateway: not checked on this Bun (its checks send the backend key)",
         "",
-        "✗ 5 to fix, 8 passed, 1 warning. Run each Fix: line above, then: cc-smart-dev-kit doctor",
-        "To see the 3 lines that passed too: cc-smart-dev-kit doctor --verbose",
+        "✗ 4 to fix, 7 passed, 1 warning. Run each Fix: line above, then: cc-smart-dev-kit doctor",
+        "To see the 4 lines that passed too: cc-smart-dev-kit doctor --verbose",
         "",
       ].join("\n"),
     );
@@ -2018,14 +1987,12 @@ describe("ccSmartDevKitImports", () => {
   });
 });
 
-describe("cc-smart-dev-kit setup: the companion plugins", () => {
-  /** The two companions' marketplaces, as setup adds them (each installs its plugin). */
-  const COMPANION_MARKETPLACES_ADDED = [
-    "  + marketplace thedotmack (thedotmack/claude-mem), which installs claude-mem@thedotmack",
-    "  + marketplace claude-plugins-official (anthropics/claude-plugins-official), which installs frontend-design@claude-plugins-official",
-  ];
+describe("cc-smart-dev-kit setup: the companion plugin", () => {
+  /** The companion's marketplace, as setup adds it (it installs the plugin). */
+  const COMPANION_MARKETPLACE_ADDED =
+    "  + marketplace claude-plugins-official (anthropics/claude-plugins-official), which installs frontend-design@claude-plugins-official";
 
-  test("their marketplaces are not added: setup adds each, which installs the plugin", () => {
+  test("its marketplace is not added: setup adds it, which installs the plugin", () => {
     const { run, pluginCalls, launcher } = setup({ companions: false });
     const result = run(["setup"]);
     expect(result.exitCode).toBe(0);
@@ -2051,24 +2018,19 @@ describe("cc-smart-dev-kit setup: the companion plugins", () => {
           SUBAGENT_CAP_NOTE,
           "✓ Instructions          3 changes",
           ...INSTRUCTIONS_CREATED,
-          "✓ Companion plugins     2 changes",
-          ...COMPANION_MARKETPLACES_ADDED,
+          "✓ Companion plugins     1 change",
+          COMPANION_MARKETPLACE_ADDED,
           "! MCP servers           4 changes, 1 warning",
           ...MCP_REGISTERED,
           TAVILY_SKIPPED,
         ],
-        [`! Done: 23 changes, with 1 warning to read above. ${BACKUPS}`],
+        [`! Done: 22 changes, with 1 warning to read above. ${BACKUPS}`],
         [RESTART_STEP],
       ),
     );
-    // No `claude plugin …` step beyond the two marketplaces: the MCP registrations are
+    // No `claude plugin …` step beyond the marketplace: the MCP registrations are
     // `claude mcp …`, asserted in § MCP servers.
-    expect(pluginCalls()).toBe(
-      [
-        "plugin marketplace add thedotmack/claude-mem",
-        "plugin marketplace add anthropics/claude-plugins-official",
-      ].join("\n"),
-    );
+    expect(pluginCalls()).toBe("plugin marketplace add anthropics/claude-plugins-official");
     expect(existsSync(launcher)).toBe(true);
   });
 
@@ -2076,26 +2038,28 @@ describe("cc-smart-dev-kit setup: the companion plugins", () => {
     const { configDir, run, pluginCalls } = setup();
     const installed = join(configDir, "plugins", "installed_plugins.json");
     const plugins = readJson(installed);
-    delete plugins.plugins["claude-mem@thedotmack"];
+    delete plugins.plugins["frontend-design@claude-plugins-official"];
     writeFileSync(installed, JSON.stringify(plugins));
     const result = run(["setup"]);
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain("+ plugin claude-mem@thedotmack\n");
-    expect(pluginCalls()).toBe("plugin install claude-mem@thedotmack");
+    expect(result.stdout).toContain("+ plugin frontend-design@claude-plugins-official\n");
+    expect(pluginCalls()).toBe("plugin install frontend-design@claude-plugins-official");
   });
 
   test("a companion the person turned off stays off; setup says how to turn it on", () => {
     const { settingsFile, run, pluginCalls } = setup();
     const settings = readJson(settingsFile);
-    settings.enabledPlugins["claude-mem@thedotmack"] = false;
+    settings.enabledPlugins["frontend-design@claude-plugins-official"] = false;
     writeFileSync(settingsFile, JSON.stringify(settings));
     const result = run(["setup"]);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain(
-      "! claude-mem@thedotmack is turned off, and cc-smart-dev-kit does not load without it. Run: claude plugin enable claude-mem@thedotmack\n",
+      "! frontend-design@claude-plugins-official is turned off, and cc-smart-dev-kit does not load without it. Run: claude plugin enable frontend-design@claude-plugins-official\n",
     );
     expect(pluginCalls()).toBe("");
-    expect(readJson(settingsFile).enabledPlugins["claude-mem@thedotmack"]).toBe(false);
+    expect(readJson(settingsFile).enabledPlugins["frontend-design@claude-plugins-official"]).toBe(
+      false,
+    );
   });
 
   test("--dry-run lists the claude steps and runs none", () => {
@@ -2103,14 +2067,14 @@ describe("cc-smart-dev-kit setup: the companion plugins", () => {
     const result = run(["setup", "--dry-run"]);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain(
-      ["· Companion plugins     2 to change", ...COMPANION_MARKETPLACES_ADDED, ""].join("\n"),
+      ["· Companion plugins     1 to change", COMPANION_MARKETPLACE_ADDED, ""].join("\n"),
     );
     expect(result.stdout).toEndWith("Dry run: nothing was written or run.\n");
     expect(pluginCalls()).toBe("");
     expect(existsSync(stateDir)).toBe(false);
   });
 
-  test("a claude step that fails: Claude Code's words, exit 1; the next step and the files still done", () => {
+  test("a claude step that fails: Claude Code's words, exit 1; the files still done", () => {
     const { fakeBin, run, launcher } = setup({ companions: false });
     writeFileSync(
       join(fakeBin, "claude"),
@@ -2118,11 +2082,10 @@ describe("cc-smart-dev-kit setup: the companion plugins", () => {
     );
     const result = run(["setup"]);
     expect(result.exitCode).toBe(1);
-    // Each failed step is a ✗ with Claude Code's own words, and the verdict says setup is not done.
+    // The failed step is a ✗ with Claude Code's own words, and the verdict says setup is not done.
     expect(result.stdout).toContain(
       [
-        "✗ Companion plugins     2 to fix",
-        "  ✗ claude plugin marketplace add thedotmack/claude-mem failed (exit 1): clone failed: no network",
+        "✗ Companion plugins     1 to fix",
         "  ✗ claude plugin marketplace add anthropics/claude-plugins-official failed (exit 1): clone failed: no network",
         "",
       ].join("\n"),
@@ -2161,7 +2124,6 @@ describe("cc-smart-dev-kit setup: the companion plugins", () => {
           ...INSTRUCTIONS_CREATED,
           "✗ Companion plugins     1 to fix",
           "  ✗ The claude command is not on PATH, so setup skipped these steps. Run them once it is:",
-          "    $ claude plugin marketplace add thedotmack/claude-mem",
           "    $ claude plugin marketplace add anthropics/claude-plugins-official",
           "! MCP servers           5 warnings",
           "  ! The claude command is not on PATH, so playwright was not registered. Run it once it is.",
@@ -2181,99 +2143,147 @@ describe("cc-smart-dev-kit setup: the companion plugins", () => {
       false,
     );
   });
+});
 
-  test("the first run: claude-mem comes with its marketplace, and is pointed at the gateway in the same run", async () => {
-    const { home, configDir, fakeBin, runAsync } = setup({ companions: false });
-    // Claude Code installs claude-mem when its marketplace is added: the fake does the same.
-    const installed = join(configDir, "plugins", "installed_plugins.json");
-    const memPath = join(configDir, "plugins", "cache", "thedotmack", "claude-mem", "15.5.0");
-    const after = readJson(installed);
-    after.plugins["claude-mem@thedotmack"] = [
-      { scope: "user", installPath: memPath, version: "15.5.0" },
-    ];
-    const afterFile = join(home, "installed-after.json");
-    writeFileSync(afterFile, JSON.stringify(after));
-    writeFileSync(
-      join(fakeBin, "claude"),
-      [
-        "#!/bin/sh",
-        'case "$*" in *thedotmack/claude-mem*)',
-        `  /bin/mkdir -p ${JSON.stringify(memPath)}`,
-        `  /bin/cp ${JSON.stringify(afterFile)} ${JSON.stringify(installed)} ;;`,
-        "esac",
-        "exit 0",
-        "",
-      ].join("\n"),
+describe("cc-smart-dev-kit doctor: the companion plugin", () => {
+  test("not added, not installed, or turned off: one ✗ each, with what to run", () => {
+    const missing = setup({ companions: false });
+    missing.run(["setup"]);
+    expect(missing.run(["doctor", "--verbose"]).exitCode).toBe(1);
+    expect(missing.run(["doctor", "--verbose"]).stdout).toContain(
+      "✗ the claude-plugins-official marketplace is not added, so frontend-design@claude-plugins-official is missing and cc-smart-dev-kit does not load\n    Fix: cc-smart-dev-kit setup\n",
     );
-    const backend = fakeBackend();
-    writeGatewayConfig(home, backend.url);
-    const result = await runAsync(["setup"]);
-    expect(result.exitCode).toBe(0);
+
+    const gone = setup();
+    gone.run(["setup"]);
+    const installed = join(gone.configDir, "plugins", "installed_plugins.json");
+    const plugins = readJson(installed);
+    delete plugins.plugins["frontend-design@claude-plugins-official"];
+    writeFileSync(installed, JSON.stringify(plugins));
+    expect(gone.run(["doctor", "--verbose"]).stdout).toContain(
+      "✗ frontend-design@claude-plugins-official is not installed, and cc-smart-dev-kit does not load without it\n    Fix: cc-smart-dev-kit setup\n",
+    );
+
+    const off = setup();
+    off.run(["setup"]);
+    const settings = readJson(off.settingsFile);
+    settings.enabledPlugins["frontend-design@claude-plugins-official"] = false;
+    writeFileSync(off.settingsFile, JSON.stringify(settings));
+    const result = off.run(["doctor", "--verbose"]);
+    expect(result.exitCode).toBe(1);
     expect(result.stdout).toContain(
-      '~ ~/.claude-mem/settings.json: CLAUDE_MEM_PROVIDER: (none) -> "openai-compatible"\n',
+      "✗ frontend-design@claude-plugins-official is turned off, and cc-smart-dev-kit does not load without it\n    Fix: claude plugin enable frontend-design@claude-plugins-official\n",
     );
-    expect(
-      readJson(join(home, ".claude-mem", "settings.json")).CLAUDE_MEM_OPENAI_COMPAT_MODEL,
-    ).toBe(AFFORDABLE_MODEL);
   });
 });
 
-describe("cc-smart-dev-kit doctor: the companion plugins", () => {
-  test("not added, turned off, or outside the range: one ✗ each, with what to run", () => {
-    const missing = setup({ companions: false });
-    missing.run(["setup"]);
-    const none = missing.run(["doctor", "--verbose"]);
-    expect(none.exitCode).toBe(1);
-    expect(none.stdout).toContain(
-      "✗ the thedotmack marketplace is not added, so claude-mem@thedotmack is missing and cc-smart-dev-kit does not load\n    Fix: cc-smart-dev-kit setup\n" +
-        "  ✗ the claude-plugins-official marketplace is not added, so frontend-design@claude-plugins-official is missing and cc-smart-dev-kit does not load\n    Fix: cc-smart-dev-kit setup\n",
-    );
+describe("the companion plugins against a version range", () => {
+  // plugin.json's own dependency has no range today, so the range cases run in the process with
+  // a companion that has one: the same code `setup` and `doctor` use.
+  const RANGED: Companion = {
+    id: "frontend-design@claude-plugins-official",
+    name: "frontend-design",
+    marketplace: "claude-plugins-official",
+    range: ">=2.0.0",
+    source: "anthropics/claude-plugins-official",
+  };
+  const UPDATE = "claude plugin update frontend-design@claude-plugins-official";
 
-    const { configDir, settingsFile, run } = setup();
-    run(["setup"]);
-    const settings = readJson(settingsFile);
-    settings.enabledPlugins["frontend-design@claude-plugins-official"] = false;
-    writeFileSync(settingsFile, JSON.stringify(settings));
+  /** A machine whose installed companion has this recorded version. */
+  function machineWith(version: string) {
+    const { home, configDir } = setup();
     const installed = join(configDir, "plugins", "installed_plugins.json");
     const plugins = readJson(installed);
-    plugins.plugins["claude-mem@thedotmack"][0].version = "13.28.0";
+    plugins.plugins[RANGED.id][0].version = version;
     writeFileSync(installed, JSON.stringify(plugins));
-    const result = run(["doctor", "--verbose"]);
-    expect(result.exitCode).toBe(1);
-    expect(result.stdout).toContain(
-      "✗ claude-mem@thedotmack 13.28.0 is outside >=15.0.0\n    Fix: claude plugin update claude-mem@thedotmack\n" +
-        "  ✗ frontend-design@claude-plugins-official is turned off, and cc-smart-dev-kit does not load without it\n    Fix: claude plugin enable frontend-design@claude-plugins-official\n",
-    );
+    return cliPaths({ HOME: home, CLAUDE_CONFIG_DIR: configDir });
+  }
+
+  test("a version in the range passes", () => {
+    const paths = machineWith("2.1.0");
+    expect(companionChecks(paths, [RANGED])).toEqual([
+      { ok: true, text: `${RANGED.id} 2.1.0 is installed and on` },
+    ]);
+    expect(companionPlan(paths, [RANGED])).toEqual({ steps: [], notes: [] });
+  });
+
+  test("a version outside the range: doctor fails with the update command, setup says it", () => {
+    const paths = machineWith("1.9.0");
+    expect(companionChecks(paths, [RANGED])).toEqual([
+      { ok: false, text: `${RANGED.id} 1.9.0 is outside >=2.0.0`, fix: UPDATE },
+    ]);
+    expect(companionPlan(paths, [RANGED]).notes).toEqual([
+      `! ${RANGED.id} 1.9.0 is outside >=2.0.0, and cc-smart-dev-kit does not load with it. Run: ${UPDATE}`,
+    ]);
   });
 
   test("a version resolved from a git tag carries a commit suffix; the range is checked without it", () => {
-    const { configDir, run } = setup();
-    run(["setup"]);
-    const installed = join(configDir, "plugins", "installed_plugins.json");
-    const plugins = readJson(installed);
-    plugins.plugins["claude-mem@thedotmack"][0].version = "15.0.0-8713c5b11005";
-    writeFileSync(installed, JSON.stringify(plugins));
-    expect(run(["doctor", "--verbose"]).stdout).toContain(
-      "✓ claude-mem@thedotmack 15.0.0-8713c5b11005 is installed and on\n",
-    );
+    const paths = machineWith("2.0.0-8713c5b11005");
+    expect(companionChecks(paths, [RANGED])).toEqual([
+      { ok: true, text: `${RANGED.id} 2.0.0-8713c5b11005 is installed and on` },
+    ]);
   });
 
   test("a version that is a commit id is unknown, not older; setup says it once", () => {
-    const { home, configDir, run } = setup();
-    const installed = join(configDir, "plugins", "installed_plugins.json");
-    const plugins = readJson(installed);
-    plugins.plugins["claude-mem@thedotmack"][0].version = "8713c5b11005";
-    writeFileSync(installed, JSON.stringify(plugins));
-    const unknown =
-      "claude-mem@thedotmack 8713c5b11005: its version is unknown (not a version number), so cc-smart-dev-kit cannot check it against >=15.0.0";
-    const update = "claude plugin update claude-mem@thedotmack";
-    expect(run(["doctor", "--verbose"]).stdout).toContain(`✗ ${unknown}\n    Fix: ${update}\n`);
-    // With the gateway there, claude-mem's own check would say it again: it does not.
-    writeGatewayConfig(home, "http://127.0.0.1:9");
+    const paths = machineWith("8713c5b11005");
+    const unknown = `${RANGED.id} 8713c5b11005: its version is unknown (not a version number), so cc-smart-dev-kit cannot check it against >=2.0.0`;
+    expect(companionChecks(paths, [RANGED])).toEqual([{ ok: false, text: unknown, fix: UPDATE }]);
+    const notes = companionPlan(paths, [RANGED]).notes;
+    expect(notes).toEqual([`! ${unknown}. Run: ${UPDATE}`]);
+    expect(notes.join("\n")).not.toMatch(/\bolder\b/);
+  });
+});
+
+describe("cc-smart-dev-kit and what an older setup left in claude-mem's settings", () => {
+  const WORK_STATE = "CLAUDE_MEM_WORK_STATE_ENABLED";
+  const SHORT = "~/.claude-mem/settings.json";
+
+  /** What 6.x setup left in claude-mem's settings: one key it wrote, owned. */
+  function olderSetup(home: string, stateDir: string): string {
+    const file = join(home, ".claude-mem", "settings.json");
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ CLAUDE_MEM_PROVIDER: "claude", [WORK_STATE]: "" }));
+    applyManagedJson({ file, stateDir, set: [[[WORK_STATE], "false"]], unchosen: () => true });
+    return file;
+  }
+
+  test("doctor fails until setup has taken it back; setup then says what it did, and doctor is green", () => {
+    const { home, stateDir, run } = setup();
+    run(["setup"]);
+    const file = olderSetup(home, stateDir);
+    const ledger = join(stateDir, "owned.json");
+    const owned = readFileSync(ledger, "utf8");
+
+    const failing = run(["doctor", "--verbose"]);
+    expect(failing.exitCode).toBe(1);
+    expect(failing.stdout).toContain(
+      `✗ cc-smart-dev-kit no longer manages claude-mem (7.0.0), and setup has not taken back one key in ${SHORT} yet\n    Fix: cc-smart-dev-kit setup\n`,
+    );
+
+    const dry = run(["setup", "--dry-run"]);
+    expect(dry.stdout).toContain(
+      `  - ${SHORT}: ${WORK_STATE}: removed (cc-smart-dev-kit set it)\n`,
+    );
+    expect(readFileSync(ledger, "utf8")).toBe(owned);
+    expect(readJson(file)[WORK_STATE]).toBe("false");
+
     const result = run(["setup"]);
-    expect(result.stdout).toContain(`! ${unknown}. Run: ${update}\n`);
-    expect(result.stdout).not.toMatch(/\bolder\b/);
-    expect(result.stdout).not.toContain("claude-mem settings left alone");
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain(
+      `  - ${SHORT}: ${WORK_STATE}: removed (cc-smart-dev-kit set it)\n`,
+    );
+    expect(readJson(file)).toEqual({ CLAUDE_MEM_PROVIDER: "claude" });
+
+    const after = run(["doctor", "--verbose"]);
+    expect(after.exitCode).toBe(0);
+    expect(after.stdout).not.toContain("claude-mem");
+  });
+
+  test("claude-mem is no command any more: it answers like any unknown one", () => {
+    const { run } = setup();
+    const result = run(["claude-mem", "route", "claude"]);
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toBe(`Unknown command: claude-mem\nSee: ${COMMAND} --help\n`);
   });
 });
 
@@ -2400,482 +2410,6 @@ describe("cc-smart-dev-kit setup: the auto-mode block", () => {
     expect(result.exitCode).toBe(0);
     expect(result.stdout).not.toContain("auto-mode");
     expect(existsSync(launcher)).toBe(true);
-  });
-});
-
-const servers: { stop(force?: boolean): void }[] = [];
-afterEach(() => {
-  for (const server of servers.splice(0)) server.stop(true);
-});
-
-/** A made-up backend key: it must never show in any output. */
-const PLANTED_KEY = "sk-planted-SECRET-0123456789abcdef";
-const AFFORDABLE_MODEL = "ollama-cloud/deepseek-v4.1-flash";
-
-/**
- * A fake OpenAI-style backend: `POST /v1/chat/completions` answers one token; any other
- * path is a 404. With `status`, every request gets that status and `body`.
- */
-function fakeBackend(status = 200, body: unknown = { error: { message: "no" } }) {
-  const seen: string[] = [];
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(req): Promise<Response> {
-      const path = new URL(req.url).pathname;
-      seen.push(`${req.method} ${path} ${req.headers.get("authorization")} ${await req.text()}`);
-      if (status !== 200) return Response.json(body, { status });
-      if (req.method !== "POST" || path !== "/v1/chat/completions") {
-        return new Response("404 page not found", { status: 404 });
-      }
-      return Response.json({ choices: [{ message: { role: "assistant", content: "OK" } }] });
-    },
-  });
-  servers.push(server);
-  return { url: `http://127.0.0.1:${server.port}`, seen };
-}
-
-/** The one request setup sends to check the backend, as the fake backend logs it. */
-const CHAT_CHECK = `POST /v1/chat/completions Bearer ${PLANTED_KEY} ${JSON.stringify({
-  model: AFFORDABLE_MODEL,
-  messages: [{ role: "user", content: "Say OK." }],
-  max_tokens: 1,
-})}`;
-
-/**
- * gateway.json with the omniroute backend at `url`, and the chains a person gave the slots
- * (by default the scout's and the worker's, each starting with the affordable model).
- * The machine is one that already made the one-time move to Claude (D66): the chains are the
- * person's own, set after it, so setup keeps them.
- */
-function writeGatewayConfig(
-  home: string,
-  url: string,
-  slots: Record<string, string[]> = {
-    "cc-smart-dev-kit-scout": [`omniroute:${AFFORDABLE_MODEL}`, "claude-sonnet-5-5"],
-    "cc-smart-dev-kit-worker": [`omniroute:${AFFORDABLE_MODEL}`, "claude-sonnet-5-5"],
-  },
-) {
-  const file = join(home, ".config", "cc-smart-dev-kit", "gateway.json");
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(
-    file,
-    JSON.stringify({
-      version: 1,
-      backends: { omniroute: { apiKey: PLANTED_KEY, baseUrl: url } },
-      slots,
-    }),
-    { mode: 0o600 },
-  );
-  const marker = claudeDefaultsMarkerFile(join(home, ".claude", "cc-smart-dev-kit"));
-  mkdirSync(dirname(marker), { recursive: true });
-  writeFileSync(marker, `${VERSION}\n`);
-}
-
-/** claude-mem's settings.json as claude-mem seeds it on its first run (the keys that matter). */
-const SEEDED = {
-  CLAUDE_MEM_MODEL: "claude-haiku-4-5-20251001",
-  CLAUDE_MEM_PROVIDER: "claude",
-  CLAUDE_MEM_OPENAI_COMPAT_PRESET: "",
-  CLAUDE_MEM_OPENAI_COMPAT_API_KEY: "",
-  CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: "",
-  CLAUDE_MEM_OPENAI_COMPAT_MODEL: "",
-  CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: "claude",
-  CLAUDE_MEM_QUOTA_FALLBACK_MODEL: "",
-  CLAUDE_MEM_CONTEXT_OBSERVATIONS: "50",
-};
-
-function writeClaudeMem(home: string, settings: unknown): string {
-  const file = join(home, ".claude-mem", "settings.json");
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify(settings, null, 2), { mode: 0o600 });
-  return file;
-}
-
-describe("cc-smart-dev-kit setup: claude-mem on the scout slot's affordable model", () => {
-  test("claude-mem's defaults become the scout's affordable model, and no fallback model is written; the key never shows; restore takes them out", async () => {
-    const { home, run, runAsync } = setup();
-    const backend = fakeBackend();
-    writeGatewayConfig(home, backend.url);
-    const file = writeClaudeMem(home, SEEDED);
-    const result = await runAsync(["setup"]);
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain(
-      [
-        '  ~ ~/.claude-mem/settings.json: CLAUDE_MEM_PROVIDER: "claude" -> "openai-compatible"',
-        '  ~ ~/.claude-mem/settings.json: CLAUDE_MEM_OPENAI_COMPAT_PRESET: "" -> "custom"',
-        `  ~ ~/.claude-mem/settings.json: CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: "" -> "${backend.url}/v1"`,
-        `  ~ ~/.claude-mem/settings.json: CLAUDE_MEM_OPENAI_COMPAT_MODEL: "" -> "${AFFORDABLE_MODEL}"`,
-        '  ~ ~/.claude-mem/settings.json: CLAUDE_MEM_OPENAI_COMPAT_API_KEY: "" -> "••••cdef"',
-        "",
-      ].join("\n"),
-    );
-    // claude-mem's own quota fallback stays its own: no model of the plugin's is written.
-    expect(result.stdout).not.toContain("QUOTA_FALLBACK");
-    expect(`${result.stdout}${result.stderr}`).not.toContain(PLANTED_KEY);
-    // The key was checked against the backend once, before anything was written.
-    expect(backend.seen).toEqual([CHAT_CHECK]);
-    expect(readJson(file)).toEqual({
-      ...SEEDED,
-      // D68: claude-mem's memory-use block, off.
-      CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: "false",
-      CLAUDE_MEM_WORK_STATE_ENABLED: "false",
-      CLAUDE_MEM_PROVIDER: "openai-compatible",
-      CLAUDE_MEM_OPENAI_COMPAT_PRESET: "custom",
-      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: PLANTED_KEY,
-      CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: `${backend.url}/v1`,
-      CLAUDE_MEM_OPENAI_COMPAT_MODEL: AFFORDABLE_MODEL,
-    });
-    expect(statSync(file).mode & 0o777).toBe(0o600);
-
-    // A second run: nothing to change, and no need to ask the backend again.
-    expect(run(["setup"]).stdout).toBe(NOTHING_TO_CHANGE);
-    expect(backend.seen).toHaveLength(1);
-
-    // Restore takes out the keys setup owns: claude-mem falls back to its own defaults.
-    const restored = run(["restore"]);
-    expect(`${restored.stdout}${restored.stderr}`).not.toContain(PLANTED_KEY);
-    expect(readJson(file)).toEqual({
-      CLAUDE_MEM_MODEL: "claude-haiku-4-5-20251001",
-      CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: "claude",
-      CLAUDE_MEM_QUOTA_FALLBACK_MODEL: "",
-      CLAUDE_MEM_CONTEXT_OBSERVATIONS: "50",
-    });
-  });
-
-  test("the quota fallback 0.4.3 wrote is taken out while it is still ours; the person's own fallback stays", async () => {
-    const { home, stateDir, runAsync } = setup();
-    writeGatewayConfig(home, fakeBackend().url);
-    const file = writeClaudeMem(home, SEEDED);
-    // What 0.4.3's setup left: its fixed Claude model in claude-mem's fallback, owned.
-    applyManagedJson({
-      file,
-      stateDir,
-      set: [[["CLAUDE_MEM_QUOTA_FALLBACK_MODEL"], "claude-haiku-4-5-20251001"]],
-      unchosen: () => true,
-    });
-    const result = await runAsync(["setup"]);
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain(
-      '  ~ ~/.claude-mem/settings.json: CLAUDE_MEM_QUOTA_FALLBACK_MODEL: "claude-haiku-4-5-20251001" -> (none)\n',
-    );
-    const written = readJson(file);
-    expect(Object.hasOwn(written, "CLAUDE_MEM_QUOTA_FALLBACK_MODEL")).toBe(false);
-    expect(written.CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER).toBe("claude");
-
-    // A person's own fallback: kept as it is, and the rest is set around it.
-    const other = setup();
-    writeGatewayConfig(other.home, fakeBackend().url);
-    const theirs = writeClaudeMem(other.home, {
-      ...SEEDED,
-      CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: "gemini",
-      CLAUDE_MEM_QUOTA_FALLBACK_MODEL: "gemini-their-own",
-    });
-    expect((await other.runAsync(["setup"])).exitCode).toBe(0);
-    const kept = readJson(theirs);
-    expect(kept.CLAUDE_MEM_PROVIDER).toBe("openai-compatible");
-    expect(kept.CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER).toBe("gemini");
-    expect(kept.CLAUDE_MEM_QUOTA_FALLBACK_MODEL).toBe("gemini-their-own");
-  });
-
-  test("the scout has no chain, or it starts with Claude: claude-mem is not pointed at the gateway", async () => {
-    for (const slots of [
-      // Only the worker has a chain: claude-mem's work is Haiku's, not Sonnet's.
-      { "cc-smart-dev-kit-worker": [`omniroute:${AFFORDABLE_MODEL}`] },
-      // The scout asks Claude first: claude-mem stays on Claude too.
-      { "cc-smart-dev-kit-scout": ["claude-haiku-4-5-20251001", `omniroute:${AFFORDABLE_MODEL}`] },
-    ]) {
-      const { home, runAsync } = setup();
-      const backend = fakeBackend();
-      writeGatewayConfig(home, backend.url, slots);
-      const file = writeClaudeMem(home, SEEDED);
-      const result = await runAsync(["setup"]);
-      // No provider key is written: claude-mem stays on Claude.
-      expect(result.stdout).not.toContain("CLAUDE_MEM_PROVIDER");
-      expect(result.stdout).not.toContain("CLAUDE_MEM_OPENAI_COMPAT");
-      const written = readJson(file);
-      expect(written.CLAUDE_MEM_PROVIDER).toBe("claude");
-      expect(written.CLAUDE_MEM_OPENAI_COMPAT_PRESET).toBe("");
-      // D68's memory-use block does not depend on the gateway: they are set all the same.
-      expect(written.CLAUDE_MEM_WORK_STATE_ENABLED).toBe("false");
-      expect(written.CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED).toBe("false");
-      expect(backend.seen).toEqual([]);
-    }
-  });
-
-  test("the person chose another provider: the five provider keys stay, and D68's memory-use key is set", () => {
-    const { home, run } = setup();
-    const backend = fakeBackend();
-    writeGatewayConfig(home, backend.url);
-    const file = writeClaudeMem(home, { ...SEEDED, CLAUDE_MEM_PROVIDER: "gemini" });
-    const result = run(["setup"]);
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain(
-      '  · claude-mem settings left alone: CLAUDE_MEM_PROVIDER is "gemini" in ~/.claude-mem/settings.json (your choice)\n',
-    );
-    const written = readJson(file);
-    // The provider keys stay exactly as the person left them...
-    expect(written.CLAUDE_MEM_PROVIDER).toBe("gemini");
-    expect(written.CLAUDE_MEM_OPENAI_COMPAT_PRESET).toBe("");
-    // ...while D68's memory-use block is still turned off.
-    expect(written.CLAUDE_MEM_WORK_STATE_ENABLED).toBe("false");
-    expect(written.CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED).toBe("false");
-    expect(backend.seen).toEqual([]);
-  });
-
-  test("another key of the person's: left alone, and the key is not printed", () => {
-    const { home, run } = setup();
-    writeGatewayConfig(home, fakeBackend().url);
-    writeClaudeMem(home, {
-      ...SEEDED,
-      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: "sk-their-own-key-0000000000",
-    });
-    const result = run(["setup"]);
-    expect(result.stdout).toContain(
-      "  · claude-mem settings left alone: CLAUDE_MEM_OPENAI_COMPAT_API_KEY is another key in ~/.claude-mem/settings.json (your choice)\n",
-    );
-    expect(result.stdout).not.toContain("sk-their-own-key");
-  });
-
-  test("the backend refuses the key: the provider keys stay, and D68's memory-use key is still set", async () => {
-    const { home, runAsync } = setup();
-    writeGatewayConfig(home, fakeBackend(401).url);
-    const file = writeClaudeMem(home, SEEDED);
-    const result = await runAsync(["setup"]);
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain(
-      "  ! claude-mem settings left alone: omniroute refused its key (HTTP 401)\n",
-    );
-    const written = readJson(file);
-    // Nothing of the provider's is written...
-    expect(written.CLAUDE_MEM_PROVIDER).toBe("claude");
-    expect(written.CLAUDE_MEM_OPENAI_COMPAT_MODEL).toBe("");
-    // ...and the memory-use block, which need no backend, are written anyway.
-    expect(written.CLAUDE_MEM_WORK_STATE_ENABLED).toBe("false");
-    expect(written.CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED).toBe("false");
-  });
-
-  test("claude-mem never ran yet: its settings file is made with the five keys and D68's memory-use key, mode 600", async () => {
-    const { home, run, runAsync } = setup();
-    const backend = fakeBackend();
-    writeGatewayConfig(home, backend.url);
-    expect((await runAsync(["setup"])).exitCode).toBe(0);
-    const file = join(home, ".claude-mem", "settings.json");
-    expect(readJson(file)).toEqual({
-      CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: "false",
-      CLAUDE_MEM_WORK_STATE_ENABLED: "false",
-      CLAUDE_MEM_PROVIDER: "openai-compatible",
-      CLAUDE_MEM_OPENAI_COMPAT_PRESET: "custom",
-      CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: `${backend.url}/v1`,
-      CLAUDE_MEM_OPENAI_COMPAT_MODEL: AFFORDABLE_MODEL,
-      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: PLANTED_KEY,
-    });
-    expect(statSync(file).mode & 0o777).toBe(0o600);
-    run(["restore"]);
-    expect(existsSync(file)).toBe(false);
-  });
-
-  test("an older file with claude-mem's keys under env: they are set there", async () => {
-    const { home, runAsync } = setup();
-    writeGatewayConfig(home, fakeBackend().url);
-    const file = writeClaudeMem(home, { env: SEEDED, theme: "dark" });
-    await runAsync(["setup"]);
-    const written = readJson(file);
-    expect(written.theme).toBe("dark");
-    expect(written.env.CLAUDE_MEM_PROVIDER).toBe("openai-compatible");
-    expect(written.CLAUDE_MEM_PROVIDER).toBeUndefined();
-  });
-
-  test("claude-mem older than 13.29.0: one note (the range check's), the provider keys left alone, D68's memory-use key still set", () => {
-    const { home, configDir, run } = setup();
-    writeGatewayConfig(home, fakeBackend().url);
-    const file = writeClaudeMem(home, SEEDED);
-    const installed = join(configDir, "plugins", "installed_plugins.json");
-    const plugins = readJson(installed);
-    plugins.plugins["claude-mem@thedotmack"][0].version = "13.28.0";
-    writeFileSync(installed, JSON.stringify(plugins));
-    const result = run(["setup"]);
-    expect(result.stdout).toContain(
-      "  ! claude-mem@thedotmack 13.28.0 is outside >=15.0.0, and cc-smart-dev-kit does not load with it. Run: claude plugin update claude-mem@thedotmack\n",
-    );
-    expect(result.stdout.match(/13\.28\.0/g)).toHaveLength(1);
-    const written = readJson(file);
-    // No provider key: that provider came in 13.29.0.
-    expect(written.CLAUDE_MEM_PROVIDER).toBe("claude");
-    expect(written.CLAUDE_MEM_OPENAI_COMPAT_MODEL).toBe("");
-    // The memory-use block is still planned: an unknown key is harmless to an older claude-mem.
-    expect(written.CLAUDE_MEM_WORK_STATE_ENABLED).toBe("false");
-    expect(written.CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED).toBe("false");
-  });
-
-  test("the backend has no chat endpoint (404), or does not serve the model: said so; the key never shows", async () => {
-    const cases: Array<[number, unknown, string]> = [
-      [
-        404,
-        "404 page not found",
-        "  ! claude-mem settings left alone: omniroute has no OpenAI chat endpoint at URL/v1/chat/completions (HTTP 404)\n",
-      ],
-      [
-        404,
-        { error: { code: "model_not_found", message: "The model does not exist" } },
-        `  ! claude-mem settings left alone: omniroute does not serve the model ${AFFORDABLE_MODEL} (HTTP 404)\n`,
-      ],
-      [
-        500,
-        { error: { message: `upstream rejected ${PLANTED_KEY}` } },
-        `  ! claude-mem settings left alone: omniroute answered HTTP 500 to a one-token chat request for ${AFFORDABLE_MODEL} at URL/v1/chat/completions\n`,
-      ],
-    ];
-    for (const [status, body, note] of cases) {
-      const { home, runAsync } = setup();
-      const backend = fakeBackend(status, body);
-      writeGatewayConfig(home, backend.url);
-      const file = writeClaudeMem(home, SEEDED);
-      const result = await runAsync(["setup"]);
-      expect(result.stdout).toContain(note.replace("URL", backend.url));
-      expect(result.stdout).not.toContain("refused its key");
-      expect(`${result.stdout}${result.stderr}`).not.toContain(PLANTED_KEY);
-      const written = readJson(file);
-      // The provider keys stay as they were: they point at a backend that failed.
-      expect(written.CLAUDE_MEM_PROVIDER).toBe("claude");
-      expect(written.CLAUDE_MEM_OPENAI_COMPAT_MODEL).toBe("");
-      // D68's memory-use block needs no backend: they are written anyway.
-      expect(written.CLAUDE_MEM_WORK_STATE_ENABLED).toBe("false");
-      expect(written.CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED).toBe("false");
-    }
-  });
-
-  test("--dry-run reaches no network: it says which backend a real run checks", () => {
-    const { home, run } = setup();
-    const backend = fakeBackend();
-    writeGatewayConfig(home, backend.url);
-    writeClaudeMem(home, SEEDED);
-    const result = run(["setup", "--dry-run"]);
-    expect(result.stdout).toContain(
-      "  · claude-mem: would check omniroute (one chat request) before writing its settings\n",
-    );
-    expect(result.stdout).toContain(
-      '  ~ ~/.claude-mem/settings.json: CLAUDE_MEM_PROVIDER: "claude" -> "openai-compatible"\n',
-    );
-    expect(backend.seen).toEqual([]);
-  });
-
-  test("a key cc-smart-dev-kit set and the person changed since is theirs: setup leaves all five, restore leaves theirs", async () => {
-    const { home, run, runAsync } = setup();
-    const backend = fakeBackend();
-    writeGatewayConfig(home, backend.url);
-    const file = writeClaudeMem(home, SEEDED);
-    await runAsync(["setup"]);
-    const settings = readJson(file);
-    settings.CLAUDE_MEM_OPENAI_COMPAT_MODEL = "my-own-model";
-    writeFileSync(file, JSON.stringify(settings, null, 2));
-    const before = readFileSync(file, "utf8");
-    const result = run(["setup"]);
-    expect(result.stdout).toContain(
-      '  · claude-mem settings left alone: CLAUDE_MEM_OPENAI_COMPAT_MODEL is "my-own-model" in ~/.claude-mem/settings.json (your choice)\n',
-    );
-    expect(readFileSync(file, "utf8")).toBe(before);
-    run(["restore"]);
-    expect(readJson(file)).toEqual({
-      CLAUDE_MEM_MODEL: "claude-haiku-4-5-20251001",
-      CLAUDE_MEM_OPENAI_COMPAT_MODEL: "my-own-model",
-      CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: "claude",
-      CLAUDE_MEM_QUOTA_FALLBACK_MODEL: "",
-      CLAUDE_MEM_CONTEXT_OBSERVATIONS: "50",
-    });
-  });
-
-  test("the gateway's backend key changed: cc-smart-dev-kit updates the key it set, after the check", async () => {
-    const { home, runAsync } = setup();
-    const backend = fakeBackend();
-    writeGatewayConfig(home, backend.url);
-    const file = writeClaudeMem(home, SEEDED);
-    await runAsync(["setup"]);
-    const gateway = join(home, ".config", "cc-smart-dev-kit", "gateway.json");
-    const config = readJson(gateway);
-    config.backends.omniroute.apiKey = "sk-rotated-SECRET-9999999999999999";
-    writeFileSync(gateway, JSON.stringify(config));
-    const result = await runAsync(["setup"]);
-    expect(result.stdout).toContain(
-      '  ~ ~/.claude-mem/settings.json: CLAUDE_MEM_OPENAI_COMPAT_API_KEY: "••••cdef" -> "••••9999"\n',
-    );
-    expect(readJson(file).CLAUDE_MEM_OPENAI_COMPAT_API_KEY).toBe(
-      "sk-rotated-SECRET-9999999999999999",
-    );
-  });
-
-  test("cc-smart-dev-kit's keys are there, but the gateway has no affordable model any more: a note that says how to fix it", async () => {
-    const { home, run, runAsync } = setup();
-    writeGatewayConfig(home, fakeBackend().url);
-    writeClaudeMem(home, SEEDED);
-    await runAsync(["setup"]);
-    rmSync(join(home, ".config", "cc-smart-dev-kit", "gateway.json"));
-    expect(run(["setup"]).stdout).toBe(
-      setupStdout(
-        SETUP_HEADING,
-        [
-          "! Companion plugins     1 warning",
-          "  ! claude-mem still uses the backend cc-smart-dev-kit set for it, but the gateway is not set up. To send its summaries to Claude again: cc-smart-dev-kit claude-mem route claude",
-          ...MCP_TAVILY_ONLY,
-        ],
-        ["! Nothing to change. Setup is up to date, with 2 warnings to read above."],
-      ),
-    );
-  });
-
-  test("an existing settings file readable by others: the write with the key leaves it at mode 600", async () => {
-    const { home, runAsync } = setup();
-    writeGatewayConfig(home, fakeBackend().url);
-    const file = writeClaudeMem(home, SEEDED);
-    chmodSync(file, 0o644);
-    await runAsync(["setup"]);
-    expect(statSync(file).mode & 0o777).toBe(0o600);
-  });
-
-  test("a key pool of the person's (CLAUDE_MEM_OPENAI_COMPAT_API_KEYS): the provider keys left alone, never printed; D68's memory-use key set", () => {
-    const { home, run } = setup();
-    const backend = fakeBackend();
-    writeGatewayConfig(home, backend.url);
-    const file = writeClaudeMem(home, {
-      ...SEEDED,
-      CLAUDE_MEM_OPENAI_COMPAT_API_KEYS: "sk-pool-one-000000,sk-pool-two-000000",
-    });
-    const result = run(["setup"]);
-    expect(result.stdout).toContain(
-      "  · claude-mem settings left alone: CLAUDE_MEM_OPENAI_COMPAT_API_KEYS holds your own keys in ~/.claude-mem/settings.json (your choice)\n",
-    );
-    expect(result.stdout).not.toContain("sk-pool");
-    const written = readJson(file);
-    expect(written.CLAUDE_MEM_OPENAI_COMPAT_API_KEYS).toBe("sk-pool-one-000000,sk-pool-two-000000");
-    expect(written.CLAUDE_MEM_PROVIDER).toBe("claude");
-    expect(written.CLAUDE_MEM_WORK_STATE_ENABLED).toBe("false");
-    expect(written.CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED).toBe("false");
-    expect(backend.seen).toEqual([]);
-  });
-
-  test("a file with only claude-mem's old nested env: left alone, with a note (claude-mem rewrites it flat itself)", () => {
-    const { home, run } = setup();
-    writeGatewayConfig(home, fakeBackend().url);
-    const file = writeClaudeMem(home, { env: SEEDED });
-    const before = readFileSync(file, "utf8");
-    const result = run(["setup"]);
-    expect(result.stdout).toContain(
-      "  ! claude-mem settings left alone: ~/.claude-mem/settings.json is in claude-mem's old nested form, which claude-mem rewrites when it next starts. Start a Claude Code session, then run cc-smart-dev-kit setup again.\n",
-    );
-    expect(readFileSync(file, "utf8")).toBe(before);
-  });
-
-  test("no gateway: only the memory-use block is set, and no provider key", () => {
-    const { home, run } = setup();
-    const file = writeClaudeMem(home, SEEDED);
-    const result = run(["setup"]);
-    expect(result.stdout).toContain('CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: (none) -> "false"');
-    expect(result.stdout).not.toContain("CLAUDE_MEM_PROVIDER");
-    const written = readJson(file);
-    expect(written.CLAUDE_MEM_PROVIDER).toBe("claude");
-    expect(written.CLAUDE_MEM_OPENAI_COMPAT_MODEL).toBe("");
-    expect(written.CLAUDE_MEM_WORK_STATE_ENABLED).toBe("false");
-    expect(written.CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED).toBe("false");
   });
 });
 

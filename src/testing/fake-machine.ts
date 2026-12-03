@@ -103,9 +103,7 @@ export function world(options: WorldOptions = {}) {
   for (const id of pluginIds) {
     const installPath = join(configDir, "plugins", "cache", id.replace("@", "/"), "1.0.0");
     mkdirSync(installPath, { recursive: true });
-    installed[id] = [
-      { scope: "user", installPath, version: "1.0.0" },
-    ];
+    installed[id] = [{ scope: "user", installPath, version: "1.0.0" }];
   }
   writeFileSync(paths.installedPluginsFile, JSON.stringify({ version: 2, plugins: installed }));
   const marketplaces = [

@@ -498,9 +498,7 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
         }
         forgetInstructionChoice(paths.stateDir, short);
         console.log(stageOneDone(paths, options.cliBundle, addresses.size > 0));
-        return !mcp.ok || !claudeMem.ok || results.some((r) => r.action === "no-backup")
-          ? 1
-          : 0;
+        return !mcp.ok || !claudeMem.ok || results.some((r) => r.action === "no-backup") ? 1 : 0;
       },
       { waitMs: 10_000 },
     );
@@ -609,9 +607,7 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
         if (!forgot) console.log("Nothing to restore: cc-smart-dev-kit has nothing in any file.");
         return claudeMem.ok ? 0 : 1;
       }
-      return !mcp.ok || !claudeMem.ok || results.some((r) => r.action === "no-backup")
-        ? 1
-        : 0;
+      return !mcp.ok || !claudeMem.ok || results.some((r) => r.action === "no-backup") ? 1 : 0;
     },
     { waitMs: 10_000 },
   );
