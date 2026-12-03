@@ -10,7 +10,6 @@
 
 import { BACKEND_EFFORT_LEVELS } from "../../gateway/targets";
 import { type JobsAnswer, jobsAnswer, readJobs } from "../../jobs/status";
-import { readClaudeMemFacts } from "../../machine/claude-mem-choices";
 import { jobContext } from "../actions";
 import {
   bunFacts,
@@ -217,7 +216,6 @@ export async function machineAnswer(deps: PageDataDeps): Promise<MachineAnswer> 
     ...data,
     bun: bunFacts(ctx),
     claudeCode,
-    claudeMem: readClaudeMemFacts(ctx.paths),
     gatewayKey: gatewayKeyState(deps.found, configExists(ctx)),
     mcp: mcpRows(ctx),
   };

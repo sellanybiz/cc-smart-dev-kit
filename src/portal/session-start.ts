@@ -1,6 +1,6 @@
 /**
  * The session-start part that keeps the portal running (D10): the plugin's SessionStart hook
- * starts it like claude-mem's worker, in the background, and never waits for it.
+ * starts it in the background and never waits for it.
  *
  * **The hook itself does no work here.** It resolves the portal bundle of the version Claude
  * Code records as installed — never its own version folder, which an update may have replaced
