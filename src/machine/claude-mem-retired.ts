@@ -29,10 +29,27 @@
  * `restore` calls the same function before its own pass (`src/cli/restore.ts`). No lock of its
  * own: every caller holds setup's, and a second `withLock` on one state folder waits and gives up.
  */
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { CliPaths } from "../cli/paths";
-import { ownedFiles, ownedRecords, type OwnedRecord } from "../setup/managed-json";
+import { COMMAND, PLUGIN } from "../build-info";
+import type { Check } from "../cli/check";
+import { type CliPaths, tildify } from "../cli/paths";
+import {
+  applyManagedJson,
+  createdObjects,
+  formatKeyPath,
+  getKey,
+  hashOf,
+  type JsonObject,
+  type KeyPath,
+  type OwnedRecord,
+  ownedFiles,
+  ownedRecords,
+  ownership,
+  readJsonObject,
+  samePath,
+} from "../setup/managed-json";
+import { backupDir, forgetChange, listBackups, realTarget } from "../setup/write";
 
 /** The release that dropped claude-mem: the one home of that number in what setup and doctor say. */
 export const CLAUDE_MEM_RETIRED_IN = "7.0.0";
@@ -42,6 +59,15 @@ const KEY_PREFIX = "CLAUDE_MEM_";
 
 /** The portal card's own record of the person's choices, in the state folder. */
 const CHOICES_FILE = "claude-mem-choices.json";
+
+/** The keys that hold an API key, and the pool of OpenRouter keys: never printed. */
+const API_KEY = "CLAUDE_MEM_OPENAI_COMPAT_API_KEY";
+const OPENROUTER_API_KEY = "CLAUDE_MEM_OPENROUTER_API_KEY";
+const OPENROUTER_API_KEY_POOL = "CLAUDE_MEM_OPENROUTER_API_KEYS";
+
+/** The address each provider's key was written for. */
+const BASE_URL = "CLAUDE_MEM_OPENAI_COMPAT_BASE_URL";
+const OPENROUTER_BASE_URL = "CLAUDE_MEM_OPENROUTER_BASE_URL";
 
 /** What an older setup left: per file (its real path) the records it owns there, and the choices file. */
 export interface ClaudeMemLeftovers {
@@ -66,4 +92,368 @@ export function claudeMemLeftovers(paths: Pick<CliPaths, "stateDir">): ClaudeMem
   }
   const choicesFile = join(paths.stateDir, CHOICES_FILE);
   return { files, choicesFile: existsSync(choicesFile) ? choicesFile : null };
+}
+
+/** What setup does with the leftovers, in setup's own words. */
+export interface ClaudeMemTakeBack {
+  /** Setup's lines, each with its mark as `src/mcp/retired.ts` writes them (`-`, `~`, `!`). */
+  changes: string[];
+  /** Information lines: what stays, what a person who keeps claude-mem gets, the backup's path. */
+  info: string[];
+  /** A claude-mem file changed (a dry run: would). */
+  changed: boolean;
+  /** Something was left: a file could not be read. Its `!` line is in `changes`. */
+  incomplete: boolean;
+}
+
+/** True for a claude-mem key whose value must never be printed. */
+function isSecretPath(path: KeyPath): boolean {
+  const key = path.at(-1);
+  return key === API_KEY || key === OPENROUTER_API_KEY || key === OPENROUTER_API_KEY_POOL;
+}
+
+/** The address a provider's key belongs to: the compat five's and the OpenRouter three's. */
+function pairedAddress(keyName: string): string {
+  return keyName === OPENROUTER_API_KEY ? OPENROUTER_BASE_URL : BASE_URL;
+}
+
+/**
+ * The newest backup of the file whose copy of `path` still holds the value the take-over
+ * recorded: the copy made just before setup replaced the key. Null when no backup proves it (the
+ * copy's value must hash to `wasSha256`, so it is exactly what the person had). The value comes
+ * with the path because a give-back writes it; it is never printed.
+ */
+function backupHoldingTakenKey(
+  stateDir: string,
+  file: string,
+  path: KeyPath,
+  wasSha256: string,
+): null | { backup: string; value: unknown } {
+  const backups = listBackups(stateDir, file);
+  // Newest first: the copy from just before the replacement is the last one that still holds it.
+  for (let index = backups.length - 1; index >= 0; index -= 1) {
+    const backup = backups[index];
+    if (backup === undefined || backup.absent) continue;
+    try {
+      const { data } = readJsonObject(backup.path);
+      const current = getKey(data, path);
+      if (current.found && hashOf(current.value) === wasSha256) {
+        return { backup: backup.path, value: current.value };
+      }
+    } catch {
+      // A backup that cannot be read proves nothing: go on to the next one.
+    }
+  }
+  return null;
+}
+
+/**
+ * Does the key setup wrote still belong to the address this take-back leaves in the file? A key
+ * was written for an address, and a take-back that sets the address back to the person's own, or
+ * takes it away with setup's other keys, would pair the key with a host it was never made for.
+ *
+ * It answers from the records and the file only. Yes when setup never wrote the address, and when
+ * the address already holds the value it will get back (setup never changed it). No when setup
+ * changed it and this puts it back, and also when setup changed it and the person set it back to
+ * the value they had by hand: the key was written for the address setup set, not for that one. An
+ * address the person set to some third value is theirs, and the key beside it is left.
+ */
+function keyKeepsItsAddress(records: OwnedRecord[], data: JsonObject, keyPath: KeyPath): boolean {
+  const addressPath = [...keyPath.slice(0, -1), pairedAddress(keyPath.at(-1) ?? "")];
+  const held = records.find((record) => samePath(record.path, addressPath));
+  if (held === undefined) return true;
+  const current = getKey(data, addressPath);
+  if (ownership(records, addressPath, current) === "ours") {
+    return held.was !== undefined && Bun.deepEquals(current.value, held.was, true);
+  }
+  // Changed by the person since setup wrote it (an "ours" record holds what the file holds, so a
+  // changed one is never the value setup left): back to what they had, it is not the address the
+  // key was written for.
+  return !(
+    current.found &&
+    held.was !== undefined &&
+    Bun.deepEquals(current.value, held.was, true)
+  );
+}
+
+/** What the take-back does with one taken-over secret, from what it holds now. */
+type SecretPlan =
+  /** Not in the file any more: the person's own removal; only the claim goes. */
+  | { kind: "gone" }
+  /** Still the key the person set: the claim goes, the key stays. */
+  | { kind: "still-yours" }
+  /** Another key than both the person's and setup's: theirs; only the claim goes. */
+  | { kind: "changed" }
+  /** Setup replaced it, for the address that stays: the key stays, and the line names the backup. */
+  | { kind: "kit-kept"; backup: null | string }
+  /** Setup replaced it for an address that goes back: the person's own key comes back. */
+  | { kind: "give-back"; backup: string; value: unknown }
+  /** Same, and no backup holds their key: setup's key goes, so no key is left at a wrong address. */
+  | { kind: "withdraw" };
+
+function planSecret(
+  stateDir: string,
+  file: string,
+  records: OwnedRecord[],
+  data: JsonObject,
+  record: OwnedRecord,
+  wasSha256: string,
+): SecretPlan {
+  const current = getKey(data, record.path);
+  if (!current.found) return { kind: "gone" };
+  const hash = hashOf(current.value);
+  if (hash === wasSha256) return { kind: "still-yours" };
+  if (record.sha256 === undefined || hash !== record.sha256) return { kind: "changed" };
+  const earlier = backupHoldingTakenKey(stateDir, file, record.path, wasSha256);
+  if (keyKeepsItsAddress(records, data, record.path)) {
+    return { kind: "kit-kept", backup: earlier?.backup ?? null };
+  }
+  return earlier === null
+    ? { kind: "withdraw" }
+    : { kind: "give-back", backup: earlier.backup, value: earlier.value };
+}
+
+/** One record and what the take-back does with it. */
+type Entry =
+  /** A key setup wrote: it is removed. */
+  | { kind: "own"; record: OwnedRecord }
+  /** A plain value a take-over recorded: it comes back. */
+  | { kind: "plain"; record: OwnedRecord; was: unknown }
+  /** A taken-over secret, whose value was never kept: its plan decides. */
+  | { kind: "secret"; record: OwnedRecord; plan: SecretPlan };
+
+function entryOf(
+  stateDir: string,
+  file: string,
+  records: OwnedRecord[],
+  data: JsonObject,
+  record: OwnedRecord,
+): Entry {
+  if (record.was !== undefined) return { kind: "plain", record, was: record.was };
+  if (record.taken === true && record.wasSha256 !== undefined) {
+    return {
+      kind: "secret",
+      plan: planSecret(stateDir, file, records, data, record, record.wasSha256),
+      record,
+    };
+  }
+  return { kind: "own", record };
+}
+
+/** What one record's key says, and where setup prints it: a change line, or an information line. */
+interface Said {
+  change?: string;
+  info?: string;
+}
+
+/** What the take-back says about one key, from its plan and what the writer really did. Never a value. */
+function say(
+  entry: Entry,
+  where: {
+    backups: string;
+    home: string;
+    key: string;
+    now: { found: boolean; value: unknown };
+    short: string;
+    written: boolean;
+  },
+): Said {
+  const { backups, home, key, now, short, written } = where;
+  if (entry.kind === "secret") {
+    const { plan } = entry;
+    // The writer starts again when another program wrote the file meanwhile, and a key that moved
+    // then is the person's, left as it is: a put-back or a removal is said only when it happened.
+    if ((plan.kind === "give-back" || plan.kind === "withdraw") && !written) {
+      return {
+        change: `~ ${short}: ${key}: changed while ${COMMAND} ran; left as it is, and yours.`,
+      };
+    }
+    switch (plan.kind) {
+      case "gone":
+        return {
+          change: `! ${short}: ${key}: not in the file any more; the take-over's claim on it is dropped.`,
+        };
+      case "still-yours":
+        return { change: `~ ${short}: ${key}: yours again (still the key you set)` };
+      case "changed":
+        return { change: `~ ${short}: ${key}: changed since the take-over; yours again.` };
+      case "kit-kept":
+        return {
+          change:
+            plan.backup === null
+              ? `! ${short}: ${key}: ${PLUGIN} replaced it after the take-over, so the key you set before is not in the file any more; earlier copies are in the backups folder.`
+              : `! ${short}: ${key}: ${PLUGIN} replaced it after the take-over; the key you set before is in the backup at ${tildify(plan.backup, home)}.`,
+        };
+      case "give-back":
+        return {
+          change: `~ ${short}: ${key}: yours again (the key you set before, put back from the backup at ${tildify(plan.backup, home)})`,
+        };
+      case "withdraw":
+        return {
+          change: `! ${short}: ${key}: removed: ${PLUGIN} wrote it for another address than yours, and no backup is known to hold the key you set before (earlier copies, if any, are in the backups folder).`,
+        };
+    }
+  }
+  if (written) {
+    if (entry.kind === "plain") {
+      return { change: `~ ${short}: ${key}: put back as it was before ${PLUGIN} took it over` };
+    }
+    return {
+      change: isSecretPath(entry.record.path)
+        ? `- ${short}: ${key}: removed (a key ${PLUGIN} wrote; the file with it is backed up in ${backups})`
+        : `- ${short}: ${key}: removed (${PLUGIN} set it)`,
+    };
+  }
+  // Not written: gone from the file, already what the person had, or theirs since.
+  const mine = entry.kind === "plain" && Bun.deepEquals(now.value, entry.was, true);
+  if (!now.found || mine) return {};
+  return {
+    info: `  ${short}: ${key}: left as it is: it changed after ${PLUGIN} set it, so it is yours; only ${PLUGIN}'s claim is dropped`,
+  };
+}
+
+/** What a person who keeps claude-mem gets once its settings are back, and the way out. */
+const KEEPER_NOTE =
+  "  If you keep claude-mem, its to-do list and memory-use block come back at session start, and its summaries run on its own default, on your Claude login. " +
+  'To avoid that, uninstall claude-mem, or set CLAUDE_MEM_WORK_STATE_ENABLED and CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED to "false" by hand in its settings.';
+
+/**
+ * Takes one file's leftovers back with one `applyManagedJson` call: one backup, one write. The
+ * three lists never share a key (every pass reads one snapshot of the records): a plain take-over
+ * is released with its value, a taken-over secret by its plan, a secret with no home withdrawn,
+ * and every other record removed.
+ */
+function takeBackFile(
+  paths: Pick<CliPaths, "stateDir" | "home">,
+  file: string,
+  records: OwnedRecord[],
+  options: { dryRun: boolean; onBeforeWrite?: () => void },
+): ClaudeMemTakeBack {
+  const short = tildify(file, paths.home);
+  const out: ClaudeMemTakeBack = { changes: [], info: [], changed: false, incomplete: false };
+  let read: ReturnType<typeof readJsonObject>;
+  try {
+    read = readJsonObject(file);
+  } catch {
+    // The reason is left out on purpose: a parse error may quote a piece of a key.
+    out.changes.push(
+      `! ${short}: cannot be read (it is not valid JSON, not an object, or not readable), so what an older ${PLUGIN} left in it stays. Repair or delete it, then run ${COMMAND} setup again.`,
+    );
+    out.incomplete = true;
+    return out;
+  }
+  const entries = records.map((record) =>
+    entryOf(paths.stateDir, file, records, read.data, record),
+  );
+  const release: (readonly [KeyPath, unknown])[] = [];
+  const withdraw: KeyPath[] = [];
+  const remove: KeyPath[] = [];
+  for (const entry of entries) {
+    if (entry.kind === "plain") release.push([entry.record.path, entry.was]);
+    else if (entry.kind === "own") remove.push(entry.record.path);
+    else if (entry.plan.kind === "withdraw") withdraw.push(entry.record.path);
+    else {
+      release.push([
+        entry.record.path,
+        entry.plan.kind === "give-back" ? entry.plan.value : undefined,
+      ]);
+    }
+  }
+  const result = applyManagedJson({
+    createdObject: createdObjects(paths.stateDir, file),
+    dryRun: options.dryRun,
+    file,
+    release,
+    remove,
+    secret: isSecretPath,
+    stateDir: paths.stateDir,
+    withdraw,
+    ...(options.onBeforeWrite && { onBeforeWrite: options.onBeforeWrite }),
+  });
+  if (read.text === null) {
+    out.info.push(`  ${short}: is not there any more; ${PLUGIN}'s claims on its keys are dropped`);
+    return out;
+  }
+  const backups = `${tildify(backupDir(paths.stateDir, file), paths.home)}/`;
+  for (const entry of entries) {
+    const path = entry.record.path;
+    const said = say(entry, {
+      backups,
+      home: paths.home,
+      key: formatKeyPath(path),
+      now: getKey(read.data, path),
+      short,
+      written: result.changes.some((change) => samePath(change.path, path)),
+    });
+    if (said.change !== undefined) out.changes.push(said.change);
+    if (said.info !== undefined) out.info.push(said.info);
+  }
+  if (result.changes.length > 0) {
+    out.changed = true;
+    out.info.push(`  ${short}: a copy of the file as it was is in ${backups} (the newest one)`);
+  }
+  return out;
+}
+
+/**
+ * Takes back what an older setup left in claude-mem's settings, and nothing else: for each file
+ * `claudeMemLeftovers` names, its `CLAUDE_MEM_` records, in one write; then the file stops being
+ * tracked in `changed.json` (so `restore` no longer looks for it), and the choices file goes. A
+ * dry run reports all of it and changes nothing. A file that cannot be read stays whole, with one
+ * `!` line; the other files are still handled. A write that fails is thrown, and the caller
+ * prints it and exits 1. Prints nothing and takes no lock (the caller holds setup's).
+ */
+export function takeBackClaudeMem(
+  paths: Pick<CliPaths, "stateDir" | "home">,
+  options: { dryRun: boolean; onBeforeWrite?: () => void },
+): ClaudeMemTakeBack {
+  const left = claudeMemLeftovers(paths);
+  const total: ClaudeMemTakeBack = { changes: [], info: [], changed: false, incomplete: false };
+  for (const { file, records } of left.files) {
+    const one = takeBackFile(paths, file, records, options);
+    total.changes.push(...one.changes);
+    total.info.push(...one.info);
+    total.changed ||= one.changed;
+    total.incomplete ||= one.incomplete;
+    if (!options.dryRun && !one.incomplete) forgetChange(paths.stateDir, realTarget(file));
+  }
+  if (left.choicesFile !== null) {
+    if (!options.dryRun) rmSync(left.choicesFile, { force: true });
+    total.changes.push(
+      `- ${tildify(left.choicesFile, paths.home)}: removed (the choices made in claude-mem's card of the portal; ${PLUGIN} no longer has it)`,
+    );
+  }
+  if (total.changed) total.info.push(KEEPER_NOTE);
+  return total;
+}
+
+/**
+ * `doctor`'s one line about claude-mem: a ✗ while anything an older setup left is still there (a
+ * file's `CLAUDE_MEM_` keys, or the choices file), fixed by `setup`; null on a clean machine. An
+ * `owned.json` that cannot be read hides what is left, so that is a ✗ too.
+ */
+export function claudeMemLeftoverCheck(paths: Pick<CliPaths, "stateDir" | "home">): Check | null {
+  let left: ClaudeMemLeftovers;
+  try {
+    left = claudeMemLeftovers(paths);
+  } catch (error) {
+    return {
+      ok: false,
+      text: `what an older ${PLUGIN} left in claude-mem's settings cannot be found: ${error instanceof Error ? error.message : String(error)}`,
+      fix: `repair or delete ${join(paths.stateDir, "owned.json")} by hand, then run ${COMMAND} setup`,
+    };
+  }
+  const owed = left.files.map(
+    ({ file, records }) =>
+      `${records.length === 1 ? "one key" : `${records.length} keys`} in ${tildify(file, paths.home)}`,
+  );
+  if (left.choicesFile !== null) {
+    owed.push(`the choices file ${tildify(left.choicesFile, paths.home)}`);
+  }
+  if (owed.length === 0) return null;
+  return {
+    ok: false,
+    text: `${PLUGIN} no longer manages claude-mem (${CLAUDE_MEM_RETIRED_IN}), and setup has not taken back ${owed.join(", ")} yet`,
+    fix: `${COMMAND} setup`,
+  };
 }
