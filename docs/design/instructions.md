@@ -375,10 +375,7 @@ in the session only logs a warning, and a deny list that took out the structured
 would refuse every `agent()` with a schema; so no list names an MCP tool or that one. A tool an
 agent must not use and a deny list cannot name is said in its text.
 
-`smart_search`, `smart_outline` and `smart_unfold` are the companion plugin's own tool names,
-for a file's shape without reading all of it; when they are not there or do not answer (on
-Windows they can fail without an error, claude-mem #1247), the agent uses Grep and Read.
-`LSP` answers only where a code intelligence plugin runs a language server for the file; with
+An agent reads a file's shape with Grep and Read. `LSP` answers only where a code intelligence plugin runs a language server for the file; with
 none, each call returns an error and the agent searches as text. The Playwright tools keep
 their usual names (`mcp__playwright__*`): the server is registered for the user (§ MCP servers
 at user scope).
@@ -389,7 +386,7 @@ them back only to an agent that lists them without `Bash` (code.claude.com/docs/
 § Glob tool behavior, read 2026-10-22). Every agent inherits the session's set, `Bash` in it, so
 there every agent searches with `grep` and `find` through Bash — Claude Code's shell runs fast
 built-in versions of both. The cost: each search is a Bash call, so it reaches the Bash hooks
-(claude-mem's file-context hook, the plugin's `job-route`) and the Bash permission rules, and its
+(the plugin's `job-route`) and the Bash permission rules, and its
 output is plain text rather than the tools' structured results. On Windows Grep and Glob are in
 the default set and the agents use them. The `cc-smart-dev-kit:impact-analysis` skill says what
 to use when they are missing.
@@ -449,9 +446,10 @@ it), so the lead also runs `workflow slop status` once after its children's plan
 commands are in
 [workflow](workflow.md).
 
-The kit's plan, build, review and commit flows govern the work the kit drives. claude-mem
-also ships `build`, `do`, `release`, `version-bump` and `build-and-release` skills, and some of
-them push, merge or commit everything without asking; so `build` says they run only when the
+The kit's plan, build, review and commit flows govern the work the kit drives. Another
+plugin the person installed may ship `build`, `do`, `release`, `version-bump` and
+`build-and-release` skills (claude-mem does, for a person who keeps it), and some of them
+push, merge or commit everything without asking; so `build` says they run only when the
 person asks for one, and the project's workflow settings still decide what is committed, pushed
 or merged.
 

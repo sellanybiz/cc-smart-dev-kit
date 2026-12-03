@@ -64,7 +64,7 @@ which every session that works in a worktree does. Registered for the user, the 
   `Bearer ${TAVILY_API_KEY}`, which Claude Code fills in at connect time; the key itself comes
   from the environment or from a 0600 key file, which setup copies into the `env` of the
   settings as an owned **secret** key (masked in output, a hash in `owned.json`, the file left
-  at mode 600 — the machinery `src/setup/managed-json.ts` already had for claude-mem's key).
+  at mode 600 — the machinery `src/setup/managed-json.ts` has for a secret key).
   A key file others can read is refused with the command that fixes it, never with the key in
   it — off Windows: there a mode says nothing and the profile's ACL protects the file, so no key
   file is refused (`isOwnerOnly`). Without a key the server is skipped with a note — and a

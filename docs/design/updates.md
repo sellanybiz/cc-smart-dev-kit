@@ -67,8 +67,9 @@ major version by itself the day it runs.
   `companionCheck` in `src/machine/companions.ts`). One that is outside the range, or has no
   version number, skips `claude plugin update` and fails with one line that names the
   companion and its fix, built from its id: "cc-smart-dev-kit 2.3.0 was not installed, because
-  of a companion plugin it needs: claude-mem@thedotmack 14.2.0 is outside >=15.0.0. First
-  run: claude plugin update claude-mem@thedotmack". The command prints it and exits 1; the
+  of a companion plugin it needs: example-companion@example-marketplace 14.2.0 is outside
+  >=15.0.0. First run: claude plugin update example-companion@example-marketplace" (the check
+  is general: it needs a dependency that gives a range, and none does today). The command prints it and exits 1; the
   background check records it as `failed`, so the next attended session start tells it once.
   The hourly checks after it find the same refusal: `failedCheck` (`src/update/state.ts`)
   keeps the first one's time as `since` while a failure's words stay the same, and a session

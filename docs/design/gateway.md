@@ -42,9 +42,8 @@ An optional local router between Claude Code and the model providers
   judge's default changed to on, the owner, 2026-10-27). `gateway setup` asks only OmniRoute's
   address and key and never turns the gateway on; no model is suggested anywhere. A machine set
   up before it moves there once, in `cc-smart-dev-kit setup` — a backup of `gateway.json`, one line
-  per change, a marker so it runs once, never from a session start or the background update — and
-  claude-mem follows the scout back to Claude. `docs/gateway.md` § Slots and defaults has the
-  contract.
+  per change, a marker so it runs once, never from a session start or the background update.
+  `docs/gateway.md` § Slots and defaults has the contract.
 - Auto mode's safety check is judged by Claude first. While Claude is limited or down, the
   worker chain's targets that passed the judge test judge in its place (D44; the judge's switch
   is on by default, `gateway fallback judge off` keeps Claude alone, and with no tested target
