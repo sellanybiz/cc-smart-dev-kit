@@ -330,6 +330,53 @@ describe("setup and the MCP servers' record", () => {
   });
 });
 
+describe("setup turns Claude Code's auto memory on", () => {
+  const SHORT = "~/.claude/settings.json";
+  const KEY_LINE = `  ~ ${SHORT}: autoMemoryEnabled: (none) -> true`;
+  const autoMemoryLines = () =>
+    printed.filter((line) => /autoMemoryEnabled|auto memory/.test(line));
+  const bytes = (w: ReturnType<typeof world>) => [
+    readFileSync(w.paths.settingsFile, "utf8"),
+    existsSync(join(w.paths.stateDir, "owned.json")),
+  ];
+
+  test("the dry run says what the real run does and writes nothing; a second run has nothing; restore takes it out", async () => {
+    const w = world();
+    const before = bytes(w);
+    expect(await w.setup({ dryRun: true })).toBe(0);
+    const dry = autoMemoryLines();
+    expect(dry).toEqual([
+      KEY_LINE,
+      `  · would turn auto memory on: autoMemoryEnabled true in ${SHORT}`,
+    ]);
+    expect(bytes(w)).toEqual(before);
+
+    printed.length = 0;
+    expect(await w.setup()).toBe(0);
+    expect(autoMemoryLines()).toEqual([
+      KEY_LINE,
+      "  · auto memory: on (autoMemoryEnabled set to true by cc-smart-dev-kit); /memory in Claude Code turns it off",
+    ]);
+    expect(readJson(w.paths.settingsFile).autoMemoryEnabled).toBe(true);
+
+    printed.length = 0;
+    expect(await w.setup()).toBe(0);
+    expect(printed.join("\n")).toContain("Nothing to change. Setup is up to date");
+    expect(autoMemoryLines()).toEqual([]);
+
+    restore(w.paths.stateDir);
+    expect(readJson(w.paths.settingsFile).autoMemoryEnabled).toBeUndefined();
+  });
+
+  test("a settings file that is not a JSON object stops setup before any write", async () => {
+    const w = world();
+    writeFileSync(w.paths.settingsFile, "{bad");
+    expect(await w.setup()).toBe(1);
+    expect(readFileSync(w.paths.settingsFile, "utf8")).toBe("{bad");
+    expect(existsSync(join(w.paths.stateDir, "owned.json"))).toBe(false);
+  });
+});
+
 describe("setup takes back what an older setup left in claude-mem's settings", () => {
   const WORK_STATE = "CLAUDE_MEM_WORK_STATE_ENABLED";
   const MEMORY = "CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED";

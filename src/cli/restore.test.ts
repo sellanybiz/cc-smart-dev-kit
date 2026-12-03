@@ -375,6 +375,38 @@ describe("restore takes back what an older setup left in claude-mem's settings",
   });
 });
 
+describe("restore: Claude Code's auto memory key", () => {
+  const SHORT = "~/.claude/settings.json";
+  const readSettings = (paths: CliPaths) => JSON.parse(readFileSync(paths.settingsFile, "utf8"));
+
+  test("the kit's true is removed with its line, and the rest of the file stays", async () => {
+    const { options, paths } = machine();
+    writeFileSync(paths.settingsFile, JSON.stringify({ model: "opus" }));
+    applyManagedJson({
+      file: paths.settingsFile,
+      stateDir: paths.stateDir,
+      set: [[["autoMemoryEnabled"], true]],
+    });
+    expect(await runRestore(paths, options(true))).toBe(0);
+    expect(printed).toContain(`~ ${SHORT}: removed autoMemoryEnabled; everything else kept`);
+    expect(readSettings(paths)).toEqual({ model: "opus" });
+  });
+
+  test("the person's own false stays", async () => {
+    const { options, paths } = machine();
+    writeFileSync(paths.settingsFile, JSON.stringify({ model: "opus" }));
+    applyManagedJson({
+      file: paths.settingsFile,
+      stateDir: paths.stateDir,
+      set: [[["autoMemoryEnabled"], true]],
+    });
+    writeFileSync(paths.settingsFile, JSON.stringify({ model: "opus", autoMemoryEnabled: false }));
+    expect(await runRestore(paths, options(true))).toBe(0);
+    expect(readSettings(paths)).toEqual({ model: "opus", autoMemoryEnabled: false });
+    expect(printed.join("\n")).not.toContain("removed autoMemoryEnabled");
+  });
+});
+
 describe("restore: a project's gateway key keeps the router up (GP4a)", () => {
   test("stage 1 counts the kit's gateway keys in every file it wrote, not only the user's settings", async () => {
     const { options, paths } = machine();
