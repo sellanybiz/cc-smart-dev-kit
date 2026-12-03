@@ -3,10 +3,10 @@
  * carries the backend's key, and a proxy from HTTP_PROXY / HTTPS_PROXY / ALL_PROXY would
  * see it. Every request with a key goes through one helper, `backendFetch`
  * (`src/gateway/hosts.ts`), and the last test here fails on a `fetch` in `src/` that sends a
- * key header any other way: a hand-kept list of callers is how the judge test and
- * claude-mem's check were missed (GW-1, ST-1). The calls that carry a key are tested
+ * key header any other way: a hand-kept list of callers is how a call was missed once
+ * (GW-1, ST-1). The calls that carry a key are tested
  * against a fake proxy: the model list (`listModels`), the router's forward to an affordable
- * backend, the judge test and claude-mem's check, once with every proxy variable set
+ * backend and the judge test, once with every proxy variable set
  * (HTTP_PROXY is the one an `http://` backend meets), once with ALL_PROXY alone (the
  * fallback Bun uses when HTTP_PROXY is unset). `proxy: false` does it, with no NO_PROXY
  * help: Bun 1.4.3 and later (`MIN_BUN`). On Bun 1.4.2 these tests fail.
@@ -16,7 +16,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkAffordableTarget } from "../machine/claude-mem";
 import { EVERY_PROXY, fakeProxy, withProxyEnv } from "../testing/proxy-env";
 import { listModels } from "./backends";
 import type { GatewayConfig } from "./config";
@@ -159,29 +158,6 @@ describe.each([
     expect(verdict).toEqual({ detail: "blocked it", verdict: "block" });
     expect(proxy.requests).toEqual([]);
     expect(backend.calls).toEqual([{ authorization: `Bearer ${KEY}`, path: "/v1/messages" }]);
-  });
-
-  it("ST-1: claude-mem's check of its target never sends the key through a proxy", async () => {
-    const backend = fakeBackend();
-    const { control, proxy } = await provenProxy(backend.baseUrl);
-    const problem = await withProxyEnv(
-      proxy.url,
-      async () => {
-        await control();
-        return checkAffordableTarget({
-          apiKey: KEY,
-          backend: "omniroute",
-          baseUrl: `${backend.baseUrl}/v1`,
-          model: "m1",
-        });
-      },
-      names,
-    );
-    expect(problem).toBeNull();
-    expect(proxy.requests).toEqual([]);
-    expect(backend.calls).toEqual([
-      { authorization: `Bearer ${KEY}`, path: "/v1/chat/completions" },
-    ]);
   });
 });
 

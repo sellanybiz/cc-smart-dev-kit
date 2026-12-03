@@ -48,8 +48,8 @@ export interface OwnedRecord {
   value?: unknown;
   sha256?: string;
   /**
-   * The value the key held just before cc-smart-dev-kit took it over (`claim`), and it stays
-   * through every later write: `restore` writes it back instead of removing the key, because
+   * The value the key held just before an older setup took it over, and it stays through every
+   * later write: `restore` writes it back instead of removing the key, because
    * cc-smart-dev-kit never wrote that value. A secret's value is never kept, so a taken-over
    * key has no `was`; its `wasSha256` stands in for it.
    */
@@ -60,13 +60,13 @@ export interface OwnedRecord {
    * never replaced it, and a release with no value leaves the key exactly as it is. A key whose
    * hash differs is the one cc-smart-dev-kit wrote since: the restore of a take-over keeps it only
    * next to the address it was written for, and otherwise puts back the earlier key from the
-   * backup whose copy hashes to this (`restoreTakenOver`).
+   * backup whose copy hashes to this.
    */
   wasSha256?: string;
   /**
-   * True for a key cc-smart-dev-kit took over (`claim`): it holds a value cc-smart-dev-kit never
-   * wrote, so the person's own value is never replaced by another (a person's key is not a
-   * backend's key). A secret's is set even though its value is not kept.
+   * True for a key an older setup took over: it holds a value cc-smart-dev-kit never wrote, so
+   * the person's own value is never replaced by another (a person's key is not a backend's
+   * key). A secret's is set even though its value is not kept.
    */
   taken?: boolean;
 }
@@ -88,14 +88,6 @@ export interface ManagedJsonOptions {
   /** Keys to remove. Only keys cc-smart-dev-kit owns, and that still hold its value, are removed. */
   remove?: readonly KeyPath[];
   /**
-   * Keys to take over as cc-smart-dev-kit's own **without changing them**: each must hold exactly
-   * this value now. The file is not written; the record keeps the value the key held (`was`), so
-   * `restore` writes it back. A secret's value is never kept: its `wasSha256` stands in for it.
-   * A key that holds another value, or is not there, is skipped in words. What stops a value the
-   * person set by hand from refusing a change for ever.
-   */
-  claim?: ReadonlyArray<readonly [KeyPath, unknown]>;
-  /**
    * Keys to give back: writes each value and drops cc-smart-dev-kit's claim, so nothing of ours is
    * left to remove and the key is the person's again. What puts a taken-over value back. A pair
    * whose value is `undefined` writes nothing: it drops the claim and leaves the key as it is,
@@ -106,8 +98,8 @@ export interface ManagedJsonOptions {
    * Keys to take out **and give up**, whatever was taken over there: removes a key only while it
    * still holds the value cc-smart-dev-kit wrote, and drops the claim either way. `remove` leaves
    * a taken-over secret where it is (`TAKEN_SECRET_LEFT`); this is for the one case where leaving
-   * it is wrong — the key the kit wrote has no home any more (`restoreTakenOver`: it was written
-   * for an address the restore changes back) and the person's own value cannot be put back.
+   * it is wrong — the key the kit wrote has no home any more (it was written
+   * for an address that goes back) and the person's own value cannot be put back.
    */
   withdraw?: readonly KeyPath[];
   dryRun?: boolean;
@@ -436,9 +428,6 @@ export function createdObjects(stateDir: string, file: string): (path: KeyPath) 
  *   theirs. Setting it throws ForeignKeyError like any foreign key; removing it leaves it
  *   and gives up the ownership.
  * - A key that already has the wanted value but is not owned is left alone, unowned.
- * - `claim` takes over a key that already holds exactly that value, and writes no file: the key
- *   becomes cc-smart-dev-kit's, and the record keeps the value it held (`was`), so `restore`
- *   writes that value back instead of removing a value cc-smart-dev-kit never wrote.
  * - `release` writes a value and gives the key up: the file holds it, nothing of cc-smart-dev-kit's
  *   is left there, and `restore` has nothing to remove. A key the person changed since it was
  *   taken over keeps their value: the claim goes, their change stays.
@@ -529,23 +518,6 @@ function applyOnce(
     setKey(data, path, value);
     changes.push({ path, before: current.found ? current.value : undefined, after: value });
     updated.push(recordFor(path, value));
-  }
-
-  // A claim changes nothing in the file: it makes the key cc-smart-dev-kit's, keeping the value
-  // it held then, so a later change may set it and `restore` writes that value back.
-  for (const [path, value] of options.claim ?? []) {
-    const current = getKey(data, path);
-    if (!current.found || !Bun.deepEquals(current.value, value, true)) {
-      skipped.push({ path, reason: "not the value it was taken over with; left alone" });
-      continue;
-    }
-    const record = recordFor(path, value);
-    record.taken = true;
-    // Only a value cc-smart-dev-kit may keep: a secret's is never written down. Its hash stands in
-    // for the value, so a release with no value can prove cc-smart-dev-kit never replaced it.
-    if (isSecret(path)) record.wasSha256 = hashOf(value);
-    else record.was = value;
-    updated.push(record);
   }
 
   // A release writes the value back and gives the key up: nothing of cc-smart-dev-kit's is left

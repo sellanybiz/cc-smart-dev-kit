@@ -35,6 +35,13 @@ export const RETIRED_TASK_TOOLS = [
   "TodoWrite",
 ] as const;
 
+/**
+ * The user setting that turns on Claude Code's own task tools (its to-do list, `TaskCreate`
+ * and the rest). Setup wrote it once (D68); the kit's own task list replaced those tools (D75),
+ * so setup now takes back its own copy and doctor names one the person set themselves.
+ */
+export const TODO_TOOLS_KEY = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
+
 /** The retired tool that closes a task on Claude Code's list: once denied, nothing can. */
 export const RETIRED_TASK_CLOSER: (typeof RETIRED_TASK_TOOLS)[number] = "TaskUpdate";
 

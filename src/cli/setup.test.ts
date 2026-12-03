@@ -4,8 +4,8 @@
  * test says (`src/testing/fake-machine.ts`); git is the real one, on a temp project.
  */
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { readMcpRecords, recordMcpServer } from "../mcp/records";
 import { serenaLeftoverPaths } from "../mcp/retired";
 import { applyManagedJson } from "../setup/managed-json";
@@ -13,6 +13,7 @@ import { restore } from "../setup/restore";
 import { retryWatchdogDeclinedFile } from "../setup/retry-watchdog";
 import { readChanged, writeManagedFile } from "../setup/write";
 import { capturePrinted, changeLines, printed, world } from "../testing/fake-machine";
+import { writeOwnedRecords } from "../testing/owned-records";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
 import { cliPaths } from "./paths";
 import { pathStep, statuslineDeclinedFile } from "./setup";
@@ -329,192 +330,166 @@ describe("setup and the MCP servers' record", () => {
   });
 });
 
-describe("setup turns claude-mem's memory-use block off (D68)", () => {
+describe("setup takes back what an older setup left in claude-mem's settings", () => {
   const WORK_STATE = "CLAUDE_MEM_WORK_STATE_ENABLED";
   const MEMORY = "CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED";
-  /** claude-mem's settings.json as 13.40.0 seeds it on its first run (the keys that matter). */
+  const SHORT = "~/.claude-mem/settings.json";
+  /** claude-mem's settings.json as it seeds itself (the keys that matter), before any setup. */
   const SEEDED = {
     CLAUDE_MEM_MODEL: "claude-haiku-4-5-20251001",
     CLAUDE_MEM_PROVIDER: "claude",
-    CLAUDE_MEM_OPENAI_COMPAT_PRESET: "",
-    CLAUDE_MEM_OPENAI_COMPAT_API_KEY: "",
-    CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: "",
-    CLAUDE_MEM_OPENAI_COMPAT_MODEL: "",
     [WORK_STATE]: "",
     [MEMORY]: "true",
   };
-  const claudeMemFile = (w: ReturnType<typeof world>) =>
-    join(w.home, ".claude-mem", "settings.json");
-  const seed = (w: ReturnType<typeof world>, settings: unknown = SEEDED) => {
-    const file = claudeMemFile(w);
+  type World = ReturnType<typeof world>;
+
+  /** What 6.x setup left: the two start-block switches written "false", owned and tracked. */
+  function olderSetup(w: World): string {
+    const file = join(w.home, ".claude-mem", "settings.json");
     mkdirSync(join(w.home, ".claude-mem"), { recursive: true });
-    writeFileSync(file, JSON.stringify(settings, null, 2), { mode: 0o600 });
-    return file;
-  };
-  /** The claude-mem version the fake world installs. */
-  const installedPlugins = (w: ReturnType<typeof world>) =>
-    JSON.parse(readFileSync(w.paths.installedPluginsFile, "utf8"));
-
-  for (const dryRun of [false, true]) {
-    test(`D68: withdraw announces work state restored; dry-run=${dryRun}`, async () => {
-      const w = world();
-      const file = seed(w);
-      applyManagedJson({
-        file,
-        stateDir: w.paths.stateDir,
-        set: [[[WORK_STATE], "false"]],
-        unchosen: () => true,
-      });
-      const before = readFileSync(file, "utf8");
-      const recordsBefore = readFileSync(join(w.paths.stateDir, "owned.json"), "utf8");
-      expect(await w.setup({ dryRun })).toBe(0);
-      expect(printed.join("\n")).not.toContain("work state is back on");
-      if (dryRun) {
-        expect(readFileSync(file, "utf8")).toBe(before);
-        expect(readFileSync(join(w.paths.stateDir, "owned.json"), "utf8")).toBe(recordsBefore);
-      } else {
-        expect(readJson(file)[WORK_STATE]).toBe("false");
-        restore(w.paths.stateDir);
-        expect(readJson(file)[WORK_STATE]).toBeUndefined();
-      }
-    });
-  }
-
-  test("D68: a person's true over the old claim is silent and leaves the file intact", async () => {
-    const w = world();
-    const file = seed(w);
-    await w.setup();
+    writeFileSync(file, JSON.stringify(SEEDED, null, 2), { mode: 0o600 });
     applyManagedJson({
       file,
       stateDir: w.paths.stateDir,
-      set: [[[WORK_STATE], "false"]],
+      set: [
+        [[WORK_STATE], "false"],
+        [[MEMORY], "false"],
+      ],
       unchosen: () => true,
     });
-    const settings = readJson(file);
-    settings[WORK_STATE] = "true";
-    writeFileSync(file, JSON.stringify(settings));
-    const before = readFileSync(file, "utf8");
-    printed.length = 0;
-    expect(await w.setup()).toBe(0);
-    expect(readFileSync(file, "utf8")).toBe(before);
-    expect(printed).toContain(
-      '  ! claude-mem settings left alone: CLAUDE_MEM_WORK_STATE_ENABLED is "true" in ~/.claude-mem/settings.json (your choice)',
+    return file;
+  }
+
+  /** The lines of the report that name claude-mem or one of its keys. */
+  const claudeMemLines = () => printed.filter((line) => /claude-mem|CLAUDE_MEM_/.test(line));
+  /** The bytes of the files a dry pass must leave as they are. */
+  const bytes = (w: World, file: string) =>
+    [file, join(w.paths.stateDir, "owned.json"), join(w.paths.stateDir, "changed.json")].map(
+      (path) => (existsSync(path) ? readFileSync(path, "utf8") : null),
     );
-    expect(printed.join("\n")).not.toContain("work state is back on");
-    restore(w.paths.stateDir);
-    expect(readJson(file)[WORK_STATE]).toBe("true");
-  });
 
-  test("first run: memory-use off, work state left alone, and task tools on", async () => {
+  test("the keys it wrote go: the dry run says what the real run does, and a second run has nothing", async () => {
     const w = world();
-    const file = seed(w);
-    expect(await w.setup()).toBe(0);
-    expect(printed).toContain(`  ~ ~/.claude-mem/settings.json: ${WORK_STATE}: "" -> "false"`);
-    expect(printed).toContain(`  ~ ~/.claude-mem/settings.json: ${MEMORY}: "true" -> "false"`);
-    expect(printed).toContain('  ~ ~/.claude/settings.json: task permission added "TaskCreate"');
-    expect(printed.join("\n")).toContain(
-      "Start a new Claude Code session (and restart the ones running): a session reads its settings, instructions, plugins and MCP servers when it starts. claude-mem's start hook reads its new settings then too, and its worker reads them when it starts.",
-    );
-    expect(printed.filter((line) => line.includes("work_state_read"))).toHaveLength(0);
-    expect(readJson(file)).toEqual({ ...SEEDED, [WORK_STATE]: "false", [MEMORY]: "false" });
-    expect(readJson(w.paths.settingsFile).env?.CLAUDE_CODE_ENABLE_TODO_TOOLS).toBeUndefined();
+    const file = olderSetup(w);
+    const backups = `~/.claude/cc-smart-dev-kit/backups/${encodeURIComponent(file)}/`;
+    const before = bytes(w, file);
 
-    // A second run: nothing to change, nothing about claude-mem or the task tools.
-    printed.length = 0;
-    expect(await w.setup()).toBe(0);
-    expect(changeLines()).toEqual([]);
-    expect(printed.join("\n")).toContain("Nothing to change. Setup is up to date");
-    expect(printed.join("\n")).not.toContain("claude-mem");
-    expect(printed.join("\n")).not.toContain("CLAUDE_CODE_ENABLE_TODO_TOOLS");
-  });
-
-  test("--dry-run: memory-use and task-tools lines and the task tools shown, nothing written", async () => {
-    const w = world();
-    const file = seed(w);
-    const before = readFileSync(file, "utf8");
-    const settingsBefore = readFileSync(w.paths.settingsFile, "utf8");
     expect(await w.setup({ dryRun: true })).toBe(0);
-    expect(printed).toContain(`  ~ ~/.claude-mem/settings.json: ${WORK_STATE}: "" -> "false"`);
-    expect(printed).toContain(`  ~ ~/.claude-mem/settings.json: ${MEMORY}: "true" -> "false"`);
-    expect(printed).toContain('  ~ ~/.claude/settings.json: task permission added "TaskCreate"');
-    expect(printed).toContain("Dry run: nothing was written or run.");
-    expect(readFileSync(file, "utf8")).toBe(before);
-    expect(readFileSync(w.paths.settingsFile, "utf8")).toBe(settingsBefore);
+    const dry = claudeMemLines();
+    expect(bytes(w, file)).toEqual(before);
+
+    printed.length = 0;
+    expect(await w.setup()).toBe(0);
+    const real = claudeMemLines();
+    expect(real.slice(0, 4)).toEqual([
+      `  - ${SHORT}: ${WORK_STATE}: removed (cc-smart-dev-kit set it)`,
+      `  - ${SHORT}: ${MEMORY}: removed (cc-smart-dev-kit set it)`,
+      `  · ${SHORT}: a copy of the file as it was is in ${backups} (the newest one)`,
+      '  · If you keep claude-mem, its to-do list and memory-use block come back at session start, and its summaries run on its own default, on your Claude login. To avoid that, uninstall claude-mem, or set CLAUDE_MEM_WORK_STATE_ENABLED and CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED to "false" by hand in its settings.',
+    ]);
+    expect(dry).toEqual(real.slice(0, 4));
+    // The one sentence of the restart step that is about claude-mem.
+    expect(real).toHaveLength(5);
+    expect(real[4]).toContain("claude-mem's start hook reads its new settings then too");
+    // Everything else in the file stays; the claims and the tracking are gone.
+    expect(readJson(file)).toEqual({
+      CLAUDE_MEM_MODEL: SEEDED.CLAUDE_MEM_MODEL,
+      CLAUDE_MEM_PROVIDER: "claude",
+    });
+    expect(JSON.stringify(readJson(join(w.paths.stateDir, "owned.json")))).not.toContain(
+      "CLAUDE_MEM_",
+    );
+    expect(Object.keys(readChanged(w.paths.stateDir))).not.toContain(file);
+
+    printed.length = 0;
+    expect(await w.setup()).toBe(0);
+    expect(printed.join("\n")).toContain("Nothing to change. Setup is up to date");
+    expect(claudeMemLines()).toEqual([]);
   });
 
-  test('a person\'s own "true" over setup\'s memory-use "false" is kept, and named in a ! line', async () => {
+  test("a clean machine: no line about claude-mem, and no file made for it", async () => {
     const w = world();
-    const file = seed(w);
-    await w.setup();
-    expect(readJson(file)[MEMORY]).toBe("false");
-    // The person turns the memory-use block back on over the value setup wrote.
-    const settings = readJson(file);
-    settings[MEMORY] = "true";
-    writeFileSync(file, JSON.stringify(settings, null, 2));
-    printed.length = 0;
+    expect(await w.setup()).toBe(0);
+    expect(claudeMemLines()).toEqual([]);
+    expect(existsSync(join(w.home, ".claude-mem"))).toBe(false);
+  });
+
+  test("a key the person changed since stays theirs, and only setup's claim goes", async () => {
+    const w = world();
+    const file = olderSetup(w);
+    writeFileSync(file, JSON.stringify({ ...readJson(file), [MEMORY]: "true" }, null, 2));
     expect(await w.setup()).toBe(0);
     expect(readJson(file)[MEMORY]).toBe("true");
+    expect(readJson(file)[WORK_STATE]).toBeUndefined();
     expect(printed).toContain(
-      `  ! claude-mem settings left alone: ${MEMORY} is "true" in ~/.claude-mem/settings.json (your choice)`,
+      `  · ${SHORT}: ${MEMORY}: left as it is: it changed after cc-smart-dev-kit set it, so it is yours; only cc-smart-dev-kit's claim is dropped`,
     );
   });
 
-  test("claude-mem older than 13.36.0: memory-use stays off", async () => {
+  test("a file that cannot be read: one ! line, the file whole, every other step done, exit 0", async () => {
     const w = world();
-    const file = seed(w);
-    const plugins = installedPlugins(w);
-    plugins.plugins["claude-mem@thedotmack"][0].version = "13.35.0";
-    writeFileSync(w.paths.installedPluginsFile, JSON.stringify(plugins));
+    const file = olderSetup(w);
+    writeFileSync(file, "{not json");
     expect(await w.setup()).toBe(0);
-    expect(readJson(file)[WORK_STATE]).toBe("false");
-    expect(readJson(file)[MEMORY]).toBe("false");
+    expect(readFileSync(file, "utf8")).toBe("{not json");
+    expect(printed.filter((line) => line.includes(`! ${SHORT}: cannot be read`))).toHaveLength(1);
+    expect(existsSync(join(w.paths.binDir, "cc-smart-dev-kit"))).toBe(true);
+    expect(JSON.stringify(readJson(join(w.paths.stateDir, "owned.json")))).toContain(WORK_STATE);
   });
 
-  test("claude-mem not installed: the plan writes nothing for it (the companion step runs first)", async () => {
+  // Root writes anywhere, so a folder without write permission is no problem for it.
+  test.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
+    "a write that fails: one line, the file whole and tracked, every other step done, exit 1",
+    async () => {
+      const w = world();
+      const file = olderSetup(w);
+      const before = readFileSync(file, "utf8");
+      chmodSync(dirname(file), 0o500);
+      try {
+        expect(await w.setup()).toBe(1);
+      } finally {
+        chmodSync(dirname(file), 0o700);
+      }
+      expect(readFileSync(file, "utf8")).toBe(before);
+      expect(
+        printed.filter((line) =>
+          line.includes(
+            "what an older cc-smart-dev-kit left in claude-mem's settings was not taken back",
+          ),
+        ),
+      ).toHaveLength(1);
+      expect(existsSync(join(w.paths.binDir, "cc-smart-dev-kit"))).toBe(true);
+      expect(Object.keys(readChanged(w.paths.stateDir))).toContain(file);
+    },
+  );
+
+  test("the choices file the portal's card wrote is removed, and a dry run leaves it", async () => {
     const w = world();
-    const file = seed(w);
-    const before = readFileSync(file, "utf8");
-    const plugins = installedPlugins(w);
-    delete plugins.plugins["claude-mem@thedotmack"];
-    writeFileSync(w.paths.installedPluginsFile, JSON.stringify(plugins));
+    const choices = join(w.paths.stateDir, "claude-mem-choices.json");
+    writeFileSync(choices, "{}\n");
+    expect(await w.setup({ dryRun: true })).toBe(0);
+    expect(existsSync(choices)).toBe(true);
+    const line = `  - ~/.claude/cc-smart-dev-kit/claude-mem-choices.json: removed (the choices made in claude-mem's card of the portal; cc-smart-dev-kit no longer has it)`;
+    expect(printed).toContain(line);
+    printed.length = 0;
     expect(await w.setup()).toBe(0);
-    // The fake `claude` records the step but installs nothing, so the plan still sees no
-    // claude-mem: nothing of its settings is touched, and task tools are turned on.
-    expect(printed).toContain("  + plugin claude-mem@thedotmack");
-    expect(readFileSync(file, "utf8")).toBe(before);
-    expect(readJson(w.paths.settingsFile).env?.CLAUDE_CODE_ENABLE_TODO_TOOLS).toBeUndefined();
+    expect(existsSync(choices)).toBe(false);
+    expect(printed).toContain(line);
   });
 
-  test("a task-tools value the person set is theirs: kept, named, never overwritten", async () => {
+  test("a value a take-over recorded comes back as the person had it", async () => {
     const w = world();
-    const file = seed(w);
-    const settings = readJson(w.paths.settingsFile);
-    settings.env = { CLAUDE_CODE_ENABLE_TODO_TOOLS: "0" };
-    writeFileSync(w.paths.settingsFile, JSON.stringify(settings, null, 2));
-    expect(await w.setup()).toBe(0);
-    expect(readJson(w.paths.settingsFile).env.CLAUDE_CODE_ENABLE_TODO_TOOLS).toBe("0");
-    expect(printed).toContain(
-      '  · ~/.claude/settings.json: env.CLAUDE_CODE_ENABLE_TODO_TOOLS is "0" (your choice); left alone',
-    );
-    // claude-mem's own keys are still turned off around it.
-    expect(readJson(file)[WORK_STATE]).toBe("false");
-  });
-
-  test("restore takes memory-use and the task tools back", async () => {
-    const w = world();
-    const file = seed(w);
-    expect(await w.setup()).toBe(0);
-    restore(w.paths.stateDir);
-    // The keys go; claude-mem falls back to its own defaults ("true") for both.
-    expect(readJson(file)).toEqual({
-      CLAUDE_MEM_MODEL: "claude-haiku-4-5-20251001",
-      CLAUDE_MEM_PROVIDER: "claude",
-      CLAUDE_MEM_OPENAI_COMPAT_PRESET: "",
-      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: "",
-      CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: "",
-      CLAUDE_MEM_OPENAI_COMPAT_MODEL: "",
+    const file = join(w.home, ".claude-mem", "settings.json");
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ ...SEEDED, [WORK_STATE]: "false" }, null, 2));
+    writeOwnedRecords(w.paths.stateDir, {
+      [file]: [{ path: [WORK_STATE], taken: true, value: "false", was: "true" }],
     });
-    expect(readJson(w.paths.settingsFile).env).toBeUndefined();
+    expect(await w.setup()).toBe(0);
+    expect(readJson(file)[WORK_STATE]).toBe("true");
+    expect(printed).toContain(
+      `  ~ ${SHORT}: ${WORK_STATE}: put back as it was before cc-smart-dev-kit took it over`,
+    );
   });
 });
 

@@ -5,7 +5,7 @@ import {
   browserRestoreLines,
   readBrowserSetupRecord,
 } from "../browser/setup";
-import { COMMAND } from "../build-info";
+import { COMMAND, PLUGIN } from "../build-info";
 import { configuredPort, routerService } from "../gateway/commands";
 import { messageOf } from "../gateway/config";
 import type { HealthProbe } from "../gateway/health";
@@ -32,8 +32,7 @@ import {
   readGatewaySettings,
   shownValue,
 } from "../gateway/settings";
-import { forgetClaudeMemChoices } from "../machine/claude-mem";
-import { restoreTakenOver } from "../machine/claude-mem-choices";
+import { claudeMemLeftovers, takeBackClaudeMem } from "../machine/claude-mem-retired";
 import { forgetMcpServer, mcpRecordsFile } from "../mcp/records";
 import { removeMcpServers } from "../mcp/register";
 import { bunConfigPath } from "../setup/bun-config";
@@ -257,47 +256,60 @@ function forgetInstructionChoice(stateDir: string, short: (path: string) => stri
   return true;
 }
 
-/**
- * Restore takes the person's claude-mem writes from the portal out with the other owned keys,
- * so the record that marks them as the person's goes too (`forgetClaudeMemChoices`): a setup
- * after it follows the scout slot again. Prints a line when there was one; true when it was.
- */
-function forgetClaudeMemChoice(stateDir: string, short: (path: string) => string): boolean {
-  const forgotten = forgetClaudeMemChoices(stateDir);
-  if (forgotten === null) return false;
-  console.log(
-    `- ${short(forgotten)}: removed (your claude-mem choices from the portal; the next setup follows the scout slot again)`,
-  );
-  return true;
+/** What taking back claude-mem's leftovers did, before restore's own pass. */
+interface TakenBack {
+  /** Files the plain pass leaves alone: they still hold what could not be taken back. */
+  heldBack: string[];
+  /** The take-back said something, so a restore that finds nothing else is not "nothing". */
+  printed: boolean;
+  /** Everything was taken back; false exits restore with 1. */
+  ok: boolean;
 }
 
 /**
- * Puts the values a take-over recorded back, before this command's own pass
- * (`restoreTakenOver`): `restore` takes the records out with the keys, and the value to write
- * back lives in the record. It runs in both stages.
+ * Takes back what an older setup left in claude-mem's settings (`takeBackClaudeMem`), before this
+ * command's own pass, in both stages and with `--now`. It finds the files from `owned.json`, so a
+ * file `changed.json` never tracked loses its owned keys too. It also puts back the values a
+ * take-over recorded: `restore` takes the records out with the keys, and the value to write back
+ * lives in the record. A value cc-smart-dev-kit never wrote is not its to remove, so without this
+ * a restore would take away what the person had before the take-over.
  *
- * A value cc-smart-dev-kit never wrote is not its to remove: without this, a restore would take
- * away the values the person had before the take-over. A key is the exception — its value is
- * never written down, so what it gets depends on what it holds (`restoreTakenOver`, `SecretPlan`):
- * left as it is while it is still theirs, their own key back from the backup when the kit's key
- * was written for an address that goes back.
- *
- * A failure here is one line, and the restore itself still runs — but **not on claude-mem's
- * file**: the plain pass would put the address back and leave the kit's key beside it, and it
- * would drop the records the next run needs. So the file is held back (it stays tracked, with its
- * records), the line says so, and the restore exits 1. Returns the files to leave.
+ * A failure (a write that fails, a file that cannot be read) is a line, and the restore itself
+ * still runs, but **not on the files that still hold records**: the plain pass would put an
+ * address back and leave the kit's key beside it, and it would drop the records the next run
+ * needs. So those files are held back (they stay tracked, with their records), the line says so,
+ * and the restore exits 1.
  */
-async function takeOverBack(paths: CliPaths): Promise<string[]> {
+function takeBackClaudeMemFirst(paths: CliPaths): TakenBack {
+  const short = (path: string) => tildify(path, paths.home);
+  let printed = false;
+  let ok = true;
   try {
-    for (const line of (await restoreTakenOver(paths)).lines) console.log(line);
-    return [];
+    const taken = takeBackClaudeMem(paths, { dryRun: false });
+    for (const line of [...taken.changes, ...taken.info]) console.log(line);
+    printed = taken.changes.length > 0 || taken.info.length > 0;
+    ok = !taken.incomplete;
   } catch (error) {
-    console.log(`! the values a take-over recorded could not be put back (${messageOf(error)})`);
+    printed = true;
+    ok = false;
     console.log(
-      "! claude-mem's file is left as it is: run restore again to put them back, and take the rest out.",
+      `! what an older ${PLUGIN} left in claude-mem's settings could not be taken back (${messageOf(error)})`,
     );
-    return [realTarget(paths.claudeMemSettingsFile)];
   }
+  if (ok) return { heldBack: [], printed, ok };
+  // A file whose write finished no longer names records, so only what is left is held back.
+  let left: string[] = [];
+  try {
+    left = claudeMemLeftovers(paths).files.map(({ file }) => file);
+  } catch {
+    // `owned.json` cannot be read, so no file can be named; the plain pass meets the same problem.
+  }
+  if (left.length > 0) {
+    console.log(
+      `! ${left.map((file) => short(file)).join(", ")}: left as it is. Run ${COMMAND} restore again once that is fixed, to take back what is left in it and the rest out.`,
+    );
+  }
+  return { heldBack: left.map((file) => realTarget(file)), printed, ok };
 }
 
 /**
@@ -437,7 +449,7 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
     return withLock(
       paths.stateDir,
       async () => {
-        const heldBack = await takeOverBack(paths);
+        const claudeMem = takeBackClaudeMemFirst(paths);
         // Inside the lock: the settings can change while the lock waits (a `gateway on`, a hand
         // edit), so the address each file gets is read now, not before the wait.
         const addresses = offWrites(settingsFiles, paths.stateDir);
@@ -456,7 +468,7 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
                 )
                 .map(([file]) => file);
         const results = restore(paths.stateDir, {
-          except: [...routerFiles, ...excludeFiles, ...heldBack],
+          except: [...routerFiles, ...excludeFiles, ...claudeMem.heldBack],
           writeInstead: (file, path) => {
             const address = addresses.get(file);
             return samePath(path, BASE_URL_PATH) && address !== undefined
@@ -485,11 +497,8 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
           console.log(line);
         }
         forgetInstructionChoice(paths.stateDir, short);
-        forgetClaudeMemChoice(paths.stateDir, short);
         console.log(stageOneDone(paths, options.cliBundle, addresses.size > 0));
-        return !mcp.ok || heldBack.length > 0 || results.some((r) => r.action === "no-backup")
-          ? 1
-          : 0;
+        return !mcp.ok || !claudeMem.ok || results.some((r) => r.action === "no-backup") ? 1 : 0;
       },
       { waitMs: 10_000 },
     );
@@ -570,8 +579,8 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
             break;
         }
       }
-      const heldBack = await takeOverBack(paths);
-      const results = restore(paths.stateDir, { except: heldBack });
+      const claudeMem = takeBackClaudeMemFirst(paths);
+      const results = restore(paths.stateDir, { except: claudeMem.heldBack });
       if (definitionTracked) service.forget(options.runner);
       // The MCP servers setup registered, and the record of them.
       const mcp = removeMcp(paths, options, short);
@@ -588,8 +597,7 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
       for (const line of mcp.lines) console.log(line);
       for (const line of browser.lines) console.log(line);
       const forgotInstructions = forgetInstructionChoice(paths.stateDir, short);
-      const forgotChoices = forgetClaudeMemChoice(paths.stateDir, short);
-      const forgot = forgotInstructions || forgotChoices;
+      const forgot = forgotInstructions || claudeMem.printed;
       if (
         results.length === 0 &&
         !stateGone &&
@@ -597,11 +605,9 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
         browser.lines.length === 0
       ) {
         if (!forgot) console.log("Nothing to restore: cc-smart-dev-kit has nothing in any file.");
-        return heldBack.length > 0 ? 1 : 0;
+        return claudeMem.ok ? 0 : 1;
       }
-      return !mcp.ok || heldBack.length > 0 || results.some((r) => r.action === "no-backup")
-        ? 1
-        : 0;
+      return !mcp.ok || !claudeMem.ok || results.some((r) => r.action === "no-backup") ? 1 : 0;
     },
     { waitMs: 10_000 },
   );

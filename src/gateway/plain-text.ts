@@ -2,7 +2,7 @@
  * Text from outside — an upstream's error answer, a web page — made safe
  * to print on a terminal or in one log line, and anything in it that looks like a key masked
  * (`maskSecrets`, `maskedLine`). The one home for this: the router's log (`router.ts`), the
- * gateway's commands and claude-mem's check use it.
+ * gateway's commands, the portal and the hooks' logs use it.
  *
  * A terminal obeys control characters inside text: ESC starts a sequence that can write
  * the clipboard (OSC 52), hide text, move the cursor or clear the screen; a C1 control

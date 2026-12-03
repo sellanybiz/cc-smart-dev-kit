@@ -141,13 +141,16 @@ export async function applyUpdate(
 /**
  * The companion plugins the version in the marketplace copy needs: its own plugin.json's
  * `dependencies`, read after the refresh, because a new version may raise a range this one
- * does not know. This version's own list when that file cannot be read.
+ * does not know. `own` (this version's list) when that file cannot be read.
  */
-function neededDependencies(manifest: string): readonly Dependency[] {
+export function neededDependencies(
+  manifest: string,
+  own: readonly Dependency[] = DEPENDENCIES,
+): readonly Dependency[] {
   try {
     return readManifestDependencies(manifest);
   } catch {
-    return DEPENDENCIES;
+    return own;
   }
 }
 

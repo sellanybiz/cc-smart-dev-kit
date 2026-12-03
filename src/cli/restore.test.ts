@@ -3,21 +3,21 @@
  * of them when it cannot be read, or when a server cannot be taken back. Run in this process,
  * with a fake `claude` and no router (service "none"); nothing reaches a real tool.
  */
-import { describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DEFAULT_ANTHROPIC_BASE_URL } from "../gateway/config";
 import type { HealthProbe } from "../gateway/health";
 import { setGatewayBaseUrl } from "../gateway/settings";
-import { CHOICES_FILE, TODO_TOOLS_KEY } from "../machine/claude-mem";
-import * as choices from "../machine/claude-mem-choices";
-import { takeOver } from "../machine/claude-mem-choices";
+import { claudeMemLeftovers } from "../machine/claude-mem-retired";
 import { mcpRecordsFile, recordMcpServer } from "../mcp/records";
-import { applyManagedJson } from "../setup/managed-json";
+import { applyManagedJson, hashOf } from "../setup/managed-json";
 import { writeManagedFile } from "../setup/write";
+import { TODO_TOOLS_KEY } from "../tasks/words";
 import { capturePrinted, printed } from "../testing/fake-machine";
+import { takenOverRecord, takenSecretRecord, writeOwnedRecords } from "../testing/owned-records";
 import { git, tempDir } from "../testing/temp";
-import { cliPaths } from "./paths";
+import { type CliPaths, cliPaths } from "./paths";
 import { type RestoreOptions, runRestore } from "./restore";
 
 capturePrinted();
@@ -87,22 +87,73 @@ describe("restore: the record of the MCP servers", () => {
   });
 });
 
-describe("restore: claude-mem's keys and the task tools (D23)", () => {
+/** A git project under a temp folder with one commit: the personal file's home. */
+function project(label: string): string {
+  const root = join(tempDir(label), "app");
+  mkdirSync(root, { recursive: true });
+  git(root, "init", "-q", "-b", "main");
+  writeFileSync(join(root, "README.md"), "app\n");
+  git(root, "add", "README.md");
+  git(root, "commit", "-qm", "init");
+  return root;
+}
+
+describe("restore takes back what an older setup left in claude-mem's settings", () => {
   const WORK_STATE = "CLAUDE_MEM_WORK_STATE_ENABLED";
   const MEMORY = "CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED";
+  const API_KEY = "CLAUDE_MEM_OPENAI_COMPAT_API_KEY";
+  const BASE_URL = "CLAUDE_MEM_OPENAI_COMPAT_BASE_URL";
+  const SHORT = "~/.claude-mem/settings.json";
+  const OWN = "sk-own-PLANTED-0002";
+  const KIT = "sk-kit-PLANTED-0003";
+  const SEEDED = {
+    CLAUDE_MEM_MODEL: "claude-haiku-4-5-20251001",
+    CLAUDE_MEM_PROVIDER: "claude",
+  };
+  const claudeMemFile = (paths: CliPaths) => join(paths.home, ".claude-mem", "settings.json");
+  const readSettings = (file: string) => JSON.parse(readFileSync(file, "utf8"));
 
-  test("D23: restore takes both start blocks and the task-tools key back, and keeps the rest", async () => {
-    const { options, paths } = machine();
-    // claude-mem's settings as claude-mem seeds them, then as setup leaves them.
-    const file = paths.claudeMemSettingsFile;
+  /** The file as 6.x setup left it, written by hand: the two switches "false", owned, not tracked. */
+  function untracked(paths: CliPaths): string {
+    const file = claudeMemFile(paths);
     mkdirSync(dirname(file), { recursive: true });
-    const seeded = {
-      CLAUDE_MEM_MODEL: "claude-haiku-4-5-20251001",
-      CLAUDE_MEM_PROVIDER: "claude",
-      [WORK_STATE]: "true",
-      [MEMORY]: "true",
-    };
-    writeFileSync(file, JSON.stringify(seeded, null, 2), { mode: 0o600 });
+    writeFileSync(file, JSON.stringify({ ...SEEDED, [WORK_STATE]: "false", [MEMORY]: "false" }), {
+      mode: 0o600,
+    });
+    writeOwnedRecords(paths.stateDir, {
+      [file]: [
+        { path: [WORK_STATE], value: "false" },
+        { path: [MEMORY], value: "false" },
+      ],
+    });
+    return file;
+  }
+
+  /** Stage 1 needs a session that still uses the router: a project file that points at it. */
+  function routerInUse(paths: CliPaths) {
+    writeManagedFile(paths.routerCopy, "// the router\n", {
+      stateDir: paths.stateDir,
+      kind: "whole-file",
+    });
+    setGatewayBaseUrl({
+      file: join(project("restore-router-project"), ".claude", "settings.local.json"),
+      stateDir: paths.stateDir,
+      value: "http://127.0.0.1:20999",
+    });
+  }
+
+  const REMOVED = [
+    `- ${SHORT}: ${WORK_STATE}: removed (cc-smart-dev-kit set it)`,
+    `- ${SHORT}: ${MEMORY}: removed (cc-smart-dev-kit set it)`,
+  ];
+
+  test("D23: a file setup tracked: both start blocks and the task-tools key go, the rest stays", async () => {
+    const { options, paths } = machine();
+    const file = claudeMemFile(paths);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ ...SEEDED, [WORK_STATE]: "true", [MEMORY]: "true" }), {
+      mode: 0o600,
+    });
     applyManagedJson({
       file,
       stateDir: paths.stateDir,
@@ -110,7 +161,6 @@ describe("restore: claude-mem's keys and the task tools (D23)", () => {
         [[WORK_STATE], "false"],
         [[MEMORY], "false"],
       ],
-      // claude-mem's own default ("true"): nobody chose it, so setup may take it.
       unchosen: () => true,
     });
     applyManagedJson({
@@ -120,89 +170,95 @@ describe("restore: claude-mem's keys and the task tools (D23)", () => {
     });
 
     expect(await runRestore(paths, options(true))).toBe(0);
-    // The keys go; claude-mem falls back to its own defaults ("true") for both.
-    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
-      CLAUDE_MEM_MODEL: "claude-haiku-4-5-20251001",
-      CLAUDE_MEM_PROVIDER: "claude",
-    });
+    expect(readSettings(file)).toEqual(SEEDED);
     // setup created the settings file for this one key: restore removes it again.
     expect(existsSync(paths.settingsFile)).toBe(false);
-    expect(printed.join("\n")).toContain(
-      "~ ~/.claude-mem/settings.json: removed CLAUDE_MEM_WORK_STATE_ENABLED, CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED; everything else kept",
-    );
+    const out = printed.join("\n");
+    for (const line of REMOVED) expect(printed).toContain(line);
+    // The file was taken back whole, so the plain pass has nothing left to say about it.
+    expect(out).not.toContain("everything else kept");
   });
-});
 
-describe("restore: a value cc-smart-dev-kit took over (MS1)", () => {
-  test("MS1: the value the person had goes back, and a taken-over key stays", async () => {
+  test("a file changed.json never tracked: stage 2 takes its owned keys back all the same", async () => {
     const { options, paths } = machine();
-    const file = paths.claudeMemSettingsFile;
+    const file = untracked(paths);
+    expect(await runRestore(paths, options(true))).toBe(0);
+    expect(readSettings(file)).toEqual(SEEDED);
+    for (const line of REMOVED) expect(printed).toContain(line);
+    expect(printed.join("\n")).not.toContain("Nothing to restore");
+    expect(claudeMemLeftovers(paths).files).toEqual([]);
+  });
+
+  test("stage 1 does it too, before its own pass, and the next run has nothing left of it", async () => {
+    const { options, paths } = machine();
+    const file = untracked(paths);
+    routerInUse(paths);
+    expect(await runRestore(paths, options(true))).toBe(0);
+    expect(printed.join("\n")).toContain("Every running Claude session switches to Anthropic");
+    expect(readSettings(file)).toEqual(SEEDED);
+    for (const line of REMOVED) expect(printed).toContain(line);
+    printed.length = 0;
+    expect(await runRestore(paths, options(true))).toBe(0);
+    expect(printed.filter((line) => line.includes("claude-mem"))).toEqual([]);
+  });
+
+  test("--now does it too, in its one pass", async () => {
+    const { options, paths } = machine();
+    const file = untracked(paths);
+    routerInUse(paths);
+    expect(await runRestore(paths, { ...options(true), now: true })).toBe(0);
+    expect(readSettings(file)).toEqual(SEEDED);
+    for (const line of REMOVED) expect(printed).toContain(line);
+  });
+
+  test("MS1: the value the person had goes back, and a key that is still theirs stays, never printed", async () => {
+    const { options, paths } = machine();
+    const file = claudeMemFile(paths);
     mkdirSync(dirname(file), { recursive: true });
-    // claude-mem itself, as its own install: the take-over reads its version.
-    const installPath = join(paths.home, "plugins", "claude-mem");
-    mkdirSync(installPath, { recursive: true });
-    mkdirSync(dirname(paths.installedPluginsFile), { recursive: true });
-    writeFileSync(
-      paths.installedPluginsFile,
-      JSON.stringify({
-        version: 2,
-        plugins: {
-          "claude-mem@thedotmack": [{ installPath, scope: "user", version: "13.40.0" }],
-        },
-      }),
-    );
+    // A take-over recorded the person's own model and key; setup then changed the model.
     writeFileSync(
       file,
-      JSON.stringify(
-        {
-          CLAUDE_MEM_MODEL: "claude-haiku-4-5-20251001",
-          CLAUDE_MEM_OPENAI_COMPAT_API_KEY: "sk-own-0001",
-          CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: "http://127.0.0.1:18434/v1",
-          CLAUDE_MEM_OPENAI_COMPAT_MODEL: "their-model",
-          CLAUDE_MEM_OPENAI_COMPAT_PRESET: "custom",
-          CLAUDE_MEM_PROVIDER: "openai-compatible",
-        },
-        null,
-        2,
-      ),
+      JSON.stringify({
+        ...SEEDED,
+        [API_KEY]: OWN,
+        [BASE_URL]: "http://127.0.0.1:18434/v1",
+        CLAUDE_MEM_OPENAI_COMPAT_MODEL: "glm/flash",
+      }),
       { mode: 0o600 },
     );
-    expect((await takeOver(paths)).ok).toBe(true);
-    // The kit changes the model, as a route change would: the value it held stays in the record.
-    applyManagedJson({
-      file,
-      set: [[["CLAUDE_MEM_OPENAI_COMPAT_MODEL"], "glm/flash"]],
-      stateDir: paths.stateDir,
+    writeOwnedRecords(paths.stateDir, {
+      [file]: [
+        takenOverRecord([BASE_URL], "http://127.0.0.1:18434/v1"),
+        {
+          path: ["CLAUDE_MEM_OPENAI_COMPAT_MODEL"],
+          taken: true,
+          value: "glm/flash",
+          was: "their-model",
+        },
+        takenSecretRecord([API_KEY], OWN),
+      ],
     });
-    expect(JSON.parse(readFileSync(file, "utf8")).CLAUDE_MEM_OPENAI_COMPAT_MODEL).toBe("glm/flash");
 
     expect(await runRestore(paths, options(true))).toBe(0);
-    const after = JSON.parse(readFileSync(file, "utf8"));
-    // The person's own model is back, and so is the rest of what they set.
+    const after = readSettings(file);
     expect(after.CLAUDE_MEM_OPENAI_COMPAT_MODEL).toBe("their-model");
-    expect(after.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL).toBe("http://127.0.0.1:18434/v1");
-    expect(after.CLAUDE_MEM_PROVIDER).toBe("openai-compatible");
-    // A key's value is never written down: restore leaves the key exactly as the person set it,
-    // and its claim goes. The key is never printed, only that it is theirs again.
-    expect(after.CLAUDE_MEM_OPENAI_COMPAT_API_KEY).toBe("sk-own-0001");
-    expect(printed.join("\n")).toContain(
-      '~ ~/.claude-mem/settings.json: CLAUDE_MEM_OPENAI_COMPAT_MODEL: "their-model" (yours again)',
+    expect(after[BASE_URL]).toBe("http://127.0.0.1:18434/v1");
+    expect(after[API_KEY]).toBe(OWN);
+    const out = printed.join("\n");
+    expect(out).toContain(
+      `~ ${SHORT}: CLAUDE_MEM_OPENAI_COMPAT_MODEL: put back as it was before cc-smart-dev-kit took it over`,
     );
-    expect(printed.join("\n")).toContain(
-      "~ ~/.claude-mem/settings.json: CLAUDE_MEM_OPENAI_COMPAT_API_KEY: yours again (still the key you set)",
-    );
-    expect(printed.join("\n")).not.toContain("sk-own-0001");
+    expect(out).toContain(`~ ${SHORT}: ${API_KEY}: yours again (still the key you set)`);
+    expect(out).not.toContain(OWN);
   });
-});
 
-describe("restore: a taken-over value in a file the take-over's own pass does not read (F8)", () => {
-  test("F8: it is put back and named, not 'set to' a value, and the file is forgotten", async () => {
+  test("F8: a taken-over value in another file is put back and named by the plain pass, and the file is forgotten", async () => {
     const { options, paths } = machine();
-    // `restoreTakenOver` puts back claude-mem's file alone, so a claim in any other file reaches
-    // the plain removal with its record still holding the value to put back.
+    // The take-back handles claude-mem's keys only, so a take-over in any other file reaches the
+    // plain removal with its record still holding the value to put back.
     const file = join(paths.home, "other.json");
     writeFileSync(file, `${JSON.stringify({ a: "theirs", b: "keep" }, null, 2)}\n`);
-    applyManagedJson({ file, stateDir: paths.stateDir, claim: [[["a"], "theirs"]] });
+    writeOwnedRecords(paths.stateDir, { [file]: [takenOverRecord(["a"], "theirs")] });
     // Beside it, a key the kit added: restore takes that one out, in the same file.
     applyManagedJson({
       file,
@@ -219,107 +275,107 @@ describe("restore: a taken-over value in a file the take-over's own pass does no
       "~ ~/other.json: put back a (yours again), removed c; everything else kept",
     );
     expect(printed.join("\n")).not.toContain("set a to");
-    // Nothing of ours is left in it: the second run has nothing to say about it.
     printed.length = 0;
     expect(await runRestore(paths, options(true))).toBe(0);
     expect(printed.join("\n")).not.toContain("other.json");
   });
-});
 
-describe("restore: a take-over that could not be put back (RV6)", () => {
-  const OWN = "sk-own-PLANTED-0002";
-  const KIT = "sk-kit-PLANTED-0003";
+  // Root writes anywhere, so a folder without write permission is no problem for it.
+  test.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
+    "RV6: a put-back that fails leaves the file as it is, exits 1, and the next run finishes it",
+    async () => {
+      const { options, paths } = machine();
+      const file = claudeMemFile(paths);
+      mkdirSync(dirname(file), { recursive: true });
+      // The kit moved the route: another address, and its own key beside it.
+      writeFileSync(
+        file,
+        JSON.stringify({ ...SEEDED, [API_KEY]: KIT, [BASE_URL]: "http://127.0.0.1:18435/v1" }),
+        { mode: 0o600 },
+      );
+      writeOwnedRecords(paths.stateDir, {
+        [file]: [
+          {
+            path: [BASE_URL],
+            taken: true,
+            value: "http://127.0.0.1:18435/v1",
+            was: "http://127.0.0.1:18434/v1",
+          },
+          {
+            path: [API_KEY],
+            sha256: hashOf(KIT),
+            taken: true,
+            wasSha256: hashOf(OWN),
+          },
+        ],
+      });
+      const before = readFileSync(file, "utf8");
+      const owned = readFileSync(join(paths.stateDir, "owned.json"), "utf8");
 
-  test("claude-mem's file is left for the next restore, never put back half way", async () => {
+      chmodSync(dirname(file), 0o500);
+      try {
+        expect(await runRestore(paths, options(true))).toBe(1);
+      } finally {
+        chmodSync(dirname(file), 0o700);
+      }
+      // Nothing was put back half way: the address and the kit's key are still together, and the
+      // records that let the next run fix it are all there.
+      expect(readFileSync(file, "utf8")).toBe(before);
+      expect(readFileSync(join(paths.stateDir, "owned.json"), "utf8")).toBe(owned);
+      const out = printed.join("\n");
+      expect(out).toContain(
+        "! what an older cc-smart-dev-kit left in claude-mem's settings could not be taken back (",
+      );
+      expect(out).toContain(
+        `! ${SHORT}: left as it is. Run cc-smart-dev-kit restore again once that is fixed, to take back what is left in it and the rest out.`,
+      );
+      expect(out).not.toContain(KIT);
+
+      // The next run: the address is theirs again, and the kit's key, with no backup of theirs, goes.
+      printed.length = 0;
+      expect(await runRestore(paths, options(true))).toBe(0);
+      expect(readSettings(file)).toEqual({ ...SEEDED, [BASE_URL]: "http://127.0.0.1:18434/v1" });
+      expect(claudeMemLeftovers(paths).files).toEqual([]);
+    },
+  );
+
+  test("a file that cannot be read is held back, restore exits 1, and nothing else is lost", async () => {
     const { options, paths } = machine();
-    const file = paths.claudeMemSettingsFile;
-    mkdirSync(dirname(file), { recursive: true });
-    const installPath = join(paths.home, "plugins", "claude-mem");
-    mkdirSync(installPath, { recursive: true });
-    mkdirSync(dirname(paths.installedPluginsFile), { recursive: true });
-    writeFileSync(
-      paths.installedPluginsFile,
-      JSON.stringify({
-        version: 2,
-        plugins: {
-          "claude-mem@thedotmack": [{ installPath, scope: "user", version: "13.40.0" }],
-        },
-      }),
-    );
-    writeFileSync(
-      file,
-      JSON.stringify(
-        {
-          CLAUDE_MEM_OPENAI_COMPAT_API_KEY: OWN,
-          CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: "http://127.0.0.1:18434/v1",
-          CLAUDE_MEM_OPENAI_COMPAT_MODEL: "their-model",
-          CLAUDE_MEM_OPENAI_COMPAT_PRESET: "custom",
-          CLAUDE_MEM_PROVIDER: "openai-compatible",
-        },
-        null,
-        2,
-      ),
-      { mode: 0o600 },
-    );
-    expect((await takeOver(paths)).ok).toBe(true);
-    // The kit moves the route: another backend's address, and its own key beside it.
-    applyManagedJson({
-      file,
-      secret: (path) => path.at(-1) === "CLAUDE_MEM_OPENAI_COMPAT_API_KEY",
-      set: [
-        [["CLAUDE_MEM_OPENAI_COMPAT_BASE_URL"], "http://127.0.0.1:18435/v1"],
-        [["CLAUDE_MEM_OPENAI_COMPAT_API_KEY"], KIT],
-      ],
-      stateDir: paths.stateDir,
-    });
-    const before = readFileSync(file, "utf8");
-
-    // The put-back fails once (claude-mem rewrote its file while it ran, say).
-    const spy = spyOn(choices, "restoreTakenOver").mockRejectedValueOnce(new Error("boom"));
+    const file = untracked(paths);
+    writeFileSync(file, "{not json");
     expect(await runRestore(paths, options(true))).toBe(1);
-    spy.mockRestore();
-    // The plain pass did not run on that file: it would have put the address back and left the
-    // kit's key beside it, and dropped the records that make the next run able to fix it.
-    expect(readFileSync(file, "utf8")).toBe(before);
+    expect(readFileSync(file, "utf8")).toBe("{not json");
     const out = printed.join("\n");
-    expect(out).toContain("! the values a take-over recorded could not be put back (boom)");
-    expect(out).toContain("claude-mem's file is left as it is: run restore again");
-
-    // The next run puts everything back, the person's own key included.
+    expect(out).toContain(`! ${SHORT}: cannot be read`);
+    expect(out).toContain(`! ${SHORT}: left as it is. Run cc-smart-dev-kit restore again`);
+    // Repaired, the next run takes it back.
+    writeFileSync(file, JSON.stringify({ ...SEEDED, [WORK_STATE]: "false", [MEMORY]: "false" }));
     printed.length = 0;
     expect(await runRestore(paths, options(true))).toBe(0);
-    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
-      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: OWN,
-      CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: "http://127.0.0.1:18434/v1",
-    });
+    expect(readSettings(file)).toEqual(SEEDED);
   });
-});
 
-describe("restore: claude-mem's choices from the portal (PM1)", () => {
-  test("PM1: restore removes the record of the person's portal choices, and says so", async () => {
+  test("PM1: the choices file the portal's card wrote is removed, and a restore of nothing else is not 'nothing'", async () => {
     const { options, paths } = machine();
-    const choices = join(paths.stateDir, CHOICES_FILE);
+    const choices = join(paths.stateDir, "claude-mem-choices.json");
     writeFileSync(choices, "{}\n", { mode: 0o600 });
     expect(await runRestore(paths, options(true))).toBe(0);
     expect(existsSync(choices)).toBe(false);
-    expect(printed.join("\n")).toContain(
-      "- ~/.claude/cc-smart-dev-kit/claude-mem-choices.json: removed (your claude-mem choices from the portal; the next setup follows the scout slot again)",
+    expect(printed).toContain(
+      "- ~/.claude/cc-smart-dev-kit/claude-mem-choices.json: removed (the choices made in claude-mem's card of the portal; cc-smart-dev-kit no longer has it)",
     );
+    expect(printed.join("\n")).not.toContain("Nothing to restore");
+  });
+
+  test("a machine with nothing of it: no line about claude-mem, and the plain 'nothing to restore'", async () => {
+    const { options, paths } = machine();
+    expect(await runRestore(paths, options(true))).toBe(0);
+    expect(printed.filter((line) => line.includes("claude-mem"))).toEqual([]);
+    expect(printed).toContain("Nothing to restore: cc-smart-dev-kit has nothing in any file.");
   });
 });
 
 describe("restore: a project's gateway key keeps the router up (GP4a)", () => {
-  /** A git project under a temp folder with one commit: the personal file's home. */
-  function project(label: string): string {
-    const root = join(tempDir(label), "app");
-    mkdirSync(root, { recursive: true });
-    git(root, "init", "-q", "-b", "main");
-    writeFileSync(join(root, "README.md"), "app\n");
-    git(root, "add", "README.md");
-    git(root, "commit", "-qm", "init");
-    return root;
-  }
-
   test("stage 1 counts the kit's gateway keys in every file it wrote, not only the user's settings", async () => {
     const { options, paths } = machine();
     // The router was installed: its copy is one of the kit's managed files, so a restore
