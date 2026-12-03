@@ -127,11 +127,11 @@ function New-World([string]$Name, [hashtable]$Options = @{}) {
     Set-Content -Path (Join-Path $configDir "plugins\known_marketplaces.json") -Value ((@{ anymodel = @{ source = @{ source = "github"; repo = "example-org/anymodel" }; installLocation = "C:\old" } } | ConvertTo-Json -Depth 8))
   }
   if ($Options.ContainsKey("MarketplacesOnDisk")) {
-    # The three marketplaces are on disk (known_marketplaces.json, with their clones) before
+    # The two marketplaces are on disk (known_marketplaces.json, with their clones) before
     # the run. "declared": the user settings hold them too. "lost": they do not -- the machine
     # the Windows run of 1.2.0 found, where `setup` stopped on "does not list the marketplace".
     # Not combined with InstalledVersion: both write settings.json.
-    $sources = [ordered]@{ "cc-smart-dev-kit" = $repo; "thedotmack" = "thedotmack/claude-mem"; "claude-plugins-official" = "anthropics/claude-plugins-official" }
+    $sources = [ordered]@{ "cc-smart-dev-kit" = $repo; "claude-plugins-official" = "anthropics/claude-plugins-official" }
     $known = [ordered]@{}
     $declared = [ordered]@{}
     foreach ($marketplaceName in $sources.Keys) {
@@ -147,7 +147,7 @@ function New-World([string]$Name, [hashtable]$Options = @{}) {
     Set-Content -Path (Join-Path $configDir "plugins\known_marketplaces.json") -Value ($known | ConvertTo-Json -Depth 8)
     $settings = @{}
     if ($Options["MarketplacesOnDisk"] -eq "declared") { $settings["extraKnownMarketplaces"] = $declared }
-    # "repo-declared": the settings hold this repository's marketplace and neither companion.
+    # "repo-declared": the settings hold this repository's marketplace and not the companion's.
     if ($Options["MarketplacesOnDisk"] -eq "repo-declared") { $settings["extraKnownMarketplaces"] = @{ "cc-smart-dev-kit" = $declared["cc-smart-dev-kit"] } }
     Set-Content -Path (Join-Path $configDir "settings.json") -Value ($settings | ConvertTo-Json -Depth 8)
   }
@@ -347,14 +347,14 @@ try {
   Assert-Code "a fresh machine" $result 0 $world
   Assert-Contains "a fresh machine" $result.out "[ok] 1/8 not inside a Claude Code session"
   Assert-Contains "a fresh machine" $result.out "[ok] 3/8 Bun $minBun is new enough (the plugin needs $minBun or newer)"
-  Assert-Contains "a fresh machine" $result.out "[ok] 4/8 marketplaces added: $repo, thedotmack/claude-mem, anthropics/claude-plugins-official"
+  Assert-Contains "a fresh machine" $result.out "[ok] 4/8 marketplaces added: $repo, anthropics/claude-plugins-official"
   Assert-Contains "a fresh machine" $result.out "[ok] 5/8 the plugin is installed ($marketplaceVersion)"
   Assert-Contains "a fresh machine" $result.out "[ok] 6/8 migrate finished (nothing to move on a machine without the old anymodel names)"
   Assert-Contains "a fresh machine" $result.out "[ok] 6/8 setup finished"
   Assert-Contains "a fresh machine" $result.out "[ok] 7/8 the browser's token is saved"
   Assert-Contains "a fresh machine" $result.out "[ok] 8/8 doctor: every check passed"
   $calls = Get-Calls $world
-  foreach ($call in @("claude plugin marketplace add $repo", "claude plugin marketplace add thedotmack/claude-mem", "claude plugin marketplace add anthropics/claude-plugins-official", "claude plugin install cc-smart-dev-kit@cc-smart-dev-kit --scope user")) {
+  foreach ($call in @("claude plugin marketplace add $repo", "claude plugin marketplace add anthropics/claude-plugins-official", "claude plugin install cc-smart-dev-kit@cc-smart-dev-kit --scope user")) {
     if ($calls -notcontains $call) { Stop-Smoke "a fresh machine: `"$call`" was not called; the log is:`n$($calls -join "`n")" }
   }
   if (-not (Test-Called $world "cli.js migrate")) {
@@ -374,7 +374,7 @@ try {
   $before = (Get-Calls $world).Count
   $again = Invoke-Install $world @($repo)
   Assert-Code "a second run" $again 0 $world
-  Assert-Contains "a second run" $again.out "[ok] 4/8 all three marketplaces are already added"
+  Assert-Contains "a second run" $again.out "[ok] 4/8 both marketplaces are already added"
   Assert-Contains "a second run" $again.out "[ok] 5/8 the plugin is installed, at the marketplace's version ($marketplaceVersion)"
   $second = @(Get-Calls $world | Select-Object -Skip $before)
   if ($second | Where-Object { $_ -like "*marketplace add*" -or $_ -like "*plugin install*" -or $_ -like "*plugin update*" }) {
@@ -613,7 +613,7 @@ try {
   $result = Invoke-Install $noSsh @($repo)
   Assert-Code "no GitHub SSH key" $result 0 $noSsh
   Assert-Contains "no GitHub SSH key" $result.out "- 4/8 SSH to GitHub was refused, so the marketplace is added over HTTPS instead: https://github.com/${repo}.git"
-  Assert-Contains "no GitHub SSH key" $result.out "[ok] 4/8 marketplaces added: https://github.com/${repo}.git, thedotmack/claude-mem, anthropics/claude-plugins-official"
+  Assert-Contains "no GitHub SSH key" $result.out "[ok] 4/8 marketplaces added: https://github.com/${repo}.git, anthropics/claude-plugins-official"
   Assert-Contains "no GitHub SSH key" $result.out "[ok] 5/8 the plugin is installed ($marketplaceVersion)"
   $adds = @(Get-Calls $noSsh | Where-Object { $_ -eq "claude plugin marketplace add $repo" -or $_ -eq "claude plugin marketplace add https://github.com/${repo}.git" })
   if ($adds.Count -ne 2) {
@@ -640,7 +640,7 @@ try {
   #      "already added" and no add. -DryRun on the lost state: the plan, no add. An add that
   #      leaves the settings alone: step 4 fails with the command.
   #      Only this repository's marketplace is held to both records: `setup` reads nothing of the
-  #      two companions in the settings.
+  #      companion in the settings.
   $lost = New-World "lost" @{ Answers = @("y", ("A" * 43), "n", "n"); MarketplacesOnDisk = "lost" }
   $result = Invoke-Install $lost @($repo)
   Assert-Code "the settings lost the marketplaces" $result 0 $lost
@@ -661,22 +661,22 @@ try {
   $declaredWorld = New-World "declared" @{ Answers = @("y", ("A" * 43), "n", "n"); MarketplacesOnDisk = "declared" }
   $result = Invoke-Install $declaredWorld @($repo)
   Assert-Code "marketplaces on disk and declared" $result 0 $declaredWorld
-  Assert-Contains "marketplaces on disk and declared" $result.out "[ok] 4/8 all three marketplaces are already added"
+  Assert-Contains "marketplaces on disk and declared" $result.out "[ok] 4/8 both marketplaces are already added"
   if (Get-Calls $declaredWorld | Where-Object { $_ -like "*marketplace add*" }) {
     Stop-Smoke "marketplaces on disk and declared: an add ran:`n$((Get-Calls $declaredWorld) -join "`n")"
   }
   $passed++
   $names.Add("marketplaces on disk and declared")
 
-  $companionsBare = New-World "companions-bare" @{ Answers = @("y", ("A" * 43), "n", "n"); MarketplacesOnDisk = "repo-declared" }
-  $result = Invoke-Install $companionsBare @($repo)
-  Assert-Code "companions on disk without a settings entry" $result 0 $companionsBare
-  Assert-Contains "companions on disk without a settings entry" $result.out "[ok] 4/8 all three marketplaces are already added"
-  if (Get-Calls $companionsBare | Where-Object { $_ -like "*marketplace add*" }) {
-    Stop-Smoke "companions on disk without a settings entry: an add ran:`n$((Get-Calls $companionsBare) -join "`n")"
+  $companionBare = New-World "companion-bare" @{ Answers = @("y", ("A" * 43), "n", "n"); MarketplacesOnDisk = "repo-declared" }
+  $result = Invoke-Install $companionBare @($repo)
+  Assert-Code "the companion on disk without a settings entry" $result 0 $companionBare
+  Assert-Contains "the companion on disk without a settings entry" $result.out "[ok] 4/8 both marketplaces are already added"
+  if (Get-Calls $companionBare | Where-Object { $_ -like "*marketplace add*" }) {
+    Stop-Smoke "the companion on disk without a settings entry: an add ran:`n$((Get-Calls $companionBare) -join "`n")"
   }
   $passed++
-  $names.Add("companions on disk without a settings entry")
+  $names.Add("the companion on disk without a settings entry")
 
   $lostDry = New-World "lost-dry" @{ MarketplacesOnDisk = "lost" }
   $result = Invoke-Install $lostDry @("-DryRun", $repo)
@@ -718,7 +718,7 @@ try {
   if ((Get-Calls $noGh) -match "^gh ") {
     Stop-Smoke "gh is not installed: gh was called anyway:`n$((Get-Calls $noGh) -join "`n")"
   }
-  Assert-Contains "gh is not installed" $result.out "[ok] 4/8 marketplaces added: $repo, thedotmack/claude-mem, anthropics/claude-plugins-official"
+  Assert-Contains "gh is not installed" $result.out "[ok] 4/8 marketplaces added: $repo, anthropics/claude-plugins-official"
   $passed++
   $names.Add("gh is not installed")
 
@@ -728,7 +728,7 @@ try {
   $loggedOut = New-World "logged-out" @{ Answers = @("y", ("A" * 43), "n", "n"); GhLoggedOut = $true }
   $result = Invoke-Install $loggedOut @($repo)
   Assert-Code "nobody is logged in" $result 0 $loggedOut
-  Assert-Contains "nobody is logged in" $result.out "[ok] 4/8 marketplaces added: $repo, thedotmack/claude-mem, anthropics/claude-plugins-official"
+  Assert-Contains "nobody is logged in" $result.out "[ok] 4/8 marketplaces added: $repo, anthropics/claude-plugins-official"
   # Both questions were asked, and both were skipped: no account line, no marketplace over HTTPS.
   $calls = (Get-Calls $loggedOut) -join "`n"
   if ($calls -notmatch "gh repo view " -or $calls -notmatch "gh api user --jq .login") {

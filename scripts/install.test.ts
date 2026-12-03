@@ -141,7 +141,7 @@ interface WorldOptions {
   /** The repository cannot be read at all: both forms of the add fail with "Repository not found". */
   claudeAddNotFound?: boolean;
   /**
-   * The three marketplaces are on disk (`known_marketplaces.json`, with their clones) before
+   * The two marketplaces are on disk (`known_marketplaces.json`, with their clones) before
    * the run. "declared": the user settings hold them too. "lost": the settings do not — the
    * machine the Windows run of 1.2.0 found (`setup` stopped on "does not list the marketplace").
    */
@@ -337,7 +337,6 @@ if [ "$1" = "plugin" ] && [ "$2" = "marketplace" ] && [ "$3" = "add" ]; then
   esac
   name="cc-smart-dev-kit"
   case "$4" in
-  *claude-mem) name=thedotmack ;;
   *claude-plugins-official) name=claude-plugins-official ;;
   esac
   dir="$CLAUDE_CONFIG_DIR/plugins/marketplaces/$name"
@@ -530,7 +529,6 @@ function world(options: WorldOptions = {}): World {
   if (options.marketplacesOnDisk !== undefined) {
     const sources: Record<string, string> = {
       "cc-smart-dev-kit": REPO,
-      thedotmack: "thedotmack/claude-mem",
       "claude-plugins-official": "anthropics/claude-plugins-official",
     };
     const known: Record<string, unknown> = {};
@@ -747,7 +745,7 @@ describe("install.sh: a machine, step by step", () => {
       "✓ 1/8 not inside a Claude Code session",
       `✓ 2/8 claude found: ${w.home}/fake-bin/claude, and git can read ${REPO}`,
       `✓ 3/8 Bun ${MIN_BUN} is new enough (the plugin needs ${MIN_BUN} or newer)`,
-      `✓ 4/8 marketplaces added: ${REPO}, thedotmack/claude-mem, anthropics/claude-plugins-official`,
+      `✓ 4/8 marketplaces added: ${REPO}, anthropics/claude-plugins-official`,
       `✓ 5/8 the plugin is installed (${MARKETPLACE_VERSION}): ${w.pluginDir}`,
       // The plugin install turns it on (the fake writes the settings key the real one does).
       "✓ 6/8 migrate finished (nothing to move on a machine without the old anymodel names)",
@@ -766,13 +764,12 @@ describe("install.sh: a machine, step by step", () => {
       `  - the gateway: ${w.launcher} gateway setup --backend-key-stdin omniroute`,
       `  - the Tavily key: README § MCP servers says where it goes, then ${w.launcher} setup`,
     ]);
-    // The three marketplaces, in the README's order, then the marketplace REFRESH (before any
+    // The two marketplaces, in the README's order, then the marketplace REFRESH (before any
     // version is compared: a stale clone is what made the first real run update nothing), then
     // the install (whose line names the marketplace), then migrate before setup, both through
     // the plugin's own bundle.
     expect(w.callsOf("claude")).toEqual([
       `plugin marketplace add ${REPO}`,
-      "plugin marketplace add thedotmack/claude-mem",
       "plugin marketplace add anthropics/claude-plugins-official",
       "plugin marketplace update cc-smart-dev-kit",
       "plugin install cc-smart-dev-kit@cc-smart-dev-kit --scope user",
@@ -904,7 +901,7 @@ describe("install.sh: a machine, step by step", () => {
     const afterFirst = w.calls().length;
     const { code, out } = w.run();
     expect(code).toBe(0);
-    expect(out).toContain("✓ 4/8 all three marketplaces are already added\n");
+    expect(out).toContain("✓ 4/8 both marketplaces are already added\n");
     expect(out).toContain(
       `✓ 5/8 the plugin is installed, at the marketplace's version (${MARKETPLACE_VERSION})\n`,
     );
@@ -924,8 +921,8 @@ describe("install.sh: a machine, step by step", () => {
   // The live bug (Windows, installer from main, plugin 1.2.0): the marketplaces were on disk
   // (known_marketplaces.json) but the user settings no longer declared them, so step 4 skipped
   // the add and `setup` stopped with "does not list the cc-smart-dev-kit marketplace yet". A
-  // marketplace is added only when BOTH records hold it. The two companions stay on the first
-  // record: `setup` reads nothing of them in the settings.
+  // marketplace is added only when BOTH records hold it. The companion stays on the first
+  // record: `setup` reads nothing of it in the settings.
   const settingsMarketplaces = (w: World): string[] =>
     Object.keys(
       (JSON.parse(w.read(join(w.configDir, "settings.json"))).extraKnownMarketplaces ??
@@ -939,7 +936,7 @@ describe("install.sh: a machine, step by step", () => {
     expect(code).toBe(0);
     expect(out).toContain(`✓ 4/8 re-declared in your settings: ${REPO}\n`);
     expect(out).not.toContain("already added");
-    // Only this repository's marketplace: the companions are on disk and stay as they are.
+    // Only this repository's marketplace: the companion is on disk and stays as it is.
     expect(w.callsOf("claude").filter((call) => call.startsWith("plugin marketplace add"))).toEqual(
       [`plugin marketplace add ${REPO}`],
     );
@@ -956,7 +953,7 @@ describe("install.sh: a machine, step by step", () => {
     const invalid = world({ answers: browserAnswers("n", "n"), marketplacesOnDisk: "lost" });
     invalid.file(settings(invalid), "{not json");
     const first = invalid.run();
-    expect(first.out).toContain("✓ 4/8 all three marketplaces are already added\n");
+    expect(first.out).toContain("✓ 4/8 both marketplaces are already added\n");
     expect(invalid.callsOf("claude").filter((call) => call.includes("marketplace add"))).toEqual(
       [],
     );
@@ -969,7 +966,7 @@ describe("install.sh: a machine, step by step", () => {
     const second = bom.run();
     // Step 4 only: the fake `claude` that installs the plugin later rewrites the settings with
     // a reader that does not know a BOM. That is the fake's limit, not the installer's.
-    expect(second.out).toContain("✓ 4/8 all three marketplaces are already added\n");
+    expect(second.out).toContain("✓ 4/8 both marketplaces are already added\n");
     expect(bom.callsOf("claude").filter((call) => call.includes("marketplace add"))).toEqual([]);
 
     const notObject = world({ answers: browserAnswers("n", "n"), marketplacesOnDisk: "lost" });
@@ -982,9 +979,9 @@ describe("install.sh: a machine, step by step", () => {
     expect(third.out).toContain(`✓ 4/8 re-declared in your settings: ${REPO}\n`);
   });
 
-  test("the companions on disk without a settings entry are left alone", () => {
+  test("the companion on disk without a settings entry is left alone", () => {
     // Claude Code registers Anthropic's own marketplace by itself, and setup reads no entry
-    // for either companion: only this repository's marketplace is held to both records.
+    // for the companion: only this repository's marketplace is held to both records.
     const w = world({ answers: browserAnswers("n", "n"), marketplacesOnDisk: "lost" });
     w.file(
       join(w.configDir, "settings.json"),
@@ -992,7 +989,7 @@ describe("install.sh: a machine, step by step", () => {
     );
     const { code, out } = w.run();
     expect(code).toBe(0);
-    expect(out).toContain("✓ 4/8 all three marketplaces are already added\n");
+    expect(out).toContain("✓ 4/8 both marketplaces are already added\n");
     expect(w.callsOf("claude").filter((call) => call.includes("marketplace add"))).toEqual([]);
   });
 
@@ -1000,7 +997,7 @@ describe("install.sh: a machine, step by step", () => {
     const w = world({ answers: browserAnswers("n", "n"), marketplacesOnDisk: "declared" });
     const { code, out } = w.run();
     expect(code).toBe(0);
-    expect(out).toContain("✓ 4/8 all three marketplaces are already added\n");
+    expect(out).toContain("✓ 4/8 both marketplaces are already added\n");
     expect(out).not.toContain("re-declared");
     expect(w.callsOf("claude").filter((call) => call.includes("marketplace add"))).toEqual([]);
   });
@@ -1045,7 +1042,6 @@ describe("install.sh: a machine, step by step", () => {
     expect(code).toBe(0);
     expect(w.callsOf("claude")).toEqual([
       `plugin marketplace add ${REPO}`,
-      "plugin marketplace add thedotmack/claude-mem",
       "plugin marketplace add anthropics/claude-plugins-official",
       "plugin marketplace update cc-smart-dev-kit",
       "plugin update cc-smart-dev-kit@cc-smart-dev-kit --scope user",
@@ -1225,9 +1221,7 @@ describe("install.sh: a machine, step by step", () => {
     expect(out).toContain(
       "cc-smart-dev-kit installer: dry run, the plan for this machine. Nothing is changed.\n",
     );
-    expect(out).toContain(
-      `· 4/8 the plan adds: ${REPO}, thedotmack/claude-mem, anthropics/claude-plugins-official\n`,
-    );
+    expect(out).toContain(`· 4/8 the plan adds: ${REPO}, anthropics/claude-plugins-official\n`);
     expect(out).toContain(
       "Dry run: nothing was written, nothing ran, and no network was reached.\n",
     );
@@ -1616,17 +1610,16 @@ describe("install.sh: the GitHub account and the marketplace's source", () => {
       `· 4/8 SSH to GitHub was refused, so the marketplace is added over HTTPS instead: https://github.com/${REPO}.git\n`,
     );
     // The repository's own source first, refused, then the HTTPS form: exactly one fallback,
-    // and then the two companions as always.
+    // and then the companion as always.
     expect(w.callsOf("claude").filter((call) => call.startsWith("plugin marketplace add"))).toEqual(
       [
         `plugin marketplace add ${REPO}`,
         `plugin marketplace add https://github.com/${REPO}.git`,
-        "plugin marketplace add thedotmack/claude-mem",
         "plugin marketplace add anthropics/claude-plugins-official",
       ],
     );
     expect(out).toContain(
-      `✓ 4/8 marketplaces added: https://github.com/${REPO}.git, thedotmack/claude-mem, anthropics/claude-plugins-official\n`,
+      `✓ 4/8 marketplaces added: https://github.com/${REPO}.git, anthropics/claude-plugins-official\n`,
     );
     // The name it landed under comes from the repository's own marketplace file, so it is the
     // same name either way — and every later step found it: the refresh, the install, setup.
@@ -1638,11 +1631,7 @@ describe("install.sh: the GitHub account and the marketplace's source", () => {
     const known = JSON.parse(
       w.read(join(w.configDir, "plugins/known_marketplaces.json")),
     ) as Record<string, unknown>;
-    expect(Object.keys(known).sort()).toEqual([
-      "cc-smart-dev-kit",
-      "claude-plugins-official",
-      "thedotmack",
-    ]);
+    expect(Object.keys(known).sort()).toEqual(["cc-smart-dev-kit", "claude-plugins-official"]);
   });
 
   test("the repository cannot be read at all: reported as before, with no HTTPS retry", () => {
@@ -1713,7 +1702,7 @@ describe("install.sh: the GitHub account and the marketplace's source", () => {
     expect(w.callsOf("gh")).toEqual([]);
     expect(w.callsOf("claude")).toContain(`plugin marketplace add ${REPO}`);
     expect(out).toContain(
-      `✓ 4/8 marketplaces added: ${REPO}, thedotmack/claude-mem, anthropics/claude-plugins-official\n`,
+      `✓ 4/8 marketplaces added: ${REPO}, anthropics/claude-plugins-official\n`,
     );
   });
 
@@ -1730,7 +1719,7 @@ describe("install.sh: the GitHub account and the marketplace's source", () => {
     expect(out).not.toContain("gh auth login");
     expect(w.callsOf("claude")).toContain(`plugin marketplace add ${REPO}`);
     expect(out).toContain(
-      `✓ 4/8 marketplaces added: ${REPO}, thedotmack/claude-mem, anthropics/claude-plugins-official\n`,
+      `✓ 4/8 marketplaces added: ${REPO}, anthropics/claude-plugins-official\n`,
     );
   });
 });
@@ -1788,26 +1777,21 @@ describe("the Windows fakes: the same logic the Windows run uses, on Linux", () 
       log: w.log,
       version: MARKETPLACE_VERSION,
     };
-    for (const source of [REPO, "thedotmack/claude-mem", "anthropics/claude-plugins-official"]) {
+    for (const source of [REPO, "anthropics/claude-plugins-official"]) {
       claude(["plugin", "marketplace", "add", source], context);
     }
     claude(["plugin", "install", "cc-smart-dev-kit@cc-smart-dev-kit", "--scope", "user"], context);
     expect(w.calls()).toEqual([
       `claude plugin marketplace add ${REPO}`,
-      "claude plugin marketplace add thedotmack/claude-mem",
       "claude plugin marketplace add anthropics/claude-plugins-official",
       "claude plugin install cc-smart-dev-kit@cc-smart-dev-kit --scope user",
     ]);
-    // The three keys known_marketplaces.json is read by, and the repo's own marketplace
+    // The two keys known_marketplaces.json is read by, and the repo's own marketplace
     // carries the version the installer compares against.
     const known = JSON.parse(
       readFileSync(join(w.configDir, "plugins/known_marketplaces.json"), "utf8"),
     );
-    expect(Object.keys(known).sort()).toEqual([
-      "cc-smart-dev-kit",
-      "claude-plugins-official",
-      "thedotmack",
-    ]);
+    expect(Object.keys(known).sort()).toEqual(["cc-smart-dev-kit", "claude-plugins-official"]);
     expect(known["cc-smart-dev-kit"].source.repo).toBe(REPO);
     // Claude Code declares the marketplace in the user settings too, with its source.
     expect(
