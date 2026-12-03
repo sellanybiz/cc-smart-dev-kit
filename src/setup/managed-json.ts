@@ -250,6 +250,13 @@ function writeOwned(stateDir: string, owned: OwnedState): void {
   atomicWrite(join(stateDir, OWNED_FILE), `${JSON.stringify(owned, null, 2)}\n`, 0o600);
 }
 
+/** Every file (its real path) owned.json holds at least one record for. */
+export function ownedFiles(stateDir: string): string[] {
+  return Object.entries(readOwned(stateDir))
+    .filter(([, records]) => records.length > 0)
+    .map(([file]) => file);
+}
+
 /** The keys cc-smart-dev-kit owns in `file` (its real path), from owned.json. */
 export function ownedKeys(stateDir: string, file: string): KeyPath[] {
   return ownedRecords(stateDir, file).map((record) => record.path);

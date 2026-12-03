@@ -20,6 +20,7 @@ import {
   formatKeyPath,
   type KeyPath,
   type OwnedRecord,
+  ownedFiles,
   parseJsonObject,
 } from "./managed-json";
 import { restore } from "./restore";
@@ -896,5 +897,29 @@ describe("a key cc-smart-dev-kit takes over, and one it gives back", () => {
       },
     ]);
     expect(read(join(stateDir, "owned.json"))).toEqual({});
+  });
+});
+
+describe("ownedFiles", () => {
+  test("lists each file owned.json holds a record for, by real path, and none with an empty list", () => {
+    const { dir, file, stateDir } = setup();
+    expect(ownedFiles(stateDir)).toEqual([]);
+    const other = join(dir, "other.json");
+    writeFileSync(other, "{}\n");
+    applyManagedJson({ file, stateDir, set: [[["theme"], "dark"]] });
+    applyManagedJson({ file: other, stateDir, set: [[["key"], 1]] });
+    expect(ownedFiles(stateDir)).toEqual([file, other]);
+    writeFileSync(
+      join(stateDir, "owned.json"),
+      JSON.stringify({ [file]: [["theme"]], [other]: [] }),
+    );
+    expect(ownedFiles(stateDir)).toEqual([file]);
+  });
+
+  test("an owned.json that is not an object of lists is refused, naming the file", () => {
+    const { stateDir } = setup();
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(join(stateDir, "owned.json"), "[]");
+    expect(() => ownedFiles(stateDir)).toThrow(/owned\.json: expected an object$/);
   });
 });
