@@ -65,7 +65,8 @@ export interface OwnedRecord {
   wasSha256?: string;
   /**
    * True for a key an older setup took over: it holds a value cc-smart-dev-kit never wrote, so
-   * the person's own value is never replaced by another (a person's key is not a backend's key). A secret's is set even though its value is not kept.
+   * the person's own value is never replaced by another (a person's key is not a backend's
+   * key). A secret's is set even though its value is not kept.
    */
   taken?: boolean;
 }

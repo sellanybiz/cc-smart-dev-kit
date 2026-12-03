@@ -1,7 +1,7 @@
 /**
  * What an older setup left in claude-mem's settings, and taking it back. Every take-over is
- * written into `owned.json` by hand (`own`), in the shape the reader still knows: the writer
- * that made them is gone. No test sets a take-over up through `applyManagedJson`.
+ * written into `owned.json` by hand (`writeOwnedRecords`), in the shape the reader still knows:
+ * the writer that made them is gone. No test sets a take-over up through `applyManagedJson`.
  */
 import { describe, expect, test } from "bun:test";
 import {
@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { cliPaths } from "../cli/paths";
 import { hashOf, type OwnedRecord } from "../setup/managed-json";
 import { backupFile, listBackups, readChanged, writeManagedFile } from "../setup/write";
+import { takenOverRecord, takenSecretRecord, writeOwnedRecords } from "../testing/owned-records";
 import { tempDir } from "../testing/temp";
 import {
   CLAUDE_MEM_RETIRED_IN,
@@ -33,9 +34,6 @@ function machine() {
   mkdirSync(paths.stateDir, { recursive: true });
   const file = join(home, ".claude-mem", "settings.json");
   const choicesFile = join(paths.stateDir, "claude-mem-choices.json");
-  /** Writes `owned.json`: each file's records, as the older writer left them. */
-  const own = (owned: Record<string, unknown[]>) =>
-    writeFileSync(join(paths.stateDir, "owned.json"), `${JSON.stringify(owned, null, 2)}\n`);
   /** Writes a settings file as claude-mem keeps it. */
   const settingsAt = (target: string, settings: unknown) => {
     mkdirSync(join(target, ".."), { recursive: true });
@@ -69,7 +67,6 @@ function machine() {
     choicesFile,
     file,
     home,
-    own,
     owned,
     paths,
     settings,
@@ -99,26 +96,11 @@ const KEEPER_NOTE =
 
 /** A key setup wrote: the record holds the value. */
 const wrote = (key: string, value: unknown): OwnedRecord => ({ path: [key], value });
-/** A value of the person's that a take-over recorded, and setup wrote another over. */
-const takenOver = (key: string, kit: unknown, own: unknown): OwnedRecord => ({
-  path: [key],
-  taken: true,
-  value: kit,
-  was: own,
-});
-/** A taken-over key: its value was never kept, only hashes of the person's and of setup's. */
-const takenSecret = (own: string, kit: string): OwnedRecord => ({
-  path: [API_KEY],
-  sha256: hashOf(kit),
-  taken: true,
-  wasSha256: hashOf(own),
-});
-
 describe("what an older setup left", () => {
   test("a record whose key starts with CLAUDE_MEM_ counts, in each file, and only that record", () => {
     const w = machine();
     const moved = join(w.home, "elsewhere", "settings.json");
-    w.own({
+    writeOwnedRecords(w.paths.stateDir, {
       [w.file]: [
         wrote("CLAUDE_MEM_PROVIDER", "openai-compatible"),
         { path: ["model"], value: "opus" },
@@ -148,7 +130,7 @@ describe("what an older setup left", () => {
 
   test("a record under the older paths-only form is read like the others", () => {
     const w = machine();
-    w.own({ [w.file]: [[START_BLOCKS[0]]] });
+    writeOwnedRecords(w.paths.stateDir, { [w.file]: [[START_BLOCKS[0]]] });
     expect(claudeMemLeftovers(w.paths).files).toEqual([
       { file: w.file, records: [{ path: [START_BLOCKS[0]] }] },
     ]);
@@ -163,7 +145,9 @@ describe("taking back the keys setup wrote", () => {
       [START_BLOCKS[0]]: "false",
       [START_BLOCKS[1]]: "false",
     });
-    w.own({ [w.file]: [wrote(START_BLOCKS[0], "false"), wrote(START_BLOCKS[1], "false")] });
+    writeOwnedRecords(w.paths.stateDir, {
+      [w.file]: [wrote(START_BLOCKS[0], "false"), wrote(START_BLOCKS[1], "false")],
+    });
     expect(readChanged(w.paths.stateDir)).toEqual({});
 
     const back = takeBackClaudeMem(w.paths, { dryRun: false });
@@ -193,7 +177,7 @@ describe("taking back the keys setup wrote", () => {
       kind: "json-keys",
       stateDir: w.paths.stateDir,
     });
-    w.own({ [w.file]: [wrote(START_BLOCKS[0], "false")] });
+    writeOwnedRecords(w.paths.stateDir, { [w.file]: [wrote(START_BLOCKS[0], "false")] });
     expect(Object.keys(readChanged(w.paths.stateDir))).toEqual([w.file]);
 
     takeBackClaudeMem(w.paths, { dryRun: false });
@@ -212,7 +196,7 @@ describe("taking back the keys setup wrote", () => {
       CLAUDE_MEM_OPENAI_COMPAT_MODEL: "glm/flash",
       [API_KEY]: KIT_KEY,
     });
-    w.own({
+    writeOwnedRecords(w.paths.stateDir, {
       [w.file]: [
         wrote("CLAUDE_MEM_PROVIDER", "openai-compatible"),
         wrote("CLAUDE_MEM_OPENAI_COMPAT_PRESET", "custom"),
@@ -242,7 +226,9 @@ describe("taking back the keys setup wrote", () => {
   test("a key the person changed since stays theirs: the claim goes, a line says so", () => {
     const w = machine();
     w.settingsAt(w.file, { [START_BLOCKS[0]]: "true", [START_BLOCKS[1]]: "false" });
-    w.own({ [w.file]: [wrote(START_BLOCKS[0], "false"), wrote(START_BLOCKS[1], "false")] });
+    writeOwnedRecords(w.paths.stateDir, {
+      [w.file]: [wrote(START_BLOCKS[0], "false"), wrote(START_BLOCKS[1], "false")],
+    });
 
     const back = takeBackClaudeMem(w.paths, { dryRun: false });
 
@@ -259,7 +245,7 @@ describe("taking back the keys setup wrote", () => {
   test("a key the person removed since needs no line, and its claim goes", () => {
     const w = machine();
     w.settingsAt(w.file, { other: 1 });
-    w.own({ [w.file]: [wrote(START_BLOCKS[0], "false")] });
+    writeOwnedRecords(w.paths.stateDir, { [w.file]: [wrote(START_BLOCKS[0], "false")] });
     expect(takeBackClaudeMem(w.paths, { dryRun: false })).toEqual({
       changed: false,
       changes: [],
@@ -272,7 +258,9 @@ describe("taking back the keys setup wrote", () => {
   test("the old nested form: a key under env, found by its last segment", () => {
     const w = machine();
     w.settingsAt(w.file, { env: { CLAUDE_MEM_PROVIDER: "openai-compatible", OTHER: "x" } });
-    w.own({ [w.file]: [{ path: ["env", "CLAUDE_MEM_PROVIDER"], value: "openai-compatible" }] });
+    writeOwnedRecords(w.paths.stateDir, {
+      [w.file]: [{ path: ["env", "CLAUDE_MEM_PROVIDER"], value: "openai-compatible" }],
+    });
     const back = takeBackClaudeMem(w.paths, { dryRun: false });
     expect(back.changes).toEqual([
       `- ${SHORT}: env.CLAUDE_MEM_PROVIDER: removed (cc-smart-dev-kit set it)`,
@@ -285,7 +273,7 @@ describe("taking back the keys setup wrote", () => {
     const moved = join(w.home, "elsewhere", "settings.json");
     w.settingsAt(w.file, { [START_BLOCKS[0]]: "false" });
     w.settingsAt(moved, { [START_BLOCKS[1]]: "false", keep: true });
-    w.own({
+    writeOwnedRecords(w.paths.stateDir, {
       [w.file]: [wrote(START_BLOCKS[0], "false")],
       [moved]: [wrote(START_BLOCKS[1], "false")],
     });
@@ -302,7 +290,9 @@ describe("taking back the keys setup wrote", () => {
   test("a record that is not CLAUDE_MEM_ in the same file is left alone, and stays owned", () => {
     const w = machine();
     w.settingsAt(w.file, { [START_BLOCKS[0]]: "false", theme: "dark" });
-    w.own({ [w.file]: [wrote(START_BLOCKS[0], "false"), wrote("theme", "dark")] });
+    writeOwnedRecords(w.paths.stateDir, {
+      [w.file]: [wrote(START_BLOCKS[0], "false"), wrote("theme", "dark")],
+    });
     takeBackClaudeMem(w.paths, { dryRun: false });
     expect(w.settings()).toEqual({ theme: "dark" });
     expect(w.owned()).toEqual({ [w.file]: [{ path: ["theme"], value: "dark" }] });
@@ -342,11 +332,11 @@ describe("taking back what a take-over recorded", () => {
       CLAUDE_MEM_OPENAI_COMPAT_PRESET: "their-preset",
       CLAUDE_MEM_PROVIDER: "third",
     });
-    w.own({
+    writeOwnedRecords(w.paths.stateDir, {
       [w.file]: [
-        takenOver("CLAUDE_MEM_OPENAI_COMPAT_MODEL", "gateway-model", "their-model"),
-        takenOver("CLAUDE_MEM_OPENAI_COMPAT_PRESET", "their-preset", "their-preset"),
-        takenOver("CLAUDE_MEM_PROVIDER", "openai-compatible", "their-provider"),
+        takenOverRecord(["CLAUDE_MEM_OPENAI_COMPAT_MODEL"], "their-model", "gateway-model"),
+        takenOverRecord(["CLAUDE_MEM_OPENAI_COMPAT_PRESET"], "their-preset"),
+        takenOverRecord(["CLAUDE_MEM_PROVIDER"], "their-provider", "openai-compatible"),
       ],
     });
 
@@ -370,7 +360,9 @@ describe("taking back what a take-over recorded", () => {
     test("gone: the person removed it; only the claim goes", () => {
       const w = machine();
       w.settingsAt(w.file, { other: 1 });
-      w.own({ [w.file]: [takenSecret(OWN_KEY, KIT_KEY)] });
+      writeOwnedRecords(w.paths.stateDir, {
+        [w.file]: [takenSecretRecord([API_KEY], OWN_KEY, KIT_KEY)],
+      });
       const back = takeBackClaudeMem(w.paths, { dryRun: false });
       expect(back.changes).toEqual([
         `! ${SHORT}: ${API_KEY}: not in the file any more; the take-over's claim on it is dropped.`,
@@ -383,7 +375,9 @@ describe("taking back what a take-over recorded", () => {
       const w = machine();
       w.settingsAt(w.file, { [API_KEY]: OWN_KEY });
       const before = readFileSync(w.file, "utf8");
-      w.own({ [w.file]: [takenSecret(OWN_KEY, OWN_KEY)] });
+      writeOwnedRecords(w.paths.stateDir, {
+        [w.file]: [takenSecretRecord([API_KEY], OWN_KEY, OWN_KEY)],
+      });
       const back = takeBackClaudeMem(w.paths, { dryRun: false });
       expect(back).toEqual({
         changed: false,
@@ -398,7 +392,9 @@ describe("taking back what a take-over recorded", () => {
     test("changed: another key than both; theirs, only the claim goes", () => {
       const w = machine();
       w.settingsAt(w.file, { [API_KEY]: THIRD_KEY });
-      w.own({ [w.file]: [takenSecret(OWN_KEY, KIT_KEY)] });
+      writeOwnedRecords(w.paths.stateDir, {
+        [w.file]: [takenSecretRecord([API_KEY], OWN_KEY, KIT_KEY)],
+      });
       const back = takeBackClaudeMem(w.paths, { dryRun: false });
       expect(back.changes).toEqual([
         `~ ${SHORT}: ${API_KEY}: changed since the take-over; yours again.`,
@@ -410,7 +406,9 @@ describe("taking back what a take-over recorded", () => {
     test("kit-kept, no backup holds their key: the key stays and the line says earlier copies may exist", () => {
       const w = machine();
       w.settingsAt(w.file, { [API_KEY]: KIT_KEY });
-      w.own({ [w.file]: [takenSecret(OWN_KEY, KIT_KEY)] });
+      writeOwnedRecords(w.paths.stateDir, {
+        [w.file]: [takenSecretRecord([API_KEY], OWN_KEY, KIT_KEY)],
+      });
       const back = takeBackClaudeMem(w.paths, { dryRun: false });
       expect(back.changes).toEqual([
         `! ${SHORT}: ${API_KEY}: cc-smart-dev-kit replaced it after the take-over, so the key you set before is not in the file any more; earlier copies are in the backups folder.`,
@@ -424,7 +422,9 @@ describe("taking back what a take-over recorded", () => {
       w.settingsAt(w.file, { [API_KEY]: OWN_KEY });
       const earlier = backupFile(w.paths.stateDir, w.file);
       w.settingsAt(w.file, { [API_KEY]: KIT_KEY });
-      w.own({ [w.file]: [takenSecret(OWN_KEY, KIT_KEY)] });
+      writeOwnedRecords(w.paths.stateDir, {
+        [w.file]: [takenSecretRecord([API_KEY], OWN_KEY, KIT_KEY)],
+      });
       const back = takeBackClaudeMem(w.paths, { dryRun: false });
       expect(back.changes).toEqual([
         `! ${SHORT}: ${API_KEY}: cc-smart-dev-kit replaced it after the take-over; the key you set before is in the backup at ${w.short(earlier)}.`,
@@ -440,8 +440,11 @@ describe("taking back what a take-over recorded", () => {
       if (withBackup) backupFile(w.paths.stateDir, w.file);
       w.settingsAt(w.file, { [BASE_URL]: KIT_URL, [API_KEY]: KIT_KEY });
       chmodSync(w.file, 0o644);
-      w.own({
-        [w.file]: [takenOver(BASE_URL, KIT_URL, OWN_URL), takenSecret(OWN_KEY, KIT_KEY)],
+      writeOwnedRecords(w.paths.stateDir, {
+        [w.file]: [
+          takenOverRecord([BASE_URL], OWN_URL, KIT_URL),
+          takenSecretRecord([API_KEY], OWN_KEY, KIT_KEY),
+        ],
       });
     }
 
@@ -509,7 +512,9 @@ describe("taking back what a take-over recorded", () => {
   test("another program writes between the read and the write: the retry holds, and a moved key is theirs", () => {
     const w = machine();
     w.settingsAt(w.file, { [START_BLOCKS[0]]: "false", [START_BLOCKS[1]]: "false" });
-    w.own({ [w.file]: [wrote(START_BLOCKS[0], "false"), wrote(START_BLOCKS[1], "false")] });
+    writeOwnedRecords(w.paths.stateDir, {
+      [w.file]: [wrote(START_BLOCKS[0], "false"), wrote(START_BLOCKS[1], "false")],
+    });
     let plays = 0;
     const back = takeBackClaudeMem(w.paths, {
       dryRun: false,
@@ -534,7 +539,9 @@ describe("taking back what a take-over recorded", () => {
 describe("a file that is gone, or cannot be read", () => {
   test("gone with records left: no file is made, the claims go, one line says so", () => {
     const w = machine();
-    w.own({ [w.file]: [wrote(START_BLOCKS[0], "false"), takenSecret(OWN_KEY, KIT_KEY)] });
+    writeOwnedRecords(w.paths.stateDir, {
+      [w.file]: [wrote(START_BLOCKS[0], "false"), takenSecretRecord([API_KEY], OWN_KEY, KIT_KEY)],
+    });
     const back = takeBackClaudeMem(w.paths, { dryRun: false });
     expect(back).toEqual({
       changed: false,
@@ -557,7 +564,7 @@ describe("a file that is gone, or cannot be read", () => {
     mkdirSync(join(w.home, ".claude-mem"), { recursive: true });
     writeFileSync(w.file, `{ "${API_KEY}": "${secretLike}",, }`);
     const broken = readFileSync(w.file, "utf8");
-    w.own({
+    writeOwnedRecords(w.paths.stateDir, {
       [w.file]: [wrote(START_BLOCKS[1], "false")],
       [moved]: [wrote(START_BLOCKS[0], "false")],
     });
@@ -595,11 +602,11 @@ describe("the dry run, and a second run", () => {
       })}\n`,
       { kind: "json-keys", stateDir: w.paths.stateDir },
     );
-    w.own({
+    writeOwnedRecords(w.paths.stateDir, {
       [w.file]: [
         wrote(START_BLOCKS[0], "false"),
-        takenOver(BASE_URL, KIT_URL, OWN_URL),
-        takenSecret(OWN_KEY, KIT_KEY),
+        takenOverRecord([BASE_URL], OWN_URL, KIT_URL),
+        takenSecretRecord([API_KEY], OWN_KEY, KIT_KEY),
       ],
     });
     writeFileSync(w.choicesFile, '{"a":1}\n');
@@ -631,7 +638,7 @@ describe("the dry run, and a second run", () => {
 
   test("the dry run of a file that is gone, and of the choices file alone, changes nothing", () => {
     const w = machine();
-    w.own({ [w.file]: [wrote(START_BLOCKS[0], "false")] });
+    writeOwnedRecords(w.paths.stateDir, { [w.file]: [wrote(START_BLOCKS[0], "false")] });
     writeFileSync(w.choicesFile, "{}\n");
     const before = w.state();
     const dry = takeBackClaudeMem(w.paths, { dryRun: true });
@@ -657,7 +664,9 @@ describe("the dry run, and a second run", () => {
 describe("doctor's line", () => {
   test("a failed check with the fix while records exist, and the number of keys", () => {
     const w = machine();
-    w.own({ [w.file]: [wrote(START_BLOCKS[0], "false"), wrote(START_BLOCKS[1], "false")] });
+    writeOwnedRecords(w.paths.stateDir, {
+      [w.file]: [wrote(START_BLOCKS[0], "false"), wrote(START_BLOCKS[1], "false")],
+    });
     expect(claudeMemLeftoverCheck(w.paths)).toEqual({
       fix: "cc-smart-dev-kit setup",
       ok: false,
@@ -673,7 +682,7 @@ describe("doctor's line", () => {
       ok: false,
       text: "cc-smart-dev-kit no longer manages claude-mem (7.0.0), and setup has not taken back the choices file ~/.claude/cc-smart-dev-kit/claude-mem-choices.json yet",
     });
-    w.own({ [w.file]: [wrote(START_BLOCKS[0], "false")] });
+    writeOwnedRecords(w.paths.stateDir, { [w.file]: [wrote(START_BLOCKS[0], "false")] });
     expect(claudeMemLeftoverCheck(w.paths)?.text).toContain(
       `one key in ${SHORT}, the choices file`,
     );
@@ -682,7 +691,7 @@ describe("doctor's line", () => {
   test("nothing on a clean machine, and nothing for a record that is not claude-mem's", () => {
     const w = machine();
     expect(claudeMemLeftoverCheck(w.paths)).toBeNull();
-    w.own({ [w.file]: [wrote("theme", "dark")] });
+    writeOwnedRecords(w.paths.stateDir, { [w.file]: [wrote("theme", "dark")] });
     expect(claudeMemLeftoverCheck(w.paths)).toBeNull();
   });
 

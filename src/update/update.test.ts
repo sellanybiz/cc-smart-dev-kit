@@ -23,7 +23,12 @@ import { applyManagedJson } from "../setup/managed-json";
 import { subprocessGuard } from "../testing/port-guard";
 import { git, tempDir } from "../testing/temp";
 import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
-import { capturingRunner, companionsBehind, companionsBehindDetail } from "./apply";
+import {
+  capturingRunner,
+  companionsBehind,
+  companionsBehindDetail,
+  neededDependencies,
+} from "./apply";
 import {
   backgroundCheck,
   backgroundCheckArgv,
@@ -1107,6 +1112,19 @@ describe("a companion plugin the new version needs", () => {
     expect(run.exitCode).toBe(0);
     expect(m.installedVersion()).toBe("1.1.0");
   }, 30_000);
+
+  test("neededDependencies: the copy's own list when its plugin.json reads, this version's list when it does not", () => {
+    const own = [{ marketplace: "claude-plugins-official", name: "own-list", version: ">=3.0.0" }];
+    const dir = tempDir("needed-dependencies");
+    const manifest = join(dir, "plugin.json");
+    expect(neededDependencies(manifest, own)).toEqual(own);
+    writeFileSync(manifest, "{not json");
+    expect(neededDependencies(manifest, own)).toEqual(own);
+    writeFileSync(manifest, JSON.stringify({ dependencies: "memory" }));
+    expect(neededDependencies(manifest, own)).toEqual(own);
+    writeFileSync(manifest, JSON.stringify({ dependencies: NEEDS_2 }));
+    expect(neededDependencies(manifest, own)).toEqual(NEEDS_2);
+  });
 
   test("companionsBehind: each companion outside its range or with no version number, never an unknown marketplace", () => {
     const m = machine({ companion: "8713c5b11005" });

@@ -907,8 +907,8 @@ export function checkedCacheCheck(paths: CliPaths): Check | null {
 }
 
 /**
- * Checked on every machine.
- * Check every machine, whatever else is installed.
+ * D75: the kit's tools are trusted and the two built-in task lists are hidden. Checked on every
+ * machine, whatever else is installed.
  */
 export function taskToolsCheck(paths: CliPaths): Check {
   const data = readSettings(paths.settingsFile) ?? {};
