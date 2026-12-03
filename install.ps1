@@ -39,7 +39,7 @@
 #   2. `claude` on PATH, the GitHub CLI's account able to read the repository, and git able to
 #      read it;
 #   3. Bun present and at least MinBun (asked before it installs or upgrades one);
-#   4. the three marketplaces added (this repository's, and the two companions'), over HTTPS
+#   4. the two marketplaces added (this repository's, and the companion's), over HTTPS
 #      when Claude Code's own ssh add was refused;
 #   5. the plugin installed -- or updated when it is older, or enabled when it is off;
 #   6. `migrate`, then `setup` (the move decides by itself what to move; setup is what
@@ -90,8 +90,8 @@ $Plugin = "cc-smart-dev-kit@cc-smart-dev-kit"
 $OldPlugin = "anymodel@anymodel"
 $OldMarketplace = "anymodel"
 
-# The marketplaces to add, in order: this repository's, then the two companions (README,
-# section Companion plugins -- the plugin's dependencies come from them, and Claude Code
+# The marketplaces to add, in order: this repository's, then the companion's (README,
+# section Companion plugins -- the plugin's dependency comes from it, and Claude Code
 # installs a dependency only from a marketplace that is added). Each entry is a hashtable
 # with the marketplace's own name (the key known_marketplaces.json uses) and the source
 # `claude plugin marketplace add` takes.
@@ -100,10 +100,9 @@ $OldMarketplace = "anymodel"
 # pair together -- PowerShell enumerates that inner array into the pipeline, the loop then
 # walks two strings followed by the pairs, and `$pair[0]` on a string is its first
 # CHARACTER. That is the bug the first Windows CI run printed as
-# "marketplaces added: c, x, thedotmack/claude-mem, ..." (0.4.2 review, 2026-10-16).
+# "marketplaces added: c, x, ..." (0.4.2 review, 2026-10-16).
 $MarketplacesToAdd = @(
   @{ Name = $Marketplace; Source = $Repo },
-  @{ Name = "thedotmack"; Source = "thedotmack/claude-mem" },
   @{ Name = "claude-plugins-official"; Source = "anthropics/claude-plugins-official" }
 )
 
@@ -521,7 +520,7 @@ $BunVersion = ""
 if ($DryRun) {
   Write-Output "cc-smart-dev-kit installer: dry run, the plan for this machine. Nothing is changed."
   Write-Output "  repository:   $Repo"
-  Write-Output "  marketplaces: $Repo, thedotmack/claude-mem, anthropics/claude-plugins-official"
+  Write-Output "  marketplaces: $Repo, anthropics/claude-plugins-official"
   Write-Output "  plugin:       $Plugin, at the user scope"
 } else {
   # The console, before the first change: every real run asks something (the Bun question,
@@ -689,8 +688,8 @@ foreach ($entry in $MarketplacesToAdd) {
   $source = $entry.Source
   # This repository's marketplace is added only when BOTH of Claude Code's records hold it:
   # known_marketplaces.json and the user settings, which is what `setup` reads. Only the
-  # first: the same add runs again, and says it is a repair. The two companions stay on the
-  # first record alone: `setup` reads nothing of them in the settings, and Claude Code
+  # first: the same add runs again, and says it is a repair. The companion stays on the
+  # first record alone: `setup` reads nothing of it in the settings, and Claude Code
   # registers Anthropic's own marketplace by itself, which may leave no settings entry.
   $onDisk = $false
   if (Test-MarketplaceAdded $name) {
@@ -733,7 +732,7 @@ if ($Added.Count -gt 0 -or $Redeclared.Count -gt 0) {
     if ($Redeclared.Count -gt 0) { Write-Step "4/8 re-declared in your settings: $($Redeclared -join ', ')" }
   }
 } else {
-  Write-Step "4/8 all three marketplaces are already added"
+  Write-Step "4/8 both marketplaces are already added"
 }
 
 # --- 5. the plugin ---------------------------------------------------------------------

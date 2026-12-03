@@ -35,7 +35,7 @@
 #   2. `claude` on PATH, the GitHub CLI's account able to read the repository, and git able to
 #      read it;
 #   3. Bun present and at least MIN_BUN (asked before it installs or upgrades one);
-#   4. the three marketplaces added (this repository's, and the two companions'), over HTTPS
+#   4. the two marketplaces added (this repository's, and the companion's), over HTTPS
 #      when Claude Code's own ssh add was refused;
 #   5. the plugin installed — or updated when it is older, or enabled when it is off;
 #   6. `migrate`, then `setup` (the move decides by itself what to move; setup is what
@@ -87,11 +87,11 @@ PLUGIN="cc-smart-dev-kit@cc-smart-dev-kit"
 OLD_PLUGIN="anymodel@anymodel"
 OLD_MARKETPLACE="anymodel"
 
-# The two companion marketplaces (README § Companion plugins): the plugin's dependencies
-# come from them, and Claude Code installs a dependency only from a marketplace that is
+# The companion marketplace (README § Companion plugins): the plugin's dependency
+# comes from it, and Claude Code installs a dependency only from a marketplace that is
 # added. Each pair is the marketplace's own name (the key known_marketplaces.json uses)
 # and the source `claude plugin marketplace add` takes.
-COMPANION_MARKETPLACES="thedotmack|thedotmack/claude-mem claude-plugins-official|anthropics/claude-plugins-official"
+COMPANION_MARKETPLACES="claude-plugins-official|anthropics/claude-plugins-official"
 
 usage() {
   printf 'usage: bash install.sh <owner>/<repo> [--dry-run]   (or set CC_SMART_DEV_KIT_REPO=<owner>/<repo>)\n'
@@ -486,7 +486,7 @@ main() {
   if [ "$DRY_RUN" = "yes" ]; then
     printf 'cc-smart-dev-kit installer: dry run, the plan for this machine. Nothing is changed.\n'
     printf '  repository:   %s\n' "$REPO"
-    printf '  marketplaces: %s, thedotmack/claude-mem, anthropics/claude-plugins-official\n' "$REPO"
+    printf '  marketplaces: %s, anthropics/claude-plugins-official\n' "$REPO"
     printf '  plugin:       %s, at the user scope\n' "$PLUGIN"
   else
     # The terminal, before the first change: every real run asks something (the Bun
@@ -643,8 +643,8 @@ main() {
     source="${pair#*|}"
     # This repository's marketplace is added only when BOTH of Claude Code's records hold it:
     # known_marketplaces.json and the user settings, which is what `setup` reads. Only the
-    # first: the same add runs again, and says it is a repair. The two companions stay on the
-    # first record alone: `setup` reads nothing of them in the settings, and Claude Code
+    # first: the same add runs again, and says it is a repair. The companion stays on the
+    # first record alone: `setup` reads nothing of it in the settings, and Claude Code
     # registers Anthropic's own marketplace by itself, which may leave no settings entry.
     on_disk="no"
     if marketplace_added "$name"; then
@@ -694,7 +694,7 @@ main() {
       [ -z "$redeclared" ] || step "4/8 re-declared in your settings: $redeclared"
     fi
   else
-    step "4/8 all three marketplaces are already added"
+    step "4/8 both marketplaces are already added"
   fi
 
   # ─── 5. the plugin ───────────────────────────────────────────────────────────────────
