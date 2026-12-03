@@ -40,17 +40,6 @@ import {
 import { liveSessions } from "../hooks/sessions";
 import { realLimitFacts } from "../jobs/limits";
 import { type JobContext, readJobs, statusLines } from "../jobs/status";
-import { CLAUDE_PROVIDER, FALLBACK_OFF } from "../machine/claude-mem";
-import {
-  type ChoiceResult,
-  chooseFallback,
-  chooseKey,
-  chooseRoute,
-  type FallbackChoice,
-  followSetup,
-  type KeyChoice,
-  takeOver,
-} from "../machine/claude-mem-choices";
 import { companions } from "../machine/companions";
 import { type OmnirouteContext, runOmniroute } from "../omniroute/commands";
 import { locateCheckoutAsync } from "../project/resolve";
@@ -463,8 +452,8 @@ async function saveSlot(
 /**
  * What is wrong with one target, the way `gateway slot` checks it (`chainProblem`: it parses,
  * its backend is in the config, and that backend lists the model), in words; null when it is
- * fine. A `claude-…` id is taken as it is, as the command line takes it. The slot picker's
- * check and claude-mem's card use this one check, so neither takes a model typed free.
+ * fine. A `claude-…` id is taken as it is, as the command line takes it. The slot picker uses
+ * this check, so it never takes a model typed free.
  */
 async function targetProblem(action: ActionContext, text: string): Promise<null | string> {
   const config = gatewayConfig(action);
@@ -1479,145 +1468,6 @@ function browserTokenAction(action: ActionContext, body: Record<string, unknown>
   }
 }
 
-// ── claude-mem (PM1) ────────────────────────────────────────────────────────────
-
-/**
- * A claude-mem target from the page, checked the way the slot picker checks one
- * (`targetProblem`): a `<backend>:<model>` its backend lists, or a `claude-…` id when `claude`
- * is allowed. Never a model typed free.
- */
-async function claudeMemTarget(
-  action: ActionContext,
-  text: string,
-): Promise<{ backend: string; model: string } | { claude: string } | { why: string }> {
-  if (!existsSync(action.portal.paths.gatewayConfigFile) && !text.startsWith("claude-")) {
-    return { why: "The gateway is not set up, so it has no backend for claude-mem to use." };
-  }
-  const parsed = parseTarget(text);
-  if ("error" in parsed) return { why: parsed.error };
-  if (parsed.target.kind === "anthropic") return { claude: text };
-  const problem = await targetProblem(action, text);
-  if (problem !== null) return { why: problem };
-  return { backend: parsed.target.backend, model: parsed.target.model };
-}
-
-/** Runs one claude-mem write; a lock another command holds, or a file error, is its answer. */
-async function claudeMemWrite(write: () => Promise<ChoiceResult>): Promise<ActionResult> {
-  try {
-    return await write();
-  } catch (error) {
-    return { lines: [messageOf(error)], ok: false };
-  }
-}
-
-/**
- * claude-mem's route (`claudemem.route`): `claude`, or a `<backend>:<model>` from the live list.
- * The page asks first; the writer checks a backend with one tiny chat before it writes.
- */
-async function claudeMemRoute(
-  action: ActionContext,
-  body: Record<string, unknown>,
-): Promise<ActionResult> {
-  const text = typeof body.target === "string" ? body.target.trim() : "";
-  if (text === "") return { lines: ['Pick "claude" or a model from the list.'], ok: false };
-  if (body.confirm !== true) return notConfirmed("saved");
-  const paths = action.portal.paths;
-  if (text === CLAUDE_PROVIDER) return claudeMemWrite(() => chooseRoute(paths, { kind: "claude" }));
-  const target = await claudeMemTarget(action, text);
-  if ("why" in target) return { lines: [target.why], ok: false };
-  if ("claude" in target) {
-    return {
-      lines: [
-        `${text} is a Claude model: pick "claude" for the Claude route (claude-mem's own Claude model).`,
-      ],
-      ok: false,
-    };
-  }
-  return claudeMemWrite(() => chooseRoute(paths, { kind: "backend", ...target }));
-}
-
-/**
- * claude-mem's key (`claudemem.key`): `use: "gateway"` (the gateway's own key for that backend,
- * as setup uses it) or `use: "other"` with a pasted `key`. The key is never printed back.
- */
-async function claudeMemKey(
-  action: ActionContext,
-  body: Record<string, unknown>,
-): Promise<ActionResult> {
-  if (body.use !== "gateway" && body.use !== "other") {
-    return { lines: ['Say which key: "gateway" or "other".'], ok: false };
-  }
-  if (body.confirm !== true) return notConfirmed("saved");
-  const paths = action.portal.paths;
-  const choice: KeyChoice =
-    body.use === "gateway"
-      ? { kind: "gateway" }
-      : { key: typeof body.key === "string" ? body.key : "", kind: "other" };
-  return claudeMemWrite(() => chooseKey(paths, choice));
-}
-
-/**
- * claude-mem's quota fallback (`claudemem.fallback`): `off`, `claude` (its own Claude model), a
- * `claude-…` model, or a `<backend>:<model>` from the live list.
- */
-async function claudeMemFallback(
-  action: ActionContext,
-  body: Record<string, unknown>,
-): Promise<ActionResult> {
-  const text = typeof body.target === "string" ? body.target.trim() : "";
-  if (text === "") {
-    return { lines: ['Pick "off", "claude" or a model from the list.'], ok: false };
-  }
-  if (body.confirm !== true) return notConfirmed("saved");
-  const paths = action.portal.paths;
-  if (text === FALLBACK_OFF) return claudeMemWrite(() => chooseFallback(paths, { kind: "off" }));
-  if (text === CLAUDE_PROVIDER) {
-    return claudeMemWrite(() => chooseFallback(paths, { kind: "claude", model: null }));
-  }
-  const target = await claudeMemTarget(action, text);
-  if ("why" in target) return { lines: [target.why], ok: false };
-  const choice: FallbackChoice =
-    "claude" in target ? { kind: "claude", model: target.claude } : { kind: "backend", ...target };
-  return claudeMemWrite(() => chooseFallback(paths, choice));
-}
-
-/**
- * `claudemem.takeover` (MS1, D63): records the values the person set by hand in claude-mem's file
- * as cc-smart-dev-kit's, so the route, the key and the fallback may change. `readClaudeMemFacts`
- * says per choice whether one of them refuses it now (`refusedByHand`, `handKeys`), and the page
- * asks first, in the card's own words.
- *
- * Nothing in claude-mem's file changes: each value stays exactly as it is until the person picks
- * another, and `restore` puts it back. A key's value is never written down, so a key the kit never
- * replaced stays as it is and only the claim goes (`TAKEN_SECRET_LEFT`); one the kit replaced goes
- * with its own address (RV6, `docs/design/claude-mem.md`): the person's key comes back from a
- * backup when their address does, and the kit's key is removed when no backup holds it.
- */
-async function claudeMemTakeOver(
-  action: ActionContext,
-  body: Record<string, unknown>,
-): Promise<ActionResult> {
-  if (body.confirm !== true) return notConfirmed("taken over");
-  const result = await claudeMemWrite(() => takeOver(action.portal.paths));
-  // Done, but a value moved while it ran and was left (its `!` line): the page keeps the words
-  // until they are read, as it does for a failure.
-  return result.ok && result.lines.some((line) => line.startsWith("! "))
-    ? { ...result, tone: "warn" }
-    : result;
-}
-
-/**
- * `claudemem.follow`: hands claude-mem back to setup (`followSetup`): the person's choices are
- * forgotten, and setup's own claude-mem step runs, so it follows the scout slot again.
- */
-async function claudeMemFollow(
-  action: ActionContext,
-  body: Record<string, unknown>,
-): Promise<ActionResult> {
-  if (body.confirm !== true) return notConfirmed("changed");
-  return claudeMemWrite(() => followSetup(action.portal.paths));
-}
-
 // ── The gateway's OmniRoute key (PK1) ──────────────────────────────────────────
 
 /**
@@ -1777,11 +1627,6 @@ export const ACTION_NAMES = [
   "automode.apply",
   "browser.setup",
   "browser.token",
-  "claudemem.fallback",
-  "claudemem.follow",
-  "claudemem.key",
-  "claudemem.route",
-  "claudemem.takeover",
   "companion.enable",
   "doctor.run",
   "gateway.key.make",
@@ -1904,16 +1749,6 @@ async function runActionByName(
       return browserSetupAction(action);
     case "browser.token":
       return browserTokenAction(action, body);
-    case "claudemem.route":
-      return claudeMemRoute(action, body);
-    case "claudemem.key":
-      return claudeMemKey(action, body);
-    case "claudemem.follow":
-      return claudeMemFollow(action, body);
-    case "claudemem.fallback":
-      return claudeMemFallback(action, body);
-    case "claudemem.takeover":
-      return claudeMemTakeOver(action, body);
     case "update.check":
       return updateCheck(action);
     case "update.install":

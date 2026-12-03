@@ -2,9 +2,6 @@ import type {
   BackendRow,
   BunFacts,
   ClaudeCodeFacts,
-  ClaudeMemCurrent,
-  ClaudeMemFacts,
-  ClaudeMemSource,
   HistoryAnswer,
   HistoryRequest,
   JobRouteState,
@@ -44,9 +41,6 @@ export type {
   BackendRow,
   BunFacts,
   ClaudeCodeFacts,
-  ClaudeMemCurrent,
-  ClaudeMemFacts,
-  ClaudeMemSource,
   JobRouteState,
   McpServerRow,
   ModelRow,
@@ -432,8 +426,6 @@ export interface MachineData {
   autoMode: AutoModeChange;
   /** Claude Code's version (or why it is not known), and the last `doctor --live` proof. */
   claudeCode: ClaudeCodeFacts;
-  /** claude-mem's route, key and fallback, and where each came from (never the key). */
-  claudeMem: ClaudeMemFacts;
   /** The Bun the portal runs on, against the kit's minimum. */
   bun: BunFacts;
   companions: CompanionRow[];

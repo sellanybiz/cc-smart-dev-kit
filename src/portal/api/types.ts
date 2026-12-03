@@ -11,11 +11,6 @@ import {
 import type { BreakerRecord, FallbackRecord, LimitRecord } from "../../gateway/limit-state";
 import type { GuardAsk } from "../../hooks/ask-log";
 import type { JobsAnswer } from "../../jobs/status";
-import type {
-  ClaudeMemCurrent,
-  ClaudeMemFacts,
-  ClaudeMemSource,
-} from "../../machine/claude-mem-choices";
 import type { FinishedSession } from "../../sessions/finished";
 import type { FlowReport } from "../../sessions/flow";
 import type { DeployEnv, DeployStep, DeployType } from "../../tasks/deploy/format";
@@ -53,9 +48,6 @@ export type {
   BreakerRecord,
   BunFacts,
   ClaudeCodeFacts,
-  ClaudeMemCurrent,
-  ClaudeMemFacts,
-  ClaudeMemSource,
   DoctorCheck,
   FallbackRecord,
   FallbackRow,
@@ -138,13 +130,11 @@ export type MachineUpdate = MachineData["updates"];
 /**
  * `GET /api/machine`: the Machine page. Needs no gateway config. Beside the server-rendered
  * page's facts: Claude Code's version and live proof, the Bun the portal runs on, the MCP
- * servers setup registers (`mcp status`'s own reader), and claude-mem's route, key and
- * fallback (PM1, never the key itself).
+ * servers setup registers (`mcp status`'s own reader).
  */
 export interface MachineAnswer extends MachineData {
   bun: BunFacts;
   claudeCode: ClaudeCodeFacts;
-  claudeMem: ClaudeMemFacts;
   /**
    * The gateway's own OmniRoute key, as the OmniRoute card's key field shows it (PK1): `set`,
    * `none` (a config with no OmniRoute key), `not-set-up` (no gateway config at all), or
