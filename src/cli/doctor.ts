@@ -32,6 +32,12 @@ import { omnirouteDoctorLine } from "../omniroute/commands";
 import type { RegistryFetch } from "../omniroute/registry";
 import type { PortalState } from "../portal/health";
 import { DEFAULT_PORTAL_PORT } from "../ports";
+import {
+  type AutoMemoryNote,
+  autoMemoryLine,
+  autoMemoryOff,
+  autoMemoryState,
+} from "../setup/auto-memory";
 import { AUTO_UPDATE_KEY, type AutoUpdateState, autoUpdateState } from "../setup/auto-update";
 import { findUserInstall } from "../setup/installed-plugins";
 import {
@@ -96,6 +102,7 @@ import {
   oldWorkflowNamesCheck,
   PROJECT_MEMORY_FILES,
   projectChecks,
+  projectSettingsOf,
   retiredReviewAgentCheck,
 } from "./project-checks";
 import { type Mark, markText, type Out, plural } from "./ui/out";
@@ -506,6 +513,63 @@ function checkMaxSubagents(paths: CliPaths): Check {
       text: `max subagents: not checked, ${file} cannot be read: ${messageOf(error)}`,
     };
   }
+}
+
+/**
+ * Claude Code's auto memory (`src/setup/auto-memory.ts`), for the folder `doctor` runs in. One
+ * `·` line says it is on and whose value that is, or a `!` line for each thing that turns it off:
+ * the switch variable (the process environment or the `env` of a settings file), a project
+ * file's own `autoMemoryEnabled: false`, or a value of the person's own in the user settings. Never
+ * a failure: the kit works without it, and a person may want it off. Managed (enterprise) settings
+ * are not read, so a policy there that turns it off is not seen. With no project here, only the
+ * user level is read.
+ */
+export async function autoMemoryChecks(
+  paths: CliPaths,
+  env: Env,
+  project: DoctorProject | null,
+): Promise<Check[]> {
+  const file = tildify(paths.settingsFile, paths.home);
+  const off = autoMemoryOff({
+    env,
+    userFile: paths.settingsFile,
+    projectFiles: project === null ? [] : await projectSettingsOf(project.cwd, env),
+    shown: (path) => tildify(path, paths.home),
+  });
+  const warnings: Check[] = off.switches.map((entry) => ({
+    ok: true,
+    warn: true,
+    text: `auto memory is off here: ${entry.text}`,
+    fix: entry.fix,
+  }));
+  let line: AutoMemoryNote;
+  try {
+    line = autoMemoryLine(autoMemoryState(paths.settingsFile, paths.stateDir), file);
+  } catch (error) {
+    return [
+      ...warnings,
+      {
+        ok: true,
+        info: true,
+        text: `auto memory: not checked, ${file} cannot be read: ${messageOf(error)}`,
+      },
+    ];
+  }
+  // A project file that turns it on is read over the user key, so a `false` there decides nothing.
+  if (line.mark === "warn" && off.turnedOnBy === null) {
+    warnings.push({ ok: true, warn: true, text: line.text });
+  }
+  if (warnings.length > 0) return warnings;
+  if (off.turnedOnBy !== null) {
+    return [
+      {
+        ok: true,
+        info: true,
+        text: `auto memory: on (autoMemoryEnabled is true in ${tildify(off.turnedOnBy, paths.home)}, which Claude Code reads over your user settings)`,
+      },
+    ];
+  }
+  return [{ ok: true, info: true, text: line.text }];
 }
 
 /**
@@ -1207,6 +1271,7 @@ function doctorGroups(
           checkGitBash(machine.platform, env, machine),
           checkInstructions(paths, local.instructionsSource),
           checkedCacheCheck(paths),
+          ...(await autoMemoryChecks(paths, env, project)),
           taskToolsCheck(paths),
           ...taskStoreChecks(paths),
           oldTodoToolsKeyCheck(paths),

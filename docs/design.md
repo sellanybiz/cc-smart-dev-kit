@@ -37,7 +37,7 @@ parts, then the part you are changing.
 
 | Page | What it holds |
 |---|---|
-| [How `setup` changes user files](design/setup.md) | The managed writers, what is never taken, the lock, backups, `--dry-run`, `restore`, and who changes what and when. |
+| [How `setup` changes user files](design/setup.md) | The managed writers, what is never taken, the lock, backups, `--dry-run`, `restore`, who changes what and when, the subagent cap, and auto memory (the key, its states, what `doctor` reads). |
 
 ## Hooks
 

@@ -434,6 +434,12 @@ const SUBAGENT_CAP_NOTE =
   "  · max subagents: 10 (set by cc-smart-dev-kit); to change it, run: cc-smart-dev-kit setup --max-subagents <n> (1–100)";
 const SUBAGENT_CAP_DRY_NOTE =
   "  · would set max subagents: 10; to change it, run: cc-smart-dev-kit setup --max-subagents <n> (1–100)";
+/** Claude Code's auto memory: setup turns it on as one more owned key, and says so. */
+const AUTO_MEMORY_LINE = "  ~ ~/.claude/settings.json: autoMemoryEnabled: (none) -> true";
+const AUTO_MEMORY_NOTE =
+  "  · auto memory: on (autoMemoryEnabled set to true by cc-smart-dev-kit); /memory in Claude Code turns it off";
+const AUTO_MEMORY_DRY_NOTE =
+  "  · would turn auto memory on: autoMemoryEnabled true in ~/.claude/settings.json";
 /** The same key as it lands in `settings.json`'s `env`. */
 const SUBAGENT_CAP_ENV = { CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: "10" };
 /** setup's warning for the Tavily server on a machine with no key, in the MCP section. */
@@ -549,12 +555,13 @@ describe("cc-smart-dev-kit setup", () => {
           "✓ The command           2 changes",
           "  + ~/.local/bin/cc-smart-dev-kit: launcher created",
           "  + ~/.local/share/cc-smart-dev-kit/git-hooks: git hooks folder created",
-          "✓ Claude Code settings  12 changes, 2 notes",
+          "✓ Claude Code settings  13 changes, 3 notes",
           '  ~ ~/.claude/settings.json: plansDirectory: (none) -> ".claude/plans"',
           '  ~ ~/.claude/settings.json: extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: (none) -> false',
           "  ~ ~/.claude/settings.json: remoteControlAtStartup: (none) -> true",
           ...WATCHDOG_LINES,
           SUBAGENT_CAP_LINE,
+          AUTO_MEMORY_LINE,
           // D68: every machine gets Claude Code's own task tools.
           '  ~ ~/.claude/settings.json: task permission added "TaskCreate"',
           '  ~ ~/.claude/settings.json: task permission added "TaskUpdate"',
@@ -563,13 +570,14 @@ describe("cc-smart-dev-kit setup", () => {
           '  ~ ~/.claude/settings.json: task permission added "TodoWrite"',
           WATCHDOG_ON_NOTE,
           SUBAGENT_CAP_NOTE,
+          AUTO_MEMORY_NOTE,
           "✓ Instructions          3 changes",
           ...INSTRUCTIONS_CREATED,
           "! MCP servers           4 changes, 1 warning",
           ...MCP_REGISTERED,
           TAVILY_SKIPPED,
         ],
-        [`! Done: 21 changes, with 1 warning to read above. ${BACKUPS}`],
+        [`! Done: 22 changes, with 1 warning to read above. ${BACKUPS}`],
         [RESTART_STEP],
       ),
     );
@@ -578,6 +586,7 @@ describe("cc-smart-dev-kit setup", () => {
       model: "opus",
       plansDirectory: ".claude/plans",
       remoteControlAtStartup: true,
+      autoMemoryEnabled: true,
       permissions: {
         allow: ["mcp__cc-smart-dev-kit-tasks__*"],
         deny: ["TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TodoWrite"],
@@ -702,12 +711,13 @@ describe("cc-smart-dev-kit setup", () => {
           "· The command           2 to change",
           "  + ~/.local/bin/cc-smart-dev-kit: launcher created",
           "  + ~/.local/share/cc-smart-dev-kit/git-hooks: git hooks folder created",
-          "· Claude Code settings  12 to change, 2 notes",
+          "· Claude Code settings  13 to change, 3 notes",
           '  ~ ~/.claude/settings.json: plansDirectory: (none) -> ".claude/plans"',
           '  ~ ~/.claude/settings.json: extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: (none) -> false',
           "  ~ ~/.claude/settings.json: remoteControlAtStartup: (none) -> true",
           ...WATCHDOG_LINES,
           SUBAGENT_CAP_LINE,
+          AUTO_MEMORY_LINE,
           // D68: every machine gets Claude Code's own task tools.
           '  ~ ~/.claude/settings.json: task permission added "TaskCreate"',
           '  ~ ~/.claude/settings.json: task permission added "TaskUpdate"',
@@ -716,13 +726,14 @@ describe("cc-smart-dev-kit setup", () => {
           '  ~ ~/.claude/settings.json: task permission added "TodoWrite"',
           WATCHDOG_ON_NOTE,
           SUBAGENT_CAP_DRY_NOTE,
+          AUTO_MEMORY_DRY_NOTE,
           "· Instructions          3 to change",
           ...INSTRUCTIONS_CREATED,
           "! MCP servers           4 to change, 1 warning",
           ...mcpDryRunLines(home),
           TAVILY_SKIPPED,
         ],
-        ["· A real run makes 21 changes.", "Dry run: nothing was written or run."],
+        ["· A real run makes 22 changes.", "Dry run: nothing was written or run."],
       ),
     );
     expect(readFileSync(settingsFile, "utf8")).toBe(before);
@@ -857,6 +868,68 @@ describe("cc-smart-dev-kit setup", () => {
     expect(readJson(settingsFile).env?.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS).toBeUndefined();
   });
 
+  test("auto memory: a second setup has nothing to change, and restore takes the kit's key out", () => {
+    const { settingsFile, run } = setup();
+    run(["setup"]);
+    expect(readJson(settingsFile).autoMemoryEnabled).toBe(true);
+    const second = run(["setup"]).stdout;
+    expect(second).toContain("Nothing to change. Setup is up to date");
+    expect(second).not.toContain("auto memory");
+    expect(run(["restore"]).exitCode).toBe(0);
+    expect(readJson(settingsFile).autoMemoryEnabled).toBeUndefined();
+  });
+
+  test.each([
+    [
+      false,
+      "auto memory is off by your own autoMemoryEnabled in ~/.claude/settings.json, and the kit keeps lasting facts there; to turn it on, remove the key or use /memory",
+    ],
+    [
+      "true",
+      'auto memory may be off: your own autoMemoryEnabled in ~/.claude/settings.json is "true", not true, and the kit keeps lasting facts there; to turn it on, remove the key or use /memory',
+    ],
+  ])(
+    "auto memory: the person's own %p stays, with one ! line on every run, and restore leaves it",
+    (value, said) => {
+      const { settingsFile, run } = setup();
+      const settings = readJson(settingsFile);
+      settings.autoMemoryEnabled = value;
+      writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
+      expect(run(["setup"]).stdout).toContain(`  ! ${said}\n`);
+      const again = run(["setup"]);
+      expect(again.exitCode).toBe(0);
+      expect(again.stdout).toContain(`  ! ${said}\n`);
+      expect(readJson(settingsFile).autoMemoryEnabled).toBe(value);
+      expect(run(["restore"]).exitCode).toBe(0);
+      expect(readJson(settingsFile).autoMemoryEnabled).toBe(value);
+    },
+  );
+
+  test("auto memory: the person's own true says nothing, and stays theirs through restore", () => {
+    const { settingsFile, run } = setup();
+    const settings = readJson(settingsFile);
+    settings.autoMemoryEnabled = true;
+    writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
+    const first = run(["setup"]);
+    expect(first.stdout).not.toContain("auto memory");
+    expect(first.stdout).not.toContain("autoMemoryEnabled");
+    expect(run(["restore"]).exitCode).toBe(0);
+    expect(readJson(settingsFile).autoMemoryEnabled).toBe(true);
+  });
+
+  test("auto memory: the person removed the kit's key: setup leaves it removed and says so", () => {
+    const { settingsFile, run } = setup();
+    run(["setup"]);
+    const settings = readJson(settingsFile);
+    delete settings.autoMemoryEnabled;
+    writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
+    const result = run(["setup"]);
+    expect(result.stdout).toContain(
+      "  · auto memory: Claude Code's own default, which is on (you removed autoMemoryEnabled from ~/.claude/settings.json; cc-smart-dev-kit leaves it removed)\n",
+    );
+    expect(readJson(settingsFile).autoMemoryEnabled).toBeUndefined();
+  });
+
   test("UX-7: a next step when ~/.local/bin is not on PATH, with the line for this shell, and none when it is", () => {
     const { fakeBin, home, run } = setup();
     expect(run(["setup"]).stdout).not.toContain("to your PATH");
@@ -969,12 +1042,13 @@ describe("cc-smart-dev-kit setup: the instructions", () => {
           "✓ The command           2 changes",
           "  + ~/.local/bin/cc-smart-dev-kit: launcher created",
           "  + ~/.local/share/cc-smart-dev-kit/git-hooks: git hooks folder created",
-          "✓ Claude Code settings  12 changes, 2 notes",
+          "✓ Claude Code settings  13 changes, 3 notes",
           '  ~ ~/.claude/settings.json: plansDirectory: (none) -> ".claude/plans"',
           '  ~ ~/.claude/settings.json: extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: (none) -> false',
           "  ~ ~/.claude/settings.json: remoteControlAtStartup: (none) -> true",
           ...WATCHDOG_LINES,
           SUBAGENT_CAP_LINE,
+          AUTO_MEMORY_LINE,
           // D68: every machine gets Claude Code's own task tools.
           '  ~ ~/.claude/settings.json: task permission added "TaskCreate"',
           '  ~ ~/.claude/settings.json: task permission added "TaskUpdate"',
@@ -983,13 +1057,14 @@ describe("cc-smart-dev-kit setup: the instructions", () => {
           '  ~ ~/.claude/settings.json: task permission added "TodoWrite"',
           WATCHDOG_ON_NOTE,
           SUBAGENT_CAP_NOTE,
+          AUTO_MEMORY_NOTE,
           "✓ Instructions          1 change",
           OPT_OUT_STORED,
           "! MCP servers           4 changes, 1 warning",
           ...MCP_REGISTERED,
           TAVILY_SKIPPED,
         ],
-        [`! Done: 19 changes, with 1 warning to read above. ${BACKUPS}`],
+        [`! Done: 20 changes, with 1 warning to read above. ${BACKUPS}`],
         [RESTART_STEP],
       ),
     );
@@ -1154,9 +1229,10 @@ describe("cc-smart-dev-kit doctor", () => {
       [
         `cc-smart-dev-kit ${VERSION}: checking this machine`,
         "",
-        "✓ The plugin         7 passed, 3 notes",
+        "✓ The plugin         7 passed, 4 notes",
         // The portal starts with the next session: information, not a failure.
         "  · the portal is not running; it starts with the next Claude Code session, or now: cc-smart-dev-kit portal",
+        "  · auto memory: on (autoMemoryEnabled is true in ~/.claude/settings.json, set by cc-smart-dev-kit); /memory in Claude Code turns it off",
         "  · task work store: not made yet",
         "  · plan folder: .claude/plans (user setting; project settings may override it)",
         "✓ Updates            3 passed, 1 note",
@@ -1222,12 +1298,14 @@ describe("cc-smart-dev-kit doctor", () => {
     }
     expect(verbose).not.toContain("--verbose");
     expect(verbose).toEndWith("\n! Nothing to fix: 22 passed, and 1 warning to read above.\n");
-    // git is asked for the user's own ssh command, then told never to ask for a password.
-    // Then which project the folder is in (this fake git says: none) — once for the project
-    // group, once by the gateway's project list (the portal's own reader, GP4a: the doctor
-    // asks it about every known project, and that reader finds the folder's checkout too).
+    // git is asked which project the folder is in (this fake git says: none) by auto memory's
+    // line, which reads the project's settings files. Then for the user's own ssh command, and
+    // told never to ask for a password. Then which project again, once for the project group,
+    // once by the gateway's project list (the portal's own reader, GP4a: the doctor asks it
+    // about every known project, and that reader finds the folder's checkout too).
     expect(doctorGitCalls).toBe(
       [
+        "rev-parse --path-format=absolute --show-toplevel --absolute-git-dir --git-common-dir | prompt= | ssh=",
         "config --get core.sshCommand | prompt=0 | ssh=",
         "ls-remote git@github.com:example-org/cc-smart-dev-kit.git HEAD | prompt=0 | ssh=ssh -o BatchMode=yes -o ConnectTimeout=8",
         "rev-parse --path-format=absolute --show-toplevel --absolute-git-dir --git-common-dir | prompt= | ssh=",
@@ -1396,7 +1474,7 @@ describe("cc-smart-dev-kit doctor", () => {
       [
         `cc-smart-dev-kit ${VERSION}: checking this machine`,
         "",
-        "✗ The plugin         4 to fix, 3 passed, 2 notes",
+        "✗ The plugin         4 to fix, 3 passed, 3 notes",
         "  ✗ cc-smart-dev-kit needs Bun ≥ 1.4.3; this is 1.4.2 (/opt/bun/bin/bun)",
         "    Fix: upgrade this Bun (bun upgrade), then run: cc-smart-dev-kit doctor",
         `  ✓ cc-smart-dev-kit@cc-smart-dev-kit ${VERSION} is installed at ~/.claude/plugins/cache/cc-smart-dev-kit/cc-smart-dev-kit/${VERSION}`,
@@ -1405,6 +1483,7 @@ describe("cc-smart-dev-kit doctor", () => {
         "    Fix: cc-smart-dev-kit setup",
         "  ✗ the instructions are not installed in ~/.claude/cc-smart-dev-kit/instructions/",
         "    Fix: cc-smart-dev-kit setup",
+        "  · auto memory: Claude Code's own default, which is on; to have the kit set it too, run: cc-smart-dev-kit setup",
         "  ✗ task tools: missing deny rules TaskCreate, TaskUpdate, TaskList, TaskGet, TodoWrite",
         "    Fix: cc-smart-dev-kit setup",
         "  · task work store: not made yet",
@@ -2003,12 +2082,13 @@ describe("cc-smart-dev-kit setup: the companion plugin", () => {
           "✓ The command           2 changes",
           "  + ~/.local/bin/cc-smart-dev-kit: launcher created",
           "  + ~/.local/share/cc-smart-dev-kit/git-hooks: git hooks folder created",
-          "✓ Claude Code settings  12 changes, 2 notes",
+          "✓ Claude Code settings  13 changes, 3 notes",
           '  ~ ~/.claude/settings.json: plansDirectory: (none) -> ".claude/plans"',
           '  ~ ~/.claude/settings.json: extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: (none) -> false',
           "  ~ ~/.claude/settings.json: remoteControlAtStartup: (none) -> true",
           ...WATCHDOG_LINES,
           SUBAGENT_CAP_LINE,
+          AUTO_MEMORY_LINE,
           '  ~ ~/.claude/settings.json: task permission added "TaskCreate"',
           '  ~ ~/.claude/settings.json: task permission added "TaskUpdate"',
           '  ~ ~/.claude/settings.json: task permission added "TaskList"',
@@ -2016,6 +2096,7 @@ describe("cc-smart-dev-kit setup: the companion plugin", () => {
           '  ~ ~/.claude/settings.json: task permission added "TodoWrite"',
           WATCHDOG_ON_NOTE,
           SUBAGENT_CAP_NOTE,
+          AUTO_MEMORY_NOTE,
           "✓ Instructions          3 changes",
           ...INSTRUCTIONS_CREATED,
           "✓ Companion plugins     1 change",
@@ -2024,7 +2105,7 @@ describe("cc-smart-dev-kit setup: the companion plugin", () => {
           ...MCP_REGISTERED,
           TAVILY_SKIPPED,
         ],
-        [`! Done: 22 changes, with 1 warning to read above. ${BACKUPS}`],
+        [`! Done: 23 changes, with 1 warning to read above. ${BACKUPS}`],
         [RESTART_STEP],
       ),
     );
@@ -2107,12 +2188,13 @@ describe("cc-smart-dev-kit setup: the companion plugin", () => {
           "✓ The command           2 changes",
           "  + ~/.local/bin/cc-smart-dev-kit: launcher created",
           "  + ~/.local/share/cc-smart-dev-kit/git-hooks: git hooks folder created",
-          "✓ Claude Code settings  12 changes, 2 notes",
+          "✓ Claude Code settings  13 changes, 3 notes",
           '  ~ ~/.claude/settings.json: plansDirectory: (none) -> ".claude/plans"',
           '  ~ ~/.claude/settings.json: extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: (none) -> false',
           "  ~ ~/.claude/settings.json: remoteControlAtStartup: (none) -> true",
           ...WATCHDOG_LINES,
           SUBAGENT_CAP_LINE,
+          AUTO_MEMORY_LINE,
           '  ~ ~/.claude/settings.json: task permission added "TaskCreate"',
           '  ~ ~/.claude/settings.json: task permission added "TaskUpdate"',
           '  ~ ~/.claude/settings.json: task permission added "TaskList"',
@@ -2120,6 +2202,7 @@ describe("cc-smart-dev-kit setup: the companion plugin", () => {
           '  ~ ~/.claude/settings.json: task permission added "TodoWrite"',
           WATCHDOG_ON_NOTE,
           SUBAGENT_CAP_NOTE,
+          AUTO_MEMORY_NOTE,
           "✓ Instructions          3 changes",
           ...INSTRUCTIONS_CREATED,
           "✗ Companion plugins     1 to fix",

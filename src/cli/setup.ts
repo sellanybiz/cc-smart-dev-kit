@@ -45,6 +45,7 @@ import { applySerenaCleanup, planRetiredServers, planSerenaCleanup } from "../mc
 import { mcpServers } from "../mcp/servers";
 import { readTavilyKey, TAVILY_KEY_PATH } from "../mcp/tavily";
 import { isStrictlyInside } from "../path-compare";
+import { planAutoMemory } from "../setup/auto-memory";
 import {
   AUTO_MODE_PATH,
   type AutoModeSource,
@@ -388,6 +389,15 @@ function applySetup(
     dryRun,
   });
   set.push(...maxSubagents.set);
+  // Claude Code's auto memory, on: the kit keeps lasting facts there. An owned key, never a
+  // person's own value (`src/setup/auto-memory.ts`).
+  const autoMemory = planAutoMemory({
+    settingsFile: paths.settingsFile,
+    shownFile: tildify(paths.settingsFile, paths.home),
+    stateDir: paths.stateDir,
+    dryRun,
+  });
+  set.push(...autoMemory.set);
   if (managed.tavilyKeyPlan.kind === "write") {
     set.push([TAVILY_KEY_PATH, managed.tavilyKeyPlan.value]);
   }
@@ -485,6 +495,7 @@ function applySetup(
     add("settings", "info", RETRY_WATCHDOG_ON_NOTE);
   }
   if (maxSubagents.note !== null) add("settings", maxSubagents.note.mark, maxSubagents.note.text);
+  if (autoMemory.note !== null) add("settings", autoMemory.note.mark, autoMemory.note.text);
   if (
     managed.retryWatchdog === null &&
     retryWatchdogDeclined(paths.stateDir) &&

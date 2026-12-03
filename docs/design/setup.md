@@ -199,6 +199,73 @@ not to retry. The key exists from Claude Code v2.1.217; the live check is still 
 (Claude Code's own default), or no key yet, each with how to change it. Setup prints the same
 line when it leaves a person's value alone, and one line when it sets or changes its own.
 
+## Auto memory
+
+Memory is Claude Code's own auto memory: notes Claude writes itself under
+`~/.claude/projects/<project>/memory/`, with a `MEMORY.md` index that loads at session start. It
+is on by default in a local session. Setup writes one key to make that explicit,
+`autoMemoryEnabled: true` in the user settings, through the same `applyManagedJson` write as the
+other keys. `src/setup/auto-memory.ts` is the one home of the key (`AUTO_MEMORY_KEY`), of the
+variable that turns memory off (`AUTO_MEMORY_OFF_ENV`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY`) and of
+the words. There is no flag, no question and no "declined" file: nothing here differs between
+people yet.
+
+What setup does with the key, by what the file holds:
+
+| The user key | Setup | Setup says |
+|---|---|---|
+| not there, never written by the kit | writes `true`, owned | one `·` line: auto memory is on, set by the kit (a dry run says "would turn auto memory on") |
+| `true`, written by the kit | nothing | nothing |
+| `true`, the person's own | nothing; the key stays unowned | nothing |
+| `false`, or any other value (a string, a number) | nothing | one `!` line, on every run: auto memory is off by the person's own key, the kit keeps lasting facts there, and to turn it on remove the key or use `/memory` |
+| removed after the kit wrote it | nothing | one `·` line: Claude Code's own default, which is on, and the key stays removed |
+
+The line is in setup's "Claude Code settings" section, next to the other settings lines. The
+kit's `true` counts as the kit's only while it holds `true`: it only ever writes that, so any
+other value is the person's, even under an older record that kept no value.
+
+**Why a value of the person's own stays.** The key is the person's switch. A `false` they wrote,
+or the `/memory` toggle wrote, is a choice, and "never take what is not ours" holds: setup never
+overwrites it and never takes it over. It does not stay quiet, because the kit keeps lasting facts
+in auto memory, and with it off they have no home. Hence the warning, with the way to turn it on.
+Doctor shows the same warning, and it never fails a check.
+
+**`restore`** removes the key like every owned key: the kit's `true` goes; a value the person
+wrote or changed to stays, and the claim goes. A `true` the person wrote was never owned and
+stays too.
+
+**What `doctor` reads.** One line in the plugin group (`autoMemoryChecks`, `src/cli/doctor.ts`),
+for the folder `doctor` runs in. It is a `·` line when auto memory is on, saying whose the value
+is: the kit's, the person's, or Claude Code's own default with `setup` as the hint. It is a `!`
+line for each thing that turns auto memory off, never a failure. In the order Claude Code applies
+settings (the local project file over the shared project file over the user file, and the
+environment variable over all of them), the things it looks for are:
+
+- `CLAUDE_CODE_DISABLE_AUTO_MEMORY` set to a value that is not empty, `0`, `false`, `no` or `off`
+  (the same reader the update switches use, `isSet` in `src/update/opt-out.ts`), in the
+  process environment or in the `env` of the user, shared project or local project settings;
+- `autoMemoryEnabled: false` in the project's `.claude/settings.local.json` or
+  `.claude/settings.json`; a project file that sets `true` is read over a user `false`, and then
+  the user key's warning is left out;
+- the user key holding a value that is not `true`, as above.
+
+The project's files come from the folder `doctor` runs in (`projectSettingsOf`, which finds the
+checkout the way the project checks do and honours `CLAUDE_PROJECT_DIR`). With no project here,
+or git that cannot answer, only the user level and the environment are read. **Managed
+(enterprise) settings are not read**: a policy there that turns memory off is not seen, and
+`doctor` reports memory as on. A settings file that cannot be read gives one `·` line, "not
+checked".
+
+**Not proved against Claude Code.** The key, the variable and the order are from Claude Code's
+memory docs; `docs/claude-code-contract.md` has the row, and says what is not proved. Whether the
+`/memory` toggle writes `true` or removes the key when it turns memory on is not known. Both
+leave the kit's behaviour right: a `true` over the kit's record stays the kit's, and a removal is
+the person's choice and stays removed.
+
+Only the main session saves to auto memory, as the memory-routing skill says. A subagent, or a
+session with no memory folder (memory off, a background session), puts what is worth keeping in
+its report or a task note, and the main session saves it.
+
 ## Optional Herdr GUI
 
 Manual setup offers the latest GUI by default. `--no-herdr` skips only this run.
