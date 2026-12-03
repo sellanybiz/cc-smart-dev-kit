@@ -1,15 +1,13 @@
 import { readFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
 import { parseOptions } from "../cli/args";
 import { usageError } from "../cli/help";
-import { cliPaths } from "../cli/paths";
-import { createOut, dryRunEnding, plural } from "../cli/ui/out";
+import { createOut, plural } from "../cli/ui/out";
 import { currentTerminal } from "../cli/ui/terminal";
 import { DEPLOY_TASKS_SINCE } from "../project/config";
 import { locateCheckout } from "../project/resolve";
 import { insideClaudeCode } from "../workflow/commands";
 import { baseBranch } from "../worktrees/command";
-import { taskContext, taskWriteRefusal } from "./context";
+import { taskContext } from "./context";
 import {
   branchTaskChanges,
   readGitFacts,
@@ -24,8 +22,6 @@ import { DEPLOY_ENVS, DEPLOY_STEPS, DEPLOY_TYPES, type DeployEnv } from "./deplo
 import { envRefusal, gateAfter, gateBefore, judgeTasks, releaseList } from "./deploy/release";
 import { createTaskOps, projectLine, type TaskOperation } from "./ops";
 import { PLAN_FILES_WORDS, STACKED_ON_WORDS, TASK_COMMAND } from "./words";
-import { openWorkDb, workDbFile } from "./work/db";
-import { importClaudeMem } from "./work/import-claude-mem";
 
 const KIND_LIST: readonly string[] = ["work", ...DEPLOY_ENVS];
 const KINDS = KIND_LIST.join("|");
@@ -58,7 +54,6 @@ search <text> [--all]
 check [--json]
 release [${ENVS}] [--before | --after] [--ref <ref>] [--json]
 release <${ENVS}> --check [--json]
-import claude-mem [--project <name>] [--dry-run]
 delete <ref>
 mcp
 
@@ -148,7 +143,6 @@ const definitions: Record<
     min: 0,
     max: 1,
   },
-  import: { values: ["--project"], flags: ["--dry-run"], min: 1, max: 1 },
   delete: { min: 1, max: 1 },
 };
 export async function runTaskCommand(argv: string[]): Promise<number> {
@@ -297,7 +291,6 @@ export async function runTaskCommand(argv: string[]): Promise<number> {
         return "error" in wanted ? bad(wanted.error) : projectCommand(wanted);
       }
       case "check":
-      case "import":
         return projectCommand();
       default:
         return bad(`Unknown task command: ${command}`);
@@ -335,52 +328,6 @@ export async function runTaskCommand(argv: string[]): Promise<number> {
       const cwd = process.cwd();
       const ctx = taskContext(cwd);
       if (!ctx.ok) throw new Error(ctx.why);
-      const paths = cliPaths();
-      if (command === "import") {
-        if (args[0] !== "claude-mem")
-          return bad("Use import claude-mem [--project <name>] [--dry-run]");
-        // The same up-front refusal as every task tool; a dry run writes nothing, so it still answers.
-        const gate = has("dry-run") ? null : taskWriteRefusal(ctx.projectConfig, process.env);
-        if (gate !== null) throw new Error(`${gate.why}. ${gate.fix}`);
-        const db = openWorkDb(workDbFile(paths), { mode: "write" });
-        try {
-          const answer = importClaudeMem({
-            claudeMemDb: join(dirname(paths.claudeMemSettingsFile), "claude-mem.db"),
-            workDb: db,
-            project: ctx.project,
-            claudeMemProject: get("project") ?? basename(ctx.repo ?? cwd),
-            dryRun: has("dry-run"),
-            now: Date.now(),
-          });
-          if (!answer.ok) throw new Error(answer.why);
-          const { imported, dropped, kept, skipped, open } = answer.value;
-          for (const task of imported) out.say(task.subject, task.parent ? 2 : 0);
-          for (const list of dropped)
-            out.say(
-              `${has("dry-run") ? "Would drop" : "Dropped"} #${list.number} "${list.list}" (${plural(list.tasks, "open task", "open tasks")}): claude-mem's own list, which an earlier import took as work.`,
-            );
-          for (const list of kept)
-            out.say(
-              `Left #${list.number} "${list.list}" open: claude-mem's own list, which an earlier import took as work, but a session made or changed ${list.touched.map((n) => `#${n}`).join(", ")} in it. Close what is not work yourself.`,
-            );
-          if (skipped.length)
-            out.say(`Left out claude-mem's own lists (its My Work data): ${skipped.join(", ")}.`);
-          if (has("dry-run")) out.say(dryRunEnding([]));
-          else if (imported.length === 0)
-            out.say(
-              open > 0
-                ? "Nothing new to import."
-                : "Nothing to import: claude-mem has no open lists here.",
-            );
-          else
-            out.say(
-              `Imported ${plural(imported.length, "work task", "work tasks")} from claude-mem's open lists.`,
-            );
-          return 0;
-        } finally {
-          db.close();
-        }
-      }
       if (!ctx.projectTasks.ok) throw new Error(ctx.projectTasks.why);
       if (!ctx.checkoutRoot) throw new Error("Deploy tasks need a git checkout");
       const root = ctx.checkoutRoot;

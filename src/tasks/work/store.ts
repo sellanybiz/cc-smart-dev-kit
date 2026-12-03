@@ -477,18 +477,8 @@ function planNotInFlight(db: WorkDb, project: string, plan: string): WorkTask | 
   return row === undefined || isInFlight(all, row) ? null : row;
 }
 
-/**
- * Internal operations run only within writeWork, also used by the atomic importer. `reason`
- * says why the kit made the task itself (an import), for its history; such a write is never
- * judged as a plan's start (`flightOverlaps`).
- */
-export function insertTask(
-  db: WorkDb,
-  input: CreateTask,
-  who: Who,
-  now: number,
-  reason: string | null = null,
-): WorkTask {
+/** Internal operation: runs only within `writeWork`. */
+export function insertTask(db: WorkDb, input: CreateTask, who: Who, now: number): WorkTask {
   const subject = subjectOf(input.subject);
   const description = descriptionOf(input.description ?? "");
   placeValid(db, input.project, null, input.parentId ?? null, input.kind ?? "task");
@@ -509,9 +499,7 @@ export function insertTask(
   const claimed = status === "in_progress" && who.pid !== null;
   // A task made already running puts its plan into flight like one started later (`enteringPlan`).
   // Read before the INSERT, so the plan is as it was; a plan task made running is its own plan.
-  // A write the kit makes itself (`reason`: an import) starts no session's work, so it is no
-  // start: the rows it stores running have no maker and no claim, and hold no plan (`isInFlight`).
-  const starts = status === "in_progress" && reason === null;
+  const starts = status === "in_progress";
   const entering =
     starts && plan !== null && (input.kind ?? "task") !== "plan"
       ? planNotInFlight(db, input.project, plan)
@@ -562,7 +550,7 @@ export function insertTask(
   const changes: Record<string, [unknown, unknown]> = {};
   for (const [key, value] of Object.entries(initial))
     if (!empty(key, value)) changes[key] = [null, value];
-  recordEvent(db, task, "created", changes, who, now, reason);
+  recordEvent(db, task, "created", changes, who, now, null);
   return task;
 }
 export function createTask(db: WorkDb, input: CreateTask, who: Who, now: number) {
@@ -793,7 +781,7 @@ export function systemClose(
  * (a merge), it drops only the open tasks that hold it (`holdingUnder`): non-blocking work stays
  * open for whoever picks it up. Dropped, it drops every open task under it.
  */
-export function applySystemClose(
+function applySystemClose(
   db: WorkDb,
   id: string,
   status: "done" | "dropped",

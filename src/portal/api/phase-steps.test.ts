@@ -7,7 +7,7 @@ import { openWorkDb, type WorkDb, workDbFile, writeWork } from "../../tasks/work
 import { allTasks } from "../../tasks/work/queries";
 import { createTask, type LaidPhase, layPhase, updateTask } from "../../tasks/work/store";
 import type { Result, Who, WorkStatus } from "../../tasks/work/types";
-import { legacyCreateTask } from "../../testing/claude-mem-db";
+import { legacyCreateTask } from "../../testing/legacy-tasks";
 import { tempDir } from "../../testing/temp";
 import { phaseSteps } from "./phase-steps";
 

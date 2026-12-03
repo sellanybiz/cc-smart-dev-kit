@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readProcStat } from "../../jobs/ancestry";
-import { legacyCreateTask as createTask } from "../../testing/claude-mem-db";
+import { legacyCreateTask as createTask } from "../../testing/legacy-tasks";
 import { tempDir } from "../../testing/temp";
 import { openWorkDb, type WorkDb, workDbFile, writeWork } from "./db";
 import { callerOf } from "./identity";

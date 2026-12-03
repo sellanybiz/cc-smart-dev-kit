@@ -7,7 +7,6 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { COMMAND } from "../../build-info/names";
 import { cliPaths } from "../../cli/paths";
-import { claudeMemDb } from "../../testing/claude-mem-db";
 import { hookEnv, makeRepo } from "../../testing/hooks";
 import { overlapLines, overlapNotes, sharedWords } from "../../testing/overlap-lines";
 import { tempDir } from "../../testing/temp";
@@ -16,7 +15,6 @@ import { type OverlapCheck, warnOverlaps } from "../files-check";
 import { createTaskOps, type TaskAnswer } from "../ops";
 import { openWorkDb, workDbFile } from "./db";
 import { sessionEnded } from "./identity";
-import { importClaudeMem } from "./import-claude-mem";
 import { classifyLeadPlans, type LeadPlanState } from "./lead-plans";
 import { allTasks, eventsOf, heldPlans, isLead, taskById } from "./queries";
 import {
@@ -1424,41 +1422,57 @@ test("a step started in a plan holds the plan, so a later reservation that overl
   ]);
 });
 
-const DAY = 86400000;
-/** A claude-mem import into project "p": one open list holding one item that is "doing". */
-function importDoing(db: Db) {
-  const file = claudeMemDb([
-    ["Plan", { status: "todo" }, 5 * DAY],
-    ["Plan", { task: "Doing", status: "doing" }, 6 * DAY],
-  ]);
-  return importClaudeMem({
-    claudeMemDb: file,
-    workDb: db,
-    project: "p",
-    claudeMemProject: "home",
-    dryRun: false,
-    now: 20,
-  });
+/** A plan no session made, with one step that is already running: the shape an older import left. */
+function unownedDoing(db: Db) {
+  const none: Who = { sessionId: null, pid: null, procStart: null };
+  const root = ok(
+    createTask(db, { project: "p", subject: "Plan", kind: "plan", plan: "older" }, none, 1),
+  );
+  const phase = ok(
+    createTask(
+      db,
+      {
+        project: "p",
+        subject: "Items",
+        kind: "phase",
+        phase: "A",
+        plan: "older",
+        parentId: root.id,
+      },
+      none,
+      2,
+    ),
+  );
+  return ok(
+    createTask(
+      db,
+      { project: "p", subject: "Doing", parentId: phase.id, status: "in_progress" },
+      none,
+      3,
+    ),
+  );
 }
 
-test("an import beside a reserved plan stores its running item, and the reservation stands", () => {
+test("a running task no session owns, beside a reserved plan, leaves the reservation standing", () => {
   const { db } = setup();
   plan(db, "alpha", ["src/a/"]);
   expect(ok(reserve(db, "alpha")).lead).not.toBeNull();
-  // The import is the kit's own write: no session starts the imported plan.
-  expect(ok(importDoing(db)).imported.map((t) => [t.subject, t.status])).toEqual([
-    ["Plan", "pending"],
-    ["Doing", "in_progress"],
+  const doing = unownedDoing(db);
+  expect([doing.status, doing.createdBy, doing.creator, doing.claim]).toEqual([
+    "in_progress",
+    null,
+    null,
+    null,
   ]);
   expect(heldPlans(db, "p", LEAD).map((h) => [h.plan.plan, h.why])).toEqual([
     ["alpha", "reserved"],
   ]);
 });
 
-test("an imported running item holds no plan: a reservation beside it is allowed", () => {
+test("a running task no session owns holds no plan: a reservation beside it is allowed", () => {
   const { db } = setup();
   plan(db, "alpha", ["src/a/"]);
-  ok(importDoing(db));
+  unownedDoing(db);
   expect(allTasks(db, "p").some((t) => t.subject === "Doing" && t.status === "in_progress")).toBe(
     true,
   );
