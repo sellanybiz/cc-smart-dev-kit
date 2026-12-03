@@ -1,9 +1,20 @@
 # Roadmap
 
-Current removal: Warp support, all custom notification sends, and the portal Needs you
-page/API are retired. Statusline usage warnings remain. Manual setup offers the latest
+Current removal: Warp support, all custom notification sends, the portal Needs you
+page/API and the management of claude-mem are retired. Statusline usage warnings remain. Manual setup offers the latest
 Herdr GUI; see `README.md` § Herdr GUI. Older completed phases below describe their release,
 not features that still exist.
+
+## 7.0.0 — claude-mem is removed; Claude Code's auto memory takes its place
+
+The owner, 2026-12-04: "drop claude-mem support and all of it fully from our plugin", then
+"and enable claude auto memory instead". claude-mem is no dependency and nothing manages it:
+no setup step, no `claude-mem` command, no portal card, no `task import claude-mem`, no skill
+text. `setup` takes back, once, what an older setup left in claude-mem's settings file, through
+one retired module that `restore` and `doctor` share (`src/machine/claude-mem-retired.ts`);
+claude-mem itself stays installed and is the person's. Memory is Claude Code's own auto memory.
+The design: [claude-mem](design/claude-mem.md). A major version waits for each person's
+`cc-smart-dev-kit update`, so no machine changes in the background.
 
 ## 6.0.0 — full auto: the kit's only guard is the heavy-job queue
 

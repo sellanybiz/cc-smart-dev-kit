@@ -111,7 +111,7 @@ not a network read.
 
 ### How it starts (D10)
 
-- **A SessionStart part starts it**, like claude-mem's worker: the update-check hook resolves
+- **A SessionStart part starts it**: the update-check hook resolves
   the portal bundle of the version Claude Code records as installed and starts it detached
   with `--ensure` (`src/portal/session-start.ts`, `src/portal/lifecycle.ts`). The hook waits
   for nothing and prints nothing; the starter does the probe, the copy and the start.
@@ -196,23 +196,6 @@ for one the project dropped, and `setup`'s note when a worktree's file differs f
 checkout's. Its button carries the hash of that change, and `automode.apply` plans it again
 under setup's lock and writes nothing when the hash differs: the portal runs in a folder a
 session can write, and a rule added after the page was drawn would otherwise be trusted unread.
-
-**The claude-mem card (PM1)** sets claude-mem's route and model, its key and its fallback, each
-asked first in the page's own dialog and refused by the server without `confirm: true`. The
-writers are the person's own, owned and recorded as theirs, so setup leaves them and `restore`
-takes them out: § claude-mem from the portal. The answer also carries, per choice, whether a value
-set by hand refuses it, and the keys that do (`refusedByHand`, `handKeys`), so the card can say
-why a change is refused; **`claudemem.takeover` (MS1)** is the action beside it that records those
-values as cc-smart-dev-kit's own, after the page's own confirmation, and changes nothing in
-claude-mem's file until the person picks another. **The card (MS2)** names `handKeys` once, in a
-note at its top with **Let the kit manage these** and its `ConfirmDialog` (the keys, that nothing
-changes now, what `restore` brings back), and marks each part whose `refusedByHand` is true. The
-parts' buttons stay on: which keys a choice writes depends on the choice (a fallback `off`
-writes one key), so the server's own refusal names the key that stops it. The take-over's
-`useAction` lives in the card, not the note, so its result stays in place once the note goes;
-a take-over that left a value that moved meanwhile answers with the warning tone, so its words
-stay until read. The fallback offers backend models on every route, and an empty fallback reads
-as Claude with the model it really runs on (`claudeModel`), never a guessed one.
 
 **The gateway's key (PK1).** The owner asked to set the gateway's own OmniRoute key
 from the portal, and to make one from OmniRoute's dashboard password, as `gateway setup` does.

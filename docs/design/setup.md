@@ -52,7 +52,7 @@ The guarantees:
 - **Never someone else's key:** a key that exists with another value and is not owned
   is never overwritten; setup stops and says so. One exception, named per key: a value
   that means "nobody chose this yet" — a program's own default, which that program wrote
-  into its file itself (claude-mem seeds every default on its first run). Such a key may
+  into its file itself (a program may seed every default on its first run). Such a key may
   be taken; restore removes it, and the program falls back to the same default. Setup checks `settings.json` before it
   writes the launcher, so such a key (for example `autoUpdate: true`) stops it before
   anything is written.
@@ -135,14 +135,11 @@ auto-mode entries, and is left out when no terminal can ask.
 
 Managed deny entries remove `TaskCreate`, `TaskUpdate`, `TaskList`, `TaskGet` and
 `TodoWrite` from Claude's tools. They never deny `TaskStop` or `TaskOutput`. Setup takes
-back its own `env.CLAUDE_CODE_ENABLE_TODO_TOOLS` opt-in from D68. It sets claude-mem's
-`CLAUDE_MEM_WORK_STATE_ENABLED` to `"false"`; a `"true"` the person sets after that stays.
-Restore undoes the managed registration, permission entries and settings, not the person's
+back its own `env.CLAUDE_CODE_ENABLE_TODO_TOOLS` opt-in from D68. Restore undoes the managed registration, permission entries and settings, not the person's
 choices or task data.
 
-After updating, run setup and restart Claude Code. Run `task import claude-mem` once to
-move open lists; the import is not an automatic setup step. Doctor checks the server,
-allow and deny entries, claude-mem's switch, work-store schema and integrity, and in a
+After updating, run setup and restart Claude Code. Doctor checks the server,
+allow and deny entries, work-store schema and integrity, and in a
 project the task-file findings from `task check`. [Task design](tasks.md) owns the stores,
 commands and guards. The status line adds rows for current work: the plan, its phases and the current phase's tasks
 ([Task design](tasks.md) § The hooks and pages that read it has the rows).
@@ -160,12 +157,15 @@ commands and guards. The status line adds rows for current work: the plan, its p
 - **The move to the Claude defaults (D66) is `setup`'s alone.** Once per machine, in its own
   section of the report ("Gateway"): a backup of `gateway.json`, every slot's chain moved to
   Claude (a machine's chain waits in `kept`, a profile's is removed) and every fallback switch
-  removed, the gateway turned off through `gateway off`'s code (`turnOff`), claude-mem back on
-  Claude, one line per change. `doctor` says in one `·` line when a `gateway.json` still waits
+  removed, the gateway turned off through `gateway off`'s code (`turnOff`), one line per change. `doctor` says in one `·` line when a `gateway.json` still waits
   for it. Its marker (`claude-by-default` in the state
   folder) is written at the first real setup on every machine; `--dry-run` writes nothing, and
   `restore` leaves the marker, as it leaves `gateway.json`. A session start and the background
   update never reach it (a test walks their imports). `docs/gateway.md` § Slots and defaults.
+- **The take-back of what an older setup left in claude-mem's settings is `setup`'s and
+  `restore`'s alone.** Both run `takeBackClaudeMem` under their own lock, once, from the records
+  in `owned.json`; no hook and no background step reaches it. [claude-mem](claude-mem.md) holds
+  what it takes back and what it leaves.
 - **The gateway menu refresh is a separate setup step.** After the defaults step is done,
   setup retires the old kit-owned Fable pin and refreshes `modelPicker` only for our still-owned
   active router address (`ourActiveGateway`, which doctor asks too); otherwise it removes an

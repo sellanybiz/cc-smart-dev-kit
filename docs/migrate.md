@@ -50,11 +50,10 @@ and removes the old marketplace (it asks first), and the two commands near the e
 section are the by-hand way. Removing a marketplace also uninstalls the plugins installed from
 it (`docs/claude-code-contract.md` § Install and update), which is why the old one goes last.
 
-The new plugin shows `✘ failed to load` too, until its two companions' marketplaces are
-added: `claude plugin marketplace add thedotmack/claude-mem` and
-`claude plugin marketplace add anthropics/claude-plugins-official`. The install says so
-("will not load without them"), and the `cc-smart-dev-kit setup` at the end of the move adds
-both and installs the companions.
+The new plugin shows `✘ failed to load` too, until its companion's marketplace is
+added: `claude plugin marketplace add anthropics/claude-plugins-official`. The install says so
+("will not load without it"), and the `cc-smart-dev-kit setup` at the end of the move adds
+it and installs the companion.
 
 Until the move, `claude plugin list` shows the old plugin as broken:
 
@@ -97,7 +96,7 @@ printed.
 **Then run `cc-smart-dev-kit setup`.** One `migrate` run does not install the
 instructions: it only rewrites the block a machine already has. A 0.2.x machine has none,
 so it ends the move without them, and without the copy `setup` would have made. `setup`
-installs both, and refreshes the launcher and the companions with them. `migrate` says
+installs both, and refreshes the launcher and the companion with them. `migrate` says
 this in its closing lines when it applies to your machine.
 
 The order matters, and it is fixed: it reads and checks everything (the plugin install,

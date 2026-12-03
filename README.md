@@ -50,7 +50,7 @@ folder with the script in it, `powershell -NoProfile -ExecutionPolicy Bypass -Fi
 .\install.ps1 <owner>/cc-smart-dev-kit` is the same run.)
 
 The installer does the whole install, in order: it checks the machine, installs or upgrades
-[Bun](https://bun.sh) 1.4.3 or later when it is missing or older, adds the three marketplaces,
+[Bun](https://bun.sh) 1.4.3 or later when it is missing or older, adds the two marketplaces,
 installs the plugin, runs `migrate` and then `setup` (the move is a no-op on a machine without
 the old names), asks for the three things only you have — the browser's token, the gateway's
 key, the Tavily key — and ends with `doctor` (it reads its `--json` report) and, when something
@@ -92,8 +92,8 @@ a step that failed, and running it again goes on from there.
   `claude plugin …` steps and `git` all need the network too.)
 - **This repository's marketplace counts as added only when both of Claude Code's records hold
   it**: its own list (`plugins/known_marketplaces.json`) and your settings
-  (`extraKnownMarketplaces` in `~/.claude/settings.json`), which `setup` reads. (The two
-  companion marketplaces are judged by the list alone: `setup` reads nothing of them in the
+  (`extraKnownMarketplaces` in `~/.claude/settings.json`), which `setup` reads. (The
+  companion's marketplace is judged by the list alone: `setup` reads nothing of it in the
   settings.) On a machine whose settings lost the entry (another tool rewrote `settings.json`,
   say), step 4 runs `claude plugin marketplace add` again, which declares it in the settings and
   fetches nothing, and says so: `re-declared in your settings: <source>`. A settings file the
@@ -147,27 +147,26 @@ https://bun.sh/install | bash`, or Bun's PowerShell installer on Windows), becau
 step below runs the plugin through it.
 
 1. Add the marketplace. `<owner>/cc-smart-dev-kit` is where this repo lives: the `repository`
-   field of `plugin/.claude-plugin/plugin.json`. Add the marketplaces of the two
-   companion plugins too (see [Companion plugins](#companion-plugins)):
+   field of `plugin/.claude-plugin/plugin.json`. Add the marketplace of the companion
+   plugin too (see [Companion plugins](#companion-plugins)):
 
    ```sh
    claude plugin marketplace add <owner>/cc-smart-dev-kit
-   claude plugin marketplace add thedotmack/claude-mem
    claude plugin marketplace add anthropics/claude-plugins-official
    ```
 
    (refused over ssh on a machine with no GitHub SSH key: add
    `https://github.com/<owner>/cc-smart-dev-kit.git` instead)
 
-2. Install the plugin for your user. Claude Code installs the companions with it:
+2. Install the plugin for your user. Claude Code installs the companion with it:
 
    ```sh
    claude plugin install cc-smart-dev-kit@cc-smart-dev-kit
    ```
 
-   Skipped the two companion marketplaces? The install still succeeds, with a warning
-   that cc-smart-dev-kit will not load without them. The setup in step 3 adds them, and that
-   installs the companions.
+   Skipped the companion marketplace? The install still succeeds, with a warning
+   that cc-smart-dev-kit will not load without it. The setup in step 3 adds it, and that
+   installs the companion.
 
 3. Run the first setup. The `cc-smart-dev-kit` command does not exist yet, so run the copy
    that Claude Code installed. Paste the one line for your platform: it finds the newest
@@ -202,14 +201,14 @@ step below runs the plugin through it.
    Setup installs the launcher `~/.local/bin/cc-smart-dev-kit`, turns Claude Code's own plugin
    auto-update off (the kit updates itself, below), registers the MCP servers for your user ([MCP servers](#mcp-servers)), installs
    the plugin's general instructions for Claude (§ Instructions, skills
-   and agents), adds any companion marketplace that is missing, and says whether the
+   and agents), adds the companion marketplace when it is missing, and says whether the
    [browser](#the-browser) is ready (the browser needs the Playwright extension in a Chrome
    profile of its own, and its token). Add
    `--dry-run` to see the changes first; it writes and runs nothing at all. Add
    `--no-instructions` to leave the instructions out (setup remembers that choice).
 
    Setup's report has a section per part (the command, Claude Code's settings, the
-   instructions, the companion plugins, the MCP servers, the browser, your projects, the
+   instructions, the companion plugin, the MCP servers, the browser, your projects, the
    terminal), each change one line with its mark (`+` created, `~` changed, `-` removed, `$` a
    command), then one verdict line, then **Next steps**: what to run now, in order — the line
    that puts `~/.local/bin` on your PATH (for your shell) when it is not there yet,
@@ -275,6 +274,31 @@ What each release changed — the "What's new" an update message points you to �
 The removals and migrations an upgrade still acts on. Everything else about an older release
 is in [CHANGELOG.md](CHANGELOG.md).
 
+### 7.0.0: claude-mem is removed
+
+The plugin no longer depends on claude-mem and no longer manages it: no setup step, no
+`claude-mem` command, no portal card, no `task import claude-mem`. Memory is Claude Code's
+own auto memory. Coming from 6.x:
+
+1. **Before updating**, if you still have open claude-mem lists, run
+   `cc-smart-dev-kit task import claude-mem` once, in the folder whose lists you want. After
+   the update this command is gone.
+2. **Update, then run `cc-smart-dev-kit setup`.** It takes back, once, what an older setup left
+   in claude-mem's settings file: the two start-block switches, the model route and key it
+   wrote there, and the choices file in the kit's state folder. A value you changed since stays
+   yours. Setup prints each change and the backup that holds the file as it was. Until it has
+   run, `doctor` shows one ✗ line for this. [`restore`](#cc-smart-dev-kit-restore) does the
+   same take-back, and [the design](docs/design/claude-mem.md) says exactly what it touches.
+3. **claude-mem stays installed, and it is yours now.** The kit never removes it. To remove
+   it, run `claude plugin uninstall claude-mem@thedotmack`, or `claude plugin prune` (read
+   `claude plugin prune --dry-run` first: it lists what it would remove, and may list
+   claude-mem).
+4. **If you keep it**, its own to-do list and memory-use block come back at session start,
+   beside the kit's task list. Its summaries run on its own default again, Claude Haiku on your
+   own login, not on the gateway's scout model.
+
+Why it went and what else changed: [CHANGELOG.md](CHANGELOG.md) § 7.0.0.
+
 ### 0.6.0: Serena is removed
 
 The plugin no longer registers the Serena MCP server. `cc-smart-dev-kit setup` takes back what
@@ -333,7 +357,7 @@ list.
 
 | Command | What it does |
 |---|---|
-| `cc-smart-dev-kit setup` | Offers the latest Herdr GUI and installs and refreshes everything it owns — the launcher, the instructions, the companions, the MCP servers, claude-mem's keys and the auto-mode entries — and prints a section per part, then the next steps in order. An already-on gateway with our still-owned router address refreshes the owned model menu, and an off gateway loses a kit menu left behind; a menu you set, changed or removed stays yours, and an off gateway stays off. Every question comes first. Full text: [below](#cc-smart-dev-kit-setup). |
+| `cc-smart-dev-kit setup` | Offers the latest Herdr GUI and installs and refreshes everything it owns — the launcher, the instructions, the companion, the MCP servers and the auto-mode entries — and prints a section per part, then the next steps in order. An already-on gateway with our still-owned router address refreshes the owned model menu, and an off gateway loses a kit menu left behind; a menu you set, changed or removed stays yours, and an off gateway stays off. Every question comes first. Full text: [below](#cc-smart-dev-kit-setup). |
 | `cc-smart-dev-kit setup --no-instructions` | Takes the instructions' block and copy out and **keeps them out**: setup stores the choice (`~/.claude/cc-smart-dev-kit/no-instructions`), so a later plain `cc-smart-dev-kit setup` leaves them out too. `--instructions` clears that choice and installs them again. `restore` clears it as well. |
 | `cc-smart-dev-kit setup --yes` | On a terminal: the same, and writes the auto-mode entries without asking (they are still shown). With no terminal, trust rules are left out, also with `--yes`. Herdr installation may proceed with `--yes` after its disclosure. |
 | `cc-smart-dev-kit setup --project <dir>` | Reads the auto-mode entries from the project in `<dir>`, not from the folder you are in. |
@@ -354,15 +378,14 @@ list.
 
 #### `cc-smart-dev-kit setup`
 
-Installs the launcher, turns Claude Code's own plugin auto-update off for this marketplace (`extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: false`: the background update below is the one updater, so a major version waits for you), retires its exact owned [notification hook and tmux line](#notifications), and installs the [instructions](#instructions-skills-and-agents): a copy in `~/.claude/cc-smart-dev-kit/instructions/`, imported by a cc-smart-dev-kit block in `~/.claude/CLAUDE.md` (your own text there is kept); each run refreshes the copy, so run it after a plugin update. Writes the kit's [git hooks folder](docs/jobs.md#git-hooks), `~/.local/share/cc-smart-dev-kit/git-hooks/` (one `sh` script per hook name; a folder the kit owns whole; the first session start of a new version rewrites it, and native Windows has none yet). Adds a missing [companion](#companion-plugins) marketplace (or plugin). Moves a gateway set up before 1.2.0 to the Claude defaults, once per machine, with a backup first and one line per change ([First setup](#first-setup)). Points [claude-mem at the gateway's affordable model](#claude-mem-on-the-gateway) when you gave the scout a chain, and back to Claude when it has none, and keeps [both claude-mem start blocks off by default](#claude-mems-start-blocks), with the kit's task tools allowed and Claude Code's list tools hidden on every machine. Copies the project's [auto-mode entries](#the-auto-mode-block) into your settings, after it shows them and asks. Manual setup also offers the latest [Herdr GUI](#herdr-gui) by default; `--no-herdr` skips it for this run. Warp support is removed; setup does not uninstall the app or its old registrations. Every question comes before anything runs or is written. `--dry-run` shows the changes, and writes, runs and checks nothing at all (it reaches no network). A settings key you set yourself (for example `autoUpdate: true`, also after setup had set it) stops setup before it writes or runs anything. Without `claude` on your PATH, setup skips only the `claude plugin …` steps, names them, does the rest, and exits with 1. Run in a terminal with no status line set, setup also offers [cc-smart-dev-kit's status line](#the-usage-limit-the-alert-the-status-line-and-usage) (once: it remembers a "no"), and `--yes` skips that question and remembers no "no". Setup also turns on Remote Control's auto-connect: `remoteControlAtStartup: true` in `~/.claude/settings.json`, so a session connects its [Remote Control](#remote-control) bridge when it starts. It writes the key only while it is absent; a `true` or `false` you set stays as it is, and setup says nothing about it. Setup turns [Claude Code's retry watchdog](#waiting-at-a-limit-claude-codes-retry-watchdog) on by default, with or without a terminal and with `--yes`, unless a "no" is on file or you set a key of your own; `--no-retry-watchdog` takes it out and remembers the "no". A question shows its default and takes Enter for it; an answer it cannot read is asked again once. The report has a section per part, one verdict line, and the next steps to run, in order.
+Installs the launcher, turns Claude Code's own plugin auto-update off for this marketplace (`extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: false`: the background update below is the one updater, so a major version waits for you), retires its exact owned [notification hook and tmux line](#notifications), and installs the [instructions](#instructions-skills-and-agents): a copy in `~/.claude/cc-smart-dev-kit/instructions/`, imported by a cc-smart-dev-kit block in `~/.claude/CLAUDE.md` (your own text there is kept); each run refreshes the copy, so run it after a plugin update. Writes the kit's [git hooks folder](docs/jobs.md#git-hooks), `~/.local/share/cc-smart-dev-kit/git-hooks/` (one `sh` script per hook name; a folder the kit owns whole; the first session start of a new version rewrites it, and native Windows has none yet). Adds the [companion](#companion-plugins) marketplace (or plugin) when it is missing. Moves a gateway set up before 1.2.0 to the Claude defaults, once per machine, with a backup first and one line per change ([First setup](#first-setup)). Takes back, once, what an older setup left in claude-mem's settings file ([claude-mem is removed](#700-claude-mem-is-removed)). The kit's task tools are allowed and Claude Code's list tools hidden on every machine. Copies the project's [auto-mode entries](#the-auto-mode-block) into your settings, after it shows them and asks. Manual setup also offers the latest [Herdr GUI](#herdr-gui) by default; `--no-herdr` skips it for this run. Warp support is removed; setup does not uninstall the app or its old registrations. Every question comes before anything runs or is written. `--dry-run` shows the changes, and writes, runs and checks nothing at all (it reaches no network). A settings key you set yourself (for example `autoUpdate: true`, also after setup had set it) stops setup before it writes or runs anything. Without `claude` on your PATH, setup skips only the `claude plugin …` steps, names them, does the rest, and exits with 1. Run in a terminal with no status line set, setup also offers [cc-smart-dev-kit's status line](#the-usage-limit-the-alert-the-status-line-and-usage) (once: it remembers a "no"), and `--yes` skips that question and remembers no "no". Setup also turns on Remote Control's auto-connect: `remoteControlAtStartup: true` in `~/.claude/settings.json`, so a session connects its [Remote Control](#remote-control) bridge when it starts. It writes the key only while it is absent; a `true` or `false` you set stays as it is, and setup says nothing about it. Setup turns [Claude Code's retry watchdog](#waiting-at-a-limit-claude-codes-retry-watchdog) on by default, with or without a terminal and with `--yes`, unless a "no" is on file or you set a key of your own; `--no-retry-watchdog` takes it out and remembers the "no". A question shows its default and takes Enter for it; an answer it cannot read is asked again once. The report has a section per part, one verdict line, and the next steps to run, in order.
 
 Setup also registers the tasks server through the launcher at user scope, with
 `alwaysLoad: true`. It asks before adding `mcp__cc-smart-dev-kit-tasks__*` to
 `permissions.allow`, like the auto-mode trust entries; without a terminal it leaves this
 entry out. It adds managed deny entries for `TaskCreate`, `TaskUpdate`, `TaskList`,
 `TaskGet`, `TodoWrite` — never `TaskStop` or `TaskOutput`. It withdraws its D68 task-tool
-opt-in and turns off claude-mem work state; a `"true"` you set after that stays. Restore undoes
-these managed changes. [Setup design](docs/design/setup.md).
+opt-in. Restore undoes these managed changes. [Setup design](docs/design/setup.md).
 
 Setup also sets `plansDirectory: ".claude/plans"` in `~/.claude/settings.json`, so plan
 mode uses the project's plan folder. It owns only that key, not the plan files; commit plans
@@ -387,7 +410,7 @@ not to retry. The key exists from Claude Code v2.1.217; the live check is still 
 
 #### `cc-smart-dev-kit restore`
 
-Removes what setup added (its settings keys, the auto-mode entries it copied, any still-owned retired [notification hook](#notifications), claude-mem's keys (also the ones you chose in the [portal](#claude-mem-from-the-portal), with the record of those choices; a value a [take-over](#cc-smart-dev-kit-claude-mem) recorded goes back as it was, while a taken-over key stays as you set it — or, once cc-smart-dev-kit replaced it, the kit's key stays only with the address it was written for, and where your address comes back your own key comes back with it, from the kit's backup of your file, or the kit's key is removed when no backup holds yours), its block in `CLAUDE.md`, the instructions' copy, any still-owned retired [tmux line](#notifications), the three [retry watchdog](#waiting-at-a-limit-claude-codes-retry-watchdog) keys, the [subagent cap's](#subagent-concurrency) key while it still holds the kit's value, and a stored `--no-instructions` choice) and keeps everything else. A key setup set and you changed since is yours: it stays. Herdr and its upstream-managed app/core, shortcuts and PATH changes stay installed too. The plugins and marketplaces setup added stay installed: remove them with `claude plugin uninstall` and `claude plugin marketplace remove`. The launcher goes back to how it was before setup first changed it, or is removed when setup created it. With the gateway installed and on, it runs in **two stages**, because running Claude sessions still send every request to the router: the first restore restores everything but the router, and **writes Anthropic's own address into each settings file's `ANTHROPIC_BASE_URL` instead of removing the key** — a changed value reaches a running session within about a second whatever the files below hold, where a removed key reaches it only when another file still sets the key — so every running session switches to Anthropic by itself and **nothing needs a restart**. The key stays owned and its file stays tracked, so the second run takes it back. The launcher is restored when setup created it, so `cc-smart-dev-kit` may be off your PATH then, and the line it prints is the `bun --no-env-file --config=… …/dist/cli.js restore` form of [Install](#install) step 3, with the bun running the restore, its own absolute path, and your installed version. The router keeps running until the second run, because nothing proves a request in flight is safe when it stops: the second run is for the stop, not for the sessions. **A project's own gateway key counts too**: a project set to `on` (`gateway project on`, or its team file) keeps that project's sessions on the router, so stage 1 waits for them exactly as it waits for the machine's own key; the second disables and stops the router and its socket (it asks, because that cuts answers in flight; `--yes` skips the question), waits up to 15 s for its port to close (not for its answers in flight, which finish in the background; and not at all when the unit was not running or another program answers on the port: it says so), and removes its copy, its units and its limit state (`~/.local/state/cc-smart-dev-kit/gateway-state.json`). `--now` does both at once, after a warning that every running session fails until it restarts (asked, or `--yes`). It keeps `gateway.json`, which holds your key. Some of cc-smart-dev-kit's own state stays too, and restore never removes the state folder `~/.claude/cc-smart-dev-kit/` itself, or a folder outside it. Still there afterwards: the backups a later restore or a hand-undo reads, the records (now empty), the running sessions' and the background update's bookkeeping, and the live-check record. The git hooks folder `~/.local/share/cc-smart-dev-kit/git-hooks/` is removed, as the portal's export folder is. The heavy-job queue's folder `~/.local/share/cc-smart-dev-kit/jobs/` stays as it is, with its `leases/` and `tickets/` folders (empty once no job runs). A restore with nothing left changes nothing.
+Removes what setup added (its settings keys, the auto-mode entries it copied, any still-owned retired [notification hook](#notifications), what an older setup left in claude-mem's settings file, taken back the way setup takes it back ([claude-mem is removed](#700-claude-mem-is-removed)), its block in `CLAUDE.md`, the instructions' copy, any still-owned retired [tmux line](#notifications), the three [retry watchdog](#waiting-at-a-limit-claude-codes-retry-watchdog) keys, the [subagent cap's](#subagent-concurrency) key while it still holds the kit's value, and a stored `--no-instructions` choice) and keeps everything else. A key setup set and you changed since is yours: it stays. Herdr and its upstream-managed app/core, shortcuts and PATH changes stay installed too. The plugins and marketplaces setup added stay installed: remove them with `claude plugin uninstall` and `claude plugin marketplace remove`. The launcher goes back to how it was before setup first changed it, or is removed when setup created it. With the gateway installed and on, it runs in **two stages**, because running Claude sessions still send every request to the router: the first restore restores everything but the router, and **writes Anthropic's own address into each settings file's `ANTHROPIC_BASE_URL` instead of removing the key** — a changed value reaches a running session within about a second whatever the files below hold, where a removed key reaches it only when another file still sets the key — so every running session switches to Anthropic by itself and **nothing needs a restart**. The key stays owned and its file stays tracked, so the second run takes it back. The launcher is restored when setup created it, so `cc-smart-dev-kit` may be off your PATH then, and the line it prints is the `bun --no-env-file --config=… …/dist/cli.js restore` form of [Install](#install) step 3, with the bun running the restore, its own absolute path, and your installed version. The router keeps running until the second run, because nothing proves a request in flight is safe when it stops: the second run is for the stop, not for the sessions. **A project's own gateway key counts too**: a project set to `on` (`gateway project on`, or its team file) keeps that project's sessions on the router, so stage 1 waits for them exactly as it waits for the machine's own key; the second disables and stops the router and its socket (it asks, because that cuts answers in flight; `--yes` skips the question), waits up to 15 s for its port to close (not for its answers in flight, which finish in the background; and not at all when the unit was not running or another program answers on the port: it says so), and removes its copy, its units and its limit state (`~/.local/state/cc-smart-dev-kit/gateway-state.json`). `--now` does both at once, after a warning that every running session fails until it restarts (asked, or `--yes`). It keeps `gateway.json`, which holds your key. Some of cc-smart-dev-kit's own state stays too, and restore never removes the state folder `~/.claude/cc-smart-dev-kit/` itself, or a folder outside it. Still there afterwards: the backups a later restore or a hand-undo reads, the records (now empty), the running sessions' and the background update's bookkeeping, and the live-check record. The git hooks folder `~/.local/share/cc-smart-dev-kit/git-hooks/` is removed, as the portal's export folder is. The heavy-job queue's folder `~/.local/share/cc-smart-dev-kit/jobs/` stays as it is, with its `leases/` and `tickets/` folders (empty once no job runs). A restore with nothing left changes nothing.
 
 ### The project and its workflow
 
@@ -422,8 +445,7 @@ Removes what setup added (its settings keys, the auto-mode entries it copied, an
 
 | Command | What it does |
 |---|---|
-| `cc-smart-dev-kit portal [status\|stop] [--no-open]` | The local portal (below): a page on this machine to see and change the gateway's settings, the updates, the heavy-job queue, the companions and the OmniRoute. It starts with Claude Code, like claude-mem's worker: a new session starts it when it is not running, and a plugin update restarts it onto the new version. It binds `127.0.0.1` only and stays up until you stop it. `portal` opens it (starting it when needed), `status` says whether it runs and on which version, `stop` ends it, and `--no-open` prints the address instead of opening your browser. There is no sign-in: any program or account on this machine can open it (below). |
-| `cc-smart-dev-kit claude-mem [status\|route\|key\|fallback\|take-over]` | claude-mem's route and its model, its key and its quota fallback, from your own terminal — the same choices the Machine page's claude-mem card makes, checked the same way (the backend has to list the model, then one tiny chat) and written through the same lock. The key comes on **stdin**, never as an argument, and is never printed. `take-over` records the values you set by hand in claude-mem's file as cc-smart-dev-kit's own, so the route, the key and the fallback can change; nothing in that file changes until you pick another, and `restore` puts the values back (a key's value is never written down: a taken-over key stays as you set it; once the kit replaced it, the kit's key stays only with the address it was written for, and where your address comes back, your own key comes back with it from the kit's backup, or the kit's key is removed when no backup holds yours). Full text: [below](#cc-smart-dev-kit-claude-mem). |
+| `cc-smart-dev-kit portal [status\|stop] [--no-open]` | The local portal (below): a page on this machine to see and change the gateway's settings, the updates, the heavy-job queue, the companions and the OmniRoute. It starts with Claude Code: a new session starts it when it is not running, and a plugin update restarts it onto the new version. It binds `127.0.0.1` only and stays up until you stop it. `portal` opens it (starting it when needed), `status` says whether it runs and on which version, `stop` ends it, and `--no-open` prints the address instead of opening your browser. There is no sign-in: any program or account on this machine can open it (below). |
 | `cc-smart-dev-kit job <command>` | The machine-wide queue for heavy jobs (below). |
 
 ### Sessions and worktrees
@@ -621,7 +643,6 @@ tasks: it cannot start or be done while one of them is open. Lists mark both:
 | `task check [--json]` | Find deploy task problems: a broken file, an id two files claim, a twin that names no task, an open task left in `archive/`, a missing reference, a task open past `tasks.staleDays`, a repeated title, and the old 4.x files (`T-…`), which are not read since 5.0.0. Exit 1 on any finding. |
 | `task release [<env>] [--before \| --after] [--ref <ref>] [--json]` | The gate around a deploy to `staging` or `prod`, run on a deploy branch cut from the commit that ships (`git switch --no-track -c deploy/<env>-<date> origin/<base>`). Both gates exit 1 when the environment is not in `tasks.envs`, or the branch is the base itself (or detached, or the `--ref`'s own branch): the closes must reach the base through the deploy branch's pull request, so no line ever tells you to push there. `--before` exits 1 while a blocking `before` task is open, a task file is broken or its id is claimed twice, prod's staging twin is open or prod's twin names no task, or HEAD is not the ref (`--ref`, default `origin/<worktrees.base>`): it must hold every commit of the ref and differ from it only in task files; it warns, without refusing, on uncommitted changes outside `tasks.dir`, and `--json` carries them as `warnings`. `--after` exits 1 while any task of that environment is open, a close is uncommitted, a task file is broken or its id is claimed twice, or the branch is not pushed (`git push -u origin <branch>`); the branch's pull request then carries the closes. Every answer prints the ref and commit it read. With no flag, it lists the open tasks by step and type and exits 0. A refusal, an unknown ref, a ref name that matches more than one ref (a stray local branch `origin/main`, a tag beside a branch: the answer names them all), or a place outside git exits 1; a wrong command exits 2. |
 | `task release <env> --check [--json]` | Judges the task files alone, with no git rules, so a CI job can run it ([Deploy tasks in CI](#deploy-tasks-in-ci)). It reads the folder it runs in, and a detached or shallow checkout works. It refuses (exit 1) when `<env>` is not in `tasks.envs`, a blocking `before` task of `<env>` is open, a task file is broken or its id is claimed twice, or, for prod, a task's staging twin is open or names no task: the rules of `--before` that need no git. Open non-blocking `before` tasks are notes. It prints `Release check: <env>`, a `✗` line for each reason, a `·` line for each note, then `Ready: <env> has no open task that holds a deploy.` (exit 0) or `Not ready: 2 reasons to stop. Fix each one, then run this again.` (exit 1; `1 reason` when there is one). `--json` prints `{ok, refusals, notes}`. `--check` with no environment, or with `--before`, `--after` or `--ref`, is a wrong command (exit 2). A project file that cannot be read, or a place outside git, prints one line on stderr and exits 1, with or without `--json`: read the exit code. |
-| `task import claude-mem [--project <name>] [--dry-run]` | Move open claude-mem lists once, each into a plan with one phase and its items as tasks, from the claude-mem project named for this folder. claude-mem's own lists (`my-focus`, `my-rules`, `agent-lifecycle`, `owner-goals` and its month lists) stay out, and a later run drops what an earlier import took from them; one a session added to or changed stays open, and the line names its tasks. Works without claude-mem installed, for that repair. |
 | `task delete <ref>` | Delete a mistake, not completed work. Work with notes or tasks under it cannot be deleted. The number is not given to another task. |
 | `task mcp` | Run the stdio server; setup registers it. |
 
@@ -637,8 +658,8 @@ portal count a plan the same way: its phases, or its tasks when it has no phase.
 
 **A project file this kit cannot use stops every task write up front** (6.7.0): a broken
 `.claude/cc-smart-dev-kit.json`, or one whose `requires` this kit does not meet. `task_create`,
-`task_update`, `task_done`, `task_note`, `task_take` and `task_delete` (and the same CLI commands,
-and `task import claude-mem`; its `--dry-run` still answers) refuse before anything is written, all with the same message: `Task writes are refused: <the
+`task_update`, `task_done`, `task_note`, `task_take` and `task_delete` (and the same CLI commands)
+refuse before anything is written, all with the same message: `Task writes are refused: <the
 file's error>`, then the fix. For a broken file it is `Fix that file; task reads still answer.` For
 a `requires` that is too new, the fix says to restart the session when the kit on disk already
 meets it (an update since the session started is on disk, not loaded), and otherwise to restart
@@ -652,9 +673,7 @@ loose task outside any git project has no project file, so no gate.
 (`work.db.v4.bak`) keeps the pre-move data, including the write-ahead log. Notes and history
 stay. Open blocking children remain explicit blockers of their former parents.
 
-**After updating:** run `cc-smart-dev-kit setup`, then restart Claude Code. Run
-`cc-smart-dev-kit task import claude-mem` once, in the folder whose lists you want, to move
-its open lists. Preview with `--dry-run`. Setup does not import them automatically.
+**After updating:** run `cc-smart-dev-kit setup`, then restart Claude Code.
 
 ### Deploy tasks in CI
 
@@ -783,11 +802,11 @@ most once an hour**, in the background, and never makes the session wait or prin
 
 Before it installs, it checks the companion plugins against what the **new** version asks for
 (the `dependencies` in the refreshed copy's `plugin.json`). Claude Code will not install a
-version while an installed companion is too old for it, so when claude-mem (say) is outside
-the new range, or its recorded version is not a version number, the update installs nothing and says what to run first, in one line:
+version while an installed companion is too old for it, so when a companion (say a plugin
+named `example-companion`) is outside the new range, or its recorded version is not a version number, the update installs nothing and says what to run first, in one line:
 "cc-smart-dev-kit 2.3.0 was not installed, because of a companion plugin it needs:
-claude-mem@thedotmack 14.2.0 is outside >=15.0.0. First run: claude plugin update
-claude-mem@thedotmack". `cc-smart-dev-kit update` prints that line and exits 1; the background
+example-companion@example-marketplace 14.2.0 is outside >=15.0.0. First run: claude plugin update
+example-companion@example-marketplace". `cc-smart-dev-kit update` prints that line and exits 1; the background
 update records it as a failed update, which the next session start tells you once, however
 many hourly checks find the same thing. Run the
 command it names, then `cc-smart-dev-kit update`. A companion that is not installed does not
@@ -862,7 +881,7 @@ read has not been proved, so real doctor does not yet enumerate live or blocked 
 Use `herdr list --all` to inspect them from a Herdr session.
 
 Task checks cover the server registration, allow entry, five built-in deny entries,
-claude-mem's work-state switch, and the local work store's schema version and integrity.
+and the local work store's schema version and integrity.
 Inside a project, doctor also reports `task check` findings in its deploy tasks. Run setup
 to repair managed registration or settings; task-file findings name the task to fix. A workflow
 file that still uses an old setting name (`autoCommit`, `autoPush`, `autoMerge`) gets one `!`
@@ -966,18 +985,19 @@ as one JSON object instead: `format`, `version`, `ok`, `counts`, and `groups`, e
   `env` of `settings.json`, without `FORCE_AUTOUPDATE_PLUGINS`, and says the background
   update skips them too. A value that is empty, `0`, `false`, `no` or `off` counts as not
   set;
-- each companion plugin (`claude-mem@thedotmack`, `frontend-design@claude-plugins-official`)
-  is installed and on, and inside the version range this plugin's manifest pins for it.
-  Only claude-mem has a range. cc-smart-dev-kit does not load without them. ✗ says what to
+- each companion plugin (`frontend-design@claude-plugins-official`)
+  is installed and on, and inside the version range this plugin's manifest pins for it, when
+  it pins one. cc-smart-dev-kit does not load without it. ✗ says what to
   run: `cc-smart-dev-kit setup` (its marketplace or the plugin is missing), `claude plugin
   enable <id>` (you turned it off), or `claude plugin update <id>` (too old). A recorded
-  version that is a commit id, not a version number, is a ✗ for a pinned companion alone,
-  and only because it cannot be checked against its range; frontend-design, unpinned,
-  shows ✓ with a commit id;
-- [claude-mem's start blocks](#claude-mems-start-blocks): memory-use and work-state blocks
-  off, with each value's source. Your own choice is information, not a failure. The task
-  checks cover the server, permissions, work-store schema and integrity, and project files;
-  setup is the fix for missing managed settings;
+  version that is a commit id, not a version number, is a ✗ for a companion with a range
+  alone, and only because it cannot be checked against that range; frontend-design, with no
+  range, shows ✓ with a commit id;
+- what an older setup left in claude-mem's settings file ([claude-mem is
+  removed](#700-claude-mem-is-removed)): one ✗ line while setup still has to take it back
+  (fix: `cc-smart-dev-kit setup`), and nothing once it has;
+- the task checks cover the server, permissions, work-store schema and integrity, and project
+  files; setup is the fix for missing managed settings;
 
 - the browser: Google Chrome is installed, the `claude-code` Chrome profile is there, the
   Playwright extension is installed in it and it is the ONLY extension there (a second one
@@ -1323,14 +1343,12 @@ See [the effort pin](docs/gateway.md#a-backend-targets-effort-pin-d64) for the c
    setup` (the installer runs it): every slot's chain goes (the machine's and each profile's; the
    machine's wait in `kept`, `gateway slot <slot> custom` brings one back), every fallback
    switch goes off (the judge's default is on, so a `fallback judge off` you set stays), and the
-   gateway goes off through the code `gateway off` runs. claude-mem
-   follows the scout back to Claude on your own login. setup makes a backup of `gateway.json`
+   gateway goes off through the code `gateway off` runs. setup makes a backup of `gateway.json`
    first, prints one line per change (`worker: omniroute:x,omniroute:y → Claude`) and says where
    the backup is; `setup --dry-run` shows the lines and writes nothing. It runs once per machine
    (a marker file, `claude-by-default`, in the state folder; `restore` leaves it, as it leaves
    `gateway.json`), so a chain or a switch you set afterwards is never touched again. A
-   project's own switch (`gateway project on`) is the project's choice and stays. A route you
-   chose for claude-mem (`claude-mem route`) stays too.
+   project's own switch (`gateway project on`) is the project's choice and stays.
 
 Auto mode's safety checks are judged by Claude first. While Claude is limited or down, the
 targets of your worker slot that passed the judge test judge in its place, by default
@@ -1530,7 +1548,7 @@ still hits; that login's next 429 writes it again.
 `cc-smart-dev-kit portal` opens a small web page on this machine: the same facts as the
 commands above, and the same actions, with a form instead of a command line.
 
-**It starts with Claude Code and stays up** — like claude-mem's worker. A new session starts
+**It starts with Claude Code and stays up.** A new session starts
 it when it is not running, and a plugin update hands it over to the new version at the next
 session start (never back to an older one). It is always on one fixed local port, so
 `http://127.0.0.1:20150/` is the address whenever a session is running:
@@ -1637,7 +1655,7 @@ The pages, each following the design the owner approved (2026-10-16):
 | **Slots** | One card per slot. **Who answers**: Claude or Custom, both named (`gateway slot <slot> claude\|custom`); Custom stays unavailable, with its reason, until a chain is saved (the judge: until every backend target passed the force-push test). **The chain**: the one in use, or the one saved while Claude answers ("Saved, not in use"); drag a target or use its arrows, add one from the backends' live model list, or type one, which the server checks with the command line's own rule before it joins (`✗ "omnirout:<model>": backend "omnirout" is not in the config`). Edits stay a draft until **Save**, which asks first and runs `gateway slot <slot> <targets>` (in Claude mode it says that saving puts the chain in use). A save over a chain that changed since the page read it (another tab, the command line) is refused, and the card offers **Load it** or **Keep mine**. **Test each target** marks each one (one tiny chat to an affordable model, the force-push test for a judge). **Fallback** and **Breaker** save at once, after a confirmation (`gateway fallback`, `gateway breaker`; the judge has no breaker). **Effort**: each backend target shows its pin, or "follows Claude Code"; pick a level or "follow Claude Code" and **Set**, which asks first and runs `gateway effort <slot> <target> <level>\|off`. The test request it sends, and a level the backend refuses (nothing is saved), show in place. The pin wins over whatever effort Claude Code sends, and a higher effort is slower and uses more of the subscription's limit. A `claude-…` target has no control: it goes to Anthropic with the effort Claude Code sends. While Claude answers the slot, the saved chain's pins show, and a change waits for Custom. Each target shows its last day from the request history. |
 | **Health** | The router's counters, what holds its port across restarts (the socket unit, or the Windows task) in `doctor`'s own words with its fix, each backend and whether it answers, the targets resting, latency and errors over time, and its journal. When the router does not answer: why, the commands that show its state and its log, and **Restart the router** (`gateway setup --yes`), asked first. |
 | **Guard log** | What each guard asked you or refused, newest first and paged by the server: pick a range, a guard or a session; the asks per guard over the range are charted, and the two menus offer what the range holds. |
-| **Machine** | The kit's version; Claude Code's (`claude --version`) and whether `doctor --live` proved it; the Bun the portal runs on against the one the kit needs; `doctor` with each failure's fix and **Run doctor**; the **Heavy jobs** card (the one slot and whether it is in use; the run that holds it and the runs waiting, in queue order, each with its kind, command, folder, who started it and for how long; and whether a heavy command here goes through the queue, and whose setting decided); Updates (installed, newest, last check, **Check now**, a held major); the companion plugins (**Turn it on** for one turned off); the MCP servers setup registers; the **Browser card** (**Set up the browser**, the steps, and a masked field that saves the extension's token: the stored value is never on the page); OmniRoute (**Update** and **Roll back**, each saying what the restart costs, and [the gateway's key](#the-gateways-key-from-the-portal): paste one, or make one with your OmniRoute password); the [claude-mem card](#claude-mem-from-the-portal) (where its summaries go, its key, its fallback, and who set each); the project's auto-mode trust rules with **Write them**; and the worktrees with **Clean finished now**. |
+| **Machine** | The kit's version; Claude Code's (`claude --version`) and whether `doctor --live` proved it; the Bun the portal runs on against the one the kit needs; `doctor` with each failure's fix and **Run doctor**; the **Heavy jobs** card (the one slot and whether it is in use; the run that holds it and the runs waiting, in queue order, each with its kind, command, folder, who started it and for how long; and whether a heavy command here goes through the queue, and whose setting decided); Updates (installed, newest, last check, **Check now**, a held major); the companion plugins (**Turn it on** for one turned off); the MCP servers setup registers; the **Browser card** (**Set up the browser**, the steps, and a masked field that saves the extension's token: the stored value is never on the page); OmniRoute (**Update** and **Roll back**, each saying what the restart costs, and [the gateway's key](#the-gateways-key-from-the-portal): paste one, or make one with your OmniRoute password); the project's auto-mode trust rules with **Write them**; and the worktrees with **Clean finished now**. |
 | **Settings** | Every workflow setting, one row each: what Claude does after a finished step (allow commit, allow push, the pull request, the allow-merge rule, the merge method, the branch, the review before the first push, and the worktree), the usage-warning percentage, and the switches (the status line, the session names, the heavy-job queue, the update hold, the lead-model hint). Each row says where its value comes from — `Your default`, `This project` or `Built-in default` — and a row the project sets is read-only here: a project's own value is changed on its page. Its **Projects** tab lists every project you work in, with each one's page (below). |
 | **How this page stays private** | The security design in plain words, linked from the footer. |
 
@@ -1896,9 +1914,8 @@ fixed in the script.
 **7 agents** (`cc-smart-dev-kit:<name>`; the caller passes the model and effort on each launch, so
 none is pinned in their files). Each but `researcher` loads the `impact-analysis` skill at start,
 through its `skills:` field. `rules-maintainer` also loads `self-evolve`; `builder` also loads
-`verify-change` and `code-structure`. Each can use claude-mem's
-`smart_outline`, `smart_search` and `smart_unfold`, and Claude Code's `LSP` tool where a
-language server runs; without them, Grep and Read do the job (why each agent has the tools it
+`verify-change` and `code-structure`. Each can use Claude Code's `LSP` tool where a
+language server runs; without it, Grep and Read do the job (why each agent has the tools it
 has: `docs/design/instructions.md` § Instructions, skills and agents):
 
 | Agent | Job | Needs |
@@ -1930,189 +1947,23 @@ text wins. So the plugin stays general, and each project keeps its own rules in 
 
 ## Companion plugins
 
-cc-smart-dev-kit depends on two other plugins (its `dependencies` in `plugin.json`), and Claude
-Code installs and turns them on with it:
+cc-smart-dev-kit depends on one other plugin (its `dependencies` in `plugin.json`), and Claude
+Code installs and turns it on with it:
 
 | Plugin | Marketplace (`claude plugin marketplace add …`) | Version |
 |---|---|---|
-| `claude-mem@thedotmack` (memory across sessions) | `thedotmack/claude-mem` | 15.0.0 or newer |
 | `frontend-design@claude-plugins-official` | `anthropics/claude-plugins-official` | any |
 
 - **Claude Code installs a dependency only from a marketplace you added.** Without it,
   `claude plugin install cc-smart-dev-kit@cc-smart-dev-kit` succeeds with a warning, and cc-smart-dev-kit does not
-  load. `cc-smart-dev-kit setup` adds each missing marketplace, and that installs the companion.
-- **A companion you have already stays as it is.** A claude-mem in the range is not
-  updated or reinstalled. One older than 15.0.0 stops the install: run
-  `claude plugin update claude-mem@thedotmack` first. (Setup still turns the
-  memory-use block off for an older one: see [claude-mem's start blocks](#claude-mems-start-blocks).)
-- **You turned one off?** Setup leaves it off and says how to turn it on; cc-smart-dev-kit does
+  load. `cc-smart-dev-kit setup` adds the missing marketplace, and that installs the companion.
+- **A companion you have already stays as it is.** It is not updated or reinstalled. The
+  manifest may give a companion a version range (the Version column says `any` while it gives
+  none): one older than its range stops the install, and the line says what to run first
+  ([The background update](#the-background-update)).
+- **You turned it off?** Setup leaves it off and says how to turn it on; cc-smart-dev-kit does
   not load while it is off.
-- `restore` does not uninstall them.
-
-## claude-mem
-
-claude-mem (a [companion plugin](#companion-plugins)) writes a summary of every session,
-keeps a memory across sessions, and puts two blocks at the start of every session. `setup`
-changes its settings in `~/.claude-mem/settings.json` (`$CLAUDE_MEM_DATA_DIR/settings.json`
-when you set that variable), and only there; everything else in that file stays as it is.
-
-### claude-mem's start blocks
-
-claude-mem's **work state** is its to-do list, kept across sessions. Its **memory-use block**
-explains how to use the memories it loaded. `setup` keeps the memory-use block off with
-`CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: "false"` because the kit owns instruction routing;
-the block still points at `work_state_write`, replaced by the kit's task list in 1.10.0
-(D75, replacing D68). The earlier context overflow (#5180) was fixed in claude-mem 15.7.0.
-Doctor also reports My Work auto-refresh: it defaults on and can run logged-in agents outside
-the note-taker route shown by the kit. To turn it off, set
-`CLAUDE_MEM_WORK_VIEW_AUTO_REFRESH: "false"` in claude-mem's settings file.
-
-- **Memory only.** Setup sets `CLAUDE_MEM_WORK_STATE_ENABLED: "false"`; a `"true"` you set after that
-  stays. Stored lists remain available for the one-time `task import claude-mem`.
-- **One task system.** The kit's task list replaces Claude Code's own list tools, for every
-  session and its subagents; what setup changes for that: [`cc-smart-dev-kit setup`](#cc-smart-dev-kit-setup).
-- **Restart and restore.** Restart after setup. Restore undoes only the settings and
-  permission entries setup still owns, not your choices or task data. D68's earlier split
-  and its context-budget measurements remain in [the design](docs/design/claude-mem.md).
-
-### claude-mem on the gateway
-
-claude-mem's summaries run, by default, with Claude Haiku on your own Claude
-login. Its work is Haiku's, so it follows the gateway's scout slot: when the
-[gateway](#the-ai-gateway-optional) is set up, claude-mem is installed (15.0.0 or newer), and
-you gave the scout a chain whose first target is a `<backend>:<model>`, `setup`
-points claude-mem at that model, straight at its backend. A scout with no chain (the default,
-D66), or one that starts with a Claude model, puts claude-mem on Claude, on your own login, with
-claude-mem's own Haiku: setup takes out the five provider keys below while they hold
-cc-smart-dev-kit's values, all five or none (one that is yours keeps them all, and setup names
-it), and writes no model id. A route you chose with `claude-mem route` or in the portal stays.
-Setup writes no fallback model:
-claude-mem's own quota fallback (`CLAUDE_MEM_QUOTA_FALLBACK_*`) keeps its defaults or your
-values, and the fixed Claude Haiku fallback older versions wrote there is taken out again while
-it still holds setup's value. It sets five more keys in `~/.claude-mem/settings.json`
-(`$CLAUDE_MEM_DATA_DIR/settings.json` when you set that variable):
-
-- `CLAUDE_MEM_PROVIDER`: `openai-compatible`, with `…_PRESET` `custom`;
-- `CLAUDE_MEM_OPENAI_COMPAT_BASE_URL`, `…_MODEL` and `…_API_KEY`: the scout chain's first
-  target, its backend's address plus `/v1`, and that backend's key from `gateway.json`.
-
-The rules:
-
-- **Your choice stands.** claude-mem writes its own defaults into the file on its first
-  run; setup changes a key only while it holds that default (`""`, or `claude` for the
-  provider), or the value setup wrote there itself. One key set to anything else
-  (also a key setup set and you changed since), a key pool of your own in
-  `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS`, or a choice you made in the
-  [portal](#claude-mem-from-the-portal), and setup changes none of them and says so.
-- **Checked first, the way claude-mem calls it.** Before it writes, setup sends the
-  backend one chat request (`POST <base URL>/chat/completions` with the model and the key,
-  `max_tokens: 1`), and writes only when it answers. A 401 or 403 is a refused key; a 404
-  means no OpenAI chat endpoint there (or, with `model_not_found`, no such model).
-  `--dry-run` sends nothing: it says which backend a real run would check.
-- **The key is never printed**: the output shows its last four characters at most. A
-  write that sets it leaves the file at mode 600.
-- **An old nested file** (only `env` at the top, with claude-mem's keys in it) is left
-  alone: claude-mem rewrites it flat when it next starts. Start a session, then run setup
-  again.
-- **The scout has no affordable first target any more** (removed, or it starts with Claude)
-  while claude-mem still holds setup's keys: setup says so, and how to fix it (run setup
-  again once the scout starts with one, or `restore`).
-- `restore` removes the keys that still hold what setup wrote, so claude-mem goes back
-  to its own defaults; a key you changed since stays.
-
-### claude-mem from the portal
-
-The [portal](#the-portal)'s Machine page has a claude-mem card. It shows where claude-mem's
-summaries go, the key that opens that backend, and its quota fallback, each with who set it:
-claude-mem's own default, setup (from the scout slot), you in the portal, or you by hand in
-the file. **What claude-mem summarises from every session leaves this machine for the model
-you choose here**, and the card says so.
-
-- **Route and model**: Claude on your own login, or a model from the gateway's live list
-  (the same list, and the same check, as the Slots page: a model its backend does not list is
-  refused). It sets the five keys setup sets (above).
-- **Key**: the gateway's own key for that backend (what setup uses), or another key you paste
-  into a masked field. The key is never shown, printed or logged in full again (its last four
-  characters at most); the file stays at mode 600. A key that is one of the gateway's own
-  follows the backend: move the route from one backend to another and claude-mem gets the new
-  backend's key. A key you pasted stays with you.
-- **Fallback** (`CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER` and `…_MODEL`): what takes claude-mem's
-  work while its route's provider is limited. Off (claude-mem waits), Claude (claude-mem's own
-  Claude model, or one from the list), or a backend model — on any route. claude-mem ignores a
-  fallback whose provider is the route's own, so where the route is already a backend model the
-  fallback uses claude-mem's other OpenAI-shaped provider, **OpenRouter**, pointed at the backend
-  and model you pick (`CLAUDE_MEM_OPENROUTER_BASE_URL`, `…_MODEL`, `…_API_KEY`, which that choice
-  replaces): your summaries reach that backend either way. A Claude fallback needs a route that
-  is not Claude, for the same reason, and the card says so. Since claude-mem 13.37.0 an empty fallback means Claude,
-  with claude-mem's own model (`CLAUDE_MEM_QUOTA_FALLBACK_MODEL`, else `CLAUDE_MEM_MODEL`:
-  Haiku, unless you changed it), and the card shows it so, naming that model; `off` means none.
-  Before 13.37.0, an empty one means none (and "off" writes that).
-- **Let setup decide again** forgets your choices and runs setup's own claude-mem step: the
-  route follows the scout slot again, and the fallback goes back to claude-mem's default. A value
-  you set by hand and did not let the kit manage stays yours; one you took over is setup's again.
-
-The rules:
-
-- **Each change asks first**, then runs the kit's own code: a route, key or fallback that
-  sends work to a backend is checked with one tiny chat first, and nothing is written when it
-  does not answer, or when claude-mem's settings changed while it checked (another tab, say).
-  claude-mem reads its file each time it uses it, so no restart is needed.
-- **Your choice, kept.** Each write goes through setup's lock with a backup, is owned like
-  setup's keys, and is recorded as yours
-  (`~/.claude/cc-smart-dev-kit/claude-mem-choices.json`): a later `setup` leaves the provider
-  keys, and a fallback you chose, as they are. `restore` takes your writes out and removes
-  that record, so the next setup follows the scout slot again.
-- **A value you set by hand stays yours — until you take it over.** The card names each such
-  value at its top and marks each part a change to which it may refuse; a change it does refuse
-  says which value stops it: change that value in the file, or take it over. The **take-over**
-  is the card's **Let the kit manage these**: it records those values as cc-smart-dev-kit's own, so the route, the key and
-  the fallback can change, in place, with no page reload. `cc-smart-dev-kit claude-mem
-  take-over` (below) does it from your own terminal. Both name the values they would take and
-  ask first. **Nothing in claude-mem's settings file changes**:
-  each value stays exactly as it is until you pick another. `restore` puts a taken-over value
-  back as it was (one you changed in the file since stays yours). A key's value is never written
-  down: `restore` leaves a taken-over key exactly as you set it while it is still yours. Once
-  cc-smart-dev-kit replaced it, the key it wrote stays only next to the address it was written
-  for. Where `restore` puts your address back (a route that moved to a gateway backend, say),
-  your own key comes back with it, read from the kit's backup of your file — the path is named,
-  never the key. When no backup holds your key, the kit's key is removed and your address is left
-  with none: a key is never left next to an address it was not made for, a gateway backend's
-  or one you typed in the portal for another address.
-- claude-mem not installed, older than 13.29.0, or with a file it cannot read: the card says
-  why, with the command that fixes it.
-
-### `cc-smart-dev-kit claude-mem`
-
-The card's choices, from your own terminal. The command runs the same functions the Machine
-page's card does, with the same checks and the same lock, so a machine set here and one set from
-the page agree. It needs no Claude Code session and no portal.
-
-- `cc-smart-dev-kit claude-mem` (or `status`): where claude-mem's summaries go and the model
-  they run on, the key (never the key itself: none, the gateway's own key for that backend, or
-  your own), and the quota fallback with the model that fallback really runs on, each with who
-  set it: claude-mem's own default, setup from the scout slot, your choice (from the card or
-  from this command), or you by hand in claude-mem's file. It also names the choices a hand-set
-  value refuses, and points at the take-over.
-- `cc-smart-dev-kit claude-mem route claude|<backend>:<model>`: sends the summaries to Claude on
-  your own login, or to a backend model. The model is checked first, the way the card's list is:
-  the backend has to list it (`/v1/models`), and then one tiny chat goes to it with the key the
-  choice would use. Nothing is written when either check fails.
-- `cc-smart-dev-kit claude-mem key [--gateway]`: takes the key on **stdin**, never as an
-  argument, checks it with the tiny chat first, and never prints it. On a terminal it is read
-  with **no echo**; from a pipe or a file it is read as it is. `--gateway` puts the gateway's own
-  key for that backend back, as setup does.
-- `cc-smart-dev-kit claude-mem fallback off|claude [<claude model id>]|<backend>:<model>`: what
-  takes over while the route's provider is limited, under the rules above.
-- `cc-smart-dev-kit claude-mem take-over [--yes]`: records the values you set by hand in
-  claude-mem's file as cc-smart-dev-kit's own, so the route, the key and the fallback can change.
-  It names them and asks first; `--yes` skips the question, and with no terminal it is the only
-  way to take them over. A key's value is never written down, so `restore` leaves a taken-over
-  key as you set it. Once cc-smart-dev-kit replaced it, `restore` keeps the kit's key only with
-  the address it was written for; where your address comes back, your key comes back with it,
-  from the kit's backup of your file (with no backup that holds it, the kit's key is removed).
-
-Every write says what changed, and none needs a restart: claude-mem reads its settings file each
-time it uses it. Exit codes: 0 done, 1 a refusal or a failed check, 2 a wrong word or option.
+- `restore` does not uninstall it.
 
 ## Herdr GUI
 

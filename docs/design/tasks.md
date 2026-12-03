@@ -1,9 +1,9 @@
 # The kit's task list (D75, D76)
 
 D75 (2026-11-03, 1.10.0) replaces D68's split between claude-mem work state and Claude
-Code's task list. The kit owns tasks; claude-mem keeps memory. The tools and the command
-use the same operations. Setup denies the built-in task-writing tools, not background-job
-controls such as `TaskStop` and `TaskOutput`. D68's history is in [claude-mem](claude-mem.md).
+Code's task list. The kit owns tasks. The tools and the command use the same operations.
+Setup denies the built-in task-writing tools, not background-job controls such as `TaskStop`
+and `TaskOutput`. What setup still takes back of claude-mem is in [claude-mem](claude-mem.md).
 
 ## Why two stores
 
@@ -362,9 +362,7 @@ load it.`; when it is known and does not, `After an update, restart this session
 when it is unknown, both. herdr checks the same gate (`openPlansWorld` in `src/herdr/plans.ts`,
 and `startChild` and `adoptPlans` in `src/herdr/command.ts`), so `plans`, `plans --reserve`,
 `plans --release`, `start --task`, `start --plan` and `adopt` reserve, launch or move nothing
-under such a file. `task import claude-mem` (`src/tasks/command.ts`), the one store writer outside
-`ops.ts` and herdr, asks the same gate before it opens the store; its `--dry-run` writes nothing,
-so it still answers. A folder outside git has no project file, so no gate.
+under such a file. A folder outside git has no project file, so no gate.
 
 A claim belongs to the Claude process: pid plus start time, not just a session id. A task is
 the caller's own (`ownerOf` in `src/tasks/work/queries.ts`, the one rule the task tools and the
@@ -920,9 +918,8 @@ another says the project has a deploy skill but lists no `tasks.deployCommands`.
 `task_done`, `task_note`, `task_list`, `task_get`, `task_search`, `task_delete`, `task_take`.
 The server's own instructions (`TASK_SERVER_INSTRUCTIONS`) say that a step owed around a deploy is
 a deploy task, to list them before any deploy, production or database work, and to close each with
-evidence, pointing to the `tasks` skill. The CLI exposes the same operations, including the import
-of claude-mem's lists, branch lists, checks and the release gates; [README](../../README.md) lists
-their arguments. The `acks` table stays in the work store's schema, though nothing writes it: a
+evidence, pointing to the `tasks` skill. The CLI exposes the same operations, including
+branch lists, checks and the release gates; [README](../../README.md) lists their arguments. The `acks` table stays in the work store's schema, though nothing writes it: a
 4.x server still queries it, and `min_compatible` stays 1. `task_get` and `task show` cap
 long output and accept an offset. Search uses SQL `LIKE`, not FTS5.
 
@@ -1005,39 +1002,21 @@ event, which fires when the store's file or its write-ahead log changes ([portal
 [Setup](setup.md) owns registration, permissions and the managed settings, with restore
 support. Run `cc-smart-dev-kit setup` after updating, then restart Claude Code. Setup
 registers the launcher-backed server at user scope with `alwaysLoad: true`, asks for the
-allow entry, denies the five built-in list tools, withdraws its D68 opt-in, and turns off
-claude-mem work state. claude-mem seeds `"true"` itself, so only a `"true"` set after setup wrote
-`"false"` is the person's, and stays.
+allow entry, denies the five built-in list tools, and withdraws its D68 opt-in.
 
-Run `cc-smart-dev-kit task import claude-mem` once to move open lists. Each list becomes a plan
-with one phase; its items become tasks under that phase. claude-mem keeps
-lists per project, named for the folder, so the import reads the project named for the
-current folder (`--project` selects another stored one) and writes into that folder's kit
-project. It reads claude-mem's database read-only and refuses an unknown schema. It folds the
-work-state rows as claude-mem 15.5.0 does: in its order (by entry time), with the project
-name matched in any case, an entry with an empty item name as the list's own record, and
-`done`, `dropped`, `completed` and `failed` as closed. Each task keeps claude-mem's first and
-last entry times, so `tasks.staleDays` hides an old one; its history says when the kit
-imported it. A name longer than a subject may be is cut, and kept whole in the description.
-An item claude-mem marks `doing` is stored `in_progress`, with no maker and no claim. It is no
-session's work: the import is the kit's own write, so it is never judged as a plan's start
-(`insertTask` with a `reason`), and the item holds no plan (`isInFlight`). A start by a
-Claude process claims the task, and a task a session makes keeps its session id, so a session's
-work counts. Two starts store neither, and hold no plan: a start of a task no session made, by
-a terminal with no Claude identity or by a session known only by its id (no Claude process
-found).
-`--dry-run` makes every write and rolls them all back (`writeWork`'s `rehearse`), so it
-refuses what the real run refuses.
+`task import claude-mem`, which moved claude-mem's open lists into the kit's plans, was removed
+in 7.0.0, with its module; the command answers as any unknown word does. A person with open
+claude-mem lists imports them before updating (the README's 7.0.0 note says so). A row an older
+import made is still served: the task keeps claude-mem's first and last entry times, so
+`tasks.staleDays` still hides an old one, and its history says when the kit imported it. An
+item claude-mem marked `doing` was stored `in_progress`, with no maker and no claim. It is no
+session's work (`isSessionWork`), so it is never judged as a plan's start (`insertTask` with a
+`reason`), and the item holds no plan (`isInFlight`). A start by a Claude process claims the
+task, and a task a session makes keeps its session id, so a session's work counts. Two starts
+store neither, and hold no plan: a start of a task no session made, by a terminal with no Claude
+identity or by a session known only by its id (no Claude process found).
 
-claude-mem keeps its own data in work state too: `my-focus`, `my-rules` and
-`agent-lifecycle` (written as each subagent ends), and `owner-goals` with `owner-goals/<start>`
-for each past month. Those are not anyone's work, so the import leaves them out and says so.
-1.10.0 took them in; a later run drops the open tasks an earlier import made from them, with
-what is under them and an automatic note. A task a session made under the same name stays:
-only a task whose history starts with the import counts. A list with an open task a session
-made or changed under it stays open, and the run names those tasks: they may be someone's
-work. The repair runs even when claude-mem's database is gone.
-Doctor checks registration, permissions, the memory switch, work-store schema and
+Doctor checks registration, permissions, work-store schema and
 integrity, and the deploy task findings above. It does not replace the live checks in the contract.
 
 ## Not yet
