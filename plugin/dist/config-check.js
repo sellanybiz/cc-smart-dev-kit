@@ -5745,14 +5745,9 @@ var COMMAND = "cc-smart-dev-kit";
 
 // src/build-info/index.ts
 var info = {
-  version: "6.7.2",
+  version: "7.0.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
-    {
-      name: "claude-mem",
-      marketplace: "thedotmack",
-      version: ">=15.0.0"
-    },
     {
       name: "frontend-design",
       marketplace: "claude-plugins-official"
@@ -7801,7 +7796,7 @@ function parseWorkflowText(text, file) {
 }
 
 // src/entries/config-check.ts
-var FINGERPRINT = "017ad9b973a1e5beca067c00474a5584289769924b661251e57e92c9f2769237";
+var FINGERPRINT = "b51b2fe801927a795564fb083fd167dab01ca446dc48d6de601cae2d9ca64778";
 function answerOf(parse, isConfigError) {
   try {
     return { ok: true, value: parse(), fingerprint: FINGERPRINT };

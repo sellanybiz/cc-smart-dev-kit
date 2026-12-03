@@ -7,14 +7,9 @@ var COMMAND = "cc-smart-dev-kit";
 
 // src/build-info/index.ts
 var info = {
-  version: "6.7.2",
+  version: "7.0.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
-    {
-      name: "claude-mem",
-      marketplace: "thedotmack",
-      version: ">=15.0.0"
-    },
     {
       name: "frontend-design",
       marketplace: "claude-plugins-official"
@@ -99,21 +94,12 @@ function cliPaths(env = process.env) {
     portalHeldFile: join2(claudeConfigDir, "cc-smart-dev-kit", "portal-held.json"),
     omnirouteStateFile: join2(claudeConfigDir, "cc-smart-dev-kit", "omniroute.json"),
     routerUnitFile: join2(router.home, ".config", "systemd", "user", "cc-smart-dev-kit-router.service"),
-    claudeMemSettingsFile: join2(claudeMemDataDir(env, router.home), "settings.json"),
     routerSocketFile: join2(router.home, ".config", "systemd", "user", "cc-smart-dev-kit-router.socket"),
     workflowConfigFile: join2(router.home, ".config", "cc-smart-dev-kit", "workflow.json"),
     machinesFile: join2(router.home, ".config", "cc-smart-dev-kit", "machines.json"),
     tmuxConfFile: join2(router.home, ".tmux.conf"),
     tavilyKeyFile: join2(claudeConfigDir, "cc-smart-dev-kit", "tavily.key")
   };
-}
-function claudeMemDataDir(env, home) {
-  const dir = env.CLAUDE_MEM_DATA_DIR;
-  if (!dir)
-    return join2(home, ".claude-mem");
-  if (dir === "~")
-    return home;
-  return dir.startsWith("~/") ? join2(home, dir.slice(2)) : dir;
 }
 function tildify(path, home) {
   const rest = path.slice(home.length);
@@ -1689,20 +1675,6 @@ function applyOnce(file, options, owned) {
     changes.push({ path, before: current.found ? current.value : undefined, after: value });
     updated.push(recordFor(path, value));
   }
-  for (const [path, value] of options.claim ?? []) {
-    const current = getKey(data, path);
-    if (!current.found || !Bun.deepEquals(current.value, value, true)) {
-      skipped.push({ path, reason: "not the value it was taken over with; left alone" });
-      continue;
-    }
-    const record = recordFor(path, value);
-    record.taken = true;
-    if (isSecret(path))
-      record.wasSha256 = hashOf(value);
-    else
-      record.was = value;
-    updated.push(record);
-  }
   for (const [path, value] of options.release ?? []) {
     const current = getKey(data, path);
     if (ownership(ownedHere, path, current) !== "ours") {
@@ -2843,7 +2815,6 @@ var WRITTEN_VERSION = new RegExp(`v?(${NUMBER})(?:\\.(${NUMBER})(?:\\.(${NUMBER}
 
 // src/machine/companions.ts
 var MARKETPLACE_SOURCES = {
-  thedotmack: "thedotmack/claude-mem",
   "claude-plugins-official": "anthropics/claude-plugins-official"
 };
 function companions(dependencies = DEPENDENCIES) {
@@ -3034,11 +3005,11 @@ async function applyUpdate(paths, claude, run, say, onMajor) {
   const after = findUserInstall(paths.installedPluginsFile)?.version ?? null;
   return { after, before, detail: "", ok: true };
 }
-function neededDependencies(manifest) {
+function neededDependencies(manifest, own = DEPENDENCIES) {
   try {
     return readManifestDependencies(manifest);
   } catch {
-    return DEPENDENCIES;
+    return own;
   }
 }
 function companionsBehind(paths, dependencies) {

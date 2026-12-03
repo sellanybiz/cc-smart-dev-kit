@@ -39,14 +39,9 @@ var MIN_BUN = "1.4.3";
 
 // src/build-info/index.ts
 var info = {
-  version: "6.7.2",
+  version: "7.0.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
-    {
-      name: "claude-mem",
-      marketplace: "thedotmack",
-      version: ">=15.0.0"
-    },
     {
       name: "frontend-design",
       marketplace: "claude-plugins-official"
@@ -132,21 +127,12 @@ function cliPaths(env = process.env) {
     portalHeldFile: join3(claudeConfigDir, "cc-smart-dev-kit", "portal-held.json"),
     omnirouteStateFile: join3(claudeConfigDir, "cc-smart-dev-kit", "omniroute.json"),
     routerUnitFile: join3(router.home, ".config", "systemd", "user", "cc-smart-dev-kit-router.service"),
-    claudeMemSettingsFile: join3(claudeMemDataDir(env, router.home), "settings.json"),
     routerSocketFile: join3(router.home, ".config", "systemd", "user", "cc-smart-dev-kit-router.socket"),
     workflowConfigFile: join3(router.home, ".config", "cc-smart-dev-kit", "workflow.json"),
     machinesFile: join3(router.home, ".config", "cc-smart-dev-kit", "machines.json"),
     tmuxConfFile: join3(router.home, ".tmux.conf"),
     tavilyKeyFile: join3(claudeConfigDir, "cc-smart-dev-kit", "tavily.key")
   };
-}
-function claudeMemDataDir(env, home) {
-  const dir = env.CLAUDE_MEM_DATA_DIR;
-  if (!dir)
-    return join3(home, ".claude-mem");
-  if (dir === "~")
-    return home;
-  return dir.startsWith("~/") ? join3(home, dir.slice(2)) : dir;
 }
 function tildify(path, home) {
   const rest = path.slice(home.length);
@@ -6853,6 +6839,9 @@ function writeOwned(stateDir, owned) {
   atomicWrite(join8(stateDir, OWNED_FILE), `${JSON.stringify(owned, null, 2)}
 `, 384);
 }
+function ownedFiles(stateDir) {
+  return Object.entries(readOwned(stateDir)).filter(([, records]) => records.length > 0).map(([file]) => file);
+}
 function ownedKeys(stateDir, file) {
   return ownedRecords(stateDir, file).map((record) => record.path);
 }
@@ -7013,20 +7002,6 @@ function applyOnce(file, options, owned) {
     setKey(data, path, value);
     changes.push({ path, before: current.found ? current.value : undefined, after: value });
     updated.push(recordFor(path, value));
-  }
-  for (const [path, value] of options.claim ?? []) {
-    const current = getKey(data, path);
-    if (!current.found || !Bun.deepEquals(current.value, value, true)) {
-      skipped.push({ path, reason: "not the value it was taken over with; left alone" });
-      continue;
-    }
-    const record = recordFor(path, value);
-    record.taken = true;
-    if (isSecret(path))
-      record.wasSha256 = hashOf(value);
-    else
-      record.was = value;
-    updated.push(record);
   }
   for (const [path, value] of options.release ?? []) {
     const current = getKey(data, path);
@@ -12002,7 +11977,7 @@ var init_installed_plugins = __esm(() => {
 });
 
 // src/tasks/words.ts
-var TASK_TOOL, RETIRED_TASK_TOOLS, TASK_TOOLS_ALLOW_RULE, TASK_COMMAND, MAX_PHASE = 8, PHASE_RULE, OVERLAP_NOTE = "Overlap:", OVERLAP_WARNS, PLAN_FILES_WORDS, STACKED_ON_WORDS = "Plan task only: the slug of your own plan this plan is built on. The overlap warning skips that one plan, both ways, while it holds its files (open, or done and reserved until its pull request merges), one lead leads both, and this plan is built on its work: that plan records its branch and base, its branch has commits past the default branch and past that base, and this plan's start (its herdr start base, or its base with its own branch recorded) holds some of them and is on this plan's own branch; every other plan is still warned about. Never itself, a missing plan, another lead's plan or a loop; null clears it.";
+var TASK_TOOL, RETIRED_TASK_TOOLS, TODO_TOOLS_KEY = "CLAUDE_CODE_ENABLE_TODO_TOOLS", TASK_TOOLS_ALLOW_RULE, TASK_COMMAND, MAX_PHASE = 8, PHASE_RULE, OVERLAP_NOTE = "Overlap:", OVERLAP_WARNS, PLAN_FILES_WORDS, STACKED_ON_WORDS = "Plan task only: the slug of your own plan this plan is built on. The overlap warning skips that one plan, both ways, while it holds its files (open, or done and reserved until its pull request merges), one lead leads both, and this plan is built on its work: that plan records its branch and base, its branch has commits past the default branch and past that base, and this plan's start (its herdr start base, or its base with its own branch recorded) holds some of them and is on this plan's own branch; every other plan is still warned about. Never itself, a missing plan, another lead's plan or a loop; null clears it.";
 var init_words = __esm(() => {
   init_names();
   init_task_server_name();
@@ -23224,7 +23199,7 @@ import {
   unlinkSync as unlinkSync4
 } from "fs";
 import { dirname as dirname15, join as join32 } from "path";
-var PARSER_FINGERPRINT = "017ad9b973a1e5beca067c00474a5584289769924b661251e57e92c9f2769237";
+var PARSER_FINGERPRINT = "b51b2fe801927a795564fb083fd167dab01ca446dc48d6de601cae2d9ca64778";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -28399,7 +28374,6 @@ init_installed_plugins();
 init_user_json();
 import { existsSync as existsSync36 } from "fs";
 var MARKETPLACE_SOURCES = {
-  thedotmack: "thedotmack/claude-mem",
   "claude-plugins-official": "anthropics/claude-plugins-official"
 };
 function companions(dependencies = DEPENDENCIES) {
@@ -29382,11 +29356,11 @@ async function applyUpdate(paths, claude, run, say, onMajor) {
   const after = findUserInstall(paths.installedPluginsFile)?.version ?? null;
   return { after, before, detail: "", ok: true };
 }
-function neededDependencies(manifest) {
+function neededDependencies(manifest, own = DEPENDENCIES) {
   try {
     return readManifestDependencies(manifest);
   } catch {
-    return DEPENDENCIES;
+    return own;
   }
 }
 function companionsBehind(paths, dependencies) {
@@ -33114,7 +33088,7 @@ init_build_info();
 import { dirname as dirname32, extname as extname3, join as join82 } from "path";
 
 // src/cli/doctor.ts
-import { accessSync as accessSync4, constants as constants5, existsSync as existsSync64, readFileSync as readFileSync72 } from "fs";
+import { accessSync as accessSync4, constants as constants5, existsSync as existsSync65, readFileSync as readFileSync71 } from "fs";
 import { dirname as dirname31, join as join74 } from "path";
 init_build_info();
 
@@ -34806,389 +34780,173 @@ function heavyJobChecks(paths, limits, platform = hostPlatform()) {
   return checks;
 }
 
-// src/machine/claude-mem.ts
-init_names();
+// src/machine/claude-mem-retired.ts
+init_build_info();
 init_paths2();
-import { existsSync as existsSync53, readFileSync as readFileSync63, rmSync as rmSync13 } from "fs";
-import { join as join62 } from "path";
-init_installed_plugins();
 init_managed_json();
 init_write();
-var CLAUDE_MEM_ID = "claude-mem@thedotmack";
-var CLAUDE_MEM_MIN_VERSION = "13.29.0";
-var FALLBACK_PROVIDER = "CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER";
-var FALLBACK_MODEL = "CLAUDE_MEM_QUOTA_FALLBACK_MODEL";
-var RETIRED_KEYS = [FALLBACK_PROVIDER, FALLBACK_MODEL];
-var FALLBACK_OFF = "off";
-var CLAUDE_FALLBACK_SINCE = "13.37.0";
-var API_KEY = "CLAUDE_MEM_OPENAI_COMPAT_API_KEY";
-var API_KEY_POOL = "CLAUDE_MEM_OPENAI_COMPAT_API_KEYS";
-var PROVIDER = "CLAUDE_MEM_PROVIDER";
-var PRESET = "CLAUDE_MEM_OPENAI_COMPAT_PRESET";
-var BASE_URL = "CLAUDE_MEM_OPENAI_COMPAT_BASE_URL";
-var MODEL = "CLAUDE_MEM_OPENAI_COMPAT_MODEL";
-var OPENAI_COMPATIBLE = "openai-compatible";
-var CUSTOM_PRESET = "custom";
-var CLAUDE_MODEL = "CLAUDE_MEM_MODEL";
-var CLAUDE_PROVIDER = "claude";
-var PROVIDER_KEYS = [PROVIDER, PRESET, BASE_URL, MODEL, API_KEY];
-var OPENROUTER = "openrouter";
-var OPENROUTER_DEFAULT_MODEL = "cohere/north-mini-code:free";
-var OPENROUTER_BASE_URL = "CLAUDE_MEM_OPENROUTER_BASE_URL";
-var OPENROUTER_MODEL = "CLAUDE_MEM_OPENROUTER_MODEL";
-var OPENROUTER_API_KEY = "CLAUDE_MEM_OPENROUTER_API_KEY";
-var OPENROUTER_API_KEY_POOL = "CLAUDE_MEM_OPENROUTER_API_KEYS";
-var OPENROUTER_KEYS = [OPENROUTER_BASE_URL, OPENROUTER_MODEL, OPENROUTER_API_KEY];
-var START_BLOCK_KEYS = [
-  "CLAUDE_MEM_WORK_STATE_ENABLED",
-  "CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED"
-];
-var WORK_STATE_KEY = START_BLOCK_KEYS[0];
-var MEMORY_USE_KEY = START_BLOCK_KEYS[1];
-var START_BLOCK_OFF = "false";
-var TODO_TOOLS_KEY = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
-var UNCHOSEN = {
-  [PROVIDER]: ["", CLAUDE_PROVIDER],
-  [PRESET]: [""],
-  [BASE_URL]: [""],
-  [MODEL]: [""],
-  [API_KEY]: [""],
-  [START_BLOCK_KEYS[0]]: ["", "true"],
-  [START_BLOCK_KEYS[1]]: ["", "true"],
-  [FALLBACK_PROVIDER]: ["", CLAUDE_PROVIDER],
-  [FALLBACK_MODEL]: [""],
-  [OPENROUTER_BASE_URL]: [""],
-  [OPENROUTER_MODEL]: ["", OPENROUTER_DEFAULT_MODEL],
-  [OPENROUTER_API_KEY]: [""]
-};
-var unchosen = (path, value) => typeof value === "string" && (UNCHOSEN[path.at(-1) ?? ""] ?? []).includes(value);
-function compatBaseUrl(backendBaseUrl) {
-  return `${backendBaseUrl}/v1`;
+import { existsSync as existsSync53, rmSync as rmSync13 } from "fs";
+import { join as join62 } from "path";
+var CLAUDE_MEM_RETIRED_IN = "7.0.0";
+var KEY_PREFIX = "CLAUDE_MEM_";
+var CHOICES_FILE = "claude-mem-choices.json";
+var isClaudeMemRecord = (record) => record.path.at(-1)?.startsWith(KEY_PREFIX) ?? false;
+function claudeMemLeftovers(paths) {
+  const files = [];
+  for (const file of ownedFiles(paths.stateDir)) {
+    const records = ownedRecords(paths.stateDir, file).filter(isClaudeMemRecord);
+    if (records.length > 0)
+      files.push({ file, records });
+  }
+  const choicesFile = join62(paths.stateDir, CHOICES_FILE);
+  return { files, choicesFile: existsSync53(choicesFile) ? choicesFile : null };
 }
-function gatewayAffordableTarget(gatewayConfigFile, after) {
-  let config;
-  if (after !== undefined) {
-    config = after;
-  } else {
-    if (!existsSync53(gatewayConfigFile))
-      return { reason: "the gateway is not set up" };
-    try {
-      config = loadConfigFile(gatewayConfigFile);
-    } catch (error) {
-      return { reason: `gateway.json cannot be used (${messageOf(error)})` };
-    }
+var KEEPER_NOTE = "  If you keep claude-mem, its to-do list and memory-use block come back at session start, and its summaries run on its own default, on your Claude login. " + 'To avoid that, uninstall claude-mem, or set CLAUDE_MEM_WORK_STATE_ENABLED and CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED to "false" by hand in its settings.';
+function claudeMemLeftoverCheck(paths) {
+  let left;
+  try {
+    left = claudeMemLeftovers(paths);
+  } catch (error) {
+    return {
+      ok: false,
+      text: `what an older ${PLUGIN} left in claude-mem's settings cannot be found: ${error instanceof Error ? error.message : String(error)}`,
+      fix: `repair or delete ${join62(paths.stateDir, "owned.json")} by hand, then run ${COMMAND} setup`
+    };
   }
-  const slot = familySlotKey("haiku");
-  if (slot === null)
-    return { reason: "the scout slot is unknown" };
-  const first = config.slots[slot]?.[0];
-  if (first === undefined)
-    return { claude: true };
-  const parsed = parseTarget(first);
-  if ("error" in parsed) {
-    return { reason: `${slot} starts with ${first}, not an affordable model` };
+  const owed = left.files.map(({ file, records }) => `${records.length === 1 ? "one key" : `${records.length} keys`} in ${tildify(file, paths.home)}`);
+  if (left.choicesFile !== null) {
+    owed.push(`the choices file ${tildify(left.choicesFile, paths.home)}`);
   }
-  if (parsed.target.kind !== "backend")
-    return { claude: true };
-  const backend = config.backends[parsed.target.backend];
-  if (backend === undefined)
-    return { reason: `${first} names no backend in gateway.json` };
+  if (owed.length === 0)
+    return null;
   return {
-    target: {
-      backend: parsed.target.backend,
-      baseUrl: compatBaseUrl(backend.baseUrl),
-      model: parsed.target.model,
-      apiKey: backend.apiKey
-    }
+    ok: false,
+    text: `${PLUGIN} no longer manages claude-mem (${CLAUDE_MEM_RETIRED_IN}), and setup has not taken back ${owed.join(", ")} yet`,
+    fix: `${COMMAND} setup`
   };
 }
-var CHOICES_FILE = "claude-mem-choices.json";
-function readChoicesFile(stateDir) {
+
+// src/setup/auto-memory.ts
+init_build_info();
+import { existsSync as existsSync54 } from "fs";
+
+// src/update/opt-out.ts
+init_user_json();
+var UPDATE_BLOCKING_VARS = [
+  "DISABLE_AUTOUPDATER",
+  "DISABLE_UPDATES",
+  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
+];
+var FORCE_PLUGIN_UPDATES_VAR = "FORCE_AUTOUPDATE_PLUGINS";
+function isSet(value) {
+  if (typeof value !== "string")
+    return false;
+  return !["", "0", "false", "no", "off"].includes(value.trim().toLowerCase());
+}
+function settingsEnv(settingsFile) {
   try {
-    const parsed = JSON.parse(readFileSync63(join62(stateDir, CHOICES_FILE), "utf8"));
-    return isObject2(parsed) ? parsed : {};
+    const parsed = readUserJson(settingsFile);
+    const env = parsed?.env;
+    return typeof env === "object" && env !== null && !Array.isArray(env) ? env : {};
   } catch {
     return {};
   }
 }
-function readChoices(stateDir, file) {
-  const records = readChoicesFile(stateDir)[file];
-  return Array.isArray(records) ? records.filter((record) => isObject2(record) && Array.isArray(record.path) && record.path.every((part) => typeof part === "string") && typeof record.owned === "boolean") : [];
-}
-function writeChoices(stateDir, file, records) {
-  const all = readChoicesFile(stateDir);
-  if (records.length === 0)
-    delete all[file];
-  else
-    all[file] = records;
-  atomicWrite(join62(stateDir, CHOICES_FILE), `${JSON.stringify(all, null, 2)}
-`, 384);
-}
-function readClaudeMemSettings(paths) {
-  const file = paths.claudeMemSettingsFile;
-  const short = tildify(file, paths.home);
-  let data;
-  try {
-    data = readJsonObject(file).data;
-  } catch {
-    return {
-      problem: `${short} cannot be read (it is not valid JSON, or not a JSON object). Fix it by hand, then run ${COMMAND} setup again.`
-    };
-  }
-  const env = data.env;
-  const nested = isObject2(env) && Object.keys(env).some((key) => key.startsWith("CLAUDE_MEM_"));
-  return {
-    data,
-    at: (key) => nested ? ["env", key] : [key],
-    records: ownedRecords(paths.stateDir, realTarget(file)),
-    choices: readChoices(paths.stateDir, realTarget(file)),
-    short
-  };
-}
-function isPersonsChoice(read, key) {
-  const path = read.at(key);
-  const current = getKey(read.data, path);
-  const choice = read.choices.find((record) => samePath(record.path, path));
-  if (choice === undefined || !hasValue(choice))
-    return false;
-  if (ownership([choice], path, current) !== "ours")
-    return false;
-  const owned = ownership(read.records, path, current);
-  return choice.owned ? owned === "ours" : owned === "none" && unchosen(path, current.value);
-}
-function hasValue(record) {
-  return record.sha256 !== undefined || Object.hasOwn(record, "value");
-}
-function readStartBlocks(paths) {
-  const install = findUserInstall(paths.installedPluginsFile, CLAUDE_MEM_ID);
-  if (install === null || !existsSync53(install.installPath))
-    return null;
-  const read = readClaudeMemSettings(paths);
-  if ("problem" in read)
-    return read;
-  return START_BLOCK_KEYS.map((key) => {
-    const path = read.at(key);
-    const current = getKey(read.data, path);
-    if (!current.found)
-      return { key, value: null, by: "default" };
-    const value = typeof current.value === "string" ? current.value : null;
-    const record = read.records.find((entry) => samePath(entry.path, path));
-    if (record !== undefined) {
-      const ours = record.sha256 === undefined && (Object.hasOwn(record, "value") ? Bun.deepEquals(record.value, current.value) : true);
-      return { key, value, by: ours ? "setup" : "person" };
-    }
-    return {
-      key,
-      value,
-      by: unchosen(path, current.value) ? "default" : "person"
-    };
+function updateOptOuts(env, fromSettings) {
+  const where = (name) => ({
+    inEnv: isSet(env[name]),
+    inSettings: isSet(fromSettings[name]),
+    name
   });
+  const force = where(FORCE_PLUGIN_UPDATES_VAR);
+  if (force.inEnv || force.inSettings)
+    return { blocking: [], forced: true };
+  const blocking = UPDATE_BLOCKING_VARS.map(where).filter((v) => v.inEnv || v.inSettings);
+  return { blocking, forced: false };
 }
-function shownStartBlock(value) {
-  return JSON.stringify(value);
+
+// src/setup/auto-memory.ts
+init_managed_json();
+init_user_json();
+init_write();
+var AUTO_MEMORY_KEY = ["autoMemoryEnabled"];
+var AUTO_MEMORY_OFF_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
+var KEY_NAME = AUTO_MEMORY_KEY.join(".");
+var TURN_ON = "to turn it on, remove the key or use /memory";
+function autoMemoryState(settingsFile, stateDir) {
+  const current = getKey(readJsonObject(settingsFile).data, AUTO_MEMORY_KEY);
+  const whose = ownership(ownedRecords(stateDir, realTarget(settingsFile)), AUTO_MEMORY_KEY, current);
+  if (current.found) {
+    return whose === "ours" && current.value === true ? { kind: "ours" } : { kind: "yours", value: current.value };
+  }
+  return whose === "none" ? { kind: "unset" } : { kind: "removed" };
 }
-function planStartBlocks(read, notes) {
-  const planned = [];
-  for (const key of START_BLOCK_KEYS) {
-    const path = read.at(key);
-    const current = getKey(read.data, path);
-    if (!current.found || Bun.deepEquals(current.value, START_BLOCK_OFF)) {
-      planned.push([path, START_BLOCK_OFF]);
-      continue;
-    }
-    const record = read.records.find((entry) => samePath(entry.path, path));
-    const theirs = record !== undefined && Object.hasOwn(record, "value");
-    if (!theirs && unchosen(path, current.value)) {
-      planned.push([path, START_BLOCK_OFF]);
-      continue;
-    }
-    notes.push(`! claude-mem settings left alone: ${key} is ${shownStartBlock(current.value)} in ${read.short} (your choice)`);
+function autoMemoryLine(state, settingsFile) {
+  switch (state.kind) {
+    case "ours":
+      return {
+        mark: "info",
+        text: `auto memory: on (${KEY_NAME} is true in ${settingsFile}, set by ${COMMAND}); /memory in Claude Code turns it off`
+      };
+    case "yours":
+      if (state.value === true) {
+        return {
+          mark: "info",
+          text: `auto memory: on (your own ${KEY_NAME} in ${settingsFile})`
+        };
+      }
+      return {
+        mark: "warn",
+        text: state.value === false ? `auto memory is off by your own ${KEY_NAME} in ${settingsFile}, and the kit keeps lasting facts there; ${TURN_ON}` : `auto memory may be off: your own ${KEY_NAME} in ${settingsFile} is ${JSON.stringify(state.value)}, not true, and the kit keeps lasting facts there; ${TURN_ON}`
+      };
+    case "removed":
+      return {
+        mark: "info",
+        text: `auto memory: Claude Code's own default, which is on (you removed ${KEY_NAME} from ${settingsFile}; ${COMMAND} leaves it removed)`
+      };
+    case "unset":
+      return {
+        mark: "info",
+        text: `auto memory: Claude Code's own default, which is on; to have the kit set it too, run: ${COMMAND} setup`
+      };
   }
-  return planned;
 }
-function leftAloneNote(read, key, value) {
-  const shown = key === API_KEY ? "another key" : shownClaudeMemValue(read.at(key), value);
-  return `  claude-mem settings left alone: ${key} is ${shown} in ${read.short} (your choice)`;
-}
-function planBackToClaude(read, notes) {
-  const setups = [];
-  let theirs = null;
-  for (const key of PROVIDER_KEYS) {
-    const path = read.at(key);
-    const current = getKey(read.data, path);
-    if (!current.found)
-      continue;
-    const whose = ownership(read.records, path, current, unchosen);
-    if (whose === "ours") {
-      setups.push(path);
-    } else if (theirs === null && !(whose === "none" && unchosen(path, current.value))) {
-      theirs = leftAloneNote(read, key, current.value);
-    }
-  }
-  if (setups.length === 0)
-    return [];
-  if (theirs !== null) {
-    notes.push(theirs);
-    return [];
-  }
-  notes.push(`  claude-mem goes back to Claude on your own login: the scout slot is Claude, and the provider keys ${COMMAND} set are taken out`);
-  return setups;
-}
-function planProvider(paths, install, read, notes, after) {
-  const none = { provider: null, remove: [] };
-  const chosen = PROVIDER_KEYS.find((key) => isPersonsChoice(read, key));
-  if (chosen !== undefined) {
-    notes.push(`  claude-mem settings left alone: you chose ${chosen} in the portal (your choice)`);
-    return none;
-  }
-  const affordable = gatewayAffordableTarget(paths.gatewayConfigFile, after);
-  if ("claude" in affordable)
-    return { provider: null, remove: planBackToClaude(read, notes) };
-  if ("reason" in affordable) {
-    const provider = getKey(read.data, read.at(PROVIDER));
-    if (provider.found && ownership(read.records, read.at(PROVIDER), provider) === "ours") {
-      notes.push(`! claude-mem still uses the backend ${COMMAND} set for it, but ${affordable.reason}. To send its summaries to Claude again: ${COMMAND} claude-mem route claude`);
-    }
-    return none;
-  }
-  const version = comparableVersion(install.version);
-  if (version === null || Bun.semver.order(version, CLAUDE_MEM_MIN_VERSION) < 0) {
-    const companion = companions().find((entry) => entry.id === CLAUDE_MEM_ID);
-    const state = companion === undefined ? null : companionState(paths, companion).kind;
-    if (state !== "outside-range" && state !== "unknown-version") {
-      notes.push(`! claude-mem settings left alone: ${version === null ? `claude-mem's version ${install.version ?? "(none)"} is unknown, so cc-smart-dev-kit cannot tell whether it has what they need (${CLAUDE_MEM_MIN_VERSION} or newer). Run: claude plugin update ${CLAUDE_MEM_ID}` : `claude-mem ${install.version} is older than ${CLAUDE_MEM_MIN_VERSION}, which brought what they need. Run: claude plugin update ${CLAUDE_MEM_ID}`}`);
-    }
-    return none;
-  }
-  const pool = getKey(read.data, read.at(API_KEY_POOL));
-  if (pool.found && typeof pool.value === "string" && pool.value.trim() !== "") {
-    notes.push(`  claude-mem settings left alone: ${API_KEY_POOL} holds your own keys in ${read.short} (your choice)`);
-    return none;
-  }
-  const target = affordable.target;
-  const wanted = {
-    [PROVIDER]: OPENAI_COMPATIBLE,
-    [PRESET]: CUSTOM_PRESET,
-    [BASE_URL]: target.baseUrl,
-    [MODEL]: target.model,
-    [API_KEY]: target.apiKey
-  };
-  for (const [key, value] of Object.entries(wanted)) {
-    const path = read.at(key);
-    const current = getKey(read.data, path);
-    if (!current.found || current.value === value)
-      continue;
-    const whose = ownership(read.records, path, current, unchosen);
-    if (whose === "ours" || whose === "none" && unchosen(path, current.value))
-      continue;
-    notes.push(leftAloneNote(read, key, current.value));
-    return none;
-  }
-  return {
-    provider: {
-      target,
-      set: Object.entries(wanted).map(([key, value]) => [read.at(key), value])
-    },
-    remove: []
-  };
-}
-function isOldNestedForm(data) {
-  return isObject2(data.env) && Object.keys(data).every((key) => key === "env");
-}
-function claudeMemPlan(paths, gatewayAfter) {
-  const install = findUserInstall(paths.installedPluginsFile, CLAUDE_MEM_ID);
-  if (install === null || !existsSync53(install.installPath))
-    return { notInstalled: true };
-  const read = readClaudeMemSettings(paths);
-  if ("problem" in read)
-    return { note: `! claude-mem settings left alone: ${read.problem}` };
-  const left = (why) => ({ note: `! claude-mem settings left alone: ${why}` });
-  if (isOldNestedForm(read.data)) {
-    return left(`${read.short} is in claude-mem's old nested form, which claude-mem rewrites when it next starts. Start a Claude Code session, then run cc-smart-dev-kit setup again.`);
-  }
-  const notes = [];
-  const startBlocks = planStartBlocks(read, notes);
-  const { provider, remove: backToClaude } = planProvider(paths, install, read, notes, gatewayAfter);
-  return {
-    plan: {
-      remove: [
-        ...RETIRED_KEYS.filter((key) => !isPersonsChoice(read, key)).map(read.at),
-        ...backToClaude
-      ],
-      startBlocks,
-      provider,
-      notes,
-      withdraw: []
-    }
-  };
-}
-async function checkAffordableTarget(target, timeoutMs = 30000) {
-  const url = `${target.baseUrl}/chat/completions`;
-  const where = redactUrl(url);
-  const hide = (text) => target.apiKey === "" ? text : text.replaceAll(target.apiKey, maskKey(target.apiKey));
-  let response;
-  try {
-    response = await backendFetch(url, {
-      method: "POST",
-      headers: { authorization: `Bearer ${target.apiKey}`, "content-type": "application/json" },
-      body: JSON.stringify({
-        model: target.model,
-        messages: [{ role: "user", content: "Say OK." }],
-        max_tokens: 1
-      }),
-      signal: AbortSignal.timeout(timeoutMs)
+function autoMemoryOff(options) {
+  const switches = [];
+  if (isSet(options.env[AUTO_MEMORY_OFF_ENV])) {
+    switches.push({
+      text: `${AUTO_MEMORY_OFF_ENV} is set in your environment`,
+      fix: `remove ${AUTO_MEMORY_OFF_ENV} from your environment`
     });
-  } catch (error) {
-    const said = maskedLine(messageOf(error), [target.apiKey], 200);
-    return hide(`${target.backend} did not answer at ${where} (${said})`);
   }
-  if (response.ok) {
-    await response.body?.cancel();
-    return null;
+  const strongestFirst = [...options.projectFiles].reverse();
+  for (const file of [...strongestFirst, options.userFile]) {
+    if (isSet(settingsEnv(file)[AUTO_MEMORY_OFF_ENV])) {
+      const place = `the env of ${options.shown(file)}`;
+      switches.push({
+        text: `${AUTO_MEMORY_OFF_ENV} is set in ${place}`,
+        fix: `remove ${AUTO_MEMORY_OFF_ENV} from ${place}`
+      });
+    }
   }
-  const status = response.status;
-  let code;
+  const decided = strongestFirst.map((file) => ({ file, value: projectKey2(file) })).find((entry) => typeof entry.value === "boolean");
+  if (decided?.value === false) {
+    switches.push({
+      text: `${KEY_NAME} is false in ${options.shown(decided.file)}`,
+      fix: `remove ${KEY_NAME} from ${options.shown(decided.file)}, or set it to true there`
+    });
+  }
+  return { switches, turnedOnBy: decided?.value === true ? decided.file : null };
+}
+function projectKey2(file) {
+  if (!existsSync54(file))
+    return;
   try {
-    code = (await response.json())?.error?.code;
+    const parsed = readUserJson(file);
+    return isObject2(parsed) ? getKey(parsed, AUTO_MEMORY_KEY).value : undefined;
   } catch {
-    code = undefined;
+    return;
   }
-  if (status === 401 || status === 403)
-    return `${target.backend} refused its key (HTTP ${status})`;
-  if (status === 404 && code === "model_not_found") {
-    return `${target.backend} does not serve the model ${target.model} (HTTP 404)`;
-  }
-  if (status === 404)
-    return `${target.backend} has no OpenAI chat endpoint at ${where} (HTTP 404)`;
-  return `${target.backend} answered HTTP ${status} to a one-token chat request for ${target.model} at ${where}`;
-}
-function isSecretPath(path) {
-  const key = path.at(-1);
-  return key === API_KEY || key === OPENROUTER_API_KEY || key === OPENROUTER_API_KEY_POOL;
-}
-function applyClaudeMem(paths, plan, dryRun) {
-  return applyManagedJson({
-    file: paths.claudeMemSettingsFile,
-    stateDir: paths.stateDir,
-    set: [...plan.startBlocks, ...plan.provider?.set ?? []],
-    remove: plan.remove,
-    withdraw: plan.withdraw,
-    dryRun,
-    unchosen,
-    secret: isSecretPath
-  });
-}
-function shownClaudeMemValue(path, value) {
-  if (value === undefined)
-    return "(none)";
-  if (isSecretPath(path) && typeof value === "string" && value !== "") {
-    return JSON.stringify(maskKey(value));
-  }
-  const key = path.at(-1);
-  if ((key === BASE_URL || key === OPENROUTER_BASE_URL) && typeof value === "string" && value !== "") {
-    return JSON.stringify(backendAddress(value) ?? "(an address that is not a URL)");
-  }
-  return JSON.stringify(value);
 }
 
 // src/setup/auto-update.ts
@@ -35212,7 +34970,7 @@ function autoUpdateState(paths) {
 init_installed_plugins();
 
 // src/setup/instructions.ts
-import { existsSync as existsSync55, readdirSync as readdirSync20, readFileSync as readFileSync65, rmSync as rmSync14 } from "fs";
+import { existsSync as existsSync56, readdirSync as readdirSync20, readFileSync as readFileSync64, rmSync as rmSync14 } from "fs";
 import { join as join64, relative as relative5, sep as sep3 } from "path";
 init_path_compare();
 init_installed_plugins();
@@ -35224,7 +34982,7 @@ init_path_compare();
 // src/setup/managed-entries.ts
 init_managed_json();
 init_write();
-import { existsSync as existsSync54, readFileSync as readFileSync64 } from "fs";
+import { existsSync as existsSync55, readFileSync as readFileSync63 } from "fs";
 import { join as join63 } from "path";
 var OWNED_ENTRIES_FILE = "owned-entries.json";
 var ANCHOR_SOURCE = "";
@@ -35236,9 +34994,9 @@ function isOwnedEntry(value) {
 }
 function readOwnedEntries(stateDir) {
   const file = join63(stateDir, OWNED_ENTRIES_FILE);
-  if (!existsSync54(file))
+  if (!existsSync55(file))
     return {};
-  const parsed = JSON.parse(readFileSync64(file, "utf8"));
+  const parsed = JSON.parse(readFileSync63(file, "utf8"));
   const valid = isObject2(parsed) && Object.values(parsed).every((lists) => isObject2(lists) && Object.values(lists).every((list) => Array.isArray(list) && list.every(isOwnedEntry)));
   if (!valid) {
     throw new Error(`Invalid ${file}: expected { <file>: { <key path>: [{ "entry", "source" }] } }`);
@@ -35411,13 +35169,13 @@ function versionStampFile(stateDir) {
   return join64(stateDir, "instructions-version");
 }
 function instructionsOptedOut(stateDir) {
-  return existsSync55(optOutFile(stateDir));
+  return existsSync56(optOutFile(stateDir));
 }
 function readVersionStamp(stateDir) {
   const file = versionStampFile(stateDir);
-  if (!existsSync55(file))
+  if (!existsSync56(file))
     return null;
-  const version = readFileSync65(file, "utf8").trim();
+  const version = readFileSync64(file, "utf8").trim();
   return version === "" ? null : version;
 }
 function instructionsPaths(paths, source) {
@@ -35433,7 +35191,7 @@ function instructionsPaths(paths, source) {
 }
 function instructionsFolder(bundleDir) {
   const beside = join64(bundleDir, "..", "instructions");
-  return existsSync55(beside) ? beside : join64(bundleDir, "..", "..", "plugin", "instructions");
+  return existsSync56(beside) ? beside : join64(bundleDir, "..", "..", "plugin", "instructions");
 }
 function claudeImportPath(path, home) {
   const rest = path.slice(home.length);
@@ -35448,7 +35206,7 @@ function instructionsBlockBody(importPath) {
 `);
 }
 function listInstructionFiles(source) {
-  if (!existsSync55(source)) {
+  if (!existsSync56(source)) {
     throw new Error(`The plugin's instructions folder is missing: ${source}. Reinstall the plugin.`);
   }
   const files = readdirSync20(source, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".md")).map((entry) => relative5(source, join64(entry.parentPath, entry.name)).split(sep3).join("/")).sort();
@@ -35478,16 +35236,16 @@ function copyDifferences(paths) {
   const out = [];
   for (const name of files) {
     const copy = join64(paths.target, name);
-    if (!existsSync55(copy))
+    if (!existsSync56(copy))
       out.push(`${name} is missing`);
-    else if (readFileSync65(copy, "utf8") !== readFileSync65(join64(paths.source, name), "utf8")) {
+    else if (readFileSync64(copy, "utf8") !== readFileSync64(join64(paths.source, name), "utf8")) {
       out.push(`${name} differs`);
     }
   }
   const root = realTarget(paths.target);
   const wanted = new Set(files.map((name) => realTarget(join64(paths.target, name))));
   for (const file of trackedCopies(paths.target, paths.stateDir)) {
-    if (!wanted.has(file) && existsSync55(file)) {
+    if (!wanted.has(file) && existsSync56(file)) {
       out.push(`${relative5(root, file).split(sep3).join("/")} is not shipped any more`);
     }
   }
@@ -35681,34 +35439,6 @@ var TASK_DENY_PATH = ["permissions", "deny"];
 init_user_json();
 init_words();
 init_db();
-
-// src/update/opt-out.ts
-init_user_json();
-var UPDATE_BLOCKING_VARS = [
-  "DISABLE_AUTOUPDATER",
-  "DISABLE_UPDATES",
-  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
-];
-var FORCE_PLUGIN_UPDATES_VAR = "FORCE_AUTOUPDATE_PLUGINS";
-function isSet(value) {
-  if (typeof value !== "string")
-    return false;
-  return !["", "0", "false", "no", "off"].includes(value.trim().toLowerCase());
-}
-function updateOptOuts(env, fromSettings) {
-  const where = (name) => ({
-    inEnv: isSet(env[name]),
-    inSettings: isSet(fromSettings[name]),
-    name
-  });
-  const force = where(FORCE_PLUGIN_UPDATES_VAR);
-  if (force.inEnv || force.inSettings)
-    return { blocking: [], forced: true };
-  const blocking = UPDATE_BLOCKING_VARS.map(where).filter((v) => v.inEnv || v.inSettings);
-  return { blocking, forced: false };
-}
-
-// src/cli/doctor.ts
 init_state();
 
 // src/cli/git-bash.ts
@@ -35775,11 +35505,11 @@ init_git();
 import {
   closeSync as closeSync11,
   constants as constants4,
-  existsSync as existsSync63,
+  existsSync as existsSync64,
   fstatSync as fstatSync3,
   openSync as openSync11,
   readdirSync as readdirSync21,
-  readFileSync as readFileSync71,
+  readFileSync as readFileSync70,
   readSync as readSync7,
   realpathSync as realpathSync10,
   statSync as statSync25
@@ -35790,7 +35520,7 @@ import { isAbsolute as isAbsolute5, join as join73, relative as relative6, resol
 init_names();
 init_command();
 import { createHash as createHash9 } from "crypto";
-import { existsSync as existsSync56, mkdirSync as mkdirSync22, writeFileSync as writeFileSync9 } from "fs";
+import { existsSync as existsSync57, mkdirSync as mkdirSync22, writeFileSync as writeFileSync9 } from "fs";
 import { tmpdir as tmpdir5 } from "os";
 import { join as join65 } from "path";
 
@@ -36868,7 +36598,7 @@ async function afterMerge(context) {
     now: Date.now(),
     pr,
     sameRepo: pr !== null && origin.ok && sameRepository(pr.url, origin.out),
-    seen: record !== null && existsSync56(record),
+    seen: record !== null && existsSync57(record),
     target,
     worktree
   });
@@ -37410,7 +37140,7 @@ var builderFinishHook = {
 // src/hooks/fable-session.ts
 init_names();
 import { createHash as createHash10 } from "crypto";
-import { existsSync as existsSync58, mkdirSync as mkdirSync24, writeFileSync as writeFileSync11 } from "fs";
+import { existsSync as existsSync59, mkdirSync as mkdirSync24, writeFileSync as writeFileSync11 } from "fs";
 import { dirname as dirname26, join as join67 } from "path";
 
 // src/models/launch-policy.ts
@@ -37547,7 +37277,7 @@ function sessionGatewayOf(paths, env) {
 
 // src/hooks/session-name.ts
 init_names();
-import { existsSync as existsSync57, mkdirSync as mkdirSync23, readFileSync as readFileSync66, renameSync as renameSync4, rmSync as rmSync15, writeFileSync as writeFileSync10 } from "fs";
+import { existsSync as existsSync58, mkdirSync as mkdirSync23, readFileSync as readFileSync65, renameSync as renameSync4, rmSync as rmSync15, writeFileSync as writeFileSync10 } from "fs";
 import { tmpdir as tmpdir6 } from "os";
 import { join as join66 } from "path";
 var MAX_SESSION_NAME = 60;
@@ -37566,7 +37296,7 @@ function namesDir(env) {
 }
 function readName(file) {
   try {
-    return existsSync57(file) ? cleanSessionName(readFileSync66(file, "utf8")) : null;
+    return existsSync58(file) ? cleanSessionName(readFileSync65(file, "utf8")) : null;
   } catch {
     return null;
   }
@@ -37611,7 +37341,7 @@ function sessionName(context) {
     return addContext(event, note);
   }
   if (wanted === null) {
-    if (existsSync57(reminded))
+    if (existsSync58(reminded))
       return SILENT;
     mkdirSync23(namesDir(env), { recursive: true });
     writeAtomic(reminded, "reminded");
@@ -37682,13 +37412,13 @@ function fableSession(input, env, paths) {
     return SILENT;
   const fableMark = sessionMark(env, sessionId, "fable");
   const leadMark = sessionMark(env, sessionId, "lead");
-  if (existsSync58(fableMark) && existsSync58(leadMark))
+  if (existsSync59(fableMark) && existsSync59(leadMark))
     return SILENT;
   const session = currentModel(event, input, env);
   if (session === null)
     return SILENT;
   const judged = judgedMark(env, sessionId, session.model, session.served);
-  if (existsSync58(judged))
+  if (existsSync59(judged))
     return SILENT;
   const real = resolveSessionModel(session, sessionGatewayOf(paths, env), env);
   const verdict = leadVerdict(real);
@@ -37713,19 +37443,19 @@ var fableSessionHook = {
 };
 
 // src/hooks/job-route.ts
-import { existsSync as existsSync60 } from "fs";
+import { existsSync as existsSync61 } from "fs";
 init_kind_defaults();
 
 // src/jobs/package-scripts.ts
 init_user_json();
-import { existsSync as existsSync59, readFileSync as readFileSync67, statSync as statSync24 } from "fs";
+import { existsSync as existsSync60, readFileSync as readFileSync66, statSync as statSync24 } from "fs";
 import { dirname as dirname27, join as join68, resolve as resolve15 } from "path";
 var NO_FILE_HERE = new Set(["ENOENT", "ENOTDIR", "EISDIR"]);
 function foldersToCheckoutRoot(start) {
   const chain = [];
   for (let dir = start;; dir = dirname27(dir)) {
     chain.push(dir);
-    if (existsSync59(join68(dir, ".git")))
+    if (existsSync60(join68(dir, ".git")))
       return chain;
     if (dirname27(dir) === dir)
       return [start];
@@ -37735,7 +37465,7 @@ function packageScripts(folder) {
   for (const dir of foldersToCheckoutRoot(resolve15(folder))) {
     let text;
     try {
-      text = readFileSync67(join68(dir, "package.json"), "utf8");
+      text = readFileSync66(join68(dir, "package.json"), "utf8");
     } catch (error) {
       if (NO_FILE_HERE.has(error.code ?? ""))
         continue;
@@ -37769,7 +37499,7 @@ function scriptsOf(text, folder) {
 function usesYarnBerry(packageJson, folder) {
   let json = packageJson;
   for (const dir of foldersToCheckoutRoot(folder)) {
-    if (existsSync59(join68(dir, ".yarnrc.yml")))
+    if (existsSync60(join68(dir, ".yarnrc.yml")))
       return true;
     json ??= packageJsonAt(dir);
     const manager = json?.packageManager;
@@ -38062,7 +37792,7 @@ function weightSourceOf(input) {
   return cwd === null ? null : diskWeightSource(cwd);
 }
 function bashToolExists(env, platform = process.platform, facts = {
-  exists: existsSync60,
+  exists: existsSync61,
   which: (command) => Bun.which(command, { PATH: env.PATH ?? env.Path ?? "" })
 }) {
   return platform !== "win32" || findGitBash(env, facts).path !== null;
@@ -38417,7 +38147,7 @@ var sessionNameHook = {
 init_names();
 init_lock();
 init_write();
-import { mkdirSync as mkdirSync25, readFileSync as readFileSync68 } from "fs";
+import { mkdirSync as mkdirSync25, readFileSync as readFileSync67 } from "fs";
 import { dirname as dirname28, join as join69 } from "path";
 var SUBAGENT_BACKGROUND = "subagent-background";
 var HAND_BACK_REASON = "Your background work is still running: wait for it or stop it, then report.";
@@ -38508,7 +38238,7 @@ var BLOCKS_LOCK_WAIT_MS = 3000;
 var BLOCKS_KEPT_MS = 24 * 60 * 60 * 1000;
 function readBlocks(file) {
   try {
-    const parsed = JSON.parse(readFileSync68(file, "utf8"));
+    const parsed = JSON.parse(readFileSync67(file, "utf8"));
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
       return {};
     return Object.fromEntries(Object.entries(parsed).filter((entry) => typeof entry[1] === "number"));
@@ -38552,7 +38282,7 @@ async function subagentBackground(context) {
     return SILENT;
   let text;
   try {
-    text = readFileSync68(transcript, "utf8");
+    text = readFileSync67(transcript, "utf8");
   } catch {
     return SILENT;
   }
@@ -38688,7 +38418,7 @@ var taskStartHook = {
 
 // src/hooks/tier-view.ts
 init_names();
-import { existsSync as existsSync61, mkdirSync as mkdirSync26, readFileSync as readFileSync69, writeFileSync as writeFileSync12 } from "fs";
+import { existsSync as existsSync62, mkdirSync as mkdirSync26, readFileSync as readFileSync68, writeFileSync as writeFileSync12 } from "fs";
 import { dirname as dirname29, join as join70 } from "path";
 
 // src/models/tier-view.ts
@@ -38723,7 +38453,7 @@ function tierViewMark(env, sessionId) {
 }
 function currentNote(paths, env) {
   const gateway = sessionGatewayOf(paths, env);
-  if (gateway.gatewayOn && gateway.config === null && existsSync61(paths.gatewayConfigFile)) {
+  if (gateway.gatewayOn && gateway.config === null && existsSync62(paths.gatewayConfigFile)) {
     return tierNoteUnknown();
   }
   return tierNote(gateway, env);
@@ -38737,7 +38467,7 @@ function checksNote(paths, env, nowMs) {
 }
 function lastSaid2(mark) {
   try {
-    return readFileSync69(mark, "utf8");
+    return readFileSync68(mark, "utf8");
   } catch {
     return null;
   }
@@ -38805,7 +38535,7 @@ function judgesCall(inDomain, input) {
 init_zod();
 init_lock();
 init_write();
-import { mkdirSync as mkdirSync27, readFileSync as readFileSync70 } from "fs";
+import { mkdirSync as mkdirSync27, readFileSync as readFileSync69 } from "fs";
 import { join as join71 } from "path";
 var PARK_KINDS = ["question", "action", "decision"];
 var AWAY_LOCK_WAIT_MS = 5000;
@@ -38856,7 +38586,7 @@ function readAway(stateDir) {
   const file = awayStateFile(stateDir);
   let text;
   try {
-    text = readFileSync70(file, "utf8");
+    text = readFileSync69(file, "utf8");
   } catch (error) {
     if (error.code === "ENOENT")
       return freshState();
@@ -38925,7 +38655,7 @@ async function forgetSaid(stateDir, session) {
 }
 
 // src/user-away/whose.ts
-import { existsSync as existsSync62 } from "fs";
+import { existsSync as existsSync63 } from "fs";
 import { dirname as dirname30 } from "path";
 init_sessions();
 init_context();
@@ -38991,7 +38721,7 @@ function orNull(fn) {
 }
 function projectOnDisk(cwd, asker) {
   let folder = cwd;
-  while (!existsSync62(folder) && dirname30(folder) !== folder)
+  while (!existsSync63(folder) && dirname30(folder) !== folder)
     folder = dirname30(folder);
   return folderProject(folder, {
     env: asker.env,
@@ -39643,7 +39373,7 @@ var OLD_REVIEW_AGENT = `${PLUGIN}:reviewer`;
 var NEW_REVIEW_AGENT = workflowDefaults.reviewAgents[0];
 var REPLACE_REVIEW_AGENT = `replace the old id ${OLD_REVIEW_AGENT} with the new one ${NEW_REVIEW_AGENT}`;
 function retiredReviewAgentCheck(file, label, personal = false) {
-  if (!existsSync63(file))
+  if (!existsSync64(file))
     return null;
   let parsed;
   try {
@@ -39667,7 +39397,7 @@ function retiredReviewAgentCheck(file, label, personal = false) {
 function oldWorkflowNamesCheck(file, label, personal = false) {
   let parsed;
   try {
-    parsed = existsSync63(file) ? readUserJson(file) : null;
+    parsed = existsSync64(file) ? readUserJson(file) : null;
   } catch {
     return null;
   }
@@ -39708,7 +39438,7 @@ function readableMatches(pattern, folder) {
 var PROJECT_MEMORY_FILES = ["CLAUDE.md", join73(".claude", "CLAUDE.md"), "CLAUDE.local.md"];
 function retiredReviewMentions(projectDir) {
   const folder = join73(projectDir, ".claude");
-  const inClaude = existsSync63(folder) ? [
+  const inClaude = existsSync64(folder) ? [
     `${PLUGIN}/**/*.md`,
     "rules/**/*.md",
     "agents/**/*.md",
@@ -39717,12 +39447,12 @@ function retiredReviewMentions(projectDir) {
     "output-styles/**/*.md"
   ].flatMap((pattern) => readableMatches(pattern, folder)).map((file) => join73(".claude", file)) : [];
   const files = [
-    ...PROJECT_MEMORY_FILES.filter((name) => existsSync63(join73(projectDir, name))),
+    ...PROJECT_MEMORY_FILES.filter((name) => existsSync64(join73(projectDir, name))),
     ...inClaude
   ].sort();
   return files.filter((file) => {
     try {
-      return readFileSync71(join73(projectDir, file), "utf8").includes(OLD_REVIEW_AGENT);
+      return readFileSync70(join73(projectDir, file), "utf8").includes(OLD_REVIEW_AGENT);
     } catch {
       return false;
     }
@@ -39741,7 +39471,7 @@ function renamedCommand(command) {
 function oldNameLines(projectDir, sources, home) {
   const lines = [];
   const config = join73(projectDir, ".claude", `${OLD_NAME}.json`);
-  if (existsSync63(config)) {
+  if (existsSync64(config)) {
     lines.push({
       ok: true,
       warn: true,
@@ -39749,7 +39479,7 @@ function oldNameLines(projectDir, sources, home) {
     });
   }
   const addons = join73(projectDir, ".claude", OLD_NAME);
-  if (existsSync63(addons)) {
+  if (existsSync64(addons)) {
     lines.push({
       ok: true,
       warn: true,
@@ -39812,7 +39542,7 @@ async function worktreeLines(config, sources, checkout, env) {
 function baseRefOf2(sources) {
   let baseRef = null;
   for (const file of sources) {
-    if (!existsSync63(file))
+    if (!existsSync64(file))
       continue;
     try {
       const parsed = readUserJson(file);
@@ -39829,7 +39559,7 @@ function baseRefOf2(sources) {
   return baseRef;
 }
 function readPluginHooks(file) {
-  const parsed = JSON.parse(readFileSync71(file, "utf8"));
+  const parsed = JSON.parse(readFileSync70(file, "utf8"));
   return Object.entries(parsed.hooks ?? {}).flatMap(([event, groups]) => groups.flatMap((group) => (group.hooks ?? []).flatMap((handler) => {
     const bundle = /\/dist\/([a-z-]+)\.js(?:["'\s]|$)/.exec(handler.command ?? "")?.[1];
     if (bundle === undefined)
@@ -40124,7 +39854,7 @@ function shadcnFolders(root) {
     } catch {}
   };
   const packageFile = join73(root, "package.json");
-  if (existsSync63(packageFile)) {
+  if (existsSync64(packageFile)) {
     try {
       const pkg = parseUserJson(readLintConfig(packageFile));
       const workspaces = isObject2(pkg) ? pkg.workspaces : null;
@@ -40136,7 +39866,7 @@ function shadcnFolders(root) {
         if (!isInside(folder, root))
           continue;
         if (entry.endsWith("/*") && !entry.slice(0, -2).includes("*")) {
-          if (!existsSync63(folder))
+          if (!existsSync64(folder))
             continue;
           if (!isInside(realpathSync10(folder), realpathSync10(root)))
             continue;
@@ -40154,7 +39884,7 @@ function shadcnFolders(root) {
     }
   }
   return {
-    folders: [...folders.values()].filter((folder) => existsSync63(join73(folder, "components.json"))).sort(),
+    folders: [...folders.values()].filter((folder) => existsSync64(join73(folder, "components.json"))).sort(),
     lines
   };
 }
@@ -40186,19 +39916,30 @@ function shadcnLintLines(root) {
   }
   return lines;
 }
+function projectDirOf(checkout, env) {
+  return env.CLAUDE_PROJECT_DIR !== undefined && env.CLAUDE_PROJECT_DIR !== "" ? env.CLAUDE_PROJECT_DIR : checkout.root;
+}
+async function projectSettingsOf(cwd, env) {
+  try {
+    const checkout = existsSync64(cwd) ? await locateCheckoutAsync(cwd, { env }) : null;
+    return checkout === null ? [] : projectSettingsFiles(projectDirOf(checkout, env));
+  } catch {
+    return [];
+  }
+}
 async function projectChecks2(cwd, env, paths, pluginHooksFile, gh = runGh) {
   if (Bun.which("git", { PATH: env.PATH ?? "" }) === null) {
     return [{ ok: true, info: true, text: "project: not checked, git is not on PATH" }];
   }
   let checkout;
   try {
-    checkout = existsSync63(cwd) ? await locateCheckoutAsync(cwd, { env }) : null;
+    checkout = existsSync64(cwd) ? await locateCheckoutAsync(cwd, { env }) : null;
   } catch (error) {
     return [{ ok: false, text: `project: ${checkoutFailure(error)}`, fix: GIT_FIX }];
   }
   if (checkout === null)
     return [];
-  const projectDir = env.CLAUDE_PROJECT_DIR !== undefined && env.CLAUDE_PROJECT_DIR !== "" ? env.CLAUDE_PROJECT_DIR : checkout.root;
+  const projectDir = projectDirOf(checkout, env);
   const sources = projectSettingsFiles(projectDir);
   const engine = engineLines(sources, projectDir, paths.home);
   let config;
@@ -40320,7 +40061,7 @@ async function projectTaskChecks(cwd, env) {
     return [
       { ok: false, text: `deploy tasks: ${tasks.why}`, fix: `run \`${COMMAND} task check\`` }
     ];
-  if (!existsSync63(tasks.dir))
+  if (!existsSync64(tasks.dir))
     return [];
   const lines = [];
   try {
@@ -40386,7 +40127,7 @@ function checkWorkflowNames(paths) {
 }
 var MARKETPLACE_UPDATE_COMMAND = `claude plugin marketplace update ${MARKETPLACE}`;
 function readSettings2(file) {
-  if (!existsSync64(file))
+  if (!existsSync65(file))
     return null;
   try {
     const parsed = readUserJson(file);
@@ -40414,7 +40155,7 @@ function checkPlugin(paths) {
     };
   }
   const where = tildify(install.installPath, paths.home);
-  if (!existsSync64(install.installPath)) {
+  if (!existsSync65(install.installPath)) {
     return {
       ok: false,
       text: `the plugin folder is missing: ${where}`,
@@ -40442,13 +40183,13 @@ function isExecutable2(file) {
   }
 }
 function isUsableBun(bun, platform) {
-  return platform === "win32" ? existsSync64(bun) : isExecutable2(bun);
+  return platform === "win32" ? existsSync65(bun) : isExecutable2(bun);
 }
 async function checkLauncher(paths, platform, read) {
   const win = platform === "win32";
   const launcher = join74(paths.binDir, LAUNCHER_NAME);
   const where = tildify(launcher, paths.home);
-  if (!existsSync64(launcher))
+  if (!existsSync65(launcher))
     return [{ ok: false, text: `no launcher at ${where}`, fix: SETUP_FIX }];
   if (!win && !isExecutable2(launcher)) {
     return [
@@ -40459,7 +40200,7 @@ async function checkLauncher(paths, platform, read) {
       }
     ];
   }
-  const script = readFileSync72(launcher, "utf8");
+  const script = readFileSync71(launcher, "utf8");
   const bun = bakedBunPath(script);
   if (bun === null || script !== launcherScript(bun)) {
     return [{ ok: false, text: `the launcher ${where} is out of date`, fix: SETUP_FIX }];
@@ -40488,14 +40229,14 @@ async function checkLauncher(paths, platform, read) {
 async function checkLauncherCmd(paths, shLauncher, read) {
   const cmd = join74(paths.binDir, LAUNCHER_CMD_NAME);
   const where = tildify(cmd, paths.home);
-  if (!existsSync64(cmd)) {
+  if (!existsSync65(cmd)) {
     return {
       ok: false,
       text: `no Windows launcher at ${where}, so cmd and PowerShell cannot run ${COMMAND} (Git Bash runs ${shLauncher})`,
       fix: SETUP_FIX
     };
   }
-  const script = readFileSync72(cmd, "utf8");
+  const script = readFileSync71(cmd, "utf8");
   const bun = cmdBakedBunPath(script);
   if (bun === null || script !== launcherCmdScript(bun)) {
     return {
@@ -40536,7 +40277,7 @@ async function checkMarketplaceAccess(paths, env) {
         fix: `remove the marketplace (claude plugin marketplace remove ${MARKETPLACE}), then add it again: ${MARKETPLACE_ADD_COMMAND}`
       };
     case "local":
-      return existsSync64(source.path) ? { ok: true, text: `the marketplace folder ${tildify(source.path, paths.home)} exists` } : {
+      return existsSync65(source.path) ? { ok: true, text: `the marketplace folder ${tildify(source.path, paths.home)} exists` } : {
         ok: false,
         text: `the marketplace folder is missing: ${source.path}`,
         fix: `put the folder back, or remove the marketplace (claude plugin marketplace remove ${MARKETPLACE}) and add it again: ${MARKETPLACE_ADD_COMMAND}`
@@ -40681,6 +40422,49 @@ function checkMaxSubagents(paths) {
     };
   }
 }
+async function autoMemoryChecks(paths, env, project) {
+  const file = tildify(paths.settingsFile, paths.home);
+  const off = autoMemoryOff({
+    env,
+    userFile: paths.settingsFile,
+    projectFiles: project === null ? [] : await projectSettingsOf(project.cwd, env),
+    shown: (path) => tildify(path, paths.home)
+  });
+  const warnings = off.switches.map((entry) => ({
+    ok: true,
+    warn: true,
+    text: `auto memory is off here: ${entry.text}`,
+    fix: entry.fix
+  }));
+  let line;
+  try {
+    line = autoMemoryLine(autoMemoryState(paths.settingsFile, paths.stateDir), file);
+  } catch (error) {
+    return [
+      ...warnings,
+      {
+        ok: true,
+        info: true,
+        text: `auto memory: not checked, ${file} cannot be read: ${messageOf(error)}`
+      }
+    ];
+  }
+  if (line.mark === "warn" && off.turnedOnBy === null) {
+    warnings.push({ ok: true, warn: true, text: line.text });
+  }
+  if (warnings.length > 0)
+    return warnings;
+  if (off.turnedOnBy !== null) {
+    return [
+      {
+        ok: true,
+        info: true,
+        text: `auto memory: on (autoMemoryEnabled is true in ${tildify(off.turnedOnBy, paths.home)}, which Claude Code reads over your user settings)`
+      }
+    ];
+  }
+  return [{ ok: true, info: true, text: line.text }];
+}
 function checkRetryWatchdog(paths) {
   try {
     const state = retryWatchdogState(paths);
@@ -40813,7 +40597,7 @@ function hasEntry(data, field, key) {
 async function checkOldPlugin(settings, paths, read) {
   const plugins = settings?.enabledPlugins;
   const enabled = isJsonObject13(plugins) && plugins[OLD_PLUGIN_ID] === true;
-  if (!existsSync64(join74(paths.claudeConfigDir, OLD_NAME2))) {
+  if (!existsSync65(join74(paths.claudeConfigDir, OLD_NAME2))) {
     if (!enabled)
       return null;
     return {
@@ -40827,14 +40611,14 @@ async function checkOldPlugin(settings, paths, read) {
   const left = [
     enabled ? "the plugin enabled" : null,
     hasEntry(readSettings2(paths.installedPluginsFile), "plugins", OLD_PLUGIN_ID) ? "the plugin installed" : null,
-    existsSync64(launcher) ? `its launcher ${short(launcher)}` : null,
+    existsSync65(launcher) ? `its launcher ${short(launcher)}` : null,
     hasEntry(settings, "extraKnownMarketplaces", OLD_NAME2) ? `extraKnownMarketplaces.${OLD_NAME2} in ${short(paths.settingsFile)}` : null,
     hasEntry(readSettings2(paths.knownMarketplacesFile), null, OLD_NAME2) ? `the ${OLD_NAME2} marketplace` : null
   ].filter((thing) => thing !== null);
   if (left.length === 0)
     return null;
   const then = `claude plugin uninstall ${OLD_PLUGIN_ID}\`, then \`claude plugin marketplace remove ${OLD_NAME2}\``;
-  const canRun = existsSync64(launcher) && isExecutable2(launcher) && (await read([launcher, "version"])).exitCode === 0;
+  const canRun = existsSync65(launcher) && isExecutable2(launcher) && (await read([launcher, "version"])).exitCode === 0;
   return {
     ok: false,
     text: `the old plugin ${OLD_PLUGIN_ID} (before 0.2.0) left ${left.join(", ")}`,
@@ -40871,7 +40655,7 @@ function checkInstructions(paths, source) {
       fix: SETUP_FIX
     };
   }
-  const text = existsSync64(where.claudeMd) ? readFileSync72(where.claudeMd, "utf8") : "";
+  const text = existsSync65(where.claudeMd) ? readFileSync71(where.claudeMd, "utf8") : "";
   if (!text.includes(instructionsBlockBody(where.importPath))) {
     return {
       ok: false,
@@ -40929,11 +40713,11 @@ function checkProjectImports(paths, cwd) {
   for (let dir = cwd;; dir = dirname31(dir)) {
     for (const name of PROJECT_MEMORY_FILES) {
       const from = join74(dir, name);
-      if (from === join74(paths.claudeConfigDir, "CLAUDE.md") || !existsSync64(from))
+      if (from === join74(paths.claudeConfigDir, "CLAUDE.md") || !existsSync65(from))
         continue;
       let text;
       try {
-        text = readFileSync72(from, "utf8");
+        text = readFileSync71(from, "utf8");
       } catch {
         continue;
       }
@@ -40947,7 +40731,7 @@ function checkProjectImports(paths, cwd) {
   }
   if (imports.length === 0)
     return null;
-  const missing = imports.filter((entry) => !existsSync64(entry.file));
+  const missing = imports.filter((entry) => !existsSync65(entry.file));
   if (missing.length === 0) {
     const names = imports.map((entry) => entry.path).join(", ");
     return { ok: true, text: `the project's CLAUDE.md imports ${names}, and it is there` };
@@ -40964,42 +40748,6 @@ function checkProjectImports(paths, cwd) {
     ok: false,
     text: `${list}, which is missing: it loads nothing`,
     fix: SETUP_FIX
-  };
-}
-var START_BLOCK_NAMES = {
-  [START_BLOCK_KEYS[0]]: "work state",
-  [START_BLOCK_KEYS[1]]: "memory-use block"
-};
-function describeStartBlock(reading) {
-  const name = START_BLOCK_NAMES[reading.key] ?? reading.key;
-  const state = reading.value === "false" ? "off" : "on";
-  const by = reading.by === "setup" ? `set by ${COMMAND} setup` : reading.by === "person" ? "your choice" : "claude-mem's default";
-  return `${name} is ${state} (${by})`;
-}
-function claudeMemStartBlocksCheck(paths, readings) {
-  if ("problem" in readings)
-    return { ok: true, warn: true, text: readings.problem };
-  const base = `claude-mem's start blocks in ${tildify(paths.claudeMemSettingsFile, paths.home)}: ${readings.map(describeStartBlock).join(", ")}`;
-  const memory = readings.find((reading) => reading.key === MEMORY_USE_KEY);
-  const work = readings.find((reading) => reading.key === WORK_STATE_KEY);
-  const reasons = [];
-  if (memory && memory.value !== "false" && memory.by !== "person") {
-    reasons.push(". The memory-use block must be off so the kit owns instruction routing; it still points at work_state_write");
-  }
-  if (work && work.value !== "false" && work.by !== "person") {
-    reasons.push(". Work state must be off so the kit owns the task list");
-  }
-  if (reasons.length > 0) {
-    return {
-      ok: false,
-      text: `${base}${reasons.join("")}`,
-      fix: SETUP_FIX
-    };
-  }
-  return {
-    ok: true,
-    ...(memory?.by === "person" && memory.value !== "false" || work?.by === "person" && work.value !== "false") && { info: true },
-    text: base
   };
 }
 function checkedCacheCheck(paths) {
@@ -41050,7 +40798,7 @@ function oldTodoToolsKeyCheck(paths) {
 }
 function taskStoreChecks(paths) {
   const file = workDbFile(paths);
-  if (!existsSync64(file))
+  if (!existsSync65(file))
     return [{ ok: true, info: true, text: "task work store: not made yet" }];
   const brokenFix = `move ${tildify(file, paths.home)} aside, with its -wal and -shm files; the next task call starts an empty store (deploy task files are in git and stay)`;
   try {
@@ -41088,24 +40836,6 @@ function taskStoreChecks(paths) {
       }
     ];
   }
-}
-function claudeMemChecks(paths) {
-  const readings = readStartBlocks(paths);
-  if (readings === null)
-    return [];
-  const checks = [claudeMemStartBlocksCheck(paths, readings)];
-  const read = readClaudeMemSettings(paths);
-  if ("problem" in read)
-    return checks;
-  const key = "CLAUDE_MEM_WORK_VIEW_AUTO_REFRESH";
-  const setting = getKey(read.data, read.at(key));
-  const off = setting.value === "false" || setting.value === false;
-  checks.push({
-    ok: true,
-    info: true,
-    text: off ? `claude-mem's My Work auto-refresh is off in ${read.short}; it will not launch logged-in agents outside the note-taker route` : `claude-mem's My Work auto-refresh is on${setting.found ? "" : " (default)"}. It can run logged-in agents outside the note-taker route shown by the kit. To turn it off: set ${key} to "false" in ${read.short}`
-  });
-  return checks;
 }
 async function omnirouteCheck(paths, env, gateway) {
   const line = await omnirouteDoctorLine({
@@ -41184,6 +40914,7 @@ function doctorGroups(paths, env, { browser, bun, gateway, herdr, limits, local,
         checkGitBash(machine.platform, env, machine),
         checkInstructions(paths, local.instructionsSource),
         checkedCacheCheck(paths),
+        ...await autoMemoryChecks(paths, env, project),
         taskToolsCheck(paths),
         ...taskStoreChecks(paths),
         oldTodoToolsKeyCheck(paths),
@@ -41205,7 +40936,7 @@ function doctorGroups(paths, env, { browser, bun, gateway, herdr, limits, local,
     },
     {
       group: "companions",
-      run: async () => [...companionChecks(paths), ...claudeMemChecks(paths)]
+      run: async () => present([...companionChecks(paths), claudeMemLeftoverCheck(paths)])
     },
     {
       group: "mcp",
@@ -41280,7 +41011,7 @@ function checkLine(check) {
 // src/jobs/status.ts
 init_resolve();
 init_resolve2();
-import { mkdirSync as mkdirSync29, readdirSync as readdirSync23, readFileSync as readFileSync74, statSync as statSync27 } from "fs";
+import { mkdirSync as mkdirSync29, readdirSync as readdirSync23, readFileSync as readFileSync73, statSync as statSync27 } from "fs";
 import { join as join76 } from "path";
 
 // src/jobs/queue.ts
@@ -41373,7 +41104,7 @@ import {
   chmodSync as chmodSync3,
   mkdirSync as mkdirSync28,
   readdirSync as readdirSync22,
-  readFileSync as readFileSync73,
+  readFileSync as readFileSync72,
   renameSync as renameSync5,
   statSync as statSync26,
   unlinkSync as unlinkSync6,
@@ -41528,7 +41259,7 @@ function leaseStore(options) {
       }
       let unreadable = null;
       try {
-        text = readFileSync73(path, "utf8");
+        text = readFileSync72(path, "utf8");
       } catch (error) {
         const code = errorCode(error);
         if (code === "ENOENT")
@@ -41723,7 +41454,7 @@ function jobsFingerprint(home) {
   const dir = jobsPaths(home).stateDir;
   const parts = [];
   try {
-    parts.push(readFileSync74(jobsPaths(home).configFile, "utf8"));
+    parts.push(readFileSync73(jobsPaths(home).configFile, "utf8"));
   } catch (error) {
     parts.push(`config:${error.code}`);
   }
@@ -42047,523 +41778,6 @@ ${UPDATE_USAGE}`);
 
 // src/portal/actions.ts
 init_sessions();
-
-// src/machine/claude-mem-choices.ts
-init_build_info();
-init_paths2();
-import { existsSync as existsSync65 } from "fs";
-init_installed_plugins();
-init_lock();
-init_managed_json();
-init_write();
-var KEY_MAX = 512;
-function readReady(paths) {
-  const install = findUserInstall(paths.installedPluginsFile, CLAUDE_MEM_ID);
-  if (install === null || !existsSync65(install.installPath)) {
-    return {
-      blocked: {
-        fix: `claude plugin install ${CLAUDE_MEM_ID}`,
-        text: "claude-mem is not installed, so there is nothing to set."
-      },
-      version: null
-    };
-  }
-  const version = comparableVersion(install.version);
-  if (version === null || Bun.semver.order(version, CLAUDE_MEM_MIN_VERSION) < 0) {
-    return {
-      blocked: {
-        fix: `claude plugin update ${CLAUDE_MEM_ID}`,
-        text: version === null ? `claude-mem's version ${install.version ?? "(none)"} is unknown, so the kit cannot tell whether it has the openai-compatible provider and the fallback (${CLAUDE_MEM_MIN_VERSION} or newer).` : `claude-mem ${install.version} is older than ${CLAUDE_MEM_MIN_VERSION}, which brought the openai-compatible provider and the fallback.`
-      },
-      version: install.version
-    };
-  }
-  const read = readClaudeMemSettings(paths);
-  if ("problem" in read)
-    return { blocked: { fix: null, text: read.problem }, version };
-  if (isOldNestedForm(read.data)) {
-    return {
-      blocked: {
-        fix: null,
-        text: `${read.short} is in claude-mem's old nested form, which claude-mem rewrites when it next starts. Start a Claude Code session, then come back.`
-      },
-      version
-    };
-  }
-  return { read, version };
-}
-function gatewayConfig(paths) {
-  if (!existsSync65(paths.gatewayConfigFile))
-    return null;
-  try {
-    return loadConfigFile(paths.gatewayConfigFile);
-  } catch {
-    return null;
-  }
-}
-function textOf2(read, key) {
-  const current = getKey(read.data, read.at(key));
-  return typeof current.value === "string" ? current.value : "";
-}
-function sourceOf2(read, key) {
-  if (isPersonsChoice(read, key))
-    return "portal";
-  const path = read.at(key);
-  const current = getKey(read.data, path);
-  if (!current.found)
-    return "default";
-  const whose = ownership(read.records, path, current, unchosen);
-  if (whose === "ours")
-    return unchosen(path, current.value) ? "default" : "setup";
-  if (whose === "none" && unchosen(path, current.value))
-    return "default";
-  return "hand";
-}
-function backendAt(config, baseUrl) {
-  if (config === null || baseUrl === "")
-    return null;
-  const wanted = baseUrl.replace(/\/+$/, "");
-  for (const [name, backend] of Object.entries(config.backends)) {
-    if (compatBaseUrl(backend.baseUrl) === wanted)
-      return { apiKey: backend.apiKey, name };
-  }
-  return null;
-}
-function fallbackProvider(read, version) {
-  const value = textOf2(read, FALLBACK_PROVIDER);
-  if (value !== "")
-    return value;
-  return Bun.semver.order(version, CLAUDE_FALLBACK_SINCE) >= 0 ? CLAUDE_PROVIDER : FALLBACK_OFF;
-}
-function routeProvider(read) {
-  return textOf2(read, PROVIDER) || CLAUDE_PROVIDER;
-}
-function fallbackProviderFor(route) {
-  return route === OPENAI_COMPATIBLE ? OPENROUTER : OPENAI_COMPATIBLE;
-}
-function handSetKeys(read) {
-  const refused = keysPerChoice(routeProvider(read));
-  const writable = new Set([...refused.fallback, ...refused.key, ...refused.route]);
-  return [...PROVIDER_KEYS, ...OPENROUTER_KEYS, FALLBACK_PROVIDER, FALLBACK_MODEL].filter((one) => writable.has(one) && sourceOf2(read, one) === "hand");
-}
-function keysPerChoice(route) {
-  return {
-    fallback: [
-      ...route === OPENAI_COMPATIBLE ? OPENROUTER_KEYS : [PRESET, BASE_URL, MODEL, API_KEY],
-      FALLBACK_MODEL,
-      FALLBACK_PROVIDER
-    ],
-    key: [API_KEY],
-    route: PROVIDER_KEYS
-  };
-}
-function readClaudeMemFacts(paths) {
-  const config = gatewayConfig(paths);
-  const ready = readReady(paths);
-  const base = {
-    backends: config === null ? null : Object.keys(config.backends).sort(),
-    file: tildify(paths.claudeMemSettingsFile, paths.home),
-    handKeys: [],
-    minVersion: CLAUDE_MEM_MIN_VERSION
-  };
-  if ("blocked" in ready) {
-    return { ...base, blocked: ready.blocked, current: null, version: ready.version };
-  }
-  const { read, version } = ready;
-  const provider = routeProvider(read);
-  const kind = provider === CLAUDE_PROVIDER ? "claude" : provider === OPENAI_COMPATIBLE ? "backend" : "other";
-  const baseUrl = textOf2(read, BASE_URL);
-  const backend = backendAt(config, baseUrl);
-  const compatModel = textOf2(read, MODEL);
-  const key = textOf2(read, API_KEY);
-  const fallback = fallbackProvider(read, version);
-  const fallbackModel = textOf2(read, FALLBACK_MODEL);
-  const claudeModel = textOf2(read, CLAUDE_MODEL);
-  const compatTarget = backend !== null && compatModel !== "" ? `${backend.name}:${compatModel}` : null;
-  const openRouterBackend = backendAt(config, textOf2(read, OPENROUTER_BASE_URL));
-  const openRouterModel = textOf2(read, OPENROUTER_MODEL);
-  const openRouterTarget = openRouterBackend !== null && openRouterModel !== "" ? `${openRouterBackend.name}:${openRouterModel}` : null;
-  const refused = keysPerChoice(provider);
-  const handKeys = handSetKeys(read);
-  const refusedByHand = (keys) => keys.some((one) => handKeys.includes(one));
-  return {
-    ...base,
-    blocked: null,
-    current: {
-      fallback: {
-        claudeModel: fallback === CLAUDE_PROVIDER ? fallbackModel || claudeModel || null : null,
-        idle: fallback === provider && fallback !== FALLBACK_OFF ? "It is the same provider as the route, so claude-mem has no fallback: it waits for the route's provider." : null,
-        model: fallback === CLAUDE_PROVIDER && fallbackModel !== "" ? fallbackModel : null,
-        provider: fallback,
-        refusedByHand: refusedByHand(refused.fallback),
-        source: sourceOf2(read, FALLBACK_PROVIDER),
-        target: fallback === OPENAI_COMPATIBLE ? compatTarget : fallback === OPENROUTER ? openRouterTarget : null
-      },
-      key: {
-        pool: textOf2(read, API_KEY_POOL).trim() !== "",
-        refusedByHand: refusedByHand(refused.key),
-        source: sourceOf2(read, API_KEY),
-        state: key === "" ? "none" : backend !== null && backend.apiKey === key ? "gateway" : "other"
-      },
-      route: {
-        address: kind === "claude" || baseUrl === "" ? null : backendAddress(baseUrl),
-        kind,
-        model: kind === "claude" ? claudeModel || null : compatModel === "" ? null : compatModel,
-        provider,
-        refusedByHand: refusedByHand(refused.route),
-        source: sourceOf2(read, kind === "backend" ? MODEL : PROVIDER),
-        target: kind === "backend" ? compatTarget : null
-      }
-    },
-    handKeys,
-    version
-  };
-}
-function keyFor(read, keyName, gatewayKey, gatewayKeys, backendBaseUrl) {
-  const current = textOf2(read, keyName);
-  const source = sourceOf2(read, keyName);
-  const taken = read.records.some((record) => record.taken === true && samePath(record.path, read.at(keyName)));
-  if (current !== "" && !gatewayKeys.includes(current) && (taken || source === "portal" || source === "hand")) {
-    if (!taken || textOf2(read, pairedAddress(keyName)) === compatBaseUrl(backendBaseUrl)) {
-      return { key: current, set: false };
-    }
-  }
-  return { key: gatewayKey, set: true };
-}
-function pairedAddress(keyName) {
-  return keyName === OPENROUTER_API_KEY ? OPENROUTER_BASE_URL : BASE_URL;
-}
-function compatKeys(read, backend, model) {
-  const baseUrl = compatBaseUrl(backend.baseUrl);
-  const key = keyFor(read, API_KEY, backend.apiKey, backend.allKeys, backend.baseUrl);
-  return {
-    set: [
-      [PRESET, CUSTOM_PRESET],
-      [BASE_URL, baseUrl],
-      [MODEL, model],
-      ...key.set ? [[API_KEY, key.key]] : []
-    ],
-    target: { apiKey: key.key, backend: backend.name, baseUrl, model }
-  };
-}
-function openRouterKeys(read, backend, model) {
-  const baseUrl = compatBaseUrl(backend.baseUrl);
-  const key = keyFor(read, OPENROUTER_API_KEY, backend.apiKey, backend.allKeys, backend.baseUrl);
-  return {
-    set: [
-      [OPENROUTER_BASE_URL, baseUrl],
-      [OPENROUTER_MODEL, model],
-      ...key.set ? [[OPENROUTER_API_KEY, key.key]] : []
-    ],
-    target: { apiKey: key.key, backend: backend.name, baseUrl, model }
-  };
-}
-function fallbackKeys(read, backend, model, route) {
-  return fallbackProviderFor(route) === OPENROUTER ? openRouterKeys(read, backend, model) : compatKeys(read, backend, model);
-}
-function gatewayBackend(paths, name) {
-  const config = gatewayConfig(paths);
-  if (config === null) {
-    return { why: "The gateway is not set up, so it has no backend for claude-mem to use." };
-  }
-  const backend = config.backends[name];
-  if (backend === undefined)
-    return { why: `The gateway has no backend named "${name}".` };
-  return {
-    backend: {
-      allKeys: Object.values(config.backends).map((one) => one.apiKey),
-      apiKey: backend.apiKey,
-      baseUrl: backend.baseUrl,
-      name
-    }
-  };
-}
-function changeLines2(result, short) {
-  return result.changes.map((change) => `~ ${short}: ${formatKeyPath(change.path)}: ${shownClaudeMemValue(change.path, change.before)} -> ${shownClaudeMemValue(change.path, change.after)}`);
-}
-function handRefusal(read, set) {
-  for (const [key, value] of set) {
-    const path = read.at(key);
-    const current = getKey(read.data, path);
-    if (current.found && current.value !== value && sourceOf2(read, key) === "hand") {
-      return {
-        lines: [
-          `Nothing was saved: ${key} is ${shownClaudeMemValue(path, current.value)} in ${read.short}, set by hand. Change it there, or remove it there to set it here.`
-        ],
-        ok: false
-      };
-    }
-  }
-  return null;
-}
-var PLANNED_FROM = [
-  ...PROVIDER_KEYS,
-  FALLBACK_PROVIDER,
-  FALLBACK_MODEL,
-  ...OPENROUTER_KEYS
-];
-function plannedFrom(read) {
-  return PLANNED_FROM.map((key) => getKey(read.data, read.at(key)));
-}
-var CHANGED_MEANWHILE = "Nothing was saved: claude-mem's settings changed while the kit checked the model (another tab, setup, or claude-mem itself). Look at the card again, then choose again.";
-async function save2(paths, before, set, done) {
-  return withLock(paths.stateDir, () => {
-    const ready = readReady(paths);
-    if ("blocked" in ready)
-      return { lines: [ready.blocked.text], ok: false };
-    const { read } = ready;
-    if (!Bun.deepEquals(plannedFrom(read), plannedFrom(before), true)) {
-      return { lines: [CHANGED_MEANWHILE], ok: false };
-    }
-    const wanted = set.map(([key, value]) => [
-      read.at(key),
-      value
-    ]);
-    const theirs = handRefusal(read, set);
-    if (theirs !== null)
-      return theirs;
-    let result;
-    try {
-      result = applyManagedJson({
-        file: paths.claudeMemSettingsFile,
-        set: wanted,
-        stateDir: paths.stateDir,
-        secret: isSecretPath,
-        unchosen
-      });
-    } catch (error) {
-      if (!(error instanceof ForeignKeyError))
-        throw error;
-      return { lines: [CHANGED_MEANWHILE], ok: false };
-    }
-    recordChoices(paths, wanted);
-    const lines = changeLines2(result, read.short);
-    return {
-      lines: lines.length === 0 ? [`claude-mem already uses that: nothing to change. ${done}`] : [done, ...lines],
-      ok: true
-    };
-  });
-}
-function recordChoices(paths, wanted) {
-  const file = realTarget(paths.claudeMemSettingsFile);
-  const owned = ownedRecords(paths.stateDir, file);
-  const chosen = [];
-  for (const [path, value] of wanted) {
-    const record = owned.find((entry) => samePath(entry.path, path));
-    if (record !== undefined)
-      chosen.push({ ...record, owned: true });
-    else if (unchosen(path, value))
-      chosen.push({ owned: false, path: [...path], value });
-  }
-  const kept = readChoices(paths.stateDir, file).filter((entry) => !wanted.some(([path]) => samePath(path, entry.path)));
-  writeChoices(paths.stateDir, file, [...kept, ...chosen]);
-}
-function routeLine2(where) {
-  return `claude-mem reads its settings each time it uses them: its next summaries go to ${where}.`;
-}
-async function chooseRoute(paths, choice, check = checkAffordableTarget) {
-  const ready = readReady(paths);
-  if ("blocked" in ready)
-    return { lines: [ready.blocked.text], ok: false };
-  if (choice.kind === "claude") {
-    const result = await save2(paths, ready.read, [[PROVIDER, CLAUDE_PROVIDER]], routeLine2("Claude, on your own Claude login"));
-    if (result.ok && fallbackProvider(ready.read, ready.version) === CLAUDE_PROVIDER) {
-      result.lines.push("! claude-mem's fallback is Claude, the same as the route now, so claude-mem ignores it: choose the fallback again, or off.");
-    }
-    return result;
-  }
-  const found = gatewayBackend(paths, choice.backend);
-  if ("why" in found)
-    return { lines: [found.why], ok: false };
-  const keys = compatKeys(ready.read, found.backend, choice.model);
-  const set = [[PROVIDER, OPENAI_COMPATIBLE], ...keys.set];
-  const theirs = handRefusal(ready.read, set);
-  if (theirs !== null)
-    return theirs;
-  const problem = await check(keys.target);
-  if (problem !== null)
-    return { lines: [`Nothing was saved: ${problem}.`], ok: false };
-  const result = await save2(paths, ready.read, set, routeLine2(`${choice.model} on ${choice.backend}`));
-  if (result.ok && fallbackProvider(ready.read, ready.version) === OPENAI_COMPATIBLE) {
-    result.lines.push("! claude-mem's fallback is on the route's own provider now, so claude-mem ignores it: choose the fallback again, or off.");
-  }
-  return result;
-}
-async function chooseKey(paths, choice, check = checkAffordableTarget) {
-  const ready = readReady(paths);
-  if ("blocked" in ready)
-    return { lines: [ready.blocked.text], ok: false };
-  const { read } = ready;
-  const baseUrl = textOf2(read, BASE_URL);
-  const model = textOf2(read, MODEL);
-  if (baseUrl === "" || model === "") {
-    return {
-      lines: ["claude-mem has no backend model yet, so a key has nothing to open: pick one first."],
-      ok: false
-    };
-  }
-  const backend = backendAt(gatewayConfig(paths), baseUrl);
-  let key;
-  if (choice.kind === "gateway") {
-    if (backend === null) {
-      return {
-        lines: [
-          "claude-mem's address is not one of the gateway's backends, so the gateway holds no key for it: paste its key instead."
-        ],
-        ok: false
-      };
-    }
-    key = backend.apiKey;
-  } else {
-    key = choice.key.trim();
-    if (key === "" || key.length > KEY_MAX || /\s/.test(key)) {
-      return {
-        lines: [
-          `The key was not saved: paste one key, on one line with no spaces, at most ${KEY_MAX} characters.`
-        ],
-        ok: false
-      };
-    }
-  }
-  const name = backend?.name ?? "claude-mem's backend";
-  const set = [[API_KEY, key]];
-  const theirs = handRefusal(read, set);
-  if (theirs !== null)
-    return theirs;
-  const problem = await check({ apiKey: key, backend: name, baseUrl, model });
-  if (problem !== null)
-    return { lines: [`The key was not saved: ${problem}.`], ok: false };
-  return save2(paths, read, set, choice.kind === "gateway" ? `claude-mem uses the gateway's own key for ${name}.` : `claude-mem uses the key you pasted for ${name}. It is in claude-mem's file, readable only by you, and never shown again.`);
-}
-async function chooseFallback(paths, choice, check = checkAffordableTarget) {
-  const ready = readReady(paths);
-  if ("blocked" in ready)
-    return { lines: [ready.blocked.text], ok: false };
-  const { read } = ready;
-  const route = routeProvider(read);
-  if (choice.kind === "off") {
-    const off = Bun.semver.order(ready.version, CLAUDE_FALLBACK_SINCE) >= 0 ? FALLBACK_OFF : "";
-    return save2(paths, read, [[FALLBACK_PROVIDER, off]], "claude-mem has no fallback now: while its provider is limited, it waits.");
-  }
-  if (choice.kind === "claude") {
-    if (route === CLAUDE_PROVIDER) {
-      return {
-        lines: [
-          "claude-mem's route is Claude already, so Claude cannot be its fallback: pick a backend model, or off."
-        ],
-        ok: false
-      };
-    }
-    return save2(paths, read, [
-      [FALLBACK_PROVIDER, CLAUDE_PROVIDER],
-      [FALLBACK_MODEL, choice.model ?? ""]
-    ], `While its route's provider is limited, claude-mem uses ${choice.model ?? "its own Claude model"} on your own Claude login.`);
-  }
-  const found = gatewayBackend(paths, choice.backend);
-  if ("why" in found)
-    return { lines: [found.why], ok: false };
-  const provider = fallbackProviderFor(route);
-  const keys = fallbackKeys(read, found.backend, choice.model, route);
-  const set = [...keys.set, [FALLBACK_PROVIDER, provider]];
-  const theirs = handRefusal(read, set);
-  if (theirs !== null)
-    return theirs;
-  const problem = await check(keys.target);
-  if (problem !== null)
-    return { lines: [`Nothing was saved: ${problem}.`], ok: false };
-  return save2(paths, read, set, `While its route's provider is limited, claude-mem sends its summaries to ${choice.model} on ${choice.backend}.`);
-}
-async function followSetup(paths, check = checkAffordableTarget) {
-  const ready = readReady(paths);
-  if ("blocked" in ready)
-    return { lines: [ready.blocked.text], ok: false };
-  await withLock(paths.stateDir, () => writeChoices(paths.stateDir, realTarget(paths.claudeMemSettingsFile), []));
-  const planned = claudeMemPlan(paths);
-  if (!("plan" in planned)) {
-    return {
-      lines: [
-        "note" in planned && planned.note !== null ? planned.note : "claude-mem is not installed, so there is nothing to set."
-      ],
-      ok: false
-    };
-  }
-  const lines = [];
-  let plan = { ...planned.plan, startBlocks: [], withdraw: [] };
-  if (plan.provider !== null) {
-    const problem = await check(plan.provider.target);
-    if (problem !== null) {
-      lines.push(`claude-mem's route left as it is: ${problem}.`);
-      plan = { ...plan, provider: null };
-    }
-  }
-  const result = await withLock(paths.stateDir, () => applyClaudeMem(paths, plan, false));
-  const short = tildify(paths.claudeMemSettingsFile, paths.home);
-  return {
-    lines: [
-      "Your choices are forgotten: setup decides claude-mem's route again, from the scout slot.",
-      ...lines,
-      ...plan.notes.map((note) => note.trim()),
-      ...changeLines2(result, short)
-    ],
-    ok: true
-  };
-}
-var TAKE_OVER_KEY_NOTE = `A key's value is never written down: restore leaves your key as it is while it is still yours. Once ${COMMAND} replaced it, restore keeps the kit's key only with the address it was written for. Where your address comes back, your key comes back with it, from the backup of your file; with no backup that holds it, the kit's key is removed.`;
-async function takeOver(paths) {
-  const ready = readReady(paths);
-  if ("blocked" in ready)
-    return { lines: [ready.blocked.text], ok: false };
-  const { read } = ready;
-  const claims = [];
-  for (const key of handSetKeys(read)) {
-    const path = read.at(key);
-    const current = getKey(read.data, path);
-    if (!current.found)
-      continue;
-    claims.push([path, current.value]);
-  }
-  if (claims.length === 0) {
-    return {
-      lines: [
-        `Nothing to take over: every value claude-mem holds in ${read.short} is ${COMMAND}'s own, or claude-mem's own default.`
-      ],
-      ok: true
-    };
-  }
-  return withLock(paths.stateDir, () => {
-    const result = applyManagedJson({
-      claim: claims,
-      file: paths.claudeMemSettingsFile,
-      secret: isSecretPath,
-      stateDir: paths.stateDir,
-      unchosen
-    });
-    const taken = [];
-    const moved = [];
-    for (const [path] of claims) {
-      if (result.skipped.some((one) => samePath(one.path, path)))
-        moved.push(formatKeyPath(path));
-      else
-        taken.push(path);
-    }
-    if (taken.length === 0)
-      return { lines: [CHANGED_MEANWHILE], ok: false };
-    recordChoices(paths, taken.map((path) => [path, getKey(read.data, path).value]));
-    const short = tildify(paths.claudeMemSettingsFile, paths.home);
-    return {
-      lines: [
-        `The take-over recorded ${taken.length === 1 ? "one value" : `${taken.length} values`} of claude-mem's as ${COMMAND}'s: each stays exactly as it is until you pick another.`,
-        ...taken.map((path) => `  ${short}: ${formatKeyPath(path)}: ${shownClaudeMemValue(path, getKey(read.data, path).value)}`),
-        "restore puts them back.",
-        TAKE_OVER_KEY_NOTE,
-        ...moved.map((key) => `! claude-mem's settings changed while the take-over ran, so ${key} is left as it is: run the take-over again.`)
-      ],
-      ok: true
-    };
-  });
-}
-
-// src/portal/actions.ts
 init_resolve();
 
 // src/setup/auto-mode.ts
@@ -42613,7 +41827,7 @@ init_lock();
 init_managed_json();
 
 // src/tasks/ops.ts
-import { existsSync as existsSync66, readFileSync as readFileSync75, rmSync as rmSync17, statSync as statSync28 } from "fs";
+import { existsSync as existsSync66, readFileSync as readFileSync74, rmSync as rmSync17, statSync as statSync28 } from "fs";
 import { join as join79, relative as relative7 } from "path";
 
 // src/tasks/schemas.ts
@@ -42936,7 +42150,7 @@ function planNotInFlight(db, project, plan) {
   const row = all.find((t) => t.kind === "plan" && t.plan === plan);
   return row === undefined || isInFlight(all, row) ? null : row;
 }
-function insertTask(db, input, who, now, reason = null) {
+function insertTask(db, input, who, now) {
   const subject = subjectOf(input.subject);
   const description = descriptionOf(input.description ?? "");
   placeValid(db, input.project, null, input.parentId ?? null, input.kind ?? "task");
@@ -42950,7 +42164,7 @@ function insertTask(db, input, who, now, reason = null) {
   const number = db.sqlite.query("SELECT MAX(n)+1 AS n FROM (SELECT COALESCE(MAX(number),0) AS n FROM tasks WHERE project=? UNION ALL SELECT COALESCE(MAX(number),0) FROM task_events WHERE project=?)").get(input.project, input.project)?.n ?? 1;
   const status = input.status ?? "pending";
   const claimed = status === "in_progress" && who.pid !== null;
-  const starts = status === "in_progress" && reason === null;
+  const starts = status === "in_progress";
   const entering = starts && plan !== null && (input.kind ?? "task") !== "plan" ? planNotInFlight(db, input.project, plan) : null;
   db.sqlite.query("INSERT INTO tasks(id,project,number,parent_id,kind,subject,description,status,plan,phase,agent,branch,worktree,base,created_by,created_pid,created_start,claim_pid,claim_start,claim_session,created_at,updated_at,closed_at,blocking) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(id, input.project, number, input.parentId ?? null, input.kind ?? "task", subject, description, status, plan, input.phase ?? null, input.agent ?? null, input.branch ?? null, input.worktree ?? null, input.base ?? null, who.sessionId, who.pid, who.pid === null ? null : who.procStart, claimed ? who.pid : null, claimed ? who.procStart : null, claimed ? who.sessionId : null, now, now, status === "done" || status === "dropped" ? now : null, input.type === "non-blocking" ? 0 : 1);
   addBlockers(db, taskById(db, id), input.blockedBy ?? []);
@@ -42972,7 +42186,7 @@ function insertTask(db, input, who, now, reason = null) {
   for (const [key, value] of Object.entries(initial))
     if (!empty(key, value))
       changes[key] = [null, value];
-  recordEvent(db, task, "created", changes, who, now, reason);
+  recordEvent(db, task, "created", changes, who, now, null);
   return task;
 }
 function dependencies(db, task, change) {
@@ -44263,7 +43477,7 @@ ${stale}`)
         const input = taskSchemas.get.parse(raw);
         const text = isDeployTaskId(input.task) ? (() => {
           const file = project(input.task).file;
-          const text = readFileSync75(file, "utf8");
+          const text = readFileSync74(file, "utf8");
           const here = deployContext();
           const root = here.ok ? here.checkoutRoot : null;
           if (root === null)
@@ -44627,7 +43841,7 @@ async function saveSlot(action, body) {
   const targets = Array.isArray(body.targets) ? body.targets.filter((entry) => typeof entry === "string") : [];
   if (slot === "" || targets.length === 0)
     return { lines: ["Pick a slot and give it a target."], ok: false };
-  if (body.stamp !== undefined && slotStamp(gatewayConfig2(action), slot) !== body.stamp) {
+  if (body.stamp !== undefined && slotStamp(gatewayConfig(action), slot) !== body.stamp) {
     return {
       lines: [
         "This slot's chain changed since the page read it (another tab, or the command line), so nothing was saved.",
@@ -44639,7 +43853,7 @@ async function saveSlot(action, body) {
   return gateway(action, ["slot", slot, targets.join(",")]);
 }
 async function targetProblem(action, text) {
-  const config = gatewayConfig2(action);
+  const config = gatewayConfig(action);
   const parsed = parseTarget(text);
   const models = {};
   if ("target" in parsed && parsed.target.kind !== "anthropic") {
@@ -44678,14 +43892,14 @@ async function setSlotMode(action, body) {
   }
   return gateway(action, ["slot", slot, body.mode]);
 }
-function gatewayConfig2(action) {
+function gatewayConfig(action) {
   return loadConfigFile(action.portal.paths.gatewayConfigFile);
 }
 async function switchGateway(action, on) {
   return gateway(action, [on ? "on" : "off"]);
 }
 async function switchJudge(action, on) {
-  const config = gatewayConfig2(action);
+  const config = gatewayConfig(action);
   const mode = on ? "custom" : "claude";
   if (slotMode(config, JUDGE_SLOT) === mode) {
     return {
@@ -45297,89 +44511,6 @@ function browserTokenAction(action, body) {
     return { lines: [messageOf(error)], ok: false };
   }
 }
-async function claudeMemTarget(action, text) {
-  if (!existsSync67(action.portal.paths.gatewayConfigFile) && !text.startsWith("claude-")) {
-    return { why: "The gateway is not set up, so it has no backend for claude-mem to use." };
-  }
-  const parsed = parseTarget(text);
-  if ("error" in parsed)
-    return { why: parsed.error };
-  if (parsed.target.kind === "anthropic")
-    return { claude: text };
-  const problem = await targetProblem(action, text);
-  if (problem !== null)
-    return { why: problem };
-  return { backend: parsed.target.backend, model: parsed.target.model };
-}
-async function claudeMemWrite(write) {
-  try {
-    return await write();
-  } catch (error) {
-    return { lines: [messageOf(error)], ok: false };
-  }
-}
-async function claudeMemRoute(action, body) {
-  const text = typeof body.target === "string" ? body.target.trim() : "";
-  if (text === "")
-    return { lines: ['Pick "claude" or a model from the list.'], ok: false };
-  if (body.confirm !== true)
-    return notConfirmed("saved");
-  const paths = action.portal.paths;
-  if (text === CLAUDE_PROVIDER)
-    return claudeMemWrite(() => chooseRoute(paths, { kind: "claude" }));
-  const target = await claudeMemTarget(action, text);
-  if ("why" in target)
-    return { lines: [target.why], ok: false };
-  if ("claude" in target) {
-    return {
-      lines: [
-        `${text} is a Claude model: pick "claude" for the Claude route (claude-mem's own Claude model).`
-      ],
-      ok: false
-    };
-  }
-  return claudeMemWrite(() => chooseRoute(paths, { kind: "backend", ...target }));
-}
-async function claudeMemKey(action, body) {
-  if (body.use !== "gateway" && body.use !== "other") {
-    return { lines: ['Say which key: "gateway" or "other".'], ok: false };
-  }
-  if (body.confirm !== true)
-    return notConfirmed("saved");
-  const paths = action.portal.paths;
-  const choice = body.use === "gateway" ? { kind: "gateway" } : { key: typeof body.key === "string" ? body.key : "", kind: "other" };
-  return claudeMemWrite(() => chooseKey(paths, choice));
-}
-async function claudeMemFallback(action, body) {
-  const text = typeof body.target === "string" ? body.target.trim() : "";
-  if (text === "") {
-    return { lines: ['Pick "off", "claude" or a model from the list.'], ok: false };
-  }
-  if (body.confirm !== true)
-    return notConfirmed("saved");
-  const paths = action.portal.paths;
-  if (text === FALLBACK_OFF)
-    return claudeMemWrite(() => chooseFallback(paths, { kind: "off" }));
-  if (text === CLAUDE_PROVIDER) {
-    return claudeMemWrite(() => chooseFallback(paths, { kind: "claude", model: null }));
-  }
-  const target = await claudeMemTarget(action, text);
-  if ("why" in target)
-    return { lines: [target.why], ok: false };
-  const choice = "claude" in target ? { kind: "claude", model: target.claude } : { kind: "backend", ...target };
-  return claudeMemWrite(() => chooseFallback(paths, choice));
-}
-async function claudeMemTakeOver(action, body) {
-  if (body.confirm !== true)
-    return notConfirmed("taken over");
-  const result = await claudeMemWrite(() => takeOver(action.portal.paths));
-  return result.ok && result.lines.some((line) => line.startsWith("! ")) ? { ...result, tone: "warn" } : result;
-}
-async function claudeMemFollow(action, body) {
-  if (body.confirm !== true)
-    return notConfirmed("changed");
-  return claudeMemWrite(() => followSetup(action.portal.paths));
-}
 var KEY_WORDS = {
   key: {
     again: "paste it on the Machine page's OmniRoute card again",
@@ -45477,11 +44608,6 @@ var ACTION_NAMES = [
   "automode.apply",
   "browser.setup",
   "browser.token",
-  "claudemem.fallback",
-  "claudemem.follow",
-  "claudemem.key",
-  "claudemem.route",
-  "claudemem.takeover",
   "companion.enable",
   "doctor.run",
   "gateway.key.make",
@@ -45581,16 +44707,6 @@ async function runActionByName(name, body, action) {
       return browserSetupAction(action);
     case "browser.token":
       return browserTokenAction(action, body);
-    case "claudemem.route":
-      return claudeMemRoute(action, body);
-    case "claudemem.key":
-      return claudeMemKey(action, body);
-    case "claudemem.follow":
-      return claudeMemFollow(action, body);
-    case "claudemem.fallback":
-      return claudeMemFallback(action, body);
-    case "claudemem.takeover":
-      return claudeMemTakeOver(action, body);
     case "update.check":
       return updateCheck(action);
     case "update.install":
@@ -45957,7 +45073,6 @@ async function machineAnswer(deps) {
     ...data,
     bun: bunFacts(ctx),
     claudeCode,
-    claudeMem: readClaudeMemFacts(ctx.paths),
     gatewayKey: gatewayKeyState(deps.found, configExists(ctx)),
     mcp: mcpRows(ctx)
   };
@@ -47976,7 +47091,7 @@ class LiveHub {
 }
 
 // src/portal/live/sources.ts
-import { readFileSync as readFileSync76, statSync as statSync30 } from "fs";
+import { readFileSync as readFileSync75, statSync as statSync30 } from "fs";
 init_db();
 init_state();
 var LIVE_POLL_MS = 2000;
@@ -48015,7 +47130,7 @@ function createLiveSources(deps) {
   let guardSeeded = false;
   function textOf(file) {
     try {
-      return readFileSync76(file, "utf8");
+      return readFileSync75(file, "utf8");
     } catch {
       return null;
     }
@@ -48062,7 +47177,7 @@ function createLiveSources(deps) {
     const file = askLogFile(deps.paths.stateDir);
     let bytes;
     try {
-      bytes = readFileSync76(file);
+      bytes = readFileSync75(file);
     } catch {
       if (!guardSeeded) {
         guardSeeded = true;
@@ -48167,7 +47282,7 @@ function createLiveSources(deps) {
 }
 
 // src/portal/static.ts
-import { existsSync as existsSync68, readFileSync as readFileSync77, statSync as statSync31 } from "fs";
+import { existsSync as existsSync68, readFileSync as readFileSync76, statSync as statSync31 } from "fs";
 import { extname as extname2, join as join81, resolve as resolve19, sep as sep4 } from "path";
 var TYPES = {
   ".css": "text/css; charset=utf-8",
@@ -48219,7 +47334,7 @@ function pageFile(folder, pathname) {
 function readCsp(folder) {
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync77(join81(folder, "csp.json"), "utf8"));
+    parsed = JSON.parse(readFileSync76(join81(folder, "csp.json"), "utf8"));
   } catch {
     return { styleAttr: [], styleElem: [] };
   }
@@ -48266,7 +47381,7 @@ function exportServer(source) {
       if (kept !== undefined)
         return kept;
       try {
-        const bytes = readFileSync77(file);
+        const bytes = readFileSync76(file);
         if (cache.size >= CACHE_MAX)
           cache.clear();
         cache.set(file, bytes);

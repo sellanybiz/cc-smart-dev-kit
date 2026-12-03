@@ -34,10 +34,11 @@ in your own terminal after the update; the user guide is [README.md](README.md).
   `CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED` to `"false"` by hand in its settings file.
 - **Memory is Claude Code's own auto memory.** Setup writes `autoMemoryEnabled: true` to
   `~/.claude/settings.json` as a key it owns, so `restore` removes it. A value you set yourself
-  stays as it is. When auto memory is off (your own `false`, a project's settings, or
-  `CLAUDE_CODE_DISABLE_AUTO_MEMORY`), setup and `doctor` say so in one `!` line; that is a
-  warning, never a failure. The memory-routing skill points at the memory folder and its
-  `MEMORY.md` index.
+  stays as it is, and a key you removed after the kit wrote it stays removed. When your own
+  value keeps auto memory off, setup and `doctor` say so in one `!` line. `doctor` also reads
+  the current project's settings files and `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, and names each one
+  that turns it off. These are warnings, never failures. The memory-routing skill points at the
+  memory folder and its `MEMORY.md` index.
 - **A major version.** 7.0.0 removes two commands, so the background self-update holds it until
   you run `cc-smart-dev-kit update` yourself: nothing changes on a machine before that.
 
