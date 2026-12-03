@@ -58,7 +58,6 @@ describe("the router bundle", () => {
     expect(router).not.toContain("src/cli/paths.ts");
     expect(router).not.toContain("known_marketplaces.json");
     expect(router).not.toContain("installed_plugins.json");
-    expect(router).not.toContain(".claude-mem");
   });
 });
 

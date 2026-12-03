@@ -74,8 +74,6 @@ export interface CliPaths extends RouterPaths {
    * `gateway setup` writes it and registers the task from it (`src/gateway/service-windows.ts`).
    */
   routerTaskFile: string;
-  /** claude-mem's settings: `$CLAUDE_MEM_DATA_DIR/settings.json`, else `~/.claude-mem/settings.json`. */
-  claudeMemSettingsFile: string;
   /** This person's workflow defaults: `~/.config/cc-smart-dev-kit/workflow.json` (0600). */
   workflowConfigFile: string;
   /** The remote machine rules, beside workflow.json (0600). */
@@ -101,7 +99,7 @@ function userConfigFile(env: Record<string, string | undefined>, home: string): 
 }
 
 /**
- * Every path the CLI touches, from HOME, CLAUDE_CONFIG_DIR and CLAUDE_MEM_DATA_DIR, so tests
+ * Every path the CLI touches, from HOME and CLAUDE_CONFIG_DIR, so tests
  * can point it anywhere. The router's two paths come from `src/gateway/paths.ts`: the router
  * bundle reads that module, and no CLI path may reach it.
  *
@@ -160,7 +158,6 @@ export function cliPaths(env: Record<string, string | undefined> = process.env):
       "user",
       "cc-smart-dev-kit-router.service",
     ),
-    claudeMemSettingsFile: join(claudeMemDataDir(env, router.home), "settings.json"),
     routerSocketFile: join(
       router.home,
       ".config",
@@ -173,14 +170,6 @@ export function cliPaths(env: Record<string, string | undefined> = process.env):
     tmuxConfFile: join(router.home, ".tmux.conf"),
     tavilyKeyFile: join(claudeConfigDir, "cc-smart-dev-kit", "tavily.key"),
   };
-}
-
-/** claude-mem's data folder: `CLAUDE_MEM_DATA_DIR` (a leading `~/` is the home folder), else `~/.claude-mem`. */
-function claudeMemDataDir(env: Record<string, string | undefined>, home: string): string {
-  const dir = env.CLAUDE_MEM_DATA_DIR;
-  if (!dir) return join(home, ".claude-mem");
-  if (dir === "~") return home;
-  return dir.startsWith("~/") ? join(home, dir.slice(2)) : dir;
 }
 
 /**

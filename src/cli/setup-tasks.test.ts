@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { applyManagedJson } from "../setup/managed-json";
 import { restore } from "../setup/restore";
 import { openWorkDb, workDbFile } from "../tasks/work/db";
@@ -43,42 +43,19 @@ test("restore keeps personal permissions and values and withdraws setup's old op
     w.paths.settingsFile,
     JSON.stringify({ ...original, permissions: { deny: ["TodoWrite"], allow: ["Read"] } }),
   );
-  mkdirSync(dirname(w.paths.claudeMemSettingsFile), { recursive: true });
-  // claude-mem 15.5.0 seeds every default into a file it makes, work state "true" among them.
-  writeFileSync(
-    w.paths.claudeMemSettingsFile,
-    JSON.stringify({ CLAUDE_MEM_WORK_STATE_ENABLED: "true" }),
-  );
   applyManagedJson({
     file: w.paths.settingsFile,
     stateDir: w.paths.stateDir,
     set: [[["env", "CLAUDE_CODE_ENABLE_TODO_TOOLS"], "1"]],
   });
-  const workState = () =>
-    JSON.parse(readFileSync(w.paths.claudeMemSettingsFile, "utf8")).CLAUDE_MEM_WORK_STATE_ENABLED;
   await w.setup();
   expect(
     JSON.parse(readFileSync(w.paths.settingsFile, "utf8")).env?.CLAUDE_CODE_ENABLE_TODO_TOOLS,
   ).toBeUndefined();
-  // Nobody chose the seeded "true": setup turns work state off.
-  expect(workState()).toBe("false");
-  // The person turns it back on after setup: that "true" is theirs, and a later setup keeps it.
-  writeFileSync(
-    w.paths.claudeMemSettingsFile,
-    JSON.stringify({
-      ...JSON.parse(readFileSync(w.paths.claudeMemSettingsFile, "utf8")),
-      CLAUDE_MEM_WORK_STATE_ENABLED: "true",
-    }),
-  );
-  await w.setup();
-  expect(workState()).toBe("true");
   restore(w.paths.stateDir);
   expect(JSON.parse(readFileSync(w.paths.settingsFile, "utf8"))).toEqual({
     ...original,
     permissions: { deny: ["TodoWrite"], allow: ["Read"] },
-  });
-  expect(JSON.parse(readFileSync(w.paths.claudeMemSettingsFile, "utf8"))).toEqual({
-    CLAUDE_MEM_WORK_STATE_ENABLED: "true",
   });
 });
 
@@ -175,7 +152,4 @@ test("setup replaces the built-in task list and asks before trusting task tools"
   expect(checkLine(taskToolsCheck(w.paths))).toBe(
     "✓ task tools: the kit's tools are allowed and the built-in task lists are hidden",
   );
-  expect(
-    JSON.parse(readFileSync(w.paths.claudeMemSettingsFile, "utf8")).CLAUDE_MEM_WORK_STATE_ENABLED,
-  ).toBe("false");
 });

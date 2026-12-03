@@ -2,8 +2,7 @@
  * D66, the owner (2026-10-25): "by default everything will be set to Claude … the gateway will be
  * off". A machine set up before it moves there once, in `cc-smart-dev-kit setup`: every slot's chain
  * removed (the machine's and each profile's), every fallback switch off, the gateway turned off
- * through the code `gateway off` runs, claude-mem back on Claude Haiku (it follows the scout) —
- * with a backup first, one line per change, and a marker so a chain or a switch set afterwards is
+ * through the code `gateway off` runs — with a backup first, one line per change, and a marker so a chain or a switch set afterwards is
  * never touched again. The pure plan is tested in `src/gateway/claude-defaults.test.ts`.
  *
  * Run in this process with a fake machine (`src/testing/fake-machine.ts`); expected values are
@@ -16,8 +15,6 @@ import { reachableFiles } from "../build-info/import-walk";
 import { claudeDefaultsMarkerFile } from "../gateway/claude-defaults";
 import { loadConfigFile } from "../gateway/config";
 import { turnOn } from "../gateway/settings";
-import { applyClaudeMem, claudeMemPlan } from "../machine/claude-mem";
-import { chooseRoute, readClaudeMemFacts } from "../machine/claude-mem-choices";
 import { BACKUPS_DIR, listBackups } from "../setup/write";
 import { capturePrinted, printed, world } from "../testing/fake-machine";
 
@@ -298,99 +295,6 @@ describe("D66: setup moves a machine set up before it to Claude defaults, once",
     await w.setup();
     // The worker moved (it had a chain); the fable slot had only a saved chain, so it did not.
     expect(Object.keys(readJson(w.paths.gatewayStateFile).fallbacks)).toEqual([FABLE]);
-  });
-});
-
-const SEEDED = {
-  CLAUDE_MEM_MODEL: "claude-haiku-4-5-20251001",
-  CLAUDE_MEM_PROVIDER: "claude",
-  CLAUDE_MEM_OPENAI_COMPAT_PRESET: "",
-  CLAUDE_MEM_OPENAI_COMPAT_API_KEY: "",
-  CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: "",
-  CLAUDE_MEM_OPENAI_COMPAT_MODEL: "",
-  CLAUDE_MEM_WORK_STATE_ENABLED: "true",
-  CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: "true",
-};
-
-const PROVIDER_KEYS = [
-  "CLAUDE_MEM_PROVIDER",
-  "CLAUDE_MEM_OPENAI_COMPAT_PRESET",
-  "CLAUDE_MEM_OPENAI_COMPAT_BASE_URL",
-  "CLAUDE_MEM_OPENAI_COMPAT_MODEL",
-  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY",
-];
-
-/** What an older setup did: claude-mem pointed at the scout's first target. */
-function pointedAtTheScout(w: World): void {
-  mkdirSync(dirname(w.paths.claudeMemSettingsFile), { recursive: true });
-  writeFileSync(w.paths.claudeMemSettingsFile, JSON.stringify(SEEDED, null, 2), { mode: 0o600 });
-  const planned = claudeMemPlan(w.paths);
-  if (!("plan" in planned)) throw new Error("expected a plan");
-  expect(planned.plan.provider?.target.model).toBe("a1");
-  applyClaudeMem(w.paths, planned.plan, false);
-  expect(readJson(w.paths.claudeMemSettingsFile).CLAUDE_MEM_PROVIDER).toBe("openai-compatible");
-}
-
-describe("D66: claude-mem follows the scout back to Claude Haiku", () => {
-  test("the five provider keys go; claude-mem's provider is claude and its model stays Haiku", async () => {
-    const { w } = oldMachine();
-    pointedAtTheScout(w);
-    expect(await w.setup()).toBe(0);
-    const written = readJson(w.paths.claudeMemSettingsFile);
-    for (const key of PROVIDER_KEYS) expect(written[key]).toBeUndefined();
-    // claude-mem's own default is Claude on Haiku: no model id is typed anywhere in the kit.
-    expect(written.CLAUDE_MEM_MODEL).toBe("claude-haiku-4-5-20251001");
-    const route = readClaudeMemFacts(w.paths).current?.route;
-    expect(route?.kind).toBe("claude");
-    expect(route?.provider).toBe("claude");
-    expect(
-      printed.some((line) => line.includes("CLAUDE_MEM_PROVIDER") && line.includes("claude")),
-    ).toBe(true);
-    expect(JSON.stringify(printed)).not.toContain("omni-key-123456");
-  });
-
-  test("the dry run says the same and writes nothing", async () => {
-    const { w } = oldMachine();
-    pointedAtTheScout(w);
-    const before = readFileSync(w.paths.claudeMemSettingsFile, "utf8");
-    await w.setup({ dryRun: true });
-    expect(readFileSync(w.paths.claudeMemSettingsFile, "utf8")).toBe(before);
-    expect(printed.some((line) => line.includes("CLAUDE_MEM_PROVIDER"))).toBe(true);
-  });
-
-  test("a route the person chose in the portal is theirs: the move leaves it", async () => {
-    const { w } = oldMachine();
-    mkdirSync(dirname(w.paths.claudeMemSettingsFile), { recursive: true });
-    writeFileSync(w.paths.claudeMemSettingsFile, JSON.stringify(SEEDED, null, 2), { mode: 0o600 });
-    const chosen = await chooseRoute(
-      w.paths,
-      { backend: "omniroute", kind: "backend", model: "mine" },
-      async () => null,
-    );
-    expect(chosen.ok).toBe(true);
-    const before = readJson(w.paths.claudeMemSettingsFile);
-    expect(before.CLAUDE_MEM_OPENAI_COMPAT_MODEL).toBe("mine");
-    await w.setup();
-    const after = readJson(w.paths.claudeMemSettingsFile);
-    for (const key of PROVIDER_KEYS) expect(after[key]).toEqual(before[key]);
-    // …while the slots still moved.
-    expect(gatewayJson(w).slots).toEqual({});
-  });
-
-  test("a provider key the person edited by hand stays, all five of them, and setup says so", async () => {
-    const { w } = oldMachine();
-    pointedAtTheScout(w);
-    const edited = readJson(w.paths.claudeMemSettingsFile);
-    edited.CLAUDE_MEM_OPENAI_COMPAT_MODEL = "by-hand";
-    writeFileSync(w.paths.claudeMemSettingsFile, JSON.stringify(edited, null, 2));
-    await w.setup();
-    const after = readJson(w.paths.claudeMemSettingsFile);
-    for (const key of PROVIDER_KEYS) expect(after[key]).toEqual(edited[key]);
-    expect(
-      printed.filter(
-        (line) => line.includes("CLAUDE_MEM_OPENAI_COMPAT_MODEL") && line.includes("your choice"),
-      ),
-    ).toHaveLength(1);
   });
 });
 

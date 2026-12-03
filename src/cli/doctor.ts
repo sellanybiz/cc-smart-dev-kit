@@ -24,15 +24,7 @@ import type { HcRunner } from "../herdr/hc";
 import { CHECKED_DIR, checkedCacheProblem } from "../hooks/checked-config";
 import { heavyJobChecks } from "../jobs/doctor";
 import type { LimitFacts } from "../jobs/limits";
-import {
-  MEMORY_USE_KEY,
-  readClaudeMemSettings,
-  readStartBlocks,
-  START_BLOCK_KEYS,
-  type StartBlockReading,
-  TODO_TOOLS_KEY,
-  WORK_STATE_KEY,
-} from "../machine/claude-mem";
+import { claudeMemLeftoverCheck } from "../machine/claude-mem-retired";
 import { companionChecks, pluginEnabled } from "../machine/companions";
 import type { Machine } from "../machine/machine";
 import { type McpDoctorDeps, mcpChecks } from "../mcp/doctor";
@@ -75,7 +67,7 @@ import { maxSubagentsLine, maxSubagentsState } from "../setup/max-subagents";
 import { retryWatchdogLine, retryWatchdogState } from "../setup/retry-watchdog";
 import { TASK_ALLOW_PATH, TASK_DENY_PATH } from "../setup/task-tools";
 import { readUserJson } from "../setup/user-json";
-import { RETIRED_TASK_TOOLS, TASK_TOOLS_ALLOW_RULE } from "../tasks/words";
+import { RETIRED_TASK_TOOLS, TASK_TOOLS_ALLOW_RULE, TODO_TOOLS_KEY } from "../tasks/words";
 import { openWorkDb, WORK_SCHEMA_VERSION, workDbFile } from "../tasks/work/db";
 import type { CommandRunner } from "../update/apply";
 import { isNewMajor, majorHeldDetail, readMajorNotes } from "../update/major";
@@ -897,62 +889,6 @@ export interface DoctorLocal {
   cwd: string;
 }
 
-/** The two start blocks' names, as doctor says them. One per key in `START_BLOCK_KEYS`. */
-const START_BLOCK_NAMES: Readonly<Record<string, string>> = {
-  [START_BLOCK_KEYS[0]]: "work state",
-  [START_BLOCK_KEYS[1]]: "memory-use block",
-};
-
-/** How one start block reads: its name, whether it is on, and who set it. */
-function describeStartBlock(reading: StartBlockReading): string {
-  const name = START_BLOCK_NAMES[reading.key] ?? reading.key;
-  const state = reading.value === "false" ? "off" : "on";
-  const by =
-    reading.by === "setup"
-      ? `set by ${COMMAND} setup`
-      : reading.by === "person"
-        ? "your choice"
-        : "claude-mem's default";
-  return `${name} is ${state} (${by})`;
-}
-
-/**
- * D75: both start blocks stay off. A person's contrary choice is information.
- * An unreadable file is a warning: doctor cannot judge it.
- */
-function claudeMemStartBlocksCheck(
-  paths: CliPaths,
-  readings: StartBlockReading[] | { problem: string },
-): Check {
-  if ("problem" in readings) return { ok: true, warn: true, text: readings.problem };
-  const base = `claude-mem's start blocks in ${tildify(paths.claudeMemSettingsFile, paths.home)}: ${readings.map(describeStartBlock).join(", ")}`;
-  const memory = readings.find((reading) => reading.key === MEMORY_USE_KEY);
-  const work = readings.find((reading) => reading.key === WORK_STATE_KEY);
-  const reasons: string[] = [];
-  if (memory && memory.value !== "false" && memory.by !== "person") {
-    reasons.push(
-      ". The memory-use block must be off so the kit owns instruction routing; it still points at work_state_write",
-    );
-  }
-  if (work && work.value !== "false" && work.by !== "person") {
-    reasons.push(". Work state must be off so the kit owns the task list");
-  }
-  if (reasons.length > 0) {
-    return {
-      ok: false,
-      text: `${base}${reasons.join("")}`,
-      fix: SETUP_FIX,
-    };
-  }
-  // Only a person's choice contrary to the kit's aim needs an information mark.
-  return {
-    ok: true,
-    ...(((memory?.by === "person" && memory.value !== "false") ||
-      (work?.by === "person" && work.value !== "false")) && { info: true }),
-    text: base,
-  };
-}
-
 /**
  * The folder the hooks keep the checked project file in (`src/hooks/checked-config.ts`). When it
  * cannot be written, every hook run loads the file's parser (about 20 to 46 ms) and says nothing
@@ -971,8 +907,8 @@ export function checkedCacheCheck(paths: CliPaths): Check | null {
 }
 
 /**
- * D75: the kit's tools are trusted and the two built-in lists are hidden.
- * Check every machine, independently of claude-mem's settings.
+ * Checked on every machine.
+ * Check every machine, whatever else is installed.
  */
 export function taskToolsCheck(paths: CliPaths): Check {
   const data = readSettings(paths.settingsFile) ?? {};
@@ -1072,26 +1008,6 @@ export function taskStoreChecks(paths: CliPaths): Check[] {
       },
     ];
   }
-}
-
-/** Start blocks and model work outside the note-taker route, when claude-mem is installed. */
-export function claudeMemChecks(paths: CliPaths): Check[] {
-  const readings = readStartBlocks(paths);
-  if (readings === null) return [];
-  const checks = [claudeMemStartBlocksCheck(paths, readings)];
-  const read = readClaudeMemSettings(paths);
-  if ("problem" in read) return checks;
-  const key = "CLAUDE_MEM_WORK_VIEW_AUTO_REFRESH";
-  const setting = getKey(read.data, read.at(key));
-  const off = setting.value === "false" || setting.value === false;
-  checks.push({
-    ok: true,
-    info: true,
-    text: off
-      ? `claude-mem's My Work auto-refresh is off in ${read.short}; it will not launch logged-in agents outside the note-taker route`
-      : `claude-mem's My Work auto-refresh is on${setting.found ? "" : " (default)"}. It can run logged-in agents outside the note-taker route shown by the kit. To turn it off: set ${key} to "false" in ${read.short}`,
-  });
-  return checks;
 }
 
 /**
@@ -1312,7 +1228,7 @@ function doctorGroups(
     },
     {
       group: "companions",
-      run: async () => [...companionChecks(paths), ...claudeMemChecks(paths)],
+      run: async () => present([...companionChecks(paths), claudeMemLeftoverCheck(paths)]),
     },
     {
       group: "mcp",

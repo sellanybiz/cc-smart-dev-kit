@@ -5,26 +5,19 @@ import {
   COMMAND,
   MARKETPLACE,
   MARKETPLACE_ADD_COMMAND,
+  PLUGIN,
   PLUGIN_INSTALL_COMMAND,
   VERSION,
 } from "../build-info";
 import {
   applyClaudeDefaultsStep,
   type ClaudeDefaultsStep,
-  gatewayAfterStep,
   planClaudeDefaultsStep,
 } from "../gateway/claude-defaults";
-import { type GatewayConfig, messageOf } from "../gateway/config";
+import { messageOf } from "../gateway/config";
 import { applyModelPickerStep } from "../gateway/model-picker-step";
 import { installGitHooksFolder } from "../jobs/hook-folder";
-import {
-  applyClaudeMem,
-  type ClaudeMemPlan,
-  checkAffordableTarget,
-  claudeMemPlan,
-  shownClaudeMemValue,
-  TODO_TOOLS_KEY,
-} from "../machine/claude-mem";
+import { takeBackClaudeMem } from "../machine/claude-mem-retired";
 import {
   companionPlan,
   marketplaceAdded,
@@ -107,7 +100,7 @@ import { applyTaskPermissions } from "../setup/task-tools";
 import { readUserJson } from "../setup/user-json";
 import { retireNotifications } from "../setup/user-notify-hook";
 import { atomicWrite, realTarget } from "../setup/write";
-import { TASK_TOOLS_ALLOW_RULE } from "../tasks/words";
+import { TASK_TOOLS_ALLOW_RULE, TODO_TOOLS_KEY } from "../tasks/words";
 import { retiredRepoLines } from "../update/retired-repos";
 import { groupTitle } from "./check";
 import { type CliPaths, tildify } from "./paths";
@@ -215,7 +208,6 @@ function hasStatusline(settingsFile: string): boolean {
 
 /** What the managed writes cover, decided before the read-only pass. */
 interface Managed {
-  claudeMem: ClaudeMemPlan | null;
   autoMode: AutoModeSource | null;
   taskAllow: boolean;
   /** The instructions: where they go, and `SetupOptions.instructions`. */
@@ -282,7 +274,7 @@ const CHANGE_MARKS: ReadonlySet<Mark> = new Set<Mark>(["changed", "created", "re
 
 /**
  * A line made by a part setup shares with `restore`, `doctor` or `browser setup` (the MCP
- * registrations, the companions, Serena's clean-up, the browser, claude-mem's plan), which
+ * registrations, the companions, Serena's clean-up, the browser), which
  * writes its mark in front: `+ ` `~ ` `- ` `! ` `$ `, or two spaces for information. Read here,
  * once, into a report line.
  */
@@ -302,6 +294,8 @@ interface Applied {
   lines: Report;
   /** claude-mem's settings changed: its start hook and its worker read them when they start. */
   claudeMemChanged: boolean;
+  /** Taking back what an older setup left in claude-mem's settings failed: the run exits 1. */
+  claudeMemFailed: boolean;
 }
 
 /**
@@ -538,20 +532,10 @@ function applySetup(
   for (const text of retiredNotifications.changes) add("settings", "changed", text);
   for (const text of retiredNotifications.info) add("settings", "info", text);
 
-  let claudeMemChanged = false;
-  if (managed.claudeMem !== null) {
-    const result = applyClaudeMem(paths, managed.claudeMem, dryRun);
-    for (const change of result.changes) {
-      add(
-        "companions",
-        "changed",
-        `${short(result.file)}: ${formatKeyPath(change.path)}: ${shownClaudeMemValue(change.path, change.before)} -> ${shownClaudeMemValue(change.path, change.after)}`,
-      );
-    }
-    // A key that holds the wanted value already is claude-mem's own default (the plan
-    // stops at any other value of the person's): nothing worth a line.
-    claudeMemChanged = result.changes.length > 0;
-  }
+  // What an older setup left in claude-mem's settings, which this version no longer manages:
+  // taken back on each pass, so the dry run says what the real run does.
+  const claudeMem = takeBackClaudeMemStep(paths, dryRun);
+  lines.push(...claudeMem.lines);
 
   // What an older setup left for Serena, retired: its context file (while no registration
   // still names it) and the serena-root records. Decided here, on each pass, so the dry run
@@ -569,7 +553,41 @@ function applySetup(
   for (const line of instructions) {
     lines.push(reportLine("instructions", `${line.mark} ${short(line.file)}: ${line.what}`));
   }
-  return { lines, claudeMemChanged };
+  return { lines, claudeMemChanged: claudeMem.changed, claudeMemFailed: claudeMem.failed };
+}
+
+/**
+ * Takes back what an older setup left in claude-mem's settings (`takeBackClaudeMem`), as report
+ * lines. A write that fails is one `fail` line and the run exits 1; every other step still runs.
+ */
+function takeBackClaudeMemStep(
+  paths: CliPaths,
+  dryRun: boolean,
+): { lines: ReportLine[]; changed: boolean; failed: boolean } {
+  try {
+    const taken = takeBackClaudeMem(paths, { dryRun });
+    return {
+      lines: [
+        ...reportLines("companions", taken.changes),
+        ...reportLines("companions", taken.info),
+      ],
+      changed: taken.changed,
+      failed: false,
+    };
+  } catch (error) {
+    return {
+      lines: [
+        {
+          section: "companions",
+          mark: "fail",
+          text: `what an older ${PLUGIN} left in claude-mem's settings was not taken back: ${messageOf(error)}`,
+          fix: `fix what it names, then run ${COMMAND} setup again`,
+        },
+      ],
+      changed: false,
+      failed: true,
+    };
+  }
 }
 
 /** Whether setup printed anything while it asked: a blank line then parts the questions from the report. */
@@ -736,60 +754,6 @@ function decideRetryWatchdog(paths: CliPaths, managed: Managed): void {
 }
 
 /**
- * The claude-mem keys this run writes, once the backend answered. Null: none. A dry run
- * reaches no network: it says which backend a real run would check.
- */
-async function decideClaudeMem(
-  paths: CliPaths,
-  dryRun: boolean,
-  report: Report,
-  out: Out,
-  gatewayAfter: GatewayConfig | undefined,
-): Promise<ClaudeMemPlan | null | "not-installed"> {
-  const planned = claudeMemPlan(paths, gatewayAfter);
-  if ("notInstalled" in planned) return "not-installed";
-  if ("note" in planned) {
-    if (planned.note !== null) report.push(reportLine("companions", planned.note));
-    return null;
-  }
-  const plan = planned.plan;
-  report.push(...reportLines("companions", plan.notes));
-  // A dry run of the plan: what this run would change. No file is written.
-  const changes = applyClaudeMem(paths, plan, true).changes;
-
-  // The backend is asked only when one of the provider keys changes: taking out a retired
-  // key, or writing only the memory-use block, needs no answer from it.
-  const provider = plan.provider;
-  if (provider === null) return plan;
-  const providerChanges = changes.some((change) =>
-    provider.set.some(([path]) => samePath(path, change.path)),
-  );
-  if (!providerChanges) return plan;
-  if (dryRun) {
-    report.push({
-      section: "companions",
-      mark: "info",
-      text: `claude-mem: would check ${provider.target.backend} (one chat request) before writing its settings`,
-    });
-    return plan;
-  }
-  const problem = await out.progress(
-    `Checking claude-mem's backend (${provider.target.backend})…`,
-    () => checkAffordableTarget(provider.target),
-  );
-  if (problem !== null) {
-    // The memory-use block is independent of the backend: it is still written.
-    report.push({
-      section: "companions",
-      mark: "warn",
-      text: `claude-mem settings left alone: ${problem}`,
-    });
-    return { ...plan, provider: null };
-  }
-  return plan;
-}
-
-/**
  * The retired task-tools opt-in (D68, withdrawn by D75): a value of the person's own, which
  * stays and is named. Null when there is no key, or the key is still setup's own (it goes).
  * The deny entries (`src/setup/task-tools.ts`) hide Claude Code's task tools either way.
@@ -906,12 +870,9 @@ export async function runSetup(paths: CliPaths, options: SetupOptions): Promise<
     claudeSteps = [];
     ok = false;
   }
-  // D66: a machine set up before the Claude defaults moves to them once. Planned here, read-only,
-  // so claude-mem is planned from the gateway as the move leaves it (the dry run and the real
-  // run plan the same keys). Written below, inside the lock; setup is the only caller.
+  // D66: a machine set up before the Claude defaults moves to them once. Planned here, read-only;
+  // written below, inside the lock (setup is the only caller).
   const claudeDefaults: ClaudeDefaultsStep = planClaudeDefaultsStep(paths);
-  const gatewayAfter = gatewayAfterStep(claudeDefaults);
-  const claudeMem = await decideClaudeMem(paths, options.dryRun, report, out, gatewayAfter);
   const autoMode = planAutoMode(paths, options, report);
   // The Tavily key: from the environment or the settings' own `env` (nothing to write), from
   // `--tavily-key-stdin` or from the key file (an owned secret key in the settings, so Claude
@@ -922,7 +883,6 @@ export async function runSetup(paths: CliPaths, options: SetupOptions): Promise<
       ? readTavilyKey(paths, options.env)
       : { source: "file" as const, value: options.tavilyKeyStdin };
   const managed: Managed = {
-    claudeMem: claudeMem === "not-installed" ? null : claudeMem,
     autoMode: autoMode?.wanted ?? null,
     taskAllow: machine.confirm !== null,
     instructions: {
@@ -1134,13 +1094,6 @@ export async function runSetup(paths: CliPaths, options: SetupOptions): Promise<
     if (!steps.ok) ok = false;
   }
 
-  // The first run: claude-mem came with a companion step just now, so plan it again. Before
-  // the lock: it asks the backend over the network.
-  if (claudeMem === "not-installed" && claudeSteps.length > 0) {
-    const again = await decideClaudeMem(paths, false, report, out, gatewayAfter);
-    if (again !== "not-installed") managed.claudeMem = again;
-  }
-
   const now = new Date().toISOString();
   const written = await out.progress("Registering the MCP servers and writing the settings…", () =>
     withLock(
@@ -1189,7 +1142,7 @@ export async function runSetup(paths: CliPaths, options: SetupOptions): Promise<
     ...written.gateway,
     ...written.files.lines,
   );
-  if (!written.mcp.ok) ok = false;
+  if (!written.mcp.ok || written.files.claudeMemFailed) ok = false;
 
   if (herdrAccepted) {
     const installed = await out.progress("Installing the latest Herdr GUI…", () =>

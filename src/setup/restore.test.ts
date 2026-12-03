@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { takenOverRecord, writeOwnedRecords } from "../testing/owned-records";
 import { tempDir } from "../testing/temp";
 import { installLauncher } from "./launcher";
 import { applyManagedJson, samePath } from "./managed-json";
@@ -355,12 +356,12 @@ describe("where backups live", () => {
 });
 
 describe("restore: a taken-over value put back (F8)", () => {
-  /** A file whose key the take-over claimed ("theirs") and the kit then set ("ours"). */
+  /** A file whose key an older take-over recorded ("theirs") and the kit then set ("ours"). */
   function takenThenSet() {
     const { dir, stateDir } = setup();
     const settings = join(dir, "settings.json");
     writeFileSync(settings, `${JSON.stringify({ model: "opus", a: "theirs" }, null, 2)}\n`);
-    applyManagedJson({ file: settings, stateDir, claim: [[["a"], "theirs"]] });
+    writeOwnedRecords(stateDir, { [settings]: [takenOverRecord(["a"], "theirs")] });
     applyManagedJson({ file: settings, stateDir, set: [[["a"], "ours"]] });
     return { settings, stateDir };
   }
@@ -384,8 +385,8 @@ describe("restore: a taken-over value put back (F8)", () => {
     const { dir, stateDir } = setup();
     const settings = join(dir, "settings.json");
     writeFileSync(settings, `${JSON.stringify({ model: "opus", a: "theirs" }, null, 2)}\n`);
-    applyManagedJson({ file: settings, stateDir, claim: [[["a"], "theirs"]] });
-    // A claim writes no file, so `changed.json` holds nothing yet: a key the kit set elsewhere does.
+    writeOwnedRecords(stateDir, { [settings]: [takenOverRecord(["a"], "theirs")] });
+    // A record writes no file, so `changed.json` holds nothing yet: a key the kit set elsewhere does.
     applyManagedJson({ file: settings, stateDir, set: [[["b"], 1]] });
     applyManagedJson({ file: settings, stateDir, remove: [["b"]] });
     const backups = listBackups(stateDir, settings).length;

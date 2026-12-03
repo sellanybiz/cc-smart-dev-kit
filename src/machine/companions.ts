@@ -18,7 +18,6 @@ import type { Machine } from "./machine";
 
 /** Where each marketplace comes from: what `claude plugin marketplace add` takes. */
 export const MARKETPLACE_SOURCES: Readonly<Record<string, string>> = {
-  thedotmack: "thedotmack/claude-mem",
   "claude-plugins-official": "anthropics/claude-plugins-official",
 };
 
