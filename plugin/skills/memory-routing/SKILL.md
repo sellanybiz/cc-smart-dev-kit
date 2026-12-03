@@ -20,7 +20,7 @@ person, or the whole team — and by **how fast it goes stale**.
 | **Skill** | a skill folder (in git) | whole team | a repeatable procedure |
 | **Doc** | the project's docs (in git) | whole team | how something works today, and why — never a rule |
 | **Hook** | the project's settings (in git) | whole team | what must happen every time, with no judgment |
-| **Memory** | `save_memory` (claude-mem), or the project's memory tool | this person, across sessions | a fact or preference that outlives one task |
+| **Memory** | Claude Code's auto memory (its memory folder), or the project's memory tool | this person, across sessions | a fact or preference that outlives one task |
 | **Work task** | the kit's local task store; no `kind` | sessions working on this project | live asks, tasks, progress and work notes |
 | **Deploy task** | one file under `.claude/tasks/<env>/` (or the project's `tasks.dir`); `kind` = `prod` or `staging` | everyone who pulls the branch | a step owed before or after a deploy |
 | **Plan file** | the project's plans folder (`/cc-smart-dev-kit:plan-task`) | every session of the plan | design: context, decisions, approach, phases and verification |
@@ -52,12 +52,14 @@ run: `/cc-smart-dev-kit:tasks`.
 ## Saving to memory
 
 **Only the main session saves** — the one the person talks to. A subagent
-puts what is worth keeping in its report, and the session it reports to saves it.
+puts what is worth keeping in its report, and the session it reports to saves it. A session with
+no memory folder (auto memory off, a background session) does the same, in its report or a task
+note: the main session's memory is not loaded into a subagent.
 
-**Search before you save.** With claude-mem, recall through `/claude-mem:mem-search`
-(`search` → `timeline` → `get_observations`) — the fact may already be there — then
-`save_memory` with one plain, self-contained line. A memory tool that keeps what
-you **write**, not what a tool returned, gets that line in your reply:
+**Search before you save.** With auto memory, the index (`MEMORY.md`) is already in your
+context and the topic files sit in the memory folder: read the index and `Grep` the folder — the
+fact may already be there. Then write one plain, self-contained line, as Claude Code's own
+memory instructions say. Write what you learned, not what a tool returned:
 
 - "Decision: X, because Y."
 - "Confirmed: tool Z does not exist; the real one is W."

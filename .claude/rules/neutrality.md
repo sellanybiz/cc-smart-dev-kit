@@ -16,8 +16,8 @@ messages, branch names.
   (`author`, `repository`). Nothing else in those two files names anyone either.
 - **Exception 2, third-party package coordinates:** the ids of the third-party plugins
   and marketplaces the plugin depends on or installs — a plugin id
-  (`claude-mem@thedotmack`), a dependency's marketplace name, the GitHub `owner/repo` a
-  marketplace is added from (`warpdotdev/claude-code-warp`). They are addresses a
+  (`frontend-design@claude-plugins-official`), a dependency's marketplace name, the GitHub
+  `owner/repo` a marketplace is added from (`anthropics/claude-plugins-official`). They are addresses a
   machine needs, allowed in the manifests, in code and in the docs that name the
   command to run. They never stand for the owner, a person or a team in prose, and
   never point at the publisher's own projects.
