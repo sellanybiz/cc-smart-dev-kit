@@ -2,7 +2,7 @@
 
 The plugin no longer depends on claude-mem and no longer manages it. There is no setup step for
 it, no `claude-mem` command, no portal card and no `task import claude-mem`. Memory is Claude
-Code's own auto memory. This page records what an older setup left on a machine, what `setup`
+Code's own auto memory, which setup turns on ([Auto memory](setup.md#auto-memory)). This page records what an older setup left on a machine, what `setup`
 takes back once, what it leaves, and what that changes for a person who keeps claude-mem.
 `src/machine/claude-mem-retired.ts` is the one home of everything that still knows the name
 (`CLAUDE_MEM_RETIRED_IN` is the release number); the pattern is Serena's retirement in
@@ -64,12 +64,18 @@ with `--now`, before its own pass. It takes no lock of its own: both callers hol
 - **The dry run shows the real run.** `setup --dry-run` and setup's read-only first pass print
   the same lines as the real run, and change nothing: not the file, not `owned.json`, not the
   lock.
-- **It prints each change.** A line per key, naming the key and never a value, then the backup
-  that holds the file as it was, then one line that says what changes for a person who keeps
-  claude-mem (below) and the way out. A second setup says "Nothing to change."
-- **A file it cannot read** (not JSON, not an object, no permission), or a write that fails:
-  one `!` line with the fix, and setup carries on with every other step and exits 1. The file
-  stays whole and tracked.
+- **It prints each change**, in the Companion plugins section of setup's report. A line per
+  key, naming the key and never a value; then, for each file it wrote, "a copy of the file as it
+  was is in `<folder>/` (the newest one)", which names the file's backups folder, not one backup
+  file; then one line that says what changes for a person who keeps claude-mem (below) and the
+  way out. A taken-over key is the one line that names a single backup: the one that holds the
+  key the person set. A second setup says "Nothing to change."
+- **A file it cannot read** (not JSON, not an object, no permission): one `!` line that says to
+  repair or delete it and run setup again. It is a warning: setup carries on with every other
+  step and its exit code is unchanged by it (0 when nothing else failed). The file stays whole
+  and tracked, and `doctor` keeps its ✗ line until it is fixed.
+- **A write that fails**: one failed line with the fix, in the same section. Setup carries on
+  with every other step and exits 1.
 - **A changed file asks for a restart.** Setup's restart step keeps one sentence for it.
 
 ## What it leaves
@@ -98,9 +104,10 @@ claude-mem.
 
 - **`restore`** calls `takeBackClaudeMem` first, in both stages, so a machine that never ran
   the new setup gets the same result. The file is then forgotten, and `restore`'s own pass
-  finds nothing in it. When the take-back fails, it holds the file back from that pass,
-  says to run `restore` again and exits 1: the pass would otherwise put an address back and
-  leave the kit's key beside it, and drop the records the next run needs.
+  finds nothing in it. When the take-back fails, whether a file cannot be read or a write
+  fails, it holds every file that still names records back from that pass, says to run
+  `restore` again and exits 1: the pass would otherwise put an address back and leave the
+  kit's key beside it, and drop the records the next run needs.
 - **`doctor`** shows one ✗ line in the companion plugins' group while anything is left
   (`claudeMemLeftoverCheck`), with `cc-smart-dev-kit setup` as the fix, and nothing on a clean
   machine or one that never had claude-mem.
