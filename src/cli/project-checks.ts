@@ -920,6 +920,27 @@ function shadcnLintLines(root: string): ProjectLine[] {
   return lines;
 }
 
+/** Where Claude Code reads the project's settings: the folder the session started in. */
+export function projectDirOf(checkout: Checkout, env: Env): string {
+  return env.CLAUDE_PROJECT_DIR !== undefined && env.CLAUDE_PROJECT_DIR !== ""
+    ? env.CLAUDE_PROJECT_DIR
+    : checkout.root;
+}
+
+/**
+ * The settings files Claude Code reads for the project of `cwd`, the shared one first and the
+ * local one last; none outside git. Git that cannot answer gives none too: `projectChecks` names
+ * that failure on its own line.
+ */
+export async function projectSettingsOf(cwd: string, env: Env): Promise<string[]> {
+  try {
+    const checkout = existsSync(cwd) ? await locateCheckoutAsync(cwd, { env }) : null;
+    return checkout === null ? [] : projectSettingsFiles(projectDirOf(checkout, env));
+  } catch {
+    return [];
+  }
+}
+
 /** The project checks for the folder `cwd`; none outside git. */
 export async function projectChecks(
   cwd: string,
@@ -939,11 +960,7 @@ export async function projectChecks(
     return [{ ok: false, text: `project: ${checkoutFailure(error)}`, fix: GIT_FIX }];
   }
   if (checkout === null) return [];
-  // Where Claude Code reads the project's settings: the folder the session started in.
-  const projectDir =
-    env.CLAUDE_PROJECT_DIR !== undefined && env.CLAUDE_PROJECT_DIR !== ""
-      ? env.CLAUDE_PROJECT_DIR
-      : checkout.root;
+  const projectDir = projectDirOf(checkout, env);
   const sources = projectSettingsFiles(projectDir);
   // Read before the project's file: a file the retired engine left fields in fails to load,
   // and its hook lines are named all the same — `project init` fixes both in one run.

@@ -5,6 +5,7 @@ import { tempDir } from "../testing/temp";
 import {
   AUTO_MEMORY_KEY,
   AUTO_MEMORY_OFF_ENV,
+  type AutoMemoryNote,
   type AutoMemoryOptions,
   autoMemoryLine,
   autoMemoryOff,
@@ -35,7 +36,7 @@ function apply(options: AutoMemoryOptions) {
   return { ...result, note: plan.note };
 }
 
-const ON_NOTE = {
+const ON_NOTE: AutoMemoryNote = {
   mark: "info",
   text: "auto memory: on (autoMemoryEnabled set to true by cc-smart-dev-kit); /memory in Claude Code turns it off",
 };
@@ -230,7 +231,7 @@ describe("auto memory: what turns it off here", () => {
   const off = (extra: Record<string, unknown>) => ({ ...project({}), ...extra });
 
   test("nothing set: nothing turns it off", () => {
-    expect(autoMemoryOff(project({}))).toEqual({ switches: [], projectTurnsOn: false });
+    expect(autoMemoryOff(project({}))).toEqual({ switches: [], turnedOnBy: null });
   });
 
   test.each(["1", "true", "yes", "anything"])(
@@ -284,7 +285,8 @@ describe("auto memory: what turns it off here", () => {
     const overridden = autoMemoryOff(
       project({ shared: { autoMemoryEnabled: false }, local: { autoMemoryEnabled: true } }),
     );
-    expect(overridden).toEqual({ switches: [], projectTurnsOn: true });
+    expect(overridden.switches).toEqual([]);
+    expect(overridden.turnedOnBy?.endsWith(join(".claude", "settings.local.json"))).toBe(true);
   });
 
   test("a project file that is not JSON, not an object or holds a string says nothing", () => {
@@ -300,7 +302,7 @@ describe("auto memory: what turns it off here", () => {
       projectFiles: [shared, local],
       shown: (path) => path,
     });
-    expect(result).toEqual({ switches: [], projectTurnsOn: false });
+    expect(result).toEqual({ switches: [], turnedOnBy: null });
   });
 
   test("no project: the user file's env and the process environment only", () => {
@@ -308,6 +310,6 @@ describe("auto memory: what turns it off here", () => {
     writeFileSync(user, JSON.stringify({ autoMemoryEnabled: false }));
     expect(
       autoMemoryOff({ env: {}, userFile: user, projectFiles: [], shown: (path) => path }),
-    ).toEqual({ switches: [], projectTurnsOn: false });
+    ).toEqual({ switches: [], turnedOnBy: null });
   });
 });

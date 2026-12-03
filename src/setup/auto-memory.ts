@@ -171,10 +171,10 @@ export interface AutoMemoryOffSwitch {
 export interface AutoMemoryOff {
   switches: AutoMemoryOffSwitch[];
   /**
-   * A project file sets `autoMemoryEnabled: true`, which Claude Code reads over the user key: a
-   * `false` there no longer decides.
+   * The project file that sets `autoMemoryEnabled: true`, which Claude Code reads over the user
+   * key: a `false` there no longer decides. Null when no project file turns it on.
    */
-  projectTurnsOn: boolean;
+  turnedOnBy: string | null;
 }
 
 /**
@@ -212,7 +212,7 @@ export function autoMemoryOff(options: AutoMemoryOffOptions): AutoMemoryOff {
       fix: `remove ${KEY_NAME} from ${options.shown(decided.file)}, or set it to true there`,
     });
   }
-  return { switches, projectTurnsOn: decided?.value === true };
+  return { switches, turnedOnBy: decided?.value === true ? decided.file : null };
 }
 
 /** `autoMemoryEnabled` in a project settings file; undefined when the file or the key is missing. */

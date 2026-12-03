@@ -1229,9 +1229,10 @@ describe("cc-smart-dev-kit doctor", () => {
       [
         `cc-smart-dev-kit ${VERSION}: checking this machine`,
         "",
-        "✓ The plugin         7 passed, 3 notes",
+        "✓ The plugin         7 passed, 4 notes",
         // The portal starts with the next session: information, not a failure.
         "  · the portal is not running; it starts with the next Claude Code session, or now: cc-smart-dev-kit portal",
+        "  · auto memory: on (autoMemoryEnabled is true in ~/.claude/settings.json, set by cc-smart-dev-kit); /memory in Claude Code turns it off",
         "  · task work store: not made yet",
         "  · plan folder: .claude/plans (user setting; project settings may override it)",
         "✓ Updates            3 passed, 1 note",
@@ -1297,12 +1298,14 @@ describe("cc-smart-dev-kit doctor", () => {
     }
     expect(verbose).not.toContain("--verbose");
     expect(verbose).toEndWith("\n! Nothing to fix: 22 passed, and 1 warning to read above.\n");
-    // git is asked for the user's own ssh command, then told never to ask for a password.
-    // Then which project the folder is in (this fake git says: none) — once for the project
-    // group, once by the gateway's project list (the portal's own reader, GP4a: the doctor
-    // asks it about every known project, and that reader finds the folder's checkout too).
+    // git is asked which project the folder is in (this fake git says: none) by auto memory's
+    // line, which reads the project's settings files. Then for the user's own ssh command, and
+    // told never to ask for a password. Then which project again, once for the project group,
+    // once by the gateway's project list (the portal's own reader, GP4a: the doctor asks it
+    // about every known project, and that reader finds the folder's checkout too).
     expect(doctorGitCalls).toBe(
       [
+        "rev-parse --path-format=absolute --show-toplevel --absolute-git-dir --git-common-dir | prompt= | ssh=",
         "config --get core.sshCommand | prompt=0 | ssh=",
         "ls-remote git@github.com:example-org/cc-smart-dev-kit.git HEAD | prompt=0 | ssh=ssh -o BatchMode=yes -o ConnectTimeout=8",
         "rev-parse --path-format=absolute --show-toplevel --absolute-git-dir --git-common-dir | prompt= | ssh=",
@@ -1471,7 +1474,7 @@ describe("cc-smart-dev-kit doctor", () => {
       [
         `cc-smart-dev-kit ${VERSION}: checking this machine`,
         "",
-        "✗ The plugin         4 to fix, 3 passed, 2 notes",
+        "✗ The plugin         4 to fix, 3 passed, 3 notes",
         "  ✗ cc-smart-dev-kit needs Bun ≥ 1.4.3; this is 1.4.2 (/opt/bun/bin/bun)",
         "    Fix: upgrade this Bun (bun upgrade), then run: cc-smart-dev-kit doctor",
         `  ✓ cc-smart-dev-kit@cc-smart-dev-kit ${VERSION} is installed at ~/.claude/plugins/cache/cc-smart-dev-kit/cc-smart-dev-kit/${VERSION}`,
@@ -1480,6 +1483,7 @@ describe("cc-smart-dev-kit doctor", () => {
         "    Fix: cc-smart-dev-kit setup",
         "  ✗ the instructions are not installed in ~/.claude/cc-smart-dev-kit/instructions/",
         "    Fix: cc-smart-dev-kit setup",
+        "  · auto memory: Claude Code's own default, which is on; to have the kit set it too, run: cc-smart-dev-kit setup",
         "  ✗ task tools: missing deny rules TaskCreate, TaskUpdate, TaskList, TaskGet, TodoWrite",
         "    Fix: cc-smart-dev-kit setup",
         "  · task work store: not made yet",

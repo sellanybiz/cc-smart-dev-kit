@@ -7,8 +7,10 @@ import { applyManagedJson } from "../setup/managed-json";
 import { applyTaskPermissions } from "../setup/task-tools";
 import { TODO_TOOLS_KEY } from "../tasks/words";
 import { hookEnv } from "../testing/hooks";
-import { tempDir } from "../testing/temp";
+import { git, tempDir } from "../testing/temp";
 import {
+  autoMemoryChecks,
+  type Check,
   checkedCacheCheck,
   checkLine,
   checkPlugin,
@@ -16,6 +18,7 @@ import {
   checkReviewAgent,
   checkWorkflowNames,
   countChecks,
+  type DoctorProject,
   doctorReport,
   doctorVerdict,
   groupSummary,
@@ -60,6 +63,138 @@ describe("doctor: the hooks' checked folder", () => {
       );
     },
   );
+});
+
+describe("doctor: Claude Code's auto memory", () => {
+  const FILE = "~/.claude/settings.json";
+  function bare() {
+    const home = tempDir("doctor-auto-memory");
+    const configDir = join(home, ".claude");
+    mkdirSync(join(configDir, "plugins"), { recursive: true });
+    return cliPaths({ HOME: home, CLAUDE_CONFIG_DIR: configDir });
+  }
+  /** A repository with the given project settings files, and the project doctor runs in. */
+  function repo(files: { shared?: unknown; local?: unknown }) {
+    const dir = tempDir("doctor-auto-memory-project");
+    git(dir, "init", "-q");
+    mkdirSync(join(dir, ".claude"));
+    if (files.shared !== undefined) {
+      writeFileSync(join(dir, ".claude", "settings.json"), JSON.stringify(files.shared));
+    }
+    if (files.local !== undefined) {
+      writeFileSync(join(dir, ".claude", "settings.local.json"), JSON.stringify(files.local));
+    }
+    return { cwd: dir, pluginHooksFile: join(dir, "hooks.json") };
+  }
+  const lines = async (paths: CliPaths, env = {}, project: DoctorProject | null = null) =>
+    (await autoMemoryChecks(paths, env, project)).map(checkLine);
+  const setSettings = (paths: CliPaths, content: unknown) => {
+    mkdirSync(dirname(paths.settingsFile), { recursive: true });
+    writeFileSync(paths.settingsFile, JSON.stringify(content));
+  };
+  const setByKit = (paths: CliPaths) =>
+    applyManagedJson({
+      file: paths.settingsFile,
+      stateDir: paths.stateDir,
+      set: [[["autoMemoryEnabled"], true]],
+    });
+
+  test("before setup, on a machine with no settings file: Claude Code's default, with run setup", async () => {
+    expect(await lines(bare())).toEqual([
+      "· auto memory: Claude Code's own default, which is on; to have the kit set it too, run: cc-smart-dev-kit setup",
+    ]);
+  });
+
+  test("after setup: on, and the kit's", async () => {
+    const paths = bare();
+    setByKit(paths);
+    expect(await lines(paths)).toEqual([
+      `· auto memory: on (autoMemoryEnabled is true in ${FILE}, set by cc-smart-dev-kit); /memory in Claude Code turns it off`,
+    ]);
+  });
+
+  test("the person's own true: on, and theirs; a value that turns it off: a warning, never a failure", async () => {
+    const paths = bare();
+    setSettings(paths, { autoMemoryEnabled: true });
+    expect(await lines(paths)).toEqual([
+      `· auto memory: on (your own autoMemoryEnabled in ${FILE})`,
+    ]);
+    setSettings(paths, { autoMemoryEnabled: false });
+    const checks = await autoMemoryChecks(paths, {}, null);
+    expect(checks.map(checkLine)).toEqual([
+      `! auto memory is off by your own autoMemoryEnabled in ${FILE}, and the kit keeps lasting facts there; to turn it on, remove the key or use /memory`,
+    ]);
+    expect(countChecks(checks).fail).toBe(0);
+    setSettings(paths, { autoMemoryEnabled: "true" });
+    expect((await lines(paths))[0]).toContain(
+      `! auto memory may be off: your own autoMemoryEnabled in ${FILE} is "true", not true`,
+    );
+  });
+
+  test("the kit's key removed since: an information line", async () => {
+    const paths = bare();
+    setByKit(paths);
+    setSettings(paths, {});
+    expect(await lines(paths)).toEqual([
+      `· auto memory: Claude Code's own default, which is on (you removed autoMemoryEnabled from ${FILE}; cc-smart-dev-kit leaves it removed)`,
+    ]);
+  });
+
+  test("the switch variable in the process environment turns it off, over a kit key that is on", async () => {
+    const paths = bare();
+    setByKit(paths);
+    expect(await lines(paths, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" })).toEqual([
+      "! auto memory is off here: CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in your environment Fix: remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from your environment",
+    ]);
+    expect((await lines(paths, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" }))[0]).toStartWith(
+      "· auto memory: on",
+    );
+  });
+
+  test("the switch variable in the env of the user settings", async () => {
+    const paths = bare();
+    setSettings(paths, { env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } });
+    expect(await lines(paths)).toEqual([
+      `! auto memory is off here: CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the env of ${FILE} Fix: remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from the env of ${FILE}`,
+    ]);
+  });
+
+  test("a project's own files: the local one over the shared one, and with no project only the user level", async () => {
+    const paths = bare();
+    const off = repo({ shared: { autoMemoryEnabled: false } });
+    const sharedFile = join(off.cwd, ".claude", "settings.json");
+    expect(await lines(paths, {}, off)).toEqual([
+      `! auto memory is off here: autoMemoryEnabled is false in ${sharedFile} Fix: remove autoMemoryEnabled from ${sharedFile}, or set it to true there`,
+    ]);
+    const local = repo({
+      shared: { autoMemoryEnabled: false },
+      local: { autoMemoryEnabled: true },
+    });
+    setSettings(paths, { autoMemoryEnabled: false });
+    expect(await lines(paths, {}, local)).toEqual([
+      `· auto memory: on (autoMemoryEnabled is true in ${join(local.cwd, ".claude", "settings.local.json")}, which Claude Code reads over your user settings)`,
+    ]);
+    expect((await lines(paths, {}, null))[0]).toStartWith("! auto memory is off by your own");
+  });
+
+  test("a folder that is not in a repository reads the user level only", async () => {
+    const paths = bare();
+    const plain = { cwd: tempDir("doctor-auto-memory-plain"), pluginHooksFile: "none" };
+    expect(await lines(paths, {}, plain)).toEqual([
+      "· auto memory: Claude Code's own default, which is on; to have the kit set it too, run: cc-smart-dev-kit setup",
+    ]);
+  });
+
+  test("a settings file that cannot be read: a note, not a failure", async () => {
+    const paths = bare();
+    mkdirSync(dirname(paths.settingsFile), { recursive: true });
+    writeFileSync(paths.settingsFile, "{bad");
+    const checks = await autoMemoryChecks(paths, {}, null);
+    expect(checks).toHaveLength(1);
+    expect(checkLine(checks[0] as Check)).toStartWith(
+      `· auto memory: not checked, ${FILE} cannot be read`,
+    );
+  });
 });
 
 describe("doctor: personal review agent migration", () => {
