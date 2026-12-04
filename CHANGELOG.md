@@ -21,11 +21,13 @@ in your own terminal after the update; the user guide is [README.md](README.md).
 - **Setup takes back, once, what an older setup left in claude-mem's settings file.** It removes
   the keys the kit wrote there, but only while they still hold the kit's value. A value you
   had before the kit took a key over comes back. A value you changed since stays yours. The
-  choices file in the kit's state folder goes. Setup prints each change, never a key's value,
-  and names the copy it kept of the file as it was. `setup --dry-run` shows the same changes,
-  says where a real run keeps that copy, and changes nothing. What cannot be taken back (a file
-  setup cannot read, a write that fails) is one `!` line each: the rest of setup still runs, and
-  setup exits 1. Until the take-back has run, `doctor` shows one ✗ line for it, with the fix.
+  choices file in the kit's state folder goes. A claude-mem settings file the kit itself
+  created, and that is empty after this, is removed too (backup first). Setup prints each
+  change, never a key's value, and names the copy it kept of the file as it was.
+  `setup --dry-run` shows the same changes, says where a real run keeps that copy, and changes
+  nothing. What cannot be taken back (a file setup cannot read, a write that fails) is one `!`
+  line each, never with a piece of the file in it: the rest of setup still runs, and setup
+  exits 1. Until the take-back has run, `doctor` shows one ✗ line for it, with the fix.
   `restore` does the same take-back. The detail: `docs/design/claude-mem.md`.
 - **claude-mem stays installed, and it is yours.** The kit never removes a plugin. To remove it,
   run `claude plugin uninstall claude-mem@thedotmack`, or `claude plugin prune` (read
