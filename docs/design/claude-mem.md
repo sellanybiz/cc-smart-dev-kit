@@ -76,8 +76,11 @@ a line in its result (below).
   claims are dropped and no file is made.
 - **The dry run shows the real run.** `setup --dry-run` and setup's read-only first pass print
   the same lines as the real run, and change nothing: not the file, not `owned.json`, not the
-  lock; the removal of an empty file is said, not done. Two lines differ, both about the copy: a
-  dry run makes no copy, and says that a real run keeps one, and in which folder.
+  lock; the removal of an empty file is said, not done. Both runs judge "empty" the same way: a
+  file with a change to write is judged by what it would hold after the write (`{}`, as the
+  writer leaves an empty object), and a file with nothing to write by its text as it is, so a
+  kit-created file that already holds `{ }` stays in both. Two lines differ, both about the copy:
+  a dry run makes no copy, and says that a real run keeps one, and in which folder.
 - **It prints each change**, in the Companion plugins section of setup's report. A line per
   key, naming the key and never a value; a key it leaves as it is carries the writer's own
   reason ("changed since cc-smart-dev-kit set it; left alone"). A taken-over secret has lines
@@ -95,8 +98,9 @@ a line in its result (below).
   removed: one `!` line each, with the cause made safe to print (`maskedLine`). The managed
   writer's two readers, `parseJsonObject` (claude-mem's file) and the `owned.json` reader, give
   a parse error through `jsonParseReason` (`src/setup/user-json.ts`): the kind of error stays
-  (`JSON Parse error: Unexpected identifier …`) and what it quotes of the file goes, so no line
-  holds a key whatever its length. The other files and the choices file are still handled, and
+  (`JSON Parse error: Unexpected identifier …`) and what the error quotes of the file is
+  removed, so no line holds a key. What the runtime says without quoting stays: one character of
+  a bad escape can remain (`Invalid escape character q`). The other files and the choices file are still handled, and
   the lines of the files already taken back stay.
 - **Incomplete means failure, in all three commands.** Any of the above makes the result
   `incomplete`. Setup prints one ✗ line after the `!` lines (`incompleteTakeBack`: only the
@@ -106,7 +110,11 @@ a line in its result (below).
   verdict says a real run would not finish (with the change count, when there is one); a dry
   run still exits 0, as every dry run does. `restore` exits 1 too, holds back the files that
   still name records, and ends with one line of its own that says to run `restore` again, also
-  when no file is held back. `doctor` shows its ✗ line for the same state.
+  when no file is held back. That line is the last one printed, after the pass, in both stages
+  and with `--now`, because the pass can remove the launcher that setup created: it names
+  `cc-smart-dev-kit restore` while the launcher exists, and otherwise the long form (`bun
+  --no-env-file --config=… …/dist/cli.js restore`) with the reason, the same command stage 1's
+  last line uses. `doctor` shows its ✗ line for the same state.
 - **Only a changed claude-mem file asks for a restart, and for a backup.** The choices file is a
   file of the kit's own: removing it alone adds no restart step and no "each changed file has a
   backup" sentence to setup's verdict.
