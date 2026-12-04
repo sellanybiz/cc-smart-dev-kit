@@ -76,7 +76,7 @@ Each of them:
   mean "nobody chose this yet" (`unchosen`): a program's own default that the program
   wrote into its file itself. The browser's setup does that for the name Chrome gives a
   profile it just made (`src/browser/setup.ts`): a plugin cannot tell it from a name a
-  person typed, so that key may be taken. Restore puts back what was there.
+  person typed, so that key may be taken. Restore removes the key.
 - **A secret is never printed.** A key whose value is a secret (the Tavily key,
   `TAVILY_API_KEY`) is named in `secret`: an error says "a secret", and setup's output masks it.
 - **List entries:** setup adds an entry at the end and owns it; it never changes,
