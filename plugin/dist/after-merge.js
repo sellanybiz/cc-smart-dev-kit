@@ -10124,7 +10124,7 @@ import {
   unlinkSync as unlinkSync2
 } from "fs";
 import { dirname as dirname4, join as join7 } from "path";
-var PARSER_FINGERPRINT = "a78ae3ab3052c21673046805dc9d1755777ef0f8e75227261fba5ba892398b45";
+var PARSER_FINGERPRINT = "31f723c993734d3917606abeacc3d0f70d0676a22b7bac32dd367562ac8c66b6";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;

@@ -1513,9 +1513,10 @@ function readOwned(stateDir) {
   const file = ownedFile(stateDir);
   if (!existsSync5(file))
     return {};
+  const text = readFileSync7(file, "utf8");
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync7(file, "utf8"));
+    parsed = JSON.parse(text);
   } catch (error) {
     throw new Error(`${file} is not valid JSON (${jsonParseReason(error)})`);
   }

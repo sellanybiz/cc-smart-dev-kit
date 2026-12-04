@@ -6831,9 +6831,10 @@ function readOwned(stateDir) {
   const file = ownedFile(stateDir);
   if (!existsSync6(file))
     return {};
+  const text = readFileSync11(file, "utf8");
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync11(file, "utf8"));
+    parsed = JSON.parse(text);
   } catch (error) {
     throw new Error(`${file} is not valid JSON (${jsonParseReason(error)})`);
   }
@@ -23223,7 +23224,7 @@ import {
   unlinkSync as unlinkSync4
 } from "fs";
 import { dirname as dirname15, join as join32 } from "path";
-var PARSER_FINGERPRINT = "a78ae3ab3052c21673046805dc9d1755777ef0f8e75227261fba5ba892398b45";
+var PARSER_FINGERPRINT = "31f723c993734d3917606abeacc3d0f70d0676a22b7bac32dd367562ac8c66b6";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -35141,7 +35142,7 @@ function autoMemoryLine(state, settingsFile) {
   }
 }
 var PROCESS_ENV_PLACE = "the environment this command runs in";
-var PROCESS_ENV_REMOVE_FROM = `your shell, or from the settings file whose env sets it (a Claude Code session puts those there too); ${COMMAND} doctor in the project's folder names that file`;
+var PROCESS_ENV_REMOVE_FROM = "your shell, or from the settings file whose env sets it (a Claude Code session puts those there too)";
 var SWITCH_TURNS_OFF = ["1", "true", "yes", "on"];
 var SWITCH_FORCES_ON = ["0", "false", "no", "off"];
 function readSwitch(value) {
@@ -35160,7 +35161,10 @@ function switchValue2(options) {
     return { value: fromFile.value, place, removeFrom: place };
   }
   const value = options.env[AUTO_MEMORY_OFF_ENV];
-  return value === undefined ? null : { value, place: PROCESS_ENV_PLACE, removeFrom: PROCESS_ENV_REMOVE_FROM };
+  if (value === undefined)
+    return null;
+  const searched = options.projectFiles.length === 0 ? `${COMMAND} doctor in the project's folder names that file` : `${COMMAND} does not read managed settings, so check there too`;
+  return { value, place: PROCESS_ENV_PLACE, removeFrom: `${PROCESS_ENV_REMOVE_FROM}; ${searched}` };
 }
 function autoMemoryOff(options) {
   const used = switchValue2(options);
