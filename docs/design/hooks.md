@@ -901,8 +901,8 @@ leaves the line alone: `docs/jobs.md` § Git hooks. The folder and its script:
 **Left in the project that had them** (project values or project tools, not general): a ban
 on one package manager, the local database wipe guard, the heavy-job guard, a pull request
 into a release branch, the main checkout following the base branch after each merge
-(installs and migrations), the notes about one project's dev notes, migrations and env
-and files. **Ported in Phase 4, with the MCP servers the
+(installs and migrations), and the notes about one project's dev notes, migrations and env
+files. **Ported in Phase 4, with the MCP servers the
 plugin registers:** the Serena root record (the
 `serena-root` hook, retired with Serena in 0.6.0) and the Playwright output folder (the
 `playwright-output` hook, above).

@@ -76,6 +76,14 @@ describe("the command table", () => {
     );
   });
 
+  test("setup's help names the dependency's marketplace and auto memory, written by hand", () => {
+    const help = (helpTextFor(["setup"]) ?? "").replace(/\s+/g, " ");
+    expect(help).toContain(
+      "adds the marketplace of each companion plugin it depends on (claude-plugins-official), turns on Claude Code's auto memory (autoMemoryEnabled: true in ~/.claude/settings.json, only while it holds no value),",
+    );
+    expect(help).not.toContain("companion plugins' marketplaces");
+  });
+
   test("claude-mem is no command any more: no help row and no dispatch case", () => {
     expect(helpTextFor(["claude-mem"])).toBeNull();
     expect(dispatcherCases()).not.toContain('"claude-mem"');

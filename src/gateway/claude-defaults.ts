@@ -242,11 +242,6 @@ export function planClaudeDefaultsStep(paths: CliPaths): ClaudeDefaultsStep {
   return { kind: "move", plan };
 }
 
-/** The gateway as the move will leave it, for a plan that reads it before the move is written. */
-export function gatewayAfterStep(step: ClaudeDefaultsStep): GatewayConfig | undefined {
-  return step.kind === "move" ? step.plan.config : undefined;
-}
-
 /** Whether an address is this machine's router: a loopback host on the router's port. */
 function isThisRouter(address: string, port: number): boolean {
   try {

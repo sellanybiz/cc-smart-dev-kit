@@ -19,7 +19,7 @@
  * The dispatcher is the only caller: it answers `-h`/`--help` and `help <command>` from here,
  * before any command runs, so help never runs a command and never needs a machine (`UX-2`).
  */
-import { COMMAND, VERSION } from "../build-info";
+import { COMMAND, DEPENDENCIES, VERSION } from "../build-info";
 import { USAGE as GATEWAY_USAGE } from "../gateway/commands";
 import { HERDR_USAGE } from "../herdr/words";
 import { ISSUE_USAGE } from "../issues/command";
@@ -27,6 +27,7 @@ import { USAGE as JOB_USAGE } from "../jobs/commands";
 import { NO_HERDR_FLAG } from "../machine/herdr";
 import { USAGE as OMNIROUTE_USAGE } from "../omniroute/commands";
 import { PORTAL_USAGE } from "../portal/command";
+import { AUTO_MEMORY_KEY } from "../setup/auto-memory";
 import {
   DEFAULT_MAX_SUBAGENTS,
   MAX_SUBAGENTS_ENV,
@@ -81,6 +82,11 @@ export const HOOK_HELP = `Usage: ${COMMAND} hook
 
 The plugin has no user-invoked hooks.`;
 
+/** The marketplaces the plugin's dependencies come from: setup adds each one it finds missing. */
+const COMPANION_MARKETPLACES = [
+  ...new Set(DEPENDENCIES.map((dependency) => dependency.marketplace)),
+].join(", ");
+
 const SETUP_HELP = `Usage: ${COMMAND} setup [--dry-run] [--yes] [--project <dir>]
        [--no-instructions | --instructions] [--statusline] [${RETRY_WATCHDOG_FLAG} | ${NO_RETRY_WATCHDOG_FLAG}]
        [${MAX_SUBAGENTS_FLAG} <n>] [--tavily-key-stdin] [${NO_HERDR_FLAG}]
@@ -88,14 +94,16 @@ const SETUP_HELP = `Usage: ${COMMAND} setup [--dry-run] [--yes] [--project <dir>
 Installs the launcher in ~/.local/bin, turns Claude Code's own plugin auto-update off (the
 kit's background update is the one updater, so a major version waits for you), installs the
 plugin's instructions for Claude (a copy in ~/.claude/cc-smart-dev-kit/instructions/, imported
-by a block in ~/.claude/CLAUDE.md), adds the companion plugins' marketplaces, takes back what an
-older version left in the settings of a plugin it no longer manages, and copies the
-project's auto-mode entries into your settings. Once per machine, a gateway set up before the
-Claude defaults moves to them: every slot on Claude, every fallback off, the gateway off, a
-backup first and one line per change. The entries are trust rules: they are shown
-and asked on a terminal (--yes: shown, not asked); with no terminal they are left out, also
-with --yes. --yes skips the status-line question; the retry watchdog is on by default. It
-prints a section per part, one verdict line, and the next steps to run, in order.
+by a block in ~/.claude/CLAUDE.md), adds the marketplace of each companion plugin it depends on
+(${COMPANION_MARKETPLACES}), turns on Claude Code's auto memory (${AUTO_MEMORY_KEY.join(".")}: true in
+~/.claude/settings.json, only while it holds no value), takes back what an older version left in
+the settings of a plugin it no longer manages, and copies the project's auto-mode entries into
+your settings. Once per machine, a gateway set up before the Claude defaults moves to them:
+every slot on Claude, every fallback off, the gateway off, a backup first and one line per
+change. The entries are trust rules: they are shown and asked on a terminal (--yes: shown,
+not asked); with no terminal they are left out, also with --yes. --yes skips the status-line
+question; the retry watchdog is on by default. It prints a section per part, one verdict
+line, and the next steps to run, in order.
 
   ${NO_HERDR_FLAG}           skip the default latest Herdr GUI offer for this run. Otherwise,
                        setup shows its official installer and normal core bootstrap and
