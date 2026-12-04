@@ -372,7 +372,7 @@ describe("setup turns Claude Code's auto memory on", () => {
     const w = world();
     expect(await w.setup({ env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } })).toBe(0);
     expect(printed).toContain(
-      "  ! auto memory is off here: CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in your environment; remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from your environment",
+      "  ! auto memory is off here: CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the environment this command runs in; remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from your shell, or from the settings file whose env sets it (a Claude Code session puts those there too); cc-smart-dev-kit doctor in the project's folder names that file",
     );
     expect(printed.join("\n")).not.toContain("auto memory: on");
     // The key is still the kit's: the variable is the person's to remove.
@@ -393,7 +393,7 @@ describe("setup turns Claude Code's auto memory on", () => {
     printed.length = 0;
     expect(await w.setup({ env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" } })).toBe(0);
     expect(printed).toContain(
-      '  · auto memory: on (CLAUDE_CODE_DISABLE_AUTO_MEMORY is "0" in your environment, which forces it on whatever autoMemoryEnabled says)',
+      '  · auto memory: on (CLAUDE_CODE_DISABLE_AUTO_MEMORY is "0" in the environment this command runs in, which forces it on whatever autoMemoryEnabled says)',
     );
     expect(printed.join("\n")).not.toContain("auto memory is off");
     expect(readJson(w.paths.settingsFile).autoMemoryEnabled).toBe(false);
