@@ -309,18 +309,31 @@ describe("auto memory: what turns it off here", () => {
   });
 
   test.each(["1", "true", "yes", "on", "TRUE", "Yes", "oN"])(
-    "the value %p in the process environment turns it off, naming no file",
+    "the value %p in the process environment turns it off, naming no file; project files were read and none sets it, so the fix does not send the person to doctor",
     (value) => {
       const result = autoMemoryOff(off({ env: { [AUTO_MEMORY_OFF_ENV]: value } }));
       expect(result.forcedOn).toBeNull();
       expect(result.switches).toEqual([
         {
           text: "CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the environment this command runs in",
-          fix: "remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from your shell, or from the settings file whose env sets it (a Claude Code session puts those there too); cc-smart-dev-kit doctor in the project's folder names that file",
+          fix: "remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from your shell, or from the settings file whose env sets it (a Claude Code session puts those there too); cc-smart-dev-kit does not read managed settings, so check there too",
         },
       ]);
     },
   );
+
+  test("with no project file read, the fix sends the person to doctor in the project's folder", () => {
+    const result = autoMemoryOff({
+      ...off({ env: { [AUTO_MEMORY_OFF_ENV]: "1" } }),
+      projectFiles: [],
+    });
+    expect(result.switches).toEqual([
+      {
+        text: "CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the environment this command runs in",
+        fix: "remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from your shell, or from the settings file whose env sets it (a Claude Code session puts those there too); cc-smart-dev-kit doctor in the project's folder names that file",
+      },
+    ]);
+  });
 
   test.each(["", "abc", "2", "enabled", "yes please", " 1", "0 "])(
     "the value %p in the process environment decides nothing: no switch, nothing forced on",

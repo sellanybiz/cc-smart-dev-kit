@@ -151,6 +151,16 @@ describe("doctor: Claude Code's auto memory", () => {
     );
   });
 
+  test("in a project whose files do not set the switch, the fix does not send the person back to doctor", async () => {
+    const paths = bare();
+    setByKit(paths);
+    expect(
+      await lines(paths, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" }, repo({ shared: {} })),
+    ).toEqual([
+      "! auto memory is off here: CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the environment this command runs in Fix: remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from your shell, or from the settings file whose env sets it (a Claude Code session puts those there too); cc-smart-dev-kit does not read managed settings, so check there too",
+    ]);
+  });
+
   test("a value that is neither on nor off decides nothing: the key's own line, no switch", async () => {
     const paths = bare();
     setByKit(paths);

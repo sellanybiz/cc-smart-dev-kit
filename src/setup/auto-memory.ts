@@ -235,7 +235,8 @@ export interface AutoMemoryOff {
 
 /** Where a value of the process environment may come from, as setup and `doctor` both name it. */
 const PROCESS_ENV_PLACE = "the environment this command runs in";
-const PROCESS_ENV_REMOVE_FROM = `your shell, or from the settings file whose env sets it (a Claude Code session puts those there too); ${COMMAND} doctor in the project's folder names that file`;
+const PROCESS_ENV_REMOVE_FROM =
+  "your shell, or from the settings file whose env sets it (a Claude Code session puts those there too)";
 
 /**
  * The values the env-vars page gives a variable that turns a behavior on or off, in any casing.
@@ -276,9 +277,15 @@ function switchValue(options: AutoMemoryOffOptions): SwitchSource | null {
     return { value: fromFile.value, place, removeFrom: place };
   }
   const value = options.env[AUTO_MEMORY_OFF_ENV];
-  return value === undefined
-    ? null
-    : { value, place: PROCESS_ENV_PLACE, removeFrom: PROCESS_ENV_REMOVE_FROM };
+  if (value === undefined) return null;
+  // With no project file read (setup, or `doctor` outside a project), `doctor` in the project's
+  // folder can name the file. With project files read and none setting it, that is the command
+  // the person just ran: the only place left is one the kit does not read.
+  const searched =
+    options.projectFiles.length === 0
+      ? `${COMMAND} doctor in the project's folder names that file`
+      : `${COMMAND} does not read managed settings, so check there too`;
+  return { value, place: PROCESS_ENV_PLACE, removeFrom: `${PROCESS_ENV_REMOVE_FROM}; ${searched}` };
 }
 
 /**
