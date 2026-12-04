@@ -12,7 +12,7 @@ import {
   autoMemoryState,
   planAutoMemory,
 } from "./auto-memory";
-import { applyManagedJson, ownedRecords } from "./managed-json";
+import { applyManagedJson, ForeignKeyError, ownedRecords } from "./managed-json";
 import { restore } from "./restore";
 import { realTarget } from "./write";
 
@@ -22,7 +22,7 @@ function world(content?: unknown) {
   const settingsFile = join(dir, "settings.json");
   const stateDir = join(dir, "state");
   if (content !== undefined) writeFileSync(settingsFile, JSON.stringify(content));
-  return { dir, settingsFile, stateDir, shownFile: "~/.claude/settings.json" };
+  return { dir, env: {}, settingsFile, stateDir, shownFile: "~/.claude/settings.json" };
 }
 /** What setup does with the plan: its pairs in the one managed JSON write. */
 function apply(options: AutoMemoryOptions) {
@@ -165,7 +165,7 @@ describe("auto memory: setup's plan", () => {
     expect(result.written).toBe(false);
     expect(result.note).toEqual({
       mark: "info",
-      text: "auto memory: Claude Code's own default, which is on (you removed autoMemoryEnabled from ~/.claude/settings.json; cc-smart-dev-kit leaves it removed)",
+      text: "auto memory: Claude Code's own default, which is on in a local session (you removed autoMemoryEnabled from ~/.claude/settings.json; cc-smart-dev-kit leaves it removed)",
     });
     expect(readFileSync(w.settingsFile, "utf8")).toBe(before);
     expect(autoMemoryState(w.settingsFile, w.stateDir)).toEqual({ kind: "removed" });
@@ -194,6 +194,80 @@ describe("auto memory: setup's plan", () => {
   });
 });
 
+describe("auto memory: setup judges the user level the way doctor does", () => {
+  const OFF_TEXT =
+    "auto memory is off here: CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in your environment; remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from your environment";
+
+  test("the variable turns it off: a warning instead of 'on', and the key is still planned", () => {
+    const w = { ...world({ model: "opus" }), env: { [AUTO_MEMORY_OFF_ENV]: "1" } };
+    expect(planAutoMemory(w)).toEqual({
+      set: [[["autoMemoryEnabled"], true]],
+      note: { mark: "warn", text: OFF_TEXT },
+    });
+    expect(planAutoMemory({ ...w, dryRun: true }).note).toEqual({ mark: "warn", text: OFF_TEXT });
+  });
+
+  test("the variable in the user settings' env turns it off, and names that file, not the environment", () => {
+    const w = world({ env: { [AUTO_MEMORY_OFF_ENV]: "1" } });
+    expect(planAutoMemory({ ...w, env: { [AUTO_MEMORY_OFF_ENV]: "1" } }).note).toEqual({
+      mark: "warn",
+      text: "auto memory is off here: CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the env of ~/.claude/settings.json; remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from the env of ~/.claude/settings.json",
+    });
+  });
+
+  test("the variable turns it off over a kit key that is on: still a warning", () => {
+    const w = world({});
+    apply(w);
+    expect(planAutoMemory({ ...w, env: { [AUTO_MEMORY_OFF_ENV]: "1" } }).note).toEqual({
+      mark: "warn",
+      text: OFF_TEXT,
+    });
+  });
+
+  test("the variable forces it on: the person's own false is no warning, one information line", () => {
+    const w = {
+      ...world({ autoMemoryEnabled: false }),
+      env: { [AUTO_MEMORY_OFF_ENV]: "0" },
+    };
+    expect(planAutoMemory(w).note).toEqual({
+      mark: "info",
+      text: 'auto memory: on (CLAUDE_CODE_DISABLE_AUTO_MEMORY is "0" in your environment, which forces it on whatever autoMemoryEnabled says)',
+    });
+    expect(planAutoMemory(w).set).toEqual([]);
+  });
+
+  test("another program writes the key between setup's read and its write: the person's value stays, the run stops before any write", () => {
+    // `/memory` in Claude Code turns auto memory off between setup's plan (unset) and its write.
+    const w = world({ model: "opus" });
+    const plan = planAutoMemory(w);
+    expect(plan.set).toEqual([[["autoMemoryEnabled"], true]]);
+    const racing = () =>
+      applyManagedJson({
+        file: w.settingsFile,
+        stateDir: w.stateDir,
+        set: plan.set,
+        onBeforeWrite: () =>
+          writeFileSync(
+            w.settingsFile,
+            JSON.stringify({ model: "opus", autoMemoryEnabled: false }),
+          ),
+      });
+    let thrown: unknown;
+    try {
+      racing();
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(ForeignKeyError);
+    expect((thrown as Error).message).toContain("autoMemoryEnabled is false, set by someone else");
+    expect(read(w.settingsFile)).toEqual({ model: "opus", autoMemoryEnabled: false });
+    expect(ownedRecords(w.stateDir, w.settingsFile)).toEqual([]);
+    // The next run reads the person's value and only says so.
+    expect(planAutoMemory(w).note?.mark).toBe("warn");
+    expect(planAutoMemory(w).set).toEqual([]);
+  });
+});
+
 describe("auto memory: the words for each state", () => {
   const file = "~/.claude/settings.json";
   test("ours, removed and unset", () => {
@@ -202,11 +276,11 @@ describe("auto memory: the words for each state", () => {
       text: "auto memory: on (autoMemoryEnabled is true in ~/.claude/settings.json, set by cc-smart-dev-kit); /memory in Claude Code turns it off",
     });
     expect(autoMemoryLine({ kind: "removed" }, file).text).toBe(
-      "auto memory: Claude Code's own default, which is on (you removed autoMemoryEnabled from ~/.claude/settings.json; cc-smart-dev-kit leaves it removed)",
+      "auto memory: Claude Code's own default, which is on in a local session (you removed autoMemoryEnabled from ~/.claude/settings.json; cc-smart-dev-kit leaves it removed)",
     );
     expect(autoMemoryLine({ kind: "unset" }, file)).toEqual({
       mark: "info",
-      text: "auto memory: Claude Code's own default, which is on; to have the kit set it too, run: cc-smart-dev-kit setup",
+      text: "auto memory: Claude Code's own default, which is on in a local session; to have the kit set it too, run: cc-smart-dev-kit setup",
     });
   });
 });
@@ -231,7 +305,7 @@ describe("auto memory: what turns it off here", () => {
   const off = (extra: Record<string, unknown>) => ({ ...project({}), ...extra });
 
   test("nothing set: nothing turns it off", () => {
-    expect(autoMemoryOff(project({}))).toEqual({ switches: [], turnedOnBy: null });
+    expect(autoMemoryOff(project({}))).toEqual({ forcedOn: null, switches: [], turnedOnBy: null });
   });
 
   test.each(["1", "true", "yes", "anything"])(
@@ -254,20 +328,74 @@ describe("auto memory: what turns it off here", () => {
     },
   );
 
-  test("the variable in the env of the user, shared and local settings files", () => {
+  test("the variable in the user, shared and local settings files: one switch, the strongest file", () => {
     const set = { env: { [AUTO_MEMORY_OFF_ENV]: "1" } };
     const result = autoMemoryOff(project({ shared: set, local: set, user: set }));
-    expect(result.switches.map((entry) => entry.text)).toEqual([
-      "CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the env of <.claude/settings.local.json>",
-      "CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the env of <.claude/settings.json>",
-      "CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the env of <user-settings.json>",
+    expect(result.switches).toEqual([
+      {
+        text: "CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the env of <.claude/settings.local.json>",
+        fix: "remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from the env of <.claude/settings.local.json>",
+      },
     ]);
-    expect(result.switches[0]?.fix).toBe(
-      "remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from the env of <.claude/settings.local.json>",
-    );
-    expect(
-      autoMemoryOff(project({ user: { env: { [AUTO_MEMORY_OFF_ENV]: "0" } } })).switches,
-    ).toEqual([]);
+    const shared = autoMemoryOff(project({ shared: set, user: set }));
+    expect(shared.switches.map((entry) => entry.text)).toEqual([
+      "CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the env of <.claude/settings.json>",
+    ]);
+  });
+
+  test("the same variable in the shell and in a settings file: one switch, naming the file that Claude Code obeys", () => {
+    const set = { env: { [AUTO_MEMORY_OFF_ENV]: "1" } };
+    const result = autoMemoryOff({
+      ...project({ user: set }),
+      env: { [AUTO_MEMORY_OFF_ENV]: "1" },
+    });
+    expect(result.switches).toEqual([
+      {
+        text: "CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the env of <user-settings.json>",
+        fix: "remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from the env of <user-settings.json>",
+      },
+    ]);
+  });
+
+  test.each(["0", "false", "no", "off", " 0 "])(
+    "the value %p forces it on, where the shell sets it: no switch, and no key is read",
+    (value) => {
+      const result = autoMemoryOff({
+        ...project({ shared: { autoMemoryEnabled: false }, user: { autoMemoryEnabled: false } }),
+        env: { [AUTO_MEMORY_OFF_ENV]: value },
+      });
+      expect(result).toEqual({
+        forcedOn: { place: "your environment", value },
+        switches: [],
+        turnedOnBy: null,
+      });
+    },
+  );
+
+  test("a settings file replaces the shell's value: 0 over 1 forces it on, and an empty value does neither", () => {
+    const zero = { env: { [AUTO_MEMORY_OFF_ENV]: "0" } };
+    const forced = autoMemoryOff({
+      ...project({ user: zero }),
+      env: { [AUTO_MEMORY_OFF_ENV]: "1" },
+    });
+    expect(forced.switches).toEqual([]);
+    expect(forced.forcedOn).toEqual({ place: "the env of <user-settings.json>", value: "0" });
+    const emptied = autoMemoryOff({
+      ...project({ user: { env: { [AUTO_MEMORY_OFF_ENV]: "" } } }),
+      env: { [AUTO_MEMORY_OFF_ENV]: "1" },
+    });
+    expect(emptied).toEqual({ forcedOn: null, switches: [], turnedOnBy: null });
+  });
+
+  test("the strongest file decides: a local 0 over a user 1, a local 1 over a user 0", () => {
+    const one = { env: { [AUTO_MEMORY_OFF_ENV]: "1" } };
+    const zero = { env: { [AUTO_MEMORY_OFF_ENV]: "0" } };
+    const forced = autoMemoryOff(project({ local: zero, user: one }));
+    expect(forced.switches).toEqual([]);
+    expect(forced.forcedOn?.place).toBe("the env of <.claude/settings.local.json>");
+    const off = autoMemoryOff(project({ local: one, user: zero }));
+    expect(off.forcedOn).toBeNull();
+    expect(off.switches).toHaveLength(1);
   });
 
   test("a project file's autoMemoryEnabled false, the local file over the shared one", () => {
@@ -302,7 +430,7 @@ describe("auto memory: what turns it off here", () => {
       projectFiles: [shared, local],
       shown: (path) => path,
     });
-    expect(result).toEqual({ switches: [], turnedOnBy: null });
+    expect(result).toEqual({ forcedOn: null, switches: [], turnedOnBy: null });
   });
 
   test("no project: the user file's env and the process environment only", () => {
@@ -310,6 +438,6 @@ describe("auto memory: what turns it off here", () => {
     writeFileSync(user, JSON.stringify({ autoMemoryEnabled: false }));
     expect(
       autoMemoryOff({ env: {}, userFile: user, projectFiles: [], shown: (path) => path }),
-    ).toEqual({ switches: [], turnedOnBy: null });
+    ).toEqual({ forcedOn: null, switches: [], turnedOnBy: null });
   });
 });

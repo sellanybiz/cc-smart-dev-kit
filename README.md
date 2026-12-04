@@ -385,7 +385,7 @@ list.
 
 #### `cc-smart-dev-kit setup`
 
-Installs the launcher, turns Claude Code's own plugin auto-update off for this marketplace (`extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: false`: the background update below is the one updater, so a major version waits for you), retires its exact owned [notification hook and tmux line](#notifications), and installs the [instructions](#instructions-skills-and-agents): a copy in `~/.claude/cc-smart-dev-kit/instructions/`, imported by a cc-smart-dev-kit block in `~/.claude/CLAUDE.md` (your own text there is kept); each run refreshes the copy, so run it after a plugin update. Writes the kit's [git hooks folder](docs/jobs.md#git-hooks), `~/.local/share/cc-smart-dev-kit/git-hooks/` (one `sh` script per hook name; a folder the kit owns whole; the first session start of a new version rewrites it, and native Windows has none yet). Adds the [companion](#companion-plugins) marketplace (or plugin) when it is missing. Moves a gateway set up before 1.2.0 to the Claude defaults, once per machine, with a backup first and one line per change ([First setup](#first-setup)). Takes back, once, what an older setup left in claude-mem's settings file ([claude-mem is removed](#700-claude-mem-is-removed)); what it cannot take back is a `!` line, every other step still runs, and setup exits with 1. The kit's task tools are allowed and Claude Code's list tools hidden on every machine. Copies the project's [auto-mode entries](#the-auto-mode-block) into your settings, after it shows them and asks. Manual setup also offers the latest [Herdr GUI](#herdr-gui) by default; `--no-herdr` skips it for this run. Warp support is removed; setup does not uninstall the app or its old registrations. Every question comes before anything runs or is written. `--dry-run` shows the changes, and writes, runs and checks nothing at all (it reaches no network). A settings key you set yourself (for example `autoUpdate: true`, also after setup had set it) stops setup before it writes or runs anything. Without `claude` on your PATH, setup skips only the `claude plugin …` steps, names them, does the rest, and exits with 1. Run in a terminal with no status line set, setup also offers [cc-smart-dev-kit's status line](#the-usage-limit-the-alert-the-status-line-and-usage) (once: it remembers a "no"), and `--yes` skips that question and remembers no "no". Setup also turns on Remote Control's auto-connect: `remoteControlAtStartup: true` in `~/.claude/settings.json`, so a session connects its [Remote Control](#remote-control) bridge when it starts. It writes the key only while it is absent; a `true` or `false` you set stays as it is, and setup says nothing about it. Setup also turns Claude Code's [auto memory](#auto-memory) on: `autoMemoryEnabled: true` in the same file, while the key is absent. Setup turns [Claude Code's retry watchdog](#waiting-at-a-limit-claude-codes-retry-watchdog) on by default, with or without a terminal and with `--yes`, unless a "no" is on file or you set a key of your own; `--no-retry-watchdog` takes it out and remembers the "no". A question shows its default and takes Enter for it; an answer it cannot read is asked again once. The report has a section per part, one verdict line, and the next steps to run, in order.
+Installs the launcher, turns Claude Code's own plugin auto-update off for this marketplace (`extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: false`: the background update below is the one updater, so a major version waits for you), retires its exact owned [notification hook and tmux line](#notifications), and installs the [instructions](#instructions-skills-and-agents): a copy in `~/.claude/cc-smart-dev-kit/instructions/`, imported by a cc-smart-dev-kit block in `~/.claude/CLAUDE.md` (your own text there is kept); each run refreshes the copy, so run it after a plugin update. Writes the kit's [git hooks folder](docs/jobs.md#git-hooks), `~/.local/share/cc-smart-dev-kit/git-hooks/` (one `sh` script per hook name; a folder the kit owns whole; the first session start of a new version rewrites it, and native Windows has none yet). Adds the [companion](#companion-plugins) marketplace (or plugin) when it is missing. Moves a gateway set up before 1.2.0 to the Claude defaults, once per machine, with a backup first and one line per change ([First setup](#first-setup)). Takes back, once, what an older setup left in claude-mem's settings file ([claude-mem is removed](#700-claude-mem-is-removed)); what it cannot take back is a `!` line, every other step still runs, and setup exits with 1. The kit's task tools are allowed and Claude Code's list tools hidden on every machine. Copies the project's [auto-mode entries](#the-auto-mode-block) into your settings, after it shows them and asks. Manual setup also offers the latest [Herdr GUI](#herdr-gui) by default; `--no-herdr` skips it for this run. Warp support is removed; setup does not uninstall the app or its old registrations. Every question comes before anything runs or is written. `--dry-run` shows the changes, and writes, runs and checks nothing at all (it reaches no network). A settings key you set yourself (for example `autoUpdate: true`, also after setup had set it) stops setup before it writes or runs anything. Without `claude` on your PATH, setup skips only the `claude plugin …` steps, names them, does the rest, and exits with 1. Run in a terminal with no status line set, setup also offers [cc-smart-dev-kit's status line](#the-usage-limit-the-alert-the-status-line-and-usage) (once: it remembers a "no"), and `--yes` skips that question and remembers no "no". Setup also turns on Remote Control's auto-connect: `remoteControlAtStartup: true` in `~/.claude/settings.json`, so a session connects its [Remote Control](#remote-control) bridge when it starts. It writes the key only while it is absent; a `true` or `false` you set stays as it is, and setup says nothing about it. Setup also turns Claude Code's [auto memory](#auto-memory) on: `autoMemoryEnabled: true` in the same file, unless a value of yours is there or you removed the key after setup wrote it (it stays removed). Setup turns [Claude Code's retry watchdog](#waiting-at-a-limit-claude-codes-retry-watchdog) on by default, with or without a terminal and with `--yes`, unless a "no" is on file or you set a key of your own; `--no-retry-watchdog` takes it out and remembers the "no". A question shows its default and takes Enter for it; an answer it cannot read is asked again once. The report has a section per part, one verdict line, and the next steps to run, in order.
 
 Setup also registers the tasks server through the launcher at user scope, with
 `alwaysLoad: true`. It asks before adding `mcp__cc-smart-dev-kit-tasks__*` to
@@ -419,7 +419,7 @@ not to retry. The key exists from Claude Code v2.1.217; the live check is still 
 
 Memory is Claude Code's own auto memory: notes Claude writes itself, kept in
 `~/.claude/projects/<project>/memory/` with a `MEMORY.md` index that loads at session start.
-It is on by default in a local session. Setup writes `autoMemoryEnabled: true` in
+It is on by default in a local session (off by default in a self-hosted environment). Setup writes `autoMemoryEnabled: true` in
 `~/.claude/settings.json`, as an owned key, so the kit's lasting facts have a home. `/memory`
 in Claude Code turns it on or off. Only the main session saves to it:
 a subagent, or a session with no memory folder, puts what is worth keeping in its report, and
@@ -428,13 +428,22 @@ the main session saves it ([`memory-routing`](#instructions-skills-and-agents)).
 A value you set yourself stays yours: setup never overwrites it. When it turns memory off (a
 `false`, or anything that is not `true`), setup and `doctor` say so with one `!` line and how to
 turn it on: remove the key, or use `/memory`. A key you removed after setup wrote it stays
-removed (Claude Code's own default is on). There is no flag and no question. `restore` removes
-the key while it still holds the kit's `true`. `doctor` reads the folder it runs in: a project's
-`.claude/settings.local.json` or `.claude/settings.json` with `autoMemoryEnabled: false`, and
-`CLAUDE_CODE_DISABLE_AUTO_MEMORY` in your environment or in the `env` of one of those files or
-`~/.claude/settings.json`, turn it off too, and it names which. It does not read managed
-(enterprise) settings. [Design](docs/design/setup.md#auto-memory); what is not proved against
-Claude Code is in [its contract](docs/claude-code-contract.md#relied-on-not-proved-yet).
+removed (Claude Code's own default is on in a local session). There is no flag and no question.
+`restore` removes the key while it still holds the kit's `true`.
+
+`CLAUDE_CODE_DISABLE_AUTO_MEMORY` decides over every key, and setup and `doctor` read it the same
+way. `1` turns memory off, and `0` forces it on even when `autoMemoryEnabled` is `false`
+(Claude Code's documented values). Claude Code writes a settings file's `env` entry over the
+value the shell passed, so the value in force is the one in the `env` of the strongest settings
+file that sets it (a project's `.claude/settings.local.json`, then its `.claude/settings.json`,
+then `~/.claude/settings.json`), and the shell's value only when no file sets it. One `!` line
+names the one place that turns memory off, with the fix for that place. A value that forces it on
+gives one `·` line that names where it is set, and no warning about `autoMemoryEnabled`.
+`doctor` reads the folder it runs in too: a project's `.claude/settings.local.json` or
+`.claude/settings.json` with `autoMemoryEnabled: false` turns memory off, and it names which. It
+does not read managed (enterprise) settings. [Design](docs/design/setup.md#auto-memory); what is
+not proved against Claude Code is in [its
+contract](docs/claude-code-contract.md#relied-on-not-proved-yet).
 
 #### `cc-smart-dev-kit restore`
 
@@ -977,9 +986,12 @@ as one JSON object instead: `format`, `version`, `ok`, `counts`, and `groups`, e
   thing that turns it off, never a failure: your own `autoMemoryEnabled` that is not `true` in
   `~/.claude/settings.json`; `autoMemoryEnabled: false` in the project's `.claude/settings.json` or
   `.claude/settings.local.json` (a `true` there is read over your user `false`);
-  `CLAUDE_CODE_DISABLE_AUTO_MEMORY` set (not empty, `0`, `false`, `no` or `off`) in your
-  environment or in the `env` of one of those three files. With no project in the folder, only the
-  user level is read; managed (enterprise) settings are not read;
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY` set (not empty, `0`, `false`, `no` or `off`), one line for the
+  one value Claude Code uses: the `env` of the strongest of those three files that sets it, or
+  your environment when none does. When that value is `0`, it forces memory on: one `·` line says
+  where it is set, and no `autoMemoryEnabled` warning is printed. With no project in the folder,
+  only the user level is read; managed (enterprise) settings are not read. A file it cannot read
+  gives one `·` line, "not checked", with the error's own words;
 - the current project: when a `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` in the
   current folder or a folder above it imports a cc-smart-dev-kit file
   (`@~/.claude/cc-smart-dev-kit/instructions/…`), that file exists. A missing one loads nothing and

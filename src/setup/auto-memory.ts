@@ -3,26 +3,19 @@
  * in the user settings. Setup merges `planAutoMemory(...).set` into its one managed JSON write,
  * under its lock; `restore` removes our key through the normal managed JSON record. A value of
  * the person's own (`false`, a string, a `true` they wrote) is never overwritten, and a removal
- * stays theirs: auto memory is then Claude Code's own default, which is on. No flag, no question.
+ * stays theirs: auto memory is then Claude Code's own default, which is on in a local session. No
+ * flag, no question.
  *
- * Claude Code's docs (https://code.claude.com/docs/en/memory): the key is read from the user
- * settings and from a project's settings, the local project file over the shared one over the
- * user file, and `CLAUDE_CODE_DISABLE_AUTO_MEMORY` turns memory off over all of them, from the
- * process environment or the `env` of a settings file. Not proved by a test against Claude Code:
+ * Claude Code's docs (https://code.claude.com/docs/en/memory and /env-vars): the key is read from
+ * the user settings and from a project's settings, the local project file over the shared one
+ * over the user file. `CLAUDE_CODE_DISABLE_AUTO_MEMORY` set to `1` turns memory off, and set to
+ * `0` forces it on even when `autoMemoryEnabled: false` would turn it off; a settings file's
+ * `env` entry replaces the value the shell passed. Not proved by a test against Claude Code:
  * `docs/claude-code-contract.md`.
  */
-import { existsSync } from "node:fs";
 import { COMMAND } from "../build-info";
 import { isSet, settingsEnv } from "../update/opt-out";
-import {
-  getKey,
-  isObject,
-  type KeyPath,
-  ownedRecords,
-  ownership,
-  readJsonObject,
-} from "./managed-json";
-import { readUserJson } from "./user-json";
+import { getKey, type KeyPath, ownedRecords, ownership, readJsonObject } from "./managed-json";
 import { realTarget } from "./write";
 
 export const AUTO_MEMORY_KEY: KeyPath = ["autoMemoryEnabled"];
@@ -45,7 +38,14 @@ export type AutoMemoryState =
   | { kind: "removed" }
   | { kind: "unset" };
 
-/** Read-only. Throws when the settings file is not a JSON object. */
+/**
+ * Read-only. Throws when the settings file is not a JSON object.
+ *
+ * Similar to `src/setup/max-subagents.ts:maxSubagentsState`; not shared yet: the other readers
+ * of an owned key (`autoUpdateState`, `retryWatchdogState`, `planRemoteControl`) answer other
+ * questions from other inputs, so only these two read the key into the same four states, and
+ * this one has no value to carry and counts a `true` as ours (code-structure § 5).
+ */
 export function autoMemoryState(settingsFile: string, stateDir: string): AutoMemoryState {
   const current = getKey(readJsonObject(settingsFile).data, AUTO_MEMORY_KEY);
   const whose = ownership(
@@ -62,6 +62,8 @@ export function autoMemoryState(settingsFile: string, stateDir: string): AutoMem
 }
 
 export interface AutoMemoryOptions {
+  /** The process environment, whose `CLAUDE_CODE_DISABLE_AUTO_MEMORY` can decide for every key. */
+  env: Env;
   settingsFile: string;
   /** The settings file as setup's lines show it (`~/.claude/settings.json`); `settingsFile` when left out. */
   shownFile?: string;
@@ -71,7 +73,11 @@ export interface AutoMemoryOptions {
 
 /**
  * One line for setup's report: information (`info`, what setup did or left alone) or a warning
- * (`warn`, a value of the person's that keeps auto memory off). Setup prints it with its own marks.
+ * (`warn`, a value of the person's or a switch variable that keeps auto memory off). Setup prints
+ * it with its own marks.
+ *
+ * Similar to `src/setup/max-subagents.ts:MaxSubagentsNote`; not shared yet: the same two fields,
+ * but each module owns its own words and neither type is imported by the other (code-structure § 5).
  */
 export interface AutoMemoryNote {
   mark: "info" | "warn";
@@ -85,10 +91,37 @@ export interface AutoMemoryPlan {
   note: AutoMemoryNote | null;
 }
 
-/** Read-only, including in a real run. Does not create settings, state or a lock. */
+/**
+ * Read-only, including in a real run. Does not create settings, state or a lock. Setup knows no
+ * project, so the note judges the user level the way `doctor` does there: the switch variable
+ * turns memory off (a warning that names where it is set), or forces it on (no warning about the
+ * person's own `false`, which decides nothing then). The key is planned either way: it is the
+ * kit's own record that it wants memory on.
+ */
 export function planAutoMemory(options: AutoMemoryOptions): AutoMemoryPlan {
-  const state = autoMemoryState(options.settingsFile, options.stateDir);
   const file = options.shownFile ?? options.settingsFile;
+  const plan = planUserKey(options, file);
+  const off = autoMemoryOff({
+    env: options.env,
+    projectFiles: [],
+    shown: () => file,
+    userFile: options.settingsFile,
+  });
+  const [turnedOff] = off.switches;
+  if (turnedOff !== undefined) {
+    return {
+      ...plan,
+      note: { mark: "warn", text: `${autoMemoryOffText(turnedOff)}; ${turnedOff.fix}` },
+    };
+  }
+  if (off.forcedOn !== null && plan.note?.mark === "warn") {
+    return { ...plan, note: autoMemoryForcedOnLine(off.forcedOn) };
+  }
+  return plan;
+}
+
+function planUserKey(options: AutoMemoryOptions, file: string): AutoMemoryPlan {
+  const state = autoMemoryState(options.settingsFile, options.stateDir);
   switch (state.kind) {
     case "unset":
       return {
@@ -138,19 +171,21 @@ export function autoMemoryLine(state: AutoMemoryState, settingsFile: string): Au
     case "removed":
       return {
         mark: "info",
-        text: `auto memory: Claude Code's own default, which is on (you removed ${KEY_NAME} from ${settingsFile}; ${COMMAND} leaves it removed)`,
+        text: `auto memory: Claude Code's own default, which is on in a local session (you removed ${KEY_NAME} from ${settingsFile}; ${COMMAND} leaves it removed)`,
       };
     case "unset":
       return {
         mark: "info",
-        text: `auto memory: Claude Code's own default, which is on; to have the kit set it too, run: ${COMMAND} setup`,
+        text: `auto memory: Claude Code's own default, which is on in a local session; to have the kit set it too, run: ${COMMAND} setup`,
       };
   }
 }
 
+type Env = Record<string, string | undefined>;
+
 export interface AutoMemoryOffOptions {
   /** The process environment. */
-  env: Record<string, string | undefined>;
+  env: Env;
   /** The user's settings file, whose `env` can hold the switch. */
   userFile: string;
   /**
@@ -175,35 +210,55 @@ export interface AutoMemoryOff {
    * key: a `false` there no longer decides. Null when no project file turns it on.
    */
   turnedOnBy: string | null;
+  /**
+   * The switch variable forces memory on (`0`): the value it holds and where it is set. Then
+   * `autoMemoryEnabled` decides nothing, so no key is read and no switch is listed.
+   */
+  forcedOn: { value: string; place: string } | null;
 }
 
 /**
- * What turns auto memory off for one folder, besides the user key: the switch variable in the
- * process environment or in the `env` of a settings file (it wins over all), and a project file's
- * own `autoMemoryEnabled: false`. Read-only; a file that is missing or not JSON says nothing
- * (Claude Code cannot read it either). Managed (enterprise) settings are not read: a policy there
- * can turn memory off, and this does not see it.
+ * The one value of the switch variable Claude Code uses, and where it is set. Claude Code writes
+ * each `env` entry of a settings file into its process environment, replacing the value the shell
+ * passed, so the strongest settings file that sets the variable decides (local project, shared
+ * project, then user) and the process environment counts only when no file sets it. Null when
+ * nothing sets it.
+ */
+function switchValue(options: AutoMemoryOffOptions): { value: string; place: string } | null {
+  const strongestFirst = [...[...options.projectFiles].reverse(), options.userFile];
+  for (const file of strongestFirst) {
+    const value = settingsEnv(file)[AUTO_MEMORY_OFF_ENV];
+    if (typeof value === "string") return { value, place: `the env of ${options.shown(file)}` };
+  }
+  const value = options.env[AUTO_MEMORY_OFF_ENV];
+  return value === undefined ? null : { value, place: "your environment" };
+}
+
+/**
+ * What turns auto memory off for one folder, besides the user key: the switch variable, by the one
+ * value Claude Code uses (`switchValue`), and a project file's own `autoMemoryEnabled: false`.
+ * Read-only; a file that is missing or not JSON says nothing (Claude Code cannot read it either).
+ * Managed (enterprise) settings are not read: a policy there can turn memory off, and this does
+ * not see it.
+ *
+ * Only `1` (off) and `0` (forced on) are documented. Any other value follows `isSet`, the reading
+ * the kit gives every switch variable: one it calls set turns memory off, and one it calls not
+ * set (`false`, `no`, `off`) but not empty forces it on. An empty value does neither.
  */
 export function autoMemoryOff(options: AutoMemoryOffOptions): AutoMemoryOff {
+  const used = switchValue(options);
+  if (used !== null && !isSet(used.value) && used.value.trim() !== "") {
+    return { forcedOn: { value: used.value, place: used.place }, switches: [], turnedOnBy: null };
+  }
   const switches: AutoMemoryOffSwitch[] = [];
-  if (isSet(options.env[AUTO_MEMORY_OFF_ENV])) {
+  if (used !== null && isSet(used.value)) {
     switches.push({
-      text: `${AUTO_MEMORY_OFF_ENV} is set in your environment`,
-      fix: `remove ${AUTO_MEMORY_OFF_ENV} from your environment`,
+      fix: `remove ${AUTO_MEMORY_OFF_ENV} from ${used.place}`,
+      text: `${AUTO_MEMORY_OFF_ENV} is set in ${used.place}`,
     });
   }
-  // The strongest file first, as Claude Code reads them: local project, project, user.
-  const strongestFirst = [...options.projectFiles].reverse();
-  for (const file of [...strongestFirst, options.userFile]) {
-    if (isSet(settingsEnv(file)[AUTO_MEMORY_OFF_ENV])) {
-      const place = `the env of ${options.shown(file)}`;
-      switches.push({
-        text: `${AUTO_MEMORY_OFF_ENV} is set in ${place}`,
-        fix: `remove ${AUTO_MEMORY_OFF_ENV} from ${place}`,
-      });
-    }
-  }
-  const decided = strongestFirst
+  const decided = [...options.projectFiles]
+    .reverse()
     .map((file) => ({ file, value: projectKey(file) }))
     .find((entry) => typeof entry.value === "boolean");
   if (decided?.value === false) {
@@ -212,17 +267,36 @@ export function autoMemoryOff(options: AutoMemoryOffOptions): AutoMemoryOff {
       fix: `remove ${KEY_NAME} from ${options.shown(decided.file)}, or set it to true there`,
     });
   }
-  return { switches, turnedOnBy: decided?.value === true ? decided.file : null };
+  return { forcedOn: null, switches, turnedOnBy: decided?.value === true ? decided.file : null };
 }
 
 /** `autoMemoryEnabled` in a project settings file; undefined when the file or the key is missing. */
 function projectKey(file: string): unknown {
-  if (!existsSync(file)) return undefined;
   try {
-    const parsed = readUserJson(file);
-    return isObject(parsed) ? getKey(parsed, AUTO_MEMORY_KEY).value : undefined;
+    return getKey(readJsonObject(file).data, AUTO_MEMORY_KEY).value;
   } catch {
-    // Not JSON even past a byte order mark: Claude Code cannot read it either.
+    // Not JSON, or not an object: Claude Code cannot read it either.
     return undefined;
   }
+}
+
+/** `doctor`'s words for a thing that turns auto memory off here; setup's note adds its fix after a `;`. */
+export function autoMemoryOffText(entry: AutoMemoryOffSwitch): string {
+  return `auto memory is off here: ${entry.text}`;
+}
+
+/** The information line for a switch variable that forces auto memory on, whatever the keys say. */
+export function autoMemoryForcedOnLine(forced: { value: string; place: string }): AutoMemoryNote {
+  return {
+    mark: "info",
+    text: `auto memory: on (${AUTO_MEMORY_OFF_ENV} is ${JSON.stringify(forced.value)} in ${forced.place}, which forces it on whatever ${KEY_NAME} says)`,
+  };
+}
+
+/** `doctor`'s line when a project file's `autoMemoryEnabled: true` decides over the user key. */
+export function autoMemoryProjectLine(projectFile: string): AutoMemoryNote {
+  return {
+    mark: "info",
+    text: `auto memory: on (${KEY_NAME} is true in ${projectFile}, which Claude Code reads over your user settings)`,
+  };
 }

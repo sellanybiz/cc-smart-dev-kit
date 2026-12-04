@@ -319,6 +319,7 @@ function applySetup(
   dryRun: boolean,
   takenBack: readonly string[],
   platform: NodeJS.Platform,
+  env: SetupOptions["env"],
 ): Applied {
   const short = (path: string) => tildify(path, paths.home);
   const lines: Report = [];
@@ -401,6 +402,7 @@ function applySetup(
   // Claude Code's auto memory, on: the kit keeps lasting facts there. An owned key, never a
   // person's own value (`src/setup/auto-memory.ts`).
   const autoMemory = planAutoMemory({
+    env,
     settingsFile: paths.settingsFile,
     shownFile: tildify(paths.settingsFile, paths.home),
     stateDir: paths.stateDir,
@@ -974,7 +976,7 @@ export async function runSetup(paths: CliPaths, options: SetupOptions): Promise<
   decideRetryWatchdog(paths, managed);
   // A read-only pass: a key the user set (autoUpdate: true) throws ForeignKeyError here,
   // before anything is asked, written or run, the launcher and the state folder included.
-  const planned = applySetup(paths, managed, true, plannedRemovals, machine.platform);
+  const planned = applySetup(paths, managed, true, plannedRemovals, machine.platform, options.env);
   const herdr = options.herdr === false ? null : herdrPlan(paths, machine, options.env);
   if (herdr !== null) {
     report.push(reportLine("terminal", herdr.kind === "install" ? herdr.disclosure : herdr.note));
@@ -1116,7 +1118,7 @@ export async function runSetup(paths: CliPaths, options: SetupOptions): Promise<
         if (claudeDefaults.kind === "done") gateway.push(...applyModelPickerStep(paths, false));
         // Only what was really taken out counts: a `claude mcp remove` that failed leaves the
         // registration, and whatever it names, where it was.
-        const files = applySetup(paths, managed, false, mcp.removed, machine.platform);
+        const files = applySetup(paths, managed, false, mcp.removed, machine.platform, options.env);
         // Which servers setup registered: cc-smart-dev-kit's own state, like the lock — not a
         // user file, so no backup (restore reads it to take exactly those back).
         recordApplied(paths.stateDir, mcp, now);

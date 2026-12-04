@@ -368,6 +368,37 @@ describe("setup turns Claude Code's auto memory on", () => {
     expect(readJson(w.paths.settingsFile).autoMemoryEnabled).toBeUndefined();
   });
 
+  test("the switch variable turns it off: setup warns, as doctor does, and never says it is on", async () => {
+    const w = world();
+    expect(await w.setup({ env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } })).toBe(0);
+    expect(printed).toContain(
+      "  ! auto memory is off here: CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in your environment; remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from your environment",
+    );
+    expect(printed.join("\n")).not.toContain("auto memory: on");
+    // The key is still the kit's: the variable is the person's to remove.
+    expect(readJson(w.paths.settingsFile).autoMemoryEnabled).toBe(true);
+  });
+
+  test("the switch variable set to 0 forces it on: the person's own false draws no warning", async () => {
+    const w = world();
+    expect(await w.setup()).toBe(0);
+    // The person turns it off by hand after setup wrote it: it is theirs now.
+    writeFileSync(
+      w.paths.settingsFile,
+      JSON.stringify({ ...readJson(w.paths.settingsFile), autoMemoryEnabled: false }),
+    );
+    printed.length = 0;
+    expect(await w.setup()).toBe(0);
+    expect(printed.join("\n")).toContain("auto memory is off by your own autoMemoryEnabled");
+    printed.length = 0;
+    expect(await w.setup({ env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" } })).toBe(0);
+    expect(printed).toContain(
+      '  · auto memory: on (CLAUDE_CODE_DISABLE_AUTO_MEMORY is "0" in your environment, which forces it on whatever autoMemoryEnabled says)',
+    );
+    expect(printed.join("\n")).not.toContain("auto memory is off");
+    expect(readJson(w.paths.settingsFile).autoMemoryEnabled).toBe(false);
+  });
+
   test("a settings file that is not a JSON object stops setup before any write", async () => {
     const w = world();
     writeFileSync(w.paths.settingsFile, "{bad");

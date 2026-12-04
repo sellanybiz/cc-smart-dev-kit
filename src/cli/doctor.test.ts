@@ -101,7 +101,7 @@ describe("doctor: Claude Code's auto memory", () => {
 
   test("before setup, on a machine with no settings file: Claude Code's default, with run setup", async () => {
     expect(await lines(bare())).toEqual([
-      "· auto memory: Claude Code's own default, which is on; to have the kit set it too, run: cc-smart-dev-kit setup",
+      "· auto memory: Claude Code's own default, which is on in a local session; to have the kit set it too, run: cc-smart-dev-kit setup",
     ]);
   });
 
@@ -136,7 +136,7 @@ describe("doctor: Claude Code's auto memory", () => {
     setByKit(paths);
     setSettings(paths, {});
     expect(await lines(paths)).toEqual([
-      `· auto memory: Claude Code's own default, which is on (you removed autoMemoryEnabled from ${FILE}; cc-smart-dev-kit leaves it removed)`,
+      `· auto memory: Claude Code's own default, which is on in a local session (you removed autoMemoryEnabled from ${FILE}; cc-smart-dev-kit leaves it removed)`,
     ]);
   });
 
@@ -148,6 +148,30 @@ describe("doctor: Claude Code's auto memory", () => {
     ]);
     expect((await lines(paths, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" }))[0]).toStartWith(
       "· auto memory: on",
+    );
+  });
+
+  test("the same switch in the shell and in the user settings: one line, naming the file Claude Code obeys", async () => {
+    const paths = bare();
+    setSettings(paths, { env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } });
+    expect(await lines(paths, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" })).toEqual([
+      `! auto memory is off here: CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the env of ${FILE} Fix: remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from the env of ${FILE}`,
+    ]);
+  });
+
+  test("the switch set to 0 forces it on: the person's own false is no warning, and the line says where", async () => {
+    const paths = bare();
+    setSettings(paths, { autoMemoryEnabled: false });
+    expect(await lines(paths, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" })).toEqual([
+      '· auto memory: on (CLAUDE_CODE_DISABLE_AUTO_MEMORY is "0" in your environment, which forces it on whatever autoMemoryEnabled says)',
+    ]);
+    setSettings(paths, { autoMemoryEnabled: false, env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" } });
+    expect(await lines(paths)).toEqual([
+      `· auto memory: on (CLAUDE_CODE_DISABLE_AUTO_MEMORY is "0" in the env of ${FILE}, which forces it on whatever autoMemoryEnabled says)`,
+    ]);
+    // The settings file's value replaces the shell's: 0 there beats a 1 in the shell.
+    expect((await lines(paths, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" }))[0]).toStartWith(
+      '· auto memory: on (CLAUDE_CODE_DISABLE_AUTO_MEMORY is "0" in the env of',
     );
   });
 
@@ -181,8 +205,21 @@ describe("doctor: Claude Code's auto memory", () => {
     const paths = bare();
     const plain = { cwd: tempDir("doctor-auto-memory-plain"), pluginHooksFile: "none" };
     expect(await lines(paths, {}, plain)).toEqual([
-      "· auto memory: Claude Code's own default, which is on; to have the kit set it too, run: cc-smart-dev-kit setup",
+      "· auto memory: Claude Code's own default, which is on in a local session; to have the kit set it too, run: cc-smart-dev-kit setup",
     ]);
+  });
+
+  test("an owned.json that cannot be read: the error's own words, and no blame on the settings file", async () => {
+    const paths = bare();
+    setSettings(paths, {});
+    mkdirSync(paths.stateDir, { recursive: true });
+    writeFileSync(join(paths.stateDir, "owned.json"), "[1]");
+    const checks = await autoMemoryChecks(paths, {}, null);
+    expect(checks).toHaveLength(1);
+    const line = checkLine(checks[0] as Check);
+    expect(line).toStartWith("· auto memory: not checked, Invalid ");
+    expect(line).toContain("owned.json: expected an object");
+    expect(line).not.toContain(`${FILE} cannot be read`);
   });
 
   test("a settings file that cannot be read: a note, not a failure", async () => {
@@ -192,7 +229,7 @@ describe("doctor: Claude Code's auto memory", () => {
     const checks = await autoMemoryChecks(paths, {}, null);
     expect(checks).toHaveLength(1);
     expect(checkLine(checks[0] as Check)).toStartWith(
-      `· auto memory: not checked, ${FILE} cannot be read`,
+      `· auto memory: not checked, ${paths.settingsFile} is not valid JSON`,
     );
   });
 });
