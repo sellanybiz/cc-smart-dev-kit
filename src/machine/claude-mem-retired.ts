@@ -20,20 +20,27 @@
  *     back as the person had it. A taken-over key is never kept by value, so what it gets depends
  *     on what the file holds now (`SecretPlan`). A key the person changed since stays theirs; only
  *     the claim goes.
- *   - The file stops being tracked in `changed.json`, and the choices file goes.
- *   - Keys that are not `CLAUDE_MEM_…` stay, and so does everything else in the file. A file that
- *     is gone loses its claims and is not made again. A file that cannot be read is left whole,
- *     with one `!` line, and `doctor` keeps its ✗ line.
+ *   - The file stops being tracked in `changed.json` once nothing of the kit's is left in it, and
+ *     the choices file goes.
+ *   - Keys that are not `CLAUDE_MEM_…` stay, and so does everything else in the file; a file that
+ *     still holds one stays tracked, so `restore` reaches it. A file that is gone loses its claims
+ *     and is not made again. A file that cannot be read is left whole, with one `!` line, and
+ *     `doctor` keeps its ✗ line. A file that fails to write is one `!` line too: the others and
+ *     the choices file are still handled, and the result is `incomplete`.
  *   - claude-mem itself is never installed, changed or removed: it is the person's plugin.
  *
  * `restore` calls the same function before its own pass (`src/cli/restore.ts`). No lock of its
- * own: every caller holds setup's, and a second `withLock` on one state folder waits and gives up.
+ * own: a second `withLock` on one state folder waits and gives up. Setup and restore hold their
+ * lock when they write; setup's read-only pass calls it outside the lock, with `dryRun`, and
+ * writes nothing.
  */
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { COMMAND, PLUGIN } from "../build-info";
 import type { Check } from "../cli/check";
 import { type CliPaths, tildify } from "../cli/paths";
+import { messageOf } from "../error-message";
+import { maskedLine } from "../gateway/plain-text";
 import {
   applyManagedJson,
   createdObjects,
@@ -43,13 +50,14 @@ import {
   type JsonObject,
   type KeyPath,
   type OwnedRecord,
+  ownedFile,
   ownedFiles,
   ownedRecords,
   ownership,
   readJsonObject,
   samePath,
 } from "../setup/managed-json";
-import { backupDir, forgetChange, listBackups, realTarget } from "../setup/write";
+import { backupDir, forgetChange, listBackups, readChanged, realTarget } from "../setup/write";
 
 /** The release that dropped claude-mem: the one home of that number in what setup and doctor say. */
 export const CLAUDE_MEM_RETIRED_IN = "7.0.0";
@@ -64,6 +72,9 @@ const CHOICES_FILE = "claude-mem-choices.json";
 const API_KEY = "CLAUDE_MEM_OPENAI_COMPAT_API_KEY";
 const OPENROUTER_API_KEY = "CLAUDE_MEM_OPENROUTER_API_KEY";
 const OPENROUTER_API_KEY_POOL = "CLAUDE_MEM_OPENROUTER_API_KEYS";
+
+/** The longest a failure's cause is shown: an error text from outside, cut to one line. */
+const FAILURE_CHARS = 300;
 
 /** The address each provider's key was written for. */
 const BASE_URL = "CLAUDE_MEM_OPENAI_COMPAT_BASE_URL";
@@ -90,8 +101,38 @@ export function claudeMemLeftovers(paths: Pick<CliPaths, "stateDir">): ClaudeMem
     const records = ownedRecords(paths.stateDir, file).filter(isClaudeMemRecord);
     if (records.length > 0) files.push({ file, records });
   }
+  return { files, choicesFile: choicesFileOf(paths) };
+}
+
+/** The choices file when it exists: it needs no `owned.json`, so an unreadable one hides nothing of it. */
+function choicesFileOf(paths: Pick<CliPaths, "stateDir">): string | null {
   const choicesFile = join(paths.stateDir, CHOICES_FILE);
-  return { files, choicesFile: existsSync(choicesFile) ? choicesFile : null };
+  return existsSync(choicesFile) ? choicesFile : null;
+}
+
+/**
+ * The words of an error, safe to print: the path it names as `~`, anything like a key masked
+ * (the reason of a parse error may quote a piece of the file), and cut to one line.
+ */
+function failureText(error: unknown, file: string, home: string): string {
+  return maskedLine(messageOf(error).replaceAll(file, tildify(file, home)), [], FAILURE_CHARS);
+}
+
+/**
+ * The file's object and text, or null when it cannot be read as a JSON object. The reason is
+ * left out on purpose: a parse error may quote a piece of a key.
+ */
+function readSettingsFile(file: string): ReturnType<typeof readJsonObject> | null {
+  try {
+    return readJsonObject(file);
+  } catch {
+    return null;
+  }
+}
+
+/** What to do about an `owned.json` that cannot be read: the one text of `doctor` and the take-back. */
+function repairOwnedFile(paths: Pick<CliPaths, "stateDir" | "home">): string {
+  return `repair ${tildify(ownedFile(paths.stateDir), paths.home)} by hand (it lists the keys ${PLUGIN} owns; ${COMMAND} restore needs it)`;
 }
 
 /** What setup does with the leftovers, in setup's own words. */
@@ -102,8 +143,19 @@ export interface ClaudeMemTakeBack {
   info: string[];
   /** A claude-mem file changed (a dry run: would). */
   changed: boolean;
-  /** Something was left: a file could not be read. Its `!` line is in `changes`. */
+  /** Something was left: a file or `owned.json` could not be read, or a write failed. Its `!` line is in `changes`. */
   incomplete: boolean;
+}
+
+/**
+ * The one sentence setup and restore print when `incomplete` is true, after the `!` lines that
+ * name what failed. `rerun`: the command that takes the rest back.
+ */
+export function incompleteTakeBack(rerun: "setup" | "restore"): { text: string; fix: string } {
+  return {
+    text: `what an older ${PLUGIN} left in claude-mem's settings was not all taken back`,
+    fix: `fix what the ! lines above name, then run ${COMMAND} ${rerun} again`,
+  };
 }
 
 /** True for a claude-mem key whose value must never be printed. */
@@ -254,11 +306,13 @@ function say(
     home: string;
     key: string;
     now: { found: boolean; value: unknown };
+    /** The writer's reason for leaving this key as it is, when it gave one. */
+    skipped: string | undefined;
     short: string;
     written: boolean;
   },
 ): Said {
-  const { backups, home, key, now, short, written } = where;
+  const { backups, home, key, now, short, skipped, written } = where;
   if (entry.kind === "secret") {
     const { plan } = entry;
     // The writer starts again when another program wrote the file meanwhile, and a key that moved
@@ -306,10 +360,8 @@ function say(
   }
   // Not written: gone from the file, already what the person had, or theirs since.
   const mine = entry.kind === "plain" && Bun.deepEquals(now.value, entry.was, true);
-  if (!now.found || mine) return {};
-  return {
-    info: `  ${short}: ${key}: left as it is: it changed after ${PLUGIN} set it, so it is yours; only ${PLUGIN}'s claim is dropped`,
-  };
+  if (!now.found || mine || skipped === undefined) return {};
+  return { info: `  ${short}: ${key}: ${skipped}` };
 }
 
 /** What a person who keeps claude-mem gets once its settings are back, and the way out. */
@@ -317,11 +369,20 @@ const KEEPER_NOTE =
   "  If you keep claude-mem, its to-do list and memory-use block come back at session start, and its summaries run on its own default, on your Claude login. " +
   'To avoid that, uninstall claude-mem, or set CLAUDE_MEM_WORK_STATE_ENABLED and CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED to "false" by hand in its settings.';
 
+/** A take-back that did nothing, to add each file's to. */
+const nothingTakenBack = (): ClaudeMemTakeBack => ({
+  changes: [],
+  info: [],
+  changed: false,
+  incomplete: false,
+});
+
 /**
  * Takes one file's leftovers back with one `applyManagedJson` call: one backup, one write. The
  * three lists never share a key (every pass reads one snapshot of the records): a plain take-over
  * is released with its value, a taken-over secret by its plan, a secret with no home withdrawn,
- * and every other record removed.
+ * and every other record removed. Never throws: a failure is one `!` line and `incomplete`, and
+ * what was already said about the file stays in the result.
  */
 function takeBackFile(
   paths: Pick<CliPaths, "stateDir" | "home">,
@@ -329,18 +390,34 @@ function takeBackFile(
   records: OwnedRecord[],
   options: { dryRun: boolean; onBeforeWrite?: () => void },
 ): ClaudeMemTakeBack {
-  const short = tildify(file, paths.home);
-  const out: ClaudeMemTakeBack = { changes: [], info: [], changed: false, incomplete: false };
-  let read: ReturnType<typeof readJsonObject>;
+  const out = nothingTakenBack();
   try {
-    read = readJsonObject(file);
-  } catch {
-    // The reason is left out on purpose: a parse error may quote a piece of a key.
+    takeBackRecords(paths, file, records, options, out);
+    if (!options.dryRun && !out.incomplete) forgetWhenNothingLeft(paths.stateDir, file);
+  } catch (error) {
+    out.changes.push(
+      `! ${tildify(file, paths.home)}: could not be taken back (${failureText(error, file, paths.home)})`,
+    );
+    out.incomplete = true;
+  }
+  return out;
+}
+
+function takeBackRecords(
+  paths: Pick<CliPaths, "stateDir" | "home">,
+  file: string,
+  records: OwnedRecord[],
+  options: { dryRun: boolean; onBeforeWrite?: () => void },
+  out: ClaudeMemTakeBack,
+): void {
+  const short = tildify(file, paths.home);
+  const read = readSettingsFile(file);
+  if (read === null) {
     out.changes.push(
       `! ${short}: cannot be read (it is not valid JSON, not an object, or not readable), so what an older ${PLUGIN} left in it stays. Repair or delete it, then run ${COMMAND} setup again.`,
     );
     out.incomplete = true;
-    return out;
+    return;
   }
   const entries = records.map((record) =>
     entryOf(paths.stateDir, file, records, read.data, record),
@@ -372,7 +449,7 @@ function takeBackFile(
   });
   if (read.text === null) {
     out.info.push(`  ${short}: is not there any more; ${PLUGIN}'s claims on its keys are dropped`);
-    return out;
+    return;
   }
   const backups = `${tildify(backupDir(paths.stateDir, file), paths.home)}/`;
   for (const entry of entries) {
@@ -383,6 +460,7 @@ function takeBackFile(
       key: formatKeyPath(path),
       now: getKey(read.data, path),
       short,
+      skipped: result.skipped.find((skip) => samePath(skip.path, path))?.reason,
       written: result.changes.some((change) => samePath(change.path, path)),
     });
     if (said.change !== undefined) out.changes.push(said.change);
@@ -390,38 +468,74 @@ function takeBackFile(
   }
   if (result.changes.length > 0) {
     out.changed = true;
-    out.info.push(`  ${short}: a copy of the file as it was is in ${backups} (the newest one)`);
+    // A dry run makes no copy: it says where a real run keeps one.
+    if (options.dryRun) {
+      out.info.push(`  ${short}: a real run keeps a copy of the file as it is now in ${backups}`);
+    } else if (result.backup !== null) {
+      out.info.push(
+        `  ${short}: a copy of the file as it was is in ${tildify(result.backup, paths.home)}`,
+      );
+    }
   }
-  return out;
+}
+
+/**
+ * Stops tracking `file` in `changed.json`, but only when nothing of the kit's is left in it: no
+ * record in `owned.json`, and no kind of change but its keys. `restore` walks `changed.json`
+ * only, so a file that still holds a key or another kind of change of the kit's has to stay there.
+ */
+function forgetWhenNothingLeft(stateDir: string, file: string): void {
+  const target = realTarget(file);
+  if (readChanged(stateDir)[target]?.kinds.some((kind) => kind !== "json-keys")) return;
+  if (ownedRecords(stateDir, file).length > 0) return;
+  forgetChange(stateDir, target);
 }
 
 /**
  * Takes back what an older setup left in claude-mem's settings, and nothing else: for each file
  * `claudeMemLeftovers` names, its `CLAUDE_MEM_` records, in one write; then the file stops being
- * tracked in `changed.json` (so `restore` no longer looks for it), and the choices file goes. A
- * dry run reports all of it and changes nothing. A file that cannot be read stays whole, with one
- * `!` line; the other files are still handled. A write that fails is thrown, and the caller
- * prints it and exits 1. Prints nothing and takes no lock (the caller holds setup's).
+ * tracked in `changed.json` unless something of the kit's is left in it (so `restore` still reaches
+ * that), and the choices file goes. A dry run reports all of it and changes nothing. Never
+ * throws: a file that cannot be read stays whole, and a write that fails, an `owned.json` that
+ * cannot be read and a choices file that cannot be removed are each one `!` line and `incomplete`;
+ * the rest is still handled. Prints nothing and takes no lock (the caller's lock, when it writes).
  */
 export function takeBackClaudeMem(
   paths: Pick<CliPaths, "stateDir" | "home">,
   options: { dryRun: boolean; onBeforeWrite?: () => void },
 ): ClaudeMemTakeBack {
-  const left = claudeMemLeftovers(paths);
-  const total: ClaudeMemTakeBack = { changes: [], info: [], changed: false, incomplete: false };
+  const total = nothingTakenBack();
+  let left: ClaudeMemLeftovers;
+  try {
+    left = claudeMemLeftovers(paths);
+  } catch (error) {
+    const owned = ownedFile(paths.stateDir);
+    total.changes.push(
+      `! ${tildify(owned, paths.home)}: cannot be read (${failureText(error, owned, paths.home)}), so what an older ${PLUGIN} left in claude-mem's settings stays; ${repairOwnedFile(paths)}, then run ${COMMAND} setup again.`,
+    );
+    total.incomplete = true;
+    left = { files: [], choicesFile: choicesFileOf(paths) };
+  }
   for (const { file, records } of left.files) {
     const one = takeBackFile(paths, file, records, options);
     total.changes.push(...one.changes);
     total.info.push(...one.info);
     total.changed ||= one.changed;
     total.incomplete ||= one.incomplete;
-    if (!options.dryRun && !one.incomplete) forgetChange(paths.stateDir, realTarget(file));
   }
   if (left.choicesFile !== null) {
-    if (!options.dryRun) rmSync(left.choicesFile, { force: true });
-    total.changes.push(
-      `- ${tildify(left.choicesFile, paths.home)}: removed (the choices made in claude-mem's card of the portal; ${PLUGIN} no longer has it)`,
-    );
+    const shown = tildify(left.choicesFile, paths.home);
+    try {
+      if (!options.dryRun) rmSync(left.choicesFile, { force: true });
+      total.changes.push(
+        `- ${shown}: removed (the choices made in claude-mem's card of the portal; ${PLUGIN} no longer has it)`,
+      );
+    } catch (error) {
+      total.changes.push(
+        `! ${shown}: could not be removed (${failureText(error, left.choicesFile, paths.home)})`,
+      );
+      total.incomplete = true;
+    }
   }
   if (total.changed) total.info.push(KEEPER_NOTE);
   return total;
@@ -430,17 +544,24 @@ export function takeBackClaudeMem(
 /**
  * `doctor`'s one line about claude-mem: a ✗ while anything an older setup left is still there (a
  * file's `CLAUDE_MEM_` keys, or the choices file), fixed by `setup`; null on a clean machine. An
- * `owned.json` that cannot be read hides what is left, so that is a ✗ too.
+ * `owned.json` that cannot be read hides what is left, so that is a ✗ too, with the repair of that
+ * file as its fix (never its deletion: `restore` needs it). A claude-mem file that cannot be read
+ * is named in the fix: `setup` leaves it whole, so only repairing or deleting it ends the line.
+ *
+ * Similar to `src/mcp/retired.ts:retiredChecks`; not shared yet: that one lists what is owed from
+ * MCP registrations and Serena's files, this one from `owned.json` records, and this one's fix
+ * depends on which file cannot be read (code-structure § 5).
  */
 export function claudeMemLeftoverCheck(paths: Pick<CliPaths, "stateDir" | "home">): Check | null {
   let left: ClaudeMemLeftovers;
   try {
     left = claudeMemLeftovers(paths);
   } catch (error) {
+    const owned = ownedFile(paths.stateDir);
     return {
       ok: false,
-      text: `what an older ${PLUGIN} left in claude-mem's settings cannot be found: ${error instanceof Error ? error.message : String(error)}`,
-      fix: `repair or delete ${join(paths.stateDir, "owned.json")} by hand, then run ${COMMAND} setup`,
+      text: `what an older ${PLUGIN} left in claude-mem's settings cannot be found: ${failureText(error, owned, paths.home)}`,
+      fix: `${repairOwnedFile(paths)}, then run ${COMMAND} setup`,
     };
   }
   const owed = left.files.map(
@@ -451,9 +572,15 @@ export function claudeMemLeftoverCheck(paths: Pick<CliPaths, "stateDir" | "home"
     owed.push(`the choices file ${tildify(left.choicesFile, paths.home)}`);
   }
   if (owed.length === 0) return null;
+  const unreadable = left.files
+    .filter(({ file }) => readSettingsFile(file) === null)
+    .map(({ file }) => tildify(file, paths.home));
   return {
     ok: false,
     text: `${PLUGIN} no longer manages claude-mem (${CLAUDE_MEM_RETIRED_IN}), and setup has not taken back ${owed.join(", ")} yet`,
-    fix: `${COMMAND} setup`,
+    fix:
+      unreadable.length === 0
+        ? `${COMMAND} setup`
+        : `repair or delete ${unreadable.join(", ")} (claude-mem's own settings, which setup cannot read), then run ${COMMAND} setup`,
   };
 }

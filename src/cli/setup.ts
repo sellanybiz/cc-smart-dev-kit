@@ -5,7 +5,6 @@ import {
   COMMAND,
   MARKETPLACE,
   MARKETPLACE_ADD_COMMAND,
-  PLUGIN,
   PLUGIN_INSTALL_COMMAND,
   VERSION,
 } from "../build-info";
@@ -17,7 +16,7 @@ import {
 import { messageOf } from "../gateway/config";
 import { applyModelPickerStep } from "../gateway/model-picker-step";
 import { installGitHooksFolder } from "../jobs/hook-folder";
-import { takeBackClaudeMem } from "../machine/claude-mem-retired";
+import { incompleteTakeBack, takeBackClaudeMem } from "../machine/claude-mem-retired";
 import {
   companionPlan,
   marketplaceAdded,
@@ -290,13 +289,23 @@ function reportLines(section: SetupSection, texts: readonly string[]): ReportLin
   return texts.map((text) => reportLine(section, text));
 }
 
-/** What `applySetup` did (or, in a dry run, would do). */
+/** What taking back an older setup's claude-mem settings did (or, in a dry run, would do). */
+interface ClaudeMemStep {
+  lines: ReportLine[];
+  /** A claude-mem file changed: its start hook and its worker read it when they start. */
+  changed: boolean;
+  /** Something was not taken back: the run exits 1. */
+  incomplete: boolean;
+}
+
+/**
+ * What `applySetup` did (or, in a dry run, would do). The claude-mem lines are apart from
+ * `lines`: removing the choices file, a file of the kit's own, is neither a changed user file
+ * with a backup nor a reason to restart a session.
+ */
 interface Applied {
   lines: Report;
-  /** claude-mem's settings changed: its start hook and its worker read them when they start. */
-  claudeMemChanged: boolean;
-  /** Taking back what an older setup left in claude-mem's settings failed: the run exits 1. */
-  claudeMemFailed: boolean;
+  claudeMem: ClaudeMemStep;
 }
 
 /**
@@ -546,7 +555,6 @@ function applySetup(
   // What an older setup left in claude-mem's settings, which this version no longer manages:
   // taken back on each pass, so the dry run says what the real run does.
   const claudeMem = takeBackClaudeMemStep(paths, dryRun);
-  lines.push(...claudeMem.lines);
 
   // What an older setup left for Serena, retired: its context file (while no registration
   // still names it) and the serena-root records. Decided here, on each pass, so the dry run
@@ -564,41 +572,24 @@ function applySetup(
   for (const line of instructions) {
     lines.push(reportLine("instructions", `${line.mark} ${short(line.file)}: ${line.what}`));
   }
-  return { lines, claudeMemChanged: claudeMem.changed, claudeMemFailed: claudeMem.failed };
+  return { lines, claudeMem };
 }
 
 /**
  * Takes back what an older setup left in claude-mem's settings (`takeBackClaudeMem`), as report
- * lines. A write that fails is one `fail` line and the run exits 1; every other step still runs.
+ * lines. What it could not take back is `!` lines and one ✗ line, and the run exits 1; every
+ * other step still runs.
  */
-function takeBackClaudeMemStep(
-  paths: CliPaths,
-  dryRun: boolean,
-): { lines: ReportLine[]; changed: boolean; failed: boolean } {
-  try {
-    const taken = takeBackClaudeMem(paths, { dryRun });
-    return {
-      lines: [
-        ...reportLines("companions", taken.changes),
-        ...reportLines("companions", taken.info),
-      ],
-      changed: taken.changed,
-      failed: false,
-    };
-  } catch (error) {
-    return {
-      lines: [
-        {
-          section: "companions",
-          mark: "fail",
-          text: `what an older ${PLUGIN} left in claude-mem's settings was not taken back: ${messageOf(error)}`,
-          fix: `fix what it names, then run ${COMMAND} setup again`,
-        },
-      ],
-      changed: false,
-      failed: true,
-    };
+function takeBackClaudeMemStep(paths: CliPaths, dryRun: boolean): ClaudeMemStep {
+  const taken = takeBackClaudeMem(paths, { dryRun });
+  const lines = [
+    ...reportLines("companions", taken.changes),
+    ...reportLines("companions", taken.info),
+  ];
+  if (taken.incomplete) {
+    lines.push({ section: "companions", mark: "fail", ...incompleteTakeBack("setup") });
   }
+  return { lines, changed: taken.changed, incomplete: taken.incomplete };
 }
 
 /** Whether setup printed anything while it asked: a blank line then parts the questions from the report. */
@@ -1010,6 +1001,7 @@ export async function runSetup(paths: CliPaths, options: SetupOptions): Promise<
         claudeDefaults.kind === "done" ? applyModelPickerStep(paths, true) : [],
       ),
       ...planned.lines,
+      ...planned.claudeMem.lines,
       ...reportLines("mcp", wouldRegister.notes),
     );
     // The entries above are left out in a run with no terminal, whatever the flags: the
@@ -1153,7 +1145,7 @@ export async function runSetup(paths: CliPaths, options: SetupOptions): Promise<
     ...written.gateway,
     ...written.files.lines,
   );
-  if (!written.mcp.ok || written.files.claudeMemFailed) ok = false;
+  if (!written.mcp.ok || written.files.claudeMem.incomplete) ok = false;
 
   if (herdrAccepted) {
     const installed = await out.progress("Installing the latest Herdr GUI…", () =>
@@ -1163,11 +1155,11 @@ export async function runSetup(paths: CliPaths, options: SetupOptions): Promise<
     if (!installed.ok) ok = false;
   }
 
-  const counts = printSections(out, report, false);
+  const counts = printSections(out, [...report, ...written.files.claudeMem.lines], false);
   // A file was written: each one has its backup (the MCP registrations are Claude Code's own).
-  const filesWritten = [...written.gateway, ...written.files.lines].some((line) =>
-    CHANGE_MARKS.has(line.mark),
-  );
+  const filesWritten =
+    written.files.claudeMem.changed ||
+    [...written.gateway, ...written.files.lines].some((line) => CHANGE_MARKS.has(line.mark));
   out.blank();
   const verdict = setupVerdict(counts, {
     dryRun: false,
@@ -1183,8 +1175,11 @@ export async function runSetup(paths: CliPaths, options: SetupOptions): Promise<
     next.push(pathStep(paths, machine.platform, options.env));
   }
   if (browser.next !== null) next.push(browser.next);
-  if (report.some((line) => CHANGE_MARKS.has(line.mark) && RESTART_SECTIONS.has(line.section))) {
-    next.push(restartStep(written.files.claudeMemChanged));
+  if (
+    written.files.claudeMem.changed ||
+    report.some((line) => CHANGE_MARKS.has(line.mark) && RESTART_SECTIONS.has(line.section))
+  ) {
+    next.push(restartStep(written.files.claudeMem.changed));
   }
   if (next.length > 0) {
     out.blank();

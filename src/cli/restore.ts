@@ -5,7 +5,7 @@ import {
   browserRestoreLines,
   readBrowserSetupRecord,
 } from "../browser/setup";
-import { COMMAND, PLUGIN } from "../build-info";
+import { COMMAND } from "../build-info";
 import { configuredPort, routerService } from "../gateway/commands";
 import { messageOf } from "../gateway/config";
 import type { HealthProbe } from "../gateway/health";
@@ -32,7 +32,11 @@ import {
   readGatewaySettings,
   shownValue,
 } from "../gateway/settings";
-import { claudeMemLeftovers, takeBackClaudeMem } from "../machine/claude-mem-retired";
+import {
+  claudeMemLeftovers,
+  incompleteTakeBack,
+  takeBackClaudeMem,
+} from "../machine/claude-mem-retired";
 import { forgetMcpServer, mcpRecordsFile } from "../mcp/records";
 import { removeMcpServers } from "../mcp/register";
 import { bunConfigPath } from "../setup/bun-config";
@@ -274,7 +278,7 @@ interface TakenBack {
  * lives in the record. A value cc-smart-dev-kit never wrote is not its to remove, so without this
  * a restore would take away what the person had before the take-over.
  *
- * A failure (a write that fails, a file that cannot be read) is a line, and the restore itself
+ * A failure (a write that fails, a file or `owned.json` that cannot be read) is a line, and the restore itself
  * still runs, but **not on the files that still hold records**: the plain pass would put an
  * address back and leave the kit's key beside it, and it would drop the records the next run
  * needs. So those files are held back (they stay tracked, with their records), the line says so,
@@ -282,21 +286,13 @@ interface TakenBack {
  */
 function takeBackClaudeMemFirst(paths: CliPaths): TakenBack {
   const short = (path: string) => tildify(path, paths.home);
-  let printed = false;
-  let ok = true;
-  try {
-    const taken = takeBackClaudeMem(paths, { dryRun: false });
-    for (const line of [...taken.changes, ...taken.info]) console.log(line);
-    printed = taken.changes.length > 0 || taken.info.length > 0;
-    ok = !taken.incomplete;
-  } catch (error) {
-    printed = true;
-    ok = false;
-    console.log(
-      `! what an older ${PLUGIN} left in claude-mem's settings could not be taken back (${messageOf(error)})`,
-    );
-  }
+  const taken = takeBackClaudeMem(paths, { dryRun: false });
+  for (const line of [...taken.changes, ...taken.info]) console.log(line);
+  const printed = taken.changes.length > 0 || taken.info.length > 0;
+  const ok = !taken.incomplete;
   if (ok) return { heldBack: [], printed, ok };
+  const { text, fix } = incompleteTakeBack("restore");
+  console.log(`! ${text}: ${fix}.`);
   // A file whose write finished no longer names records, so only what is left is held back.
   let left: string[] = [];
   try {

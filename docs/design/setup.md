@@ -164,8 +164,10 @@ commands and guards. The status line adds rows for current work: the plan, its p
   update never reach it (a test walks their imports). `docs/gateway.md` § Slots and defaults.
 - **The take-back of what an older setup left in claude-mem's settings is `setup`'s and
   `restore`'s alone.** Both run `takeBackClaudeMem` under their own lock, once, from the records
-  in `owned.json`; no hook and no background step reaches it. [claude-mem](claude-mem.md) holds
-  what it takes back and what it leaves.
+  in `owned.json` (setup's read-only pass runs it too, as a dry run outside the lock, and writes
+  nothing); no hook and no background step reaches it. [claude-mem](claude-mem.md) holds
+  what it takes back and what it leaves, and says that an incomplete take-back makes `setup` and
+  `restore` exit 1.
 - **The gateway menu refresh is a separate setup step.** After the defaults step is done,
   setup retires the old kit-owned Fable pin and refreshes `modelPicker` only for our still-owned
   active router address (`ourActiveGateway`, which doctor asks too); otherwise it removes an
