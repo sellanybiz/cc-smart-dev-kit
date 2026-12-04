@@ -1010,8 +1010,7 @@ claude-mem lists imports them before updating (the README's 7.0.0 note says so).
 import made is still served: the task keeps claude-mem's first and last entry times, so
 `tasks.staleDays` still hides an old one, and its history says when the kit imported it. An
 item claude-mem marked `doing` was stored `in_progress`, with no maker and no claim. It is no
-session's work (`isSessionWork`), so the item holds no plan (`isInFlight`). The import that
-made such rows is gone, and `insertTask` no longer takes a `reason`. A start by a Claude process claims the
+session's work (`isSessionWork`), so the item holds no plan (`isInFlight`). A start by a Claude process claims the
 task, and a task a session makes keeps its session id, so a session's work counts. Two starts
 store neither, and hold no plan: a start of a task no session made, by a terminal with no Claude
 identity or by a session known only by its id (no Claude process found).
