@@ -899,4 +899,12 @@ describe("ownedFiles", () => {
     );
     expect(message).not.toContain(token);
   });
+
+  test("an owned.json that cannot be opened is a read error, never called invalid JSON", () => {
+    const { stateDir } = setup();
+    // A folder in its place: the file is there, and reading it fails before any parse.
+    mkdirSync(join(stateDir, "owned.json"), { recursive: true });
+    expect(() => ownedFiles(stateDir)).toThrow(/EISDIR/);
+    expect(() => ownedFiles(stateDir)).not.toThrow(/not valid JSON/);
+  });
 });
