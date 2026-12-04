@@ -611,7 +611,7 @@ describe("a file that is gone, or cannot be read", () => {
     expect(back.incomplete).toBe(true);
     expect(back.changed).toBe(true);
     expect(back.changes).toEqual([
-      `! ${SHORT}: cannot be read (it is not valid JSON, not an object, or not readable), so what an older cc-smart-dev-kit left in it stays. Repair or delete it, then run cc-smart-dev-kit setup again.`,
+      `! ${SHORT}: cannot be read (it is not valid JSON, not an object, or not readable), so what an older cc-smart-dev-kit left in it stays. Repair or delete it.`,
       `- ${w.short(moved)}: ${START_BLOCKS[0]}: removed (cc-smart-dev-kit set it)`,
     ]);
     expect(back.changes.join()).not.toContain(secretLike);
@@ -685,7 +685,7 @@ describe("a file that is gone, or cannot be read", () => {
     );
     expect(
       line?.endsWith(
-        "), so what an older cc-smart-dev-kit left in claude-mem's settings stays; repair ~/.claude/cc-smart-dev-kit/owned.json by hand (it lists the keys cc-smart-dev-kit owns; cc-smart-dev-kit restore needs it), then run cc-smart-dev-kit setup again.",
+        "), so what an older cc-smart-dev-kit left in claude-mem's settings stays; repair ~/.claude/cc-smart-dev-kit/owned.json by hand (it lists the keys cc-smart-dev-kit owns; cc-smart-dev-kit restore needs it).",
       ),
     ).toBe(true);
     expect(line).not.toContain(w.home);

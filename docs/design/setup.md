@@ -287,7 +287,7 @@ leave the kit's behaviour right: a `true` over the kit's record stays the kit's,
 the person's choice and stays removed.
 
 Only the main session saves to auto memory, as the memory-routing skill says. A subagent, or a
-session with no memory folder (memory off, a background session), puts what is worth keeping in
+session with no memory folder (memory off), puts what is worth keeping in
 its report or a task note, and the main session saves it.
 
 ## Optional Herdr GUI

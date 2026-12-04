@@ -414,7 +414,7 @@ function takeBackRecords(
   const read = readSettingsFile(file);
   if (read === null) {
     out.changes.push(
-      `! ${short}: cannot be read (it is not valid JSON, not an object, or not readable), so what an older ${PLUGIN} left in it stays. Repair or delete it, then run ${COMMAND} setup again.`,
+      `! ${short}: cannot be read (it is not valid JSON, not an object, or not readable), so what an older ${PLUGIN} left in it stays. Repair or delete it.`,
     );
     out.incomplete = true;
     return;
@@ -511,7 +511,7 @@ export function takeBackClaudeMem(
   } catch (error) {
     const owned = ownedFile(paths.stateDir);
     total.changes.push(
-      `! ${tildify(owned, paths.home)}: cannot be read (${failureText(error, owned, paths.home)}), so what an older ${PLUGIN} left in claude-mem's settings stays; ${repairOwnedFile(paths)}, then run ${COMMAND} setup again.`,
+      `! ${tildify(owned, paths.home)}: cannot be read (${failureText(error, owned, paths.home)}), so what an older ${PLUGIN} left in claude-mem's settings stays; ${repairOwnedFile(paths)}.`,
     );
     total.incomplete = true;
     left = { files: [], choicesFile: choicesFileOf(paths) };

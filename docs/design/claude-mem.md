@@ -80,7 +80,7 @@ a line in its result (below).
   `<path>`", which names the backup this run made; then one line that says what changes for a
   person who keeps claude-mem (below) and the way out. A second setup says "Nothing to change."
 - **A file it cannot read** (not JSON, not an object, no permission): one `!` line that says to
-  repair or delete it and run setup again. The file stays whole and tracked, and `doctor` keeps
+  repair or delete it. The file stays whole and tracked, and `doctor` keeps
   its ✗ line until it is fixed.
 - **A write that fails**, an `owned.json` that cannot be read, or a choices file that cannot be
   removed: one `!` line each, with the cause made safe to print (`maskedLine`: a parse error may
