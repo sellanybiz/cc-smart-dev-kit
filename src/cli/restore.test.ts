@@ -310,11 +310,14 @@ describe("restore takes back what an older setup left in claude-mem's settings",
       const out = printed.join("\n");
       expect(out).toContain(`! ${SHORT}: could not be taken back (`);
       expect(out).toContain(
-        "! what an older cc-smart-dev-kit left in claude-mem's settings was not all taken back: fix what the ! lines above name, then run cc-smart-dev-kit restore again.",
+        [
+          "! what an older cc-smart-dev-kit left in claude-mem's settings was not all taken back.",
+          `! ${SHORT}: left as it is.`,
+          "! Run cc-smart-dev-kit restore again once the ! lines above are fixed, to take back what is left and the rest out.",
+        ].join("\n"),
       );
-      expect(out).toContain(
-        `! ${SHORT}: left as it is. Run cc-smart-dev-kit restore again once that is fixed, to take back what is left in it and the rest out.`,
-      );
+      // One rerun step, not two.
+      expect(out.match(/restore again/g)).toHaveLength(1);
       expect(out).not.toContain(KIT);
 
       // The next run: the address is theirs again, and the kit's key, with no backup of theirs, goes.
@@ -333,13 +336,27 @@ describe("restore takes back what an older setup left in claude-mem's settings",
     expect(readFileSync(file, "utf8")).toBe("{not json");
     const out = printed.join("\n");
     expect(out).toContain(`! ${SHORT}: cannot be read`);
-    expect(out).toContain(`! ${SHORT}: left as it is. Run cc-smart-dev-kit restore again`);
-    expect(out).toContain("was not all taken back: fix what the ! lines above name");
+    expect(out).toContain(`! ${SHORT}: left as it is.\n`);
+    expect(out).toContain("settings was not all taken back.\n");
+    expect(out.match(/restore again/g)).toHaveLength(1);
     // Repaired, the next run takes it back.
     writeFileSync(file, JSON.stringify({ ...SEEDED, [WORK_STATE]: "false", [MEMORY]: "false" }));
     printed.length = 0;
     expect(await runRestore(paths, options(true))).toBe(0);
     expect(readSettings(file)).toEqual(SEEDED);
+  });
+
+  test("an owned.json that cannot be read: the take-back's line, the sentence and one rerun step even with no file held back, exit 1, no piece of its text", async () => {
+    const { options, paths } = machine();
+    const token = "abcd1234efgh5678wxyz";
+    writeFileSync(join(paths.stateDir, "owned.json"), `{"a": ${token}}`);
+    expect(await runRestore(paths, options(true))).toBe(1);
+    expect(printed).toEqual([
+      "! ~/.claude/cc-smart-dev-kit/owned.json: cannot be read (~/.claude/cc-smart-dev-kit/owned.json is not valid JSON (JSON Parse error: Unexpected identifier …)), so what an older cc-smart-dev-kit left in claude-mem's settings stays; repair ~/.claude/cc-smart-dev-kit/owned.json by hand (it lists the keys cc-smart-dev-kit owns; cc-smart-dev-kit restore needs it).",
+      "! what an older cc-smart-dev-kit left in claude-mem's settings was not all taken back.",
+      "! Run cc-smart-dev-kit restore again once the ! lines above are fixed, to take back what is left and the rest out.",
+    ]);
+    expect(printed.join("\n")).not.toContain(token);
   });
 
   test("PM1: the choices file the portal's card wrote is removed, and a restore of nothing else is not 'nothing'", async () => {

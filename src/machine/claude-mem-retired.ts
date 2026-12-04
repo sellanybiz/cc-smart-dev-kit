@@ -21,7 +21,8 @@
  *     on what the file holds now (`SecretPlan`). A key the person changed since stays theirs; only
  *     the claim goes.
  *   - The file stops being tracked in `changed.json` once nothing of the kit's is left in it, and
- *     the choices file goes.
+ *     the choices file goes. A file the kit created, and that is empty then, is removed too
+ *     (backup first), as `restore` removes it; one the person or claude-mem made stays.
  *   - Keys that are not `CLAUDE_MEM_…` stay, and so does everything else in the file; a file that
  *     still holds one stays tracked, so `restore` reaches it. A file that is gone loses its claims
  *     and is not made again. A file that cannot be read is left whole, with one `!` line, and
@@ -44,9 +45,11 @@ import { maskedLine } from "../gateway/plain-text";
 import {
   applyManagedJson,
   createdObjects,
+  deleteKey,
   formatKeyPath,
   getKey,
   hashOf,
+  type JsonChange,
   type JsonObject,
   type KeyPath,
   type OwnedRecord,
@@ -56,8 +59,17 @@ import {
   ownership,
   readJsonObject,
   samePath,
+  setKey,
 } from "../setup/managed-json";
-import { backupDir, forgetChange, listBackups, readChanged, realTarget } from "../setup/write";
+import { createdByUs, isEmptyFile } from "../setup/restore";
+import {
+  backupDir,
+  forgetChange,
+  listBackups,
+  readChanged,
+  realTarget,
+  removeManagedFile,
+} from "../setup/write";
 
 /** The release that dropped claude-mem: the one home of that number in what setup and doctor say. */
 export const CLAUDE_MEM_RETIRED_IN = "7.0.0";
@@ -149,14 +161,16 @@ export interface ClaudeMemTakeBack {
 
 /**
  * The one sentence setup and restore print when `incomplete` is true, after the `!` lines that
- * name what failed. `rerun`: the command that takes the rest back.
+ * name what failed. It names no rerun step: each command says its own. A dry run takes nothing
+ * back, so it says what a real run would not do.
  */
-export function incompleteTakeBack(rerun: "setup" | "restore"): { text: string; fix: string } {
-  return {
-    text: `what an older ${PLUGIN} left in claude-mem's settings was not all taken back`,
-    fix: `fix what the ! lines above name, then run ${COMMAND} ${rerun} again`,
-  };
+export function incompleteTakeBack(dryRun: boolean): string {
+  return `what an older ${PLUGIN} left in claude-mem's settings ${dryRun ? "would not all be taken back" : "was not all taken back"}`;
 }
+
+/** What setup adds to its restart sentence when a claude-mem file changed. */
+export const CLAUDE_MEM_RESTART_NOTE =
+  "claude-mem's start hook reads its new settings then too, and its worker reads them when it starts.";
 
 /** True for a claude-mem key whose value must never be printed. */
 function isSecretPath(path: KeyPath): boolean {
@@ -302,7 +316,8 @@ interface Said {
 function say(
   entry: Entry,
   where: {
-    backups: string;
+    /** Where the copy of the file with this key is, or, in a dry run, where a real run keeps it. */
+    copy: string;
     home: string;
     key: string;
     now: { found: boolean; value: unknown };
@@ -312,7 +327,7 @@ function say(
     written: boolean;
   },
 ): Said {
-  const { backups, home, key, now, short, skipped, written } = where;
+  const { copy, home, key, now, short, skipped, written } = where;
   if (entry.kind === "secret") {
     const { plan } = entry;
     // The writer starts again when another program wrote the file meanwhile, and a key that moved
@@ -354,7 +369,7 @@ function say(
     }
     return {
       change: isSecretPath(entry.record.path)
-        ? `- ${short}: ${key}: removed (a key ${PLUGIN} wrote; the file with it is backed up in ${backups})`
+        ? `- ${short}: ${key}: removed (a key ${PLUGIN} wrote; ${copy})`
         : `- ${short}: ${key}: removed (${PLUGIN} set it)`,
     };
   }
@@ -392,32 +407,52 @@ function takeBackFile(
 ): ClaudeMemTakeBack {
   const out = nothingTakenBack();
   try {
-    takeBackRecords(paths, file, records, options, out);
-    if (!options.dryRun && !out.incomplete) forgetWhenNothingLeft(paths.stateDir, file);
+    const leftEmpty = takeBackRecords(paths, file, records, options, out);
+    if (!out.incomplete) settleFile(paths, file, leftEmpty, options.dryRun, out);
   } catch (error) {
+    // A file that stopped reading as JSON meanwhile: its parse error may quote a piece of it.
     out.changes.push(
-      `! ${tildify(file, paths.home)}: could not be taken back (${failureText(error, file, paths.home)})`,
+      readSettingsFile(file) === null
+        ? unreadableLine(tildify(file, paths.home))
+        : `! ${tildify(file, paths.home)}: could not be taken back (${failureText(error, file, paths.home)})`,
     );
     out.incomplete = true;
   }
   return out;
 }
 
+/** The `!` line for a claude-mem file that cannot be read; the reason is left out on purpose. */
+function unreadableLine(short: string): string {
+  return `! ${short}: cannot be read (it is not valid JSON, not an object, or not readable), so what an older ${PLUGIN} left in it stays. Repair or delete it.`;
+}
+
+/** What the file would hold after `changes`, as a plain object: does it hold no key at all? */
+function emptiedBy(data: JsonObject, changes: readonly JsonChange[]): boolean {
+  const after = structuredClone(data);
+  for (const change of changes) {
+    if (change.after === undefined) deleteKey(after, change.path);
+    else setKey(after, change.path, change.after);
+  }
+  return Object.keys(after).length === 0;
+}
+
+/**
+ * Takes one file's records back. Returns whether the file is an empty shell afterwards (a dry
+ * run: would be), which `settleFile` needs; false for a file that is gone or cannot be read.
+ */
 function takeBackRecords(
   paths: Pick<CliPaths, "stateDir" | "home">,
   file: string,
   records: OwnedRecord[],
   options: { dryRun: boolean; onBeforeWrite?: () => void },
   out: ClaudeMemTakeBack,
-): void {
+): boolean {
   const short = tildify(file, paths.home);
   const read = readSettingsFile(file);
   if (read === null) {
-    out.changes.push(
-      `! ${short}: cannot be read (it is not valid JSON, not an object, or not readable), so what an older ${PLUGIN} left in it stays. Repair or delete it.`,
-    );
+    out.changes.push(unreadableLine(short));
     out.incomplete = true;
-    return;
+    return false;
   }
   const entries = records.map((record) =>
     entryOf(paths.stateDir, file, records, read.data, record),
@@ -449,13 +484,19 @@ function takeBackRecords(
   });
   if (read.text === null) {
     out.info.push(`  ${short}: is not there any more; ${PLUGIN}'s claims on its keys are dropped`);
-    return;
+    return false;
   }
   const backups = `${tildify(backupDir(paths.stateDir, file), paths.home)}/`;
+  // A real run names the copy it made; a dry run makes none, and says where a real run keeps it.
+  const copy = options.dryRun
+    ? `a real run keeps a copy of the file with it in ${backups}`
+    : result.backup === null
+      ? `the file with it is backed up in ${backups}`
+      : `the file with it is backed up at ${tildify(result.backup, paths.home)}`;
   for (const entry of entries) {
     const path = entry.record.path;
     const said = say(entry, {
-      backups,
+      copy,
       home: paths.home,
       key: formatKeyPath(path),
       now: getKey(read.data, path),
@@ -477,18 +518,36 @@ function takeBackRecords(
       );
     }
   }
+  return options.dryRun ? emptiedBy(read.data, result.changes) : isEmptyFile(file);
 }
 
 /**
- * Stops tracking `file` in `changed.json`, but only when nothing of the kit's is left in it: no
- * record in `owned.json`, and no kind of change but its keys. `restore` walks `changed.json`
- * only, so a file that still holds a key or another kind of change of the kit's has to stay there.
+ * After a complete take-back, when nothing of the kit's is left in `file` (no record in
+ * `owned.json` but claude-mem's, no kind of change in `changed.json` but its keys): a file the
+ * kit created, and that is an empty shell now, is removed as `restore` removes it (backup first);
+ * a file that was the person's or claude-mem's stays, empty or not. Either way the file stops
+ * being tracked: `restore` walks `changed.json` only, so a file that still holds a key or another
+ * kind of change of the kit's has to stay there. A dry run says the same and changes nothing.
  */
-function forgetWhenNothingLeft(stateDir: string, file: string): void {
+function settleFile(
+  paths: Pick<CliPaths, "stateDir" | "home">,
+  file: string,
+  leftEmpty: boolean,
+  dryRun: boolean,
+  out: ClaudeMemTakeBack,
+): void {
   const target = realTarget(file);
-  if (readChanged(stateDir)[target]?.kinds.some((kind) => kind !== "json-keys")) return;
-  if (ownedRecords(stateDir, file).length > 0) return;
-  forgetChange(stateDir, target);
+  const entry = readChanged(paths.stateDir)[target];
+  if (entry === undefined || entry.kinds.some((kind) => kind !== "json-keys")) return;
+  if (!ownedRecords(paths.stateDir, file).every(isClaudeMemRecord)) return;
+  if (createdByUs(entry) && leftEmpty) {
+    if (!dryRun) removeManagedFile(paths.stateDir, file);
+    out.changes.push(
+      `- ${tildify(file, paths.home)}: removed (${PLUGIN} created it, and nothing is left in it)`,
+    );
+    out.changed = true;
+  }
+  if (!dryRun) forgetChange(paths.stateDir, target);
 }
 
 /**

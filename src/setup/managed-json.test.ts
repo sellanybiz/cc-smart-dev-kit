@@ -44,6 +44,20 @@ describe("parseJsonObject", () => {
       "origin/main:x.json must hold a JSON object.",
     );
   });
+
+  test("the error keeps the kind of the parse error and holds no piece of the file", () => {
+    const token = "abcd1234efgh5678wxyz";
+    let message = "";
+    try {
+      parseJsonObject(`{"key": ${token}}`, "x.json");
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toStartWith(
+      "x.json is not valid JSON (JSON Parse error: Unexpected identifier",
+    );
+    expect(message).not.toContain(token);
+  });
 });
 
 const AUTO_UPDATE = ["extraKnownMarketplaces", "cc-smart-dev-kit", "autoUpdate"] as const;
@@ -867,5 +881,22 @@ describe("ownedFiles", () => {
     mkdirSync(stateDir, { recursive: true });
     writeFileSync(join(stateDir, "owned.json"), "[]");
     expect(() => ownedFiles(stateDir)).toThrow(/owned\.json: expected an object$/);
+  });
+
+  test("an owned.json that is not JSON is refused naming the file, with no piece of its text", () => {
+    const { stateDir } = setup();
+    const token = "abcd1234efgh5678wxyz";
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(join(stateDir, "owned.json"), `{"a": ${token}}`);
+    let message = "";
+    try {
+      ownedFiles(stateDir);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toStartWith(
+      `${join(stateDir, "owned.json")} is not valid JSON (JSON Parse error`,
+    );
+    expect(message).not.toContain(token);
   });
 });

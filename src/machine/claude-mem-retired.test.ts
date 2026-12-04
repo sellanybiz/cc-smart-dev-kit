@@ -63,15 +63,19 @@ function machine() {
   /** A path the way setup prints it. */
   const short = (path: string) => path.replace(home, "~");
   const backups = `${short(paths.stateDir)}/backups/${encodeURIComponent(file)}/`;
-  /** The line a real run prints about the copy it made: the newest backup of `target`. */
-  const copyLine = (target = file) => {
+  /** The newest backup of `target`, the way setup prints it: the copy a real run just made. */
+  const newestBackup = (target = file) => {
     const newest = listBackups(paths.stateDir, target).at(-1)?.path;
     if (newest === undefined) throw new Error("the run made no backup");
-    return `  ${short(target)}: a copy of the file as it was is in ${short(newest)}`;
+    return short(newest);
   };
+  /** The line a real run prints about the copy it made. */
+  const copyLine = (target = file) =>
+    `  ${short(target)}: a copy of the file as it was is in ${newestBackup(target)}`;
   return {
     backupFiles,
     backups,
+    newestBackup,
     copyLine,
     choicesFile,
     file,
@@ -192,7 +196,7 @@ describe("taking back the keys setup wrote", () => {
     expect(readChanged(w.paths.stateDir)).toEqual({});
   });
 
-  test("five provider keys with an API key: removed, and the line names the backups, never a value", () => {
+  test("five provider keys with an API key: removed, and the line names the backup this run made, never a value", () => {
     const w = machine();
     w.settingsAt(w.file, {
       CLAUDE_MEM_MODEL: "claude-model",
@@ -219,7 +223,7 @@ describe("taking back the keys setup wrote", () => {
       `- ${SHORT}: CLAUDE_MEM_OPENAI_COMPAT_PRESET: removed (cc-smart-dev-kit set it)`,
       `- ${SHORT}: ${BASE_URL}: removed (cc-smart-dev-kit set it)`,
       `- ${SHORT}: CLAUDE_MEM_OPENAI_COMPAT_MODEL: removed (cc-smart-dev-kit set it)`,
-      `- ${SHORT}: ${API_KEY}: removed (a key cc-smart-dev-kit wrote; the file with it is backed up in ${w.backups})`,
+      `- ${SHORT}: ${API_KEY}: removed (a key cc-smart-dev-kit wrote; the file with it is backed up at ${w.newestBackup()})`,
     ]);
     const printed = [...back.changes, ...back.info].join("\n");
     for (const value of [KIT_KEY, KIT_URL, "glm/flash", "openai-compatible", "custom"]) {
@@ -652,11 +656,11 @@ describe("a file that is gone, or cannot be read", () => {
     expect(back.changes[0]).toBe(
       `- ${SHORT}: ${START_BLOCKS[0]}: removed (cc-smart-dev-kit set it)`,
     );
-    expect(back.changes[1]?.startsWith(`! ${w.short(second)}: could not be taken back (`)).toBe(
-      true,
+    // The torn text is not JSON any more: the line says so and leaves the parse error out.
+    expect(back.changes[1]).toBe(
+      `! ${w.short(second)}: cannot be read (it is not valid JSON, not an object, or not readable), so what an older cc-smart-dev-kit left in it stays. Repair or delete it.`,
     );
     expect(back.changes[1]).not.toContain(secretLike);
-    expect(back.changes[1]).not.toContain(second);
     expect(back.changes[2]).toBe(
       `- ${w.short(third)}: ${START_BLOCKS[0]}: removed (cc-smart-dev-kit set it)`,
     );
@@ -668,6 +672,39 @@ describe("a file that is gone, or cannot be read", () => {
     expect(existsSync(w.choicesFile)).toBe(false);
     // The torn file keeps its claim, so a later run takes it back.
     expect(Object.keys(w.owned())).toEqual([second]);
+  });
+
+  test("a file that turns into an unquoted short token between the read and the write: the reason-free line, never the token", () => {
+    const w = machine();
+    const token = "abcd1234efgh5678wxyz";
+    w.settingsAt(w.file, { [START_BLOCKS[0]]: "false" });
+    writeOwnedRecords(w.paths.stateDir, { [w.file]: [wrote(START_BLOCKS[0], "false")] });
+
+    const back = takeBackClaudeMem(w.paths, {
+      dryRun: false,
+      onBeforeWrite: () => writeFileSync(w.file, `{"${API_KEY}": ${token}}`),
+    });
+
+    expect(back.incomplete).toBe(true);
+    expect(back.changes).toEqual([
+      `! ${SHORT}: cannot be read (it is not valid JSON, not an object, or not readable), so what an older cc-smart-dev-kit left in it stays. Repair or delete it.`,
+    ]);
+    expect([...back.changes, ...back.info].join("\n")).not.toContain(token);
+  });
+
+  test("an owned.json that is not JSON: its line names the file and holds no piece of its text", () => {
+    const w = machine();
+    const token = "abcd1234efgh5678wxyz";
+    writeFileSync(join(w.paths.stateDir, "owned.json"), `{"a": ${token}}`);
+
+    const back = takeBackClaudeMem(w.paths, { dryRun: false });
+    const check = claudeMemLeftoverCheck(w.paths);
+
+    expect(back.changes[0]).toStartWith(
+      "! ~/.claude/cc-smart-dev-kit/owned.json: cannot be read (~/.claude/cc-smart-dev-kit/owned.json is not valid JSON (JSON Parse error: Unexpected identifier …)),",
+    );
+    expect(back.changes.join("\n")).not.toContain(token);
+    expect(check?.text).not.toContain(token);
   });
 
   test("an owned.json that cannot be read: one ! line that says to repair it, nothing thrown, the choices file still removed", () => {
@@ -718,13 +755,97 @@ describe("a file that is gone, or cannot be read", () => {
   });
 
   test("the sentence setup and restore print when the take-back is incomplete", () => {
-    expect(incompleteTakeBack("setup")).toEqual({
-      fix: "fix what the ! lines above name, then run cc-smart-dev-kit setup again",
-      text: "what an older cc-smart-dev-kit left in claude-mem's settings was not all taken back",
-    });
-    expect(incompleteTakeBack("restore").fix).toBe(
-      "fix what the ! lines above name, then run cc-smart-dev-kit restore again",
+    expect(incompleteTakeBack(false)).toBe(
+      "what an older cc-smart-dev-kit left in claude-mem's settings was not all taken back",
     );
+  });
+
+  test("a dry run takes nothing back, so its sentence says what a real run would not do", () => {
+    expect(incompleteTakeBack(true)).toBe(
+      "what an older cc-smart-dev-kit left in claude-mem's settings would not all be taken back",
+    );
+  });
+});
+
+describe("a settings file the take-back leaves empty", () => {
+  const REMOVED = `- ${SHORT}: removed (cc-smart-dev-kit created it, and nothing is left in it)`;
+
+  /** A tracked file with one of the kit's keys, made by the kit (no file before) or not. */
+  function tracked(createdByKit: boolean) {
+    const w = machine();
+    mkdirSync(join(w.file, ".."), { recursive: true });
+    if (!createdByKit) w.settingsAt(w.file, {});
+    writeManagedFile(w.file, `${JSON.stringify({ [START_BLOCKS[0]]: "false" })}\n`, {
+      kind: "json-keys",
+      stateDir: w.paths.stateDir,
+    });
+    writeOwnedRecords(w.paths.stateDir, { [w.file]: [wrote(START_BLOCKS[0], "false")] });
+    return w;
+  }
+
+  test("a file the kit created is removed, backup first, with one line; it stops being tracked", () => {
+    const w = tracked(true);
+    const back = takeBackClaudeMem(w.paths, { dryRun: false });
+    expect(back.changes).toEqual([
+      `- ${SHORT}: ${START_BLOCKS[0]}: removed (cc-smart-dev-kit set it)`,
+      REMOVED,
+    ]);
+    expect(back.changed).toBe(true);
+    expect(existsSync(w.file)).toBe(false);
+    expect(readChanged(w.paths.stateDir)).toEqual({});
+    // The copy from the key's removal and the one from the file's removal.
+    expect(listBackups(w.paths.stateDir, w.file).filter((backup) => !backup.absent)).toHaveLength(
+      2,
+    );
+  });
+
+  test("a dry run says the same line and removes nothing", () => {
+    const w = tracked(true);
+    const before = w.state();
+    const dry = takeBackClaudeMem(w.paths, { dryRun: true });
+    expect(w.state()).toEqual(before);
+    expect(existsSync(w.file)).toBe(true);
+    expect(dry.changes).toEqual([
+      `- ${SHORT}: ${START_BLOCKS[0]}: removed (cc-smart-dev-kit set it)`,
+      REMOVED,
+    ]);
+    expect(dry.changes).toEqual(takeBackClaudeMem(w.paths, { dryRun: false }).changes);
+  });
+
+  test("a file the person or claude-mem made stays, empty: one the kit tracked, and one it never did", () => {
+    const person = tracked(false);
+    const back = takeBackClaudeMem(person.paths, { dryRun: false });
+    expect(back.changes).toEqual([
+      `- ${SHORT}: ${START_BLOCKS[0]}: removed (cc-smart-dev-kit set it)`,
+    ]);
+    expect(person.settings()).toEqual({});
+    expect(readChanged(person.paths.stateDir)).toEqual({});
+
+    const untracked = machine();
+    untracked.settingsAt(untracked.file, { [START_BLOCKS[0]]: "false" });
+    writeOwnedRecords(untracked.paths.stateDir, {
+      [untracked.file]: [wrote(START_BLOCKS[0], "false")],
+    });
+    takeBackClaudeMem(untracked.paths, { dryRun: false });
+    expect(untracked.settings()).toEqual({});
+  });
+
+  test("a file that holds another key stays, and so does one that still holds a record of the kit's", () => {
+    const other = tracked(true);
+    other.settingsAt(other.file, { [START_BLOCKS[0]]: "false", other: 1 });
+    expect(takeBackClaudeMem(other.paths, { dryRun: false }).changes).toEqual([
+      `- ${SHORT}: ${START_BLOCKS[0]}: removed (cc-smart-dev-kit set it)`,
+    ]);
+    expect(other.settings()).toEqual({ other: 1 });
+
+    const owns = tracked(true);
+    writeOwnedRecords(owns.paths.stateDir, {
+      [owns.file]: [wrote(START_BLOCKS[0], "false"), wrote("theme", "dark")],
+    });
+    owns.settingsAt(owns.file, { [START_BLOCKS[0]]: "false", theme: "dark" });
+    takeBackClaudeMem(owns.paths, { dryRun: false });
+    expect(owns.settings()).toEqual({ theme: "dark" });
+    expect(Object.keys(readChanged(owns.paths.stateDir))).toEqual([owns.file]);
   });
 });
 
@@ -784,6 +905,24 @@ describe("the dry run, and a second run", () => {
     ]);
     expect(w.state()).not.toEqual(before);
     expect(w.backupFiles()).toHaveLength(2);
+  });
+
+  test("the line of a key the kit wrote: a dry run says where a real run keeps the copy, a real run names the copy it made", () => {
+    const w = machine();
+    w.settingsAt(w.file, { other: 1, [API_KEY]: KIT_KEY });
+    writeOwnedRecords(w.paths.stateDir, {
+      [w.file]: [{ path: [API_KEY], sha256: hashOf(KIT_KEY) }],
+    });
+
+    const dry = takeBackClaudeMem(w.paths, { dryRun: true });
+    expect(dry.changes).toEqual([
+      `- ${SHORT}: ${API_KEY}: removed (a key cc-smart-dev-kit wrote; a real run keeps a copy of the file with it in ${w.backups})`,
+    ]);
+
+    const real = takeBackClaudeMem(w.paths, { dryRun: false });
+    expect(real.changes).toEqual([
+      `- ${SHORT}: ${API_KEY}: removed (a key cc-smart-dev-kit wrote; the file with it is backed up at ${w.newestBackup()})`,
+    ]);
   });
 
   test("the dry run of a file that is gone, and of the choices file alone, changes nothing", () => {
