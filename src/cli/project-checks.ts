@@ -921,7 +921,7 @@ function shadcnLintLines(root: string): ProjectLine[] {
 }
 
 /** Where Claude Code reads the project's settings: the folder the session started in. */
-export function projectDirOf(checkout: Checkout, env: Env): string {
+function projectDirOf(checkout: Checkout, env: Env): string {
   return env.CLAUDE_PROJECT_DIR !== undefined && env.CLAUDE_PROJECT_DIR !== ""
     ? env.CLAUDE_PROJECT_DIR
     : checkout.root;

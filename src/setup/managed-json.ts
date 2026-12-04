@@ -19,6 +19,11 @@ export type KeyPath = readonly string[];
 /** The keys cc-smart-dev-kit owns, per file: `<stateDir>/owned.json`. */
 const OWNED_FILE = "owned.json";
 
+/** Where the record of owned keys is: the one home of its name, for a line that names the file. */
+export function ownedFile(stateDir: string): string {
+  return join(stateDir, OWNED_FILE);
+}
+
 /**
  * What a release or a removal says about a taken-over secret: its value was never kept, so there
  * is nothing to write back, and the key stays exactly as it is while the claim goes. One text, so
@@ -226,7 +231,7 @@ function toRecord(entry: unknown, file: string): OwnedRecord {
 }
 
 function readOwned(stateDir: string): OwnedState {
-  const file = join(stateDir, OWNED_FILE);
+  const file = ownedFile(stateDir);
   if (!existsSync(file)) return {};
   const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
   if (!isObject(parsed)) throw new Error(`Invalid ${file}: expected an object`);
@@ -239,7 +244,7 @@ function readOwned(stateDir: string): OwnedState {
 }
 
 function writeOwned(stateDir: string, owned: OwnedState): void {
-  atomicWrite(join(stateDir, OWNED_FILE), `${JSON.stringify(owned, null, 2)}\n`, 0o600);
+  atomicWrite(ownedFile(stateDir), `${JSON.stringify(owned, null, 2)}\n`, 0o600);
 }
 
 /** Every file (its real path) owned.json holds at least one record for. */
@@ -596,8 +601,8 @@ function applyOnce(
     // release would; a secret's is never kept, so its key stays exactly as it is.
     const held = ownedHere.find((entry) => samePath(entry.path, path));
     if (held?.was !== undefined) {
-      // The file may already hold it (a claim, and the kit never replaced the value): nothing to
-      // write, so no change, no backup. The claim goes either way (`dropped` above).
+      // The file may already hold it (the record is there, and the kit never replaced the value):
+      // nothing to write, so no change, no backup. The record goes either way (`dropped` above).
       if (Bun.deepEquals(current.value, held.was, true)) {
         skipped.push({ path, reason: TAKEN_VALUE_HELD });
         continue;

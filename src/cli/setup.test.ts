@@ -11,7 +11,7 @@ import { serenaLeftoverPaths } from "../mcp/retired";
 import { applyManagedJson } from "../setup/managed-json";
 import { restore } from "../setup/restore";
 import { retryWatchdogDeclinedFile } from "../setup/retry-watchdog";
-import { readChanged, writeManagedFile } from "../setup/write";
+import { listBackups, readChanged, writeManagedFile } from "../setup/write";
 import { capturePrinted, changeLines, printed, world } from "../testing/fake-machine";
 import { writeOwnedRecords } from "../testing/owned-records";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
@@ -368,6 +368,37 @@ describe("setup turns Claude Code's auto memory on", () => {
     expect(readJson(w.paths.settingsFile).autoMemoryEnabled).toBeUndefined();
   });
 
+  test("the switch variable turns it off: setup warns, as doctor does, and never says it is on", async () => {
+    const w = world();
+    expect(await w.setup({ env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } })).toBe(0);
+    expect(printed).toContain(
+      "  ! auto memory is off here: CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in your environment; remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from your environment",
+    );
+    expect(printed.join("\n")).not.toContain("auto memory: on");
+    // The key is still the kit's: the variable is the person's to remove.
+    expect(readJson(w.paths.settingsFile).autoMemoryEnabled).toBe(true);
+  });
+
+  test("the switch variable set to 0 forces it on: the person's own false draws no warning", async () => {
+    const w = world();
+    expect(await w.setup()).toBe(0);
+    // The person turns it off by hand after setup wrote it: it is theirs now.
+    writeFileSync(
+      w.paths.settingsFile,
+      JSON.stringify({ ...readJson(w.paths.settingsFile), autoMemoryEnabled: false }),
+    );
+    printed.length = 0;
+    expect(await w.setup()).toBe(0);
+    expect(printed.join("\n")).toContain("auto memory is off by your own autoMemoryEnabled");
+    printed.length = 0;
+    expect(await w.setup({ env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" } })).toBe(0);
+    expect(printed).toContain(
+      '  · auto memory: on (CLAUDE_CODE_DISABLE_AUTO_MEMORY is "0" in your environment, which forces it on whatever autoMemoryEnabled says)',
+    );
+    expect(printed.join("\n")).not.toContain("auto memory is off");
+    expect(readJson(w.paths.settingsFile).autoMemoryEnabled).toBe(false);
+  });
+
   test("a settings file that is not a JSON object stops setup before any write", async () => {
     const w = world();
     writeFileSync(w.paths.settingsFile, "{bad");
@@ -428,13 +459,24 @@ describe("setup takes back what an older setup left in claude-mem's settings", (
     printed.length = 0;
     expect(await w.setup()).toBe(0);
     const real = claudeMemLines();
+    const backup = listBackups(w.paths.stateDir, file).at(-1);
+    if (backup === undefined) throw new Error("the real run made no backup");
     expect(real.slice(0, 4)).toEqual([
       `  - ${SHORT}: ${WORK_STATE}: removed (cc-smart-dev-kit set it)`,
       `  - ${SHORT}: ${MEMORY}: removed (cc-smart-dev-kit set it)`,
-      `  · ${SHORT}: a copy of the file as it was is in ${backups} (the newest one)`,
+      `  · ${SHORT}: a copy of the file as it was is in ${backup.path.replace(w.home, "~")}`,
       '  · If you keep claude-mem, its to-do list and memory-use block come back at session start, and its summaries run on its own default, on your Claude login. To avoid that, uninstall claude-mem, or set CLAUDE_MEM_WORK_STATE_ENABLED and CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED to "false" by hand in its settings.',
     ]);
-    expect(dry).toEqual(real.slice(0, 4));
+    // The dry run makes no copy: its one different line says where a real run keeps one.
+    expect(dry).toEqual(
+      real
+        .slice(0, 4)
+        .map((line, index) =>
+          index === 2
+            ? `  · ${SHORT}: a real run keeps a copy of the file as it is now in ${backups}`
+            : line,
+        ),
+    );
     // The one sentence of the restart step that is about claude-mem.
     expect(real).toHaveLength(5);
     expect(real[4]).toContain("claude-mem's start hook reads its new settings then too");
@@ -469,17 +511,29 @@ describe("setup takes back what an older setup left in claude-mem's settings", (
     expect(readJson(file)[MEMORY]).toBe("true");
     expect(readJson(file)[WORK_STATE]).toBeUndefined();
     expect(printed).toContain(
-      `  · ${SHORT}: ${MEMORY}: left as it is: it changed after cc-smart-dev-kit set it, so it is yours; only cc-smart-dev-kit's claim is dropped`,
+      `  · ${SHORT}: ${MEMORY}: changed since cc-smart-dev-kit set it; left alone`,
     );
   });
 
-  test("a file that cannot be read: one ! line, the file whole, every other step done, exit 0", async () => {
+  /** The one sentence an incomplete take-back adds, after the `!` lines. */
+  const INCOMPLETE =
+    "what an older cc-smart-dev-kit left in claude-mem's settings was not all taken back";
+
+  test("a file that cannot be read: one ! line, the file whole, every other step done, exit 1", async () => {
     const w = world();
     const file = olderSetup(w);
     writeFileSync(file, "{not json");
-    expect(await w.setup()).toBe(0);
+    expect(await w.setup()).toBe(1);
     expect(readFileSync(file, "utf8")).toBe("{not json");
     expect(printed.filter((line) => line.includes(`! ${SHORT}: cannot be read`))).toHaveLength(1);
+    expect(printed.filter((line) => line.includes(INCOMPLETE))).toHaveLength(1);
+    expect(
+      printed.some((line) =>
+        line.includes(
+          "Fix: fix what the ! lines above name, then run cc-smart-dev-kit setup again",
+        ),
+      ),
+    ).toBe(true);
     expect(existsSync(join(w.paths.binDir, "cc-smart-dev-kit"))).toBe(true);
     expect(JSON.stringify(readJson(join(w.paths.stateDir, "owned.json")))).toContain(WORK_STATE);
   });
@@ -499,12 +553,9 @@ describe("setup takes back what an older setup left in claude-mem's settings", (
       }
       expect(readFileSync(file, "utf8")).toBe(before);
       expect(
-        printed.filter((line) =>
-          line.includes(
-            "what an older cc-smart-dev-kit left in claude-mem's settings was not taken back",
-          ),
-        ),
+        printed.filter((line) => line.includes(`! ${SHORT}: could not be taken back (`)),
       ).toHaveLength(1);
+      expect(printed.filter((line) => line.includes(INCOMPLETE))).toHaveLength(1);
       expect(existsSync(join(w.paths.binDir, "cc-smart-dev-kit"))).toBe(true);
       expect(Object.keys(readChanged(w.paths.stateDir))).toContain(file);
     },
@@ -522,6 +573,28 @@ describe("setup takes back what an older setup left in claude-mem's settings", (
     expect(await w.setup()).toBe(0);
     expect(existsSync(choices)).toBe(false);
     expect(printed).toContain(line);
+  });
+
+  test("only the choices file goes: no backup is claimed and no restart is asked for", async () => {
+    const w = world();
+    expect(await w.setup()).toBe(0);
+    writeFileSync(join(w.paths.stateDir, "claude-mem-choices.json"), "{}\n");
+    printed.length = 0;
+    expect(await w.setup()).toBe(0);
+    const out = printed.join("\n");
+    expect(out).toContain("claude-mem-choices.json: removed");
+    expect(out).toContain("Done: 1 change,");
+    expect(out).not.toContain("has a backup");
+    expect(out).not.toContain("Start a new Claude Code session");
+  });
+
+  test("a claude-mem file that changed: the verdict names the backups, and the restart step names claude-mem", async () => {
+    const w = world();
+    olderSetup(w);
+    expect(await w.setup()).toBe(0);
+    const out = printed.join("\n");
+    expect(out).toContain("Each changed file has a backup in ~/.claude/cc-smart-dev-kit/backups/");
+    expect(out).toContain("claude-mem's start hook reads its new settings then too");
   });
 
   test("a value a take-over recorded comes back as the person had it", async () => {

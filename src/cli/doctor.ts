@@ -34,8 +34,11 @@ import type { PortalState } from "../portal/health";
 import { DEFAULT_PORTAL_PORT } from "../ports";
 import {
   type AutoMemoryNote,
+  autoMemoryForcedOnLine,
   autoMemoryLine,
   autoMemoryOff,
+  autoMemoryOffText,
+  autoMemoryProjectLine,
   autoMemoryState,
 } from "../setup/auto-memory";
 import { AUTO_UPDATE_KEY, type AutoUpdateState, autoUpdateState } from "../setup/auto-update";
@@ -495,6 +498,16 @@ function checkAutoUpdate(paths: CliPaths): Check {
 }
 
 /**
+ * A check that could not run, never a failure: one `·` line with the error's own words. With the
+ * file the check reads, the line says that file cannot be read; without it, the error names
+ * what it names (a check that reads more than one file).
+ */
+function notChecked(label: string, error: unknown, file?: string): Check {
+  const why = file === undefined ? messageOf(error) : `${file} cannot be read: ${messageOf(error)}`;
+  return { ok: true, info: true, text: `${label}: not checked, ${why}` };
+}
+
+/**
  * Claude Code's own subagent cap (`src/setup/max-subagents.ts`) is a choice, never a failure:
  * one `·` line says how many subagents a session runs at once, and whose value that is.
  */
@@ -507,11 +520,7 @@ function checkMaxSubagents(paths: CliPaths): Check {
       text: maxSubagentsLine(maxSubagentsState(paths.settingsFile, paths.stateDir), file),
     };
   } catch (error) {
-    return {
-      ok: true,
-      info: true,
-      text: `max subagents: not checked, ${file} cannot be read: ${messageOf(error)}`,
-    };
+    return notChecked("max subagents", error, file);
   }
 }
 
@@ -536,24 +545,22 @@ export async function autoMemoryChecks(
     projectFiles: project === null ? [] : await projectSettingsOf(project.cwd, env),
     shown: (path) => tildify(path, paths.home),
   });
+  // The switch variable forces it on: no key decides anything, so none is read.
+  if (off.forcedOn !== null) {
+    return [{ ok: true, info: true, text: autoMemoryForcedOnLine(off.forcedOn).text }];
+  }
   const warnings: Check[] = off.switches.map((entry) => ({
     ok: true,
     warn: true,
-    text: `auto memory is off here: ${entry.text}`,
+    text: autoMemoryOffText(entry),
     fix: entry.fix,
   }));
   let line: AutoMemoryNote;
   try {
     line = autoMemoryLine(autoMemoryState(paths.settingsFile, paths.stateDir), file);
   } catch (error) {
-    return [
-      ...warnings,
-      {
-        ok: true,
-        info: true,
-        text: `auto memory: not checked, ${file} cannot be read: ${messageOf(error)}`,
-      },
-    ];
+    // The settings file or `owned.json` can be the unreadable one: the error says which.
+    return [...warnings, notChecked("auto memory", error)];
   }
   // A project file that turns it on is read over the user key, so a `false` there decides nothing.
   if (line.mark === "warn" && off.turnedOnBy === null) {
@@ -565,7 +572,7 @@ export async function autoMemoryChecks(
       {
         ok: true,
         info: true,
-        text: `auto memory: on (autoMemoryEnabled is true in ${tildify(off.turnedOnBy, paths.home)}, which Claude Code reads over your user settings)`,
+        text: autoMemoryProjectLine(tildify(off.turnedOnBy, paths.home)).text,
       },
     ];
   }
@@ -585,11 +592,7 @@ function checkRetryWatchdog(paths: CliPaths): Check {
       text: retryWatchdogLine(state, tildify(paths.settingsFile, paths.home)),
     };
   } catch (error) {
-    return {
-      ok: true,
-      info: true,
-      text: `retry watchdog: not checked, ${tildify(paths.settingsFile, paths.home)} cannot be read: ${messageOf(error)}`,
-    };
+    return notChecked("retry watchdog", error, tildify(paths.settingsFile, paths.home));
   }
 }
 

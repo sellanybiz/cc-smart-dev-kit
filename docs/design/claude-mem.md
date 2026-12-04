@@ -40,7 +40,10 @@ file while `changed.json` knew nothing of it, so the take-back works from `owned
 
 `cc-smart-dev-kit setup` runs `takeBackClaudeMem` once, beside Serena's clean-up, on its
 read-only pass and again on the real one. `restore` runs the same function, in both stages and
-with `--now`, before its own pass. It takes no lock of its own: both callers hold it.
+with `--now`, before its own pass. It takes no lock of its own. The real pass of setup and
+`restore` call it inside their lock; setup's read-only pass calls it outside the lock, as a dry
+run, and writes nothing there. It never throws: each file is handled on its own, and a failure is
+a line in its result (below).
 
 - **The records choose the file.** It acts on every file in `owned.json` that holds a record
   whose key name starts with `CLAUDE_MEM_`, and on those records only. A moved
@@ -48,7 +51,8 @@ with `--now`, before its own pass. It takes no lock of its own: both callers hol
   the file is touched. `claudeMemLeftovers` is the read-only form: the files, the records and
   whether the choices file exists.
 - **One write per file.** Every key goes through one `applyManagedJson` call, so there is one
-  backup and one atomic write, and the file stays mode 600:
+  backup and one atomic write. The file keeps its own mode; a write that puts a person's own key
+  back leaves it at mode 600:
   - a plain value a take-over recorded comes back as the person had it (`release`);
   - a taken-over secret stays as the person set it. Once the kit replaced it, the kit's key
     stays only next to the address it was written for. Where the person's address comes back,
@@ -58,25 +62,38 @@ with `--now`, before its own pass. It takes no lock of its own: both callers hol
     never printed: the line names the backup's path;
   - every other owned key is removed, but only while it still holds what the kit wrote;
   - a key the person changed since is theirs. It stays, and the claim goes.
-- **Then it stops tracking.** The file leaves `changed.json` (`forgetChange`) and the choices
-  file is deleted. A claude-mem file that is gone while records remain: the claims are dropped
-  and no file is made.
+- **Then it stops tracking, if nothing of the kit's is left in the file.** The file leaves
+  `changed.json` (`forgetChange`) only when `owned.json` holds no record for it any more and its
+  entry in `changed.json` holds no kind of change but keys. A file that still holds a key the
+  kit owns (a moved data folder that is also a settings file, say) stays tracked, so `restore`
+  reaches that key. The choices file is deleted. A claude-mem file that is gone while records
+  remain: the claims are dropped and no file is made.
 - **The dry run shows the real run.** `setup --dry-run` and setup's read-only first pass print
   the same lines as the real run, and change nothing: not the file, not `owned.json`, not the
-  lock.
+  lock. One line differs, the copy's: a dry run makes no copy and says that a real run keeps
+  one, and in which folder.
 - **It prints each change**, in the Companion plugins section of setup's report. A line per
-  key, naming the key and never a value; then, for each file it wrote, "a copy of the file as it
-  was is in `<folder>/` (the newest one)", which names the file's backups folder, not one backup
-  file; then one line that says what changes for a person who keeps claude-mem (below) and the
-  way out. A taken-over key is the one line that names a single backup: the one that holds the
-  key the person set. A second setup says "Nothing to change."
+  key, naming the key and never a value; a key it leaves as it is carries the writer's own
+  reason ("changed since cc-smart-dev-kit set it; left alone"). A taken-over secret has lines
+  of its own, because the take-back knows more than the writer does about it (which backup holds
+  the key the person set). Then, for each file it wrote, "a copy of the file as it was is in
+  `<path>`", which names the backup this run made; then one line that says what changes for a
+  person who keeps claude-mem (below) and the way out. A second setup says "Nothing to change."
 - **A file it cannot read** (not JSON, not an object, no permission): one `!` line that says to
-  repair or delete it and run setup again. It is a warning: setup carries on with every other
-  step and its exit code is unchanged by it (0 when nothing else failed). The file stays whole
-  and tracked, and `doctor` keeps its ✗ line until it is fixed.
-- **A write that fails**: one failed line with the fix, in the same section. Setup carries on
-  with every other step and exits 1.
-- **A changed file asks for a restart.** Setup's restart step keeps one sentence for it.
+  repair or delete it and run setup again. The file stays whole and tracked, and `doctor` keeps
+  its ✗ line until it is fixed.
+- **A write that fails**, an `owned.json` that cannot be read, or a choices file that cannot be
+  removed: one `!` line each, with the cause made safe to print (`maskedLine`: a parse error may
+  quote a piece of a key). The other files and the choices file are still handled, and the
+  lines of the files already taken back stay.
+- **Incomplete means failure, in all three commands.** Any of the above makes the result
+  `incomplete`. Setup prints one ✗ line after the `!` lines (`incompleteTakeBack`, the one
+  sentence setup and `restore` share), carries on with every other step, and exits 1, the way a
+  failed companion step does. `restore` exits 1 too and holds back the files that still name
+  records. `doctor` shows its ✗ line for the same state.
+- **Only a changed claude-mem file asks for a restart, and for a backup.** The choices file is a
+  file of the kit's own: removing it alone adds no restart step and no "each changed file has a
+  backup" sentence to setup's verdict.
 
 ## What it leaves
 
@@ -86,6 +103,9 @@ with `--now`, before its own pass. It takes no lock of its own: both callers hol
   as the kit's dependency.
 - **Its data**, `~/.claude-mem/` and its database. Nothing reads or deletes them.
 - **Any value the person set or changed.** The kit only undoes what it still owns.
+- **A claude-mem settings file the kit itself created.** If the take-back leaves it as `{}`, it
+  stays. The file is claude-mem's own, the plugin is still installed, and it fills the file
+  again at its next start.
 
 ## What changes on a machine that keeps claude-mem
 
@@ -103,14 +123,20 @@ claude-mem.
 ## `restore` and `doctor`
 
 - **`restore`** calls `takeBackClaudeMem` first, in both stages, so a machine that never ran
-  the new setup gets the same result. The file is then forgotten, and `restore`'s own pass
-  finds nothing in it. When the take-back fails, whether a file cannot be read or a write
-  fails, it holds every file that still names records back from that pass, says to run
-  `restore` again and exits 1: the pass would otherwise put an address back and leave the
-  kit's key beside it, and drop the records the next run needs.
+  the new setup gets the same result. The file is then forgotten (unless something of the kit's
+  is left in it), and `restore`'s own pass finds nothing of claude-mem's in it. When the
+  take-back is incomplete, whether a file cannot be read or a write fails, it holds every file
+  that still names records back from that pass, says to run `restore` again and exits 1: the
+  pass would otherwise put an address back and leave the kit's key beside it, and drop the
+  records the next run needs.
 - **`doctor`** shows one ✗ line in the companion plugins' group while anything is left
-  (`claudeMemLeftoverCheck`), with `cc-smart-dev-kit setup` as the fix, and nothing on a clean
-  machine or one that never had claude-mem.
+  (`claudeMemLeftoverCheck`), and nothing on a clean machine or one that never had claude-mem.
+  Its fix depends on what is wrong:
+  - `cc-smart-dev-kit setup` when the files can be read;
+  - a claude-mem file that cannot be read: repair or delete that file (it is claude-mem's own
+    settings), then run setup. Setup leaves such a file whole, so running it alone would loop;
+  - an `owned.json` that cannot be read: repair it by hand, then run setup. Never delete it: it
+    lists the keys the kit owns, and without it `restore` removes nothing.
 
 Two older programs can write the keys again: a portal still running from before the update
 (through its card), and a second config folder still on 6.x that shares the file. Doctor's ✗

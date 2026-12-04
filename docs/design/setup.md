@@ -164,8 +164,10 @@ commands and guards. The status line adds rows for current work: the plan, its p
   update never reach it (a test walks their imports). `docs/gateway.md` § Slots and defaults.
 - **The take-back of what an older setup left in claude-mem's settings is `setup`'s and
   `restore`'s alone.** Both run `takeBackClaudeMem` under their own lock, once, from the records
-  in `owned.json`; no hook and no background step reaches it. [claude-mem](claude-mem.md) holds
-  what it takes back and what it leaves.
+  in `owned.json` (setup's read-only pass runs it too, as a dry run outside the lock, and writes
+  nothing); no hook and no background step reaches it. [claude-mem](claude-mem.md) holds
+  what it takes back and what it leaves, and says that an incomplete take-back makes `setup` and
+  `restore` exit 1.
 - **The gateway menu refresh is a separate setup step.** After the defaults step is done,
   setup retires the old kit-owned Fable pin and refreshes `modelPicker` only for our still-owned
   active router address (`ourActiveGateway`, which doctor asks too); otherwise it removes an
@@ -218,11 +220,25 @@ What setup does with the key, by what the file holds:
 | `true`, written by the kit | nothing | nothing |
 | `true`, the person's own | nothing; the key stays unowned | nothing |
 | `false`, or any other value (a string, a number) | nothing | one `!` line, on every run: auto memory is off by the person's own key, the kit keeps lasting facts there, and to turn it on remove the key or use `/memory` |
-| removed after the kit wrote it | nothing | one `·` line: Claude Code's own default, which is on, and the key stays removed |
+| removed after the kit wrote it | nothing | one `·` line: Claude Code's own default, which is on in a local session, and the key stays removed |
 
 The line is in setup's "Claude Code settings" section, next to the other settings lines. The
 kit's `true` counts as the kit's only while it holds `true`: it only ever writes that, so any
 other value is the person's, even under an older record that kept no value.
+
+**The switch variable changes the line, never the key.** Setup has no project, so it judges the
+user level the way `doctor` does there (`planAutoMemory` takes the process environment and reads
+the user settings' `env`): when `CLAUDE_CODE_DISABLE_AUTO_MEMORY` turns memory off, the line is
+one `!` warning that names where the variable is set and how to remove it, and never "on"; when
+it forces memory on (`0`), the person's own `false` draws no warning and the line says the
+variable forces it on. The key is still written (or left) by the rules in the table: the
+variable is the person's to remove. Setup and `doctor` therefore agree about the same machine.
+
+**A write that races.** The `/memory` toggle can write the key after setup read the file and
+before setup writes it. The writer reads the file again before it writes, finds a value that is
+not the kit's, and raises its `ForeignKeyError` for the key, as it does for every owned key; it
+writes nothing, so the person's value stays, and the next setup run says only the warning above.
+`src/setup/auto-memory.test.ts` proves it.
 
 **Why a value of the person's own stays.** The key is the person's switch. A `false` they wrote,
 or the `/memory` toggle wrote, is a choice, and "never take what is not ours" holds: setup never
@@ -237,13 +253,21 @@ stays too.
 **What `doctor` reads.** One line in the plugin group (`autoMemoryChecks`, `src/cli/doctor.ts`),
 for the folder `doctor` runs in. It is a `·` line when auto memory is on, saying whose the value
 is: the kit's, the person's, or Claude Code's own default with `setup` as the hint. It is a `!`
-line for each thing that turns auto memory off, never a failure. In the order Claude Code applies
-settings (the local project file over the shared project file over the user file, and the
-environment variable over all of them), the things it looks for are:
+line for each thing that turns auto memory off, never a failure. The things it looks for are:
 
-- `CLAUDE_CODE_DISABLE_AUTO_MEMORY` set to a value that is not empty, `0`, `false`, `no` or `off`
-  (the same reader the update switches use, `isSet` in `src/update/opt-out.ts`), in the
-  process environment or in the `env` of the user, shared project or local project settings;
+- **One value of `CLAUDE_CODE_DISABLE_AUTO_MEMORY`** (`autoMemoryOff`). Claude Code writes each
+  `env` entry of a settings file into its process environment, replacing the value the shell
+  passed. So the value in force is the `env` of the strongest settings file that sets the
+  variable (the local project file, then the shared project file, then the user file), and only
+  when no file sets it, the process environment. A value that turns memory off (the same reader
+  the update switches use, `isSet` in `src/update/opt-out.ts`) gives one `!` line that names
+  only that place, with a fix that works there. Inside a Claude Code session the shell's copy
+  and the settings' copy are one switch, so they are one line too;
+- **`0` forces memory on**, whatever `autoMemoryEnabled` says (documented). Then no key is read,
+  no warning about a key is printed, and one `·` line says the variable forces it on and where it
+  is set. Only `1` and `0` are documented. Any other value is read as `isSet` reads it: a value it
+  calls set turns memory off, and one it calls not set (`false`, `no`, `off`) that is not empty
+  forces it on; an empty value does neither. That reading is the kit's, not Claude Code's;
 - `autoMemoryEnabled: false` in the project's `.claude/settings.local.json` or
   `.claude/settings.json`; a project file that sets `true` is read over a user `false`, and then
   the user key's warning is left out;
@@ -253,8 +277,8 @@ The project's files come from the folder `doctor` runs in (`projectSettingsOf`, 
 checkout the way the project checks do and honours `CLAUDE_PROJECT_DIR`). With no project here,
 or git that cannot answer, only the user level and the environment are read. **Managed
 (enterprise) settings are not read**: a policy there that turns memory off is not seen, and
-`doctor` reports memory as on. A settings file that cannot be read gives one `·` line, "not
-checked".
+`doctor` reports memory as on. A settings file or `owned.json` that cannot be read gives one `·`
+line, "not checked", with the error's own words: it blames no file the error does not name.
 
 **Not proved against Claude Code.** The key, the variable and the order are from Claude Code's
 memory docs; `docs/claude-code-contract.md` has the row, and says what is not proved. Whether the

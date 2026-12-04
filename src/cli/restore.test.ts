@@ -11,7 +11,7 @@ import type { HealthProbe } from "../gateway/health";
 import { setGatewayBaseUrl } from "../gateway/settings";
 import { claudeMemLeftovers } from "../machine/claude-mem-retired";
 import { mcpRecordsFile, recordMcpServer } from "../mcp/records";
-import { applyManagedJson, hashOf } from "../setup/managed-json";
+import { applyManagedJson } from "../setup/managed-json";
 import { writeManagedFile } from "../setup/write";
 import { TODO_TOOLS_KEY } from "../tasks/words";
 import { capturePrinted, printed } from "../testing/fake-machine";
@@ -229,12 +229,7 @@ describe("restore takes back what an older setup left in claude-mem's settings",
     writeOwnedRecords(paths.stateDir, {
       [file]: [
         takenOverRecord([BASE_URL], "http://127.0.0.1:18434/v1"),
-        {
-          path: ["CLAUDE_MEM_OPENAI_COMPAT_MODEL"],
-          taken: true,
-          value: "glm/flash",
-          was: "their-model",
-        },
+        takenOverRecord(["CLAUDE_MEM_OPENAI_COMPAT_MODEL"], "their-model", "glm/flash"),
         takenSecretRecord([API_KEY], OWN),
       ],
     });
@@ -295,18 +290,8 @@ describe("restore takes back what an older setup left in claude-mem's settings",
       );
       writeOwnedRecords(paths.stateDir, {
         [file]: [
-          {
-            path: [BASE_URL],
-            taken: true,
-            value: "http://127.0.0.1:18435/v1",
-            was: "http://127.0.0.1:18434/v1",
-          },
-          {
-            path: [API_KEY],
-            sha256: hashOf(KIT),
-            taken: true,
-            wasSha256: hashOf(OWN),
-          },
+          takenOverRecord([BASE_URL], "http://127.0.0.1:18434/v1", "http://127.0.0.1:18435/v1"),
+          takenSecretRecord([API_KEY], OWN, KIT),
         ],
       });
       const before = readFileSync(file, "utf8");
@@ -323,8 +308,9 @@ describe("restore takes back what an older setup left in claude-mem's settings",
       expect(readFileSync(file, "utf8")).toBe(before);
       expect(readFileSync(join(paths.stateDir, "owned.json"), "utf8")).toBe(owned);
       const out = printed.join("\n");
+      expect(out).toContain(`! ${SHORT}: could not be taken back (`);
       expect(out).toContain(
-        "! what an older cc-smart-dev-kit left in claude-mem's settings could not be taken back (",
+        "! what an older cc-smart-dev-kit left in claude-mem's settings was not all taken back: fix what the ! lines above name, then run cc-smart-dev-kit restore again.",
       );
       expect(out).toContain(
         `! ${SHORT}: left as it is. Run cc-smart-dev-kit restore again once that is fixed, to take back what is left in it and the rest out.`,
@@ -348,6 +334,7 @@ describe("restore takes back what an older setup left in claude-mem's settings",
     const out = printed.join("\n");
     expect(out).toContain(`! ${SHORT}: cannot be read`);
     expect(out).toContain(`! ${SHORT}: left as it is. Run cc-smart-dev-kit restore again`);
+    expect(out).toContain("was not all taken back: fix what the ! lines above name");
     // Repaired, the next run takes it back.
     writeFileSync(file, JSON.stringify({ ...SEEDED, [WORK_STATE]: "false", [MEMORY]: "false" }));
     printed.length = 0;

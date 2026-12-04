@@ -925,7 +925,7 @@ describe("cc-smart-dev-kit setup", () => {
     writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
     const result = run(["setup"]);
     expect(result.stdout).toContain(
-      "  · auto memory: Claude Code's own default, which is on (you removed autoMemoryEnabled from ~/.claude/settings.json; cc-smart-dev-kit leaves it removed)\n",
+      "  · auto memory: Claude Code's own default, which is on in a local session (you removed autoMemoryEnabled from ~/.claude/settings.json; cc-smart-dev-kit leaves it removed)\n",
     );
     expect(readJson(settingsFile).autoMemoryEnabled).toBeUndefined();
   });
@@ -1483,7 +1483,7 @@ describe("cc-smart-dev-kit doctor", () => {
         "    Fix: cc-smart-dev-kit setup",
         "  ✗ the instructions are not installed in ~/.claude/cc-smart-dev-kit/instructions/",
         "    Fix: cc-smart-dev-kit setup",
-        "  · auto memory: Claude Code's own default, which is on; to have the kit set it too, run: cc-smart-dev-kit setup",
+        "  · auto memory: Claude Code's own default, which is on in a local session; to have the kit set it too, run: cc-smart-dev-kit setup",
         "  ✗ task tools: missing deny rules TaskCreate, TaskUpdate, TaskList, TaskGet, TodoWrite",
         "    Fix: cc-smart-dev-kit setup",
         "  · task work store: not made yet",
