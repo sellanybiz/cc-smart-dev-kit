@@ -11,8 +11,10 @@ import type { HealthProbe } from "../gateway/health";
 import { setGatewayBaseUrl } from "../gateway/settings";
 import { claudeMemLeftovers } from "../machine/claude-mem-retired";
 import { mcpRecordsFile, recordMcpServer } from "../mcp/records";
+import { LAUNCHER_NAME } from "../setup/launcher";
 import { applyManagedJson } from "../setup/managed-json";
 import { writeManagedFile } from "../setup/write";
+import { shellQuote } from "../shell/quote";
 import { TODO_TOOLS_KEY } from "../tasks/words";
 import { capturePrinted, printed } from "../testing/fake-machine";
 import { takenOverRecord, takenSecretRecord, writeOwnedRecords } from "../testing/owned-records";
@@ -112,6 +114,10 @@ describe("restore takes back what an older setup left in claude-mem's settings",
   };
   const claudeMemFile = (paths: CliPaths) => join(paths.home, ".claude-mem", "settings.json");
   const readSettings = (file: string) => JSON.parse(readFileSync(file, "utf8"));
+  const RERUN_START = "! Once the ! lines above are fixed, run";
+  /** The rerun line of a machine with no launcher: the long form, and why. */
+  const rerunWithoutLauncher = (home: string) =>
+    `${RERUN_START} restore again to take back what is left — this one removed the launcher (~/.local/bin/cc-smart-dev-kit), so \`cc-smart-dev-kit\` is not on your PATH any more: ${shellQuote(process.execPath)} '--no-env-file' '--config=${join(home, "plugin", "bunfig.toml")}' '${join(home, "plugin", "dist", "cli.js")}' restore`;
 
   /** The file as 6.x setup left it, written by hand: the two switches "false", owned, not tracked. */
   function untracked(paths: CliPaths): string {
@@ -279,7 +285,7 @@ describe("restore takes back what an older setup left in claude-mem's settings",
   test.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
     "RV6: a put-back that fails leaves the file as it is, exits 1, and the next run finishes it",
     async () => {
-      const { options, paths } = machine();
+      const { home, options, paths } = machine();
       const file = claudeMemFile(paths);
       mkdirSync(dirname(file), { recursive: true });
       // The kit moved the route: another address, and its own key beside it.
@@ -313,9 +319,9 @@ describe("restore takes back what an older setup left in claude-mem's settings",
         [
           "! what an older cc-smart-dev-kit left in claude-mem's settings was not all taken back.",
           `! ${SHORT}: left as it is.`,
-          "! Run cc-smart-dev-kit restore again once the ! lines above are fixed, to take back what is left and the rest out.",
         ].join("\n"),
       );
+      expect(printed.at(-1)).toBe(rerunWithoutLauncher(home));
       // One rerun step, not two.
       expect(out.match(/restore again/g)).toHaveLength(1);
       expect(out).not.toContain(KIT);
@@ -329,7 +335,7 @@ describe("restore takes back what an older setup left in claude-mem's settings",
   );
 
   test("a file that cannot be read is held back, restore exits 1, and nothing else is lost", async () => {
-    const { options, paths } = machine();
+    const { home, options, paths } = machine();
     const file = untracked(paths);
     writeFileSync(file, "{not json");
     expect(await runRestore(paths, options(true))).toBe(1);
@@ -339,6 +345,7 @@ describe("restore takes back what an older setup left in claude-mem's settings",
     expect(out).toContain(`! ${SHORT}: left as it is.\n`);
     expect(out).toContain("settings was not all taken back.\n");
     expect(out.match(/restore again/g)).toHaveLength(1);
+    expect(printed.at(-1)).toBe(rerunWithoutLauncher(home));
     // Repaired, the next run takes it back.
     writeFileSync(file, JSON.stringify({ ...SEEDED, [WORK_STATE]: "false", [MEMORY]: "false" }));
     printed.length = 0;
@@ -346,15 +353,69 @@ describe("restore takes back what an older setup left in claude-mem's settings",
     expect(readSettings(file)).toEqual(SEEDED);
   });
 
+  describe("the rerun line names the command that works after the pass", () => {
+    const LAUNCHER_LINE =
+      "- ~/.local/bin/cc-smart-dev-kit: removed (cc-smart-dev-kit had created it)";
+
+    /** An incomplete take-back: the file does not read, so it is held back. */
+    function incomplete(paths: CliPaths) {
+      writeFileSync(untracked(paths), "{not json");
+    }
+
+    test("a launcher setup created goes in the pass, so the line comes after it and names the long form", async () => {
+      const { home, options, paths } = machine();
+      incomplete(paths);
+      writeManagedFile(join(paths.binDir, LAUNCHER_NAME), "#!/bin/sh\n", {
+        stateDir: paths.stateDir,
+        kind: "whole-file",
+      });
+      expect(await runRestore(paths, options(true))).toBe(1);
+      expect(existsSync(join(paths.binDir, LAUNCHER_NAME))).toBe(false);
+      expect(printed.indexOf(LAUNCHER_LINE)).toBeGreaterThan(-1);
+      // The last line, so the last `!` line, and after the launcher's removal.
+      expect(printed.at(-1)).toBe(rerunWithoutLauncher(home));
+      expect(printed.filter((line) => line.startsWith(RERUN_START))).toHaveLength(1);
+    });
+
+    test("a launcher the person had before stays, so the line names the short command", async () => {
+      const { options, paths } = machine();
+      incomplete(paths);
+      mkdirSync(paths.binDir, { recursive: true });
+      writeFileSync(join(paths.binDir, LAUNCHER_NAME), "#!/bin/sh\n");
+      expect(await runRestore(paths, options(true))).toBe(1);
+      expect(existsSync(join(paths.binDir, LAUNCHER_NAME))).toBe(true);
+      expect(printed).not.toContain(LAUNCHER_LINE);
+      expect(printed.at(-1)).toBe(
+        `${RERUN_START} \`cc-smart-dev-kit restore\` again to take back what is left.`,
+      );
+    });
+
+    test("stage 1 and --now print it last too", async () => {
+      for (const now of [false, true]) {
+        const { home, options, paths } = machine();
+        incomplete(paths);
+        routerInUse(paths);
+        writeManagedFile(join(paths.binDir, LAUNCHER_NAME), "#!/bin/sh\n", {
+          stateDir: paths.stateDir,
+          kind: "whole-file",
+        });
+        printed.length = 0;
+        expect(await runRestore(paths, { ...options(true), now })).toBe(1);
+        expect(printed.at(-1)).toBe(rerunWithoutLauncher(home));
+        expect(printed.indexOf(LAUNCHER_LINE)).toBeGreaterThan(-1);
+      }
+    });
+  });
+
   test("an owned.json that cannot be read: the take-back's line, the sentence and one rerun step even with no file held back, exit 1, no piece of its text", async () => {
-    const { options, paths } = machine();
+    const { home, options, paths } = machine();
     const token = "abcd1234efgh5678wxyz";
     writeFileSync(join(paths.stateDir, "owned.json"), `{"a": ${token}}`);
     expect(await runRestore(paths, options(true))).toBe(1);
     expect(printed).toEqual([
       "! ~/.claude/cc-smart-dev-kit/owned.json: cannot be read (~/.claude/cc-smart-dev-kit/owned.json is not valid JSON (JSON Parse error: Unexpected identifier …)), so what an older cc-smart-dev-kit left in claude-mem's settings stays; repair ~/.claude/cc-smart-dev-kit/owned.json by hand (it lists the keys cc-smart-dev-kit owns; cc-smart-dev-kit restore needs it).",
       "! what an older cc-smart-dev-kit left in claude-mem's settings was not all taken back.",
-      "! Run cc-smart-dev-kit restore again once the ! lines above are fixed, to take back what is left and the rest out.",
+      rerunWithoutLauncher(home),
     ]);
     expect(printed.join("\n")).not.toContain(token);
   });

@@ -88,6 +88,32 @@ export const STOP_WARNING =
 export const NOW_WARNING = `restore --now stops cc-smart-dev-kit-router while Claude sessions still use it: every running Claude session fails until it restarts.`;
 
 /**
+ * How to run restore again right now. While the launcher exists it is `cc-smart-dev-kit restore`.
+ * A run that removed the launcher (setup had created it) leaves no such command on PATH: then it
+ * is the README's own `bun --no-env-file --config=… …/dist/cli.js restore` form, with this CLI's
+ * bundle (`RestoreOptions.cliBundle`, the installed version's own `dist/cli.js`) and the bun
+ * running this command (`bunPath`, `process.execPath`), so it works on a machine whose PATH has
+ * no bun, and `launcherGone` says why. Call it after the pass that may remove the launcher.
+ */
+function restoreAgain(
+  paths: CliPaths,
+  cliBundle: string,
+  bunPath: string,
+): { command: string; launcherGone: null | string } {
+  const launcher = join(paths.binDir, LAUNCHER_NAME);
+  if (existsSync(launcher)) return { command: `${COMMAND} restore`, launcherGone: null };
+  // The same two flags every run of the plugin's own bundles gets, and the plugin's own empty
+  // config: the bundle sits in the installed version's folder (`…/<version>/dist/cli.js`), and
+  // the config is beside it (`…/<version>/bunfig.toml`).
+  const bunfig = bunConfigPath(dirname(dirname(cliBundle)));
+  const flags = [shellQuote("--no-env-file"), shellQuote(`--config=${bunfig}`)].join(" ");
+  return {
+    command: `${shellQuote(bunPath)} ${flags} ${shellQuote(cliBundle)} restore`,
+    launcherGone: `this one removed the launcher (${tildify(launcher, paths.home)}), so \`${COMMAND}\` is not on your PATH any more`,
+  };
+}
+
+/**
  * Said at the end of stage 1: what running sessions do on their own now, and the second run.
  *
  * Stage 1 **wrote** Anthropic's own address into every settings file that still pointed at the
@@ -98,10 +124,7 @@ export const NOW_WARNING = `restore --now stops cc-smart-dev-kit-router while Cl
  * stop in the same run (nothing of the proof says a request in flight at a stop is safe, so it
  * is not claimed). When this run removed the launcher (setup had created it), the second
  * restore cannot be typed as `cc-smart-dev-kit restore` any more: the line then names the
- * command that really works — the README's own `bun --no-env-file --config=… …/dist/cli.js
- * restore` form, with this CLI's bundle (`RestoreOptions.cliBundle`, the installed version's
- * own `dist/cli.js`) and the bun running this command (`bunPath`, `process.execPath`), so the
- * line works on a machine whose PATH has no bun.
+ * command that really works (`restoreAgain`).
  */
 export function stageOneDone(
   paths: CliPaths,
@@ -115,16 +138,11 @@ export function stageOneDone(
   const switched = wrote
     ? "Every running Claude session switches to Anthropic by itself, within about a second — a request one made just before it switched would be cut off by a stop in the same run."
     : "No settings file had an address of ours to switch (an address you set, changed or removed is yours, and restore leaves it), so nothing was written and running Claude sessions may still use the router. Restart them, and change any address of yours that still names the router, before the second run: when the router stops, a session that still uses it fails.";
-  const launcher = join(paths.binDir, LAUNCHER_NAME);
-  if (existsSync(launcher)) {
-    return `${switched} Then run \`${COMMAND} restore\` again to stop and remove the router.`;
+  const again = restoreAgain(paths, cliBundle, bunPath);
+  if (again.launcherGone === null) {
+    return `${switched} Then run \`${again.command}\` again to stop and remove the router.`;
   }
-  // The same two flags every run of the plugin's own bundles gets, and the plugin's own empty
-  // config: the bundle sits in the installed version's folder (`…/<version>/dist/cli.js`), and
-  // the config is beside it (`…/<version>/bunfig.toml`).
-  const bunfig = bunConfigPath(dirname(dirname(cliBundle)));
-  const flags = [shellQuote("--no-env-file"), shellQuote(`--config=${bunfig}`)].join(" ");
-  return `${switched} Then run restore again — this one removed the launcher (${tildify(launcher, paths.home)}), so \`${COMMAND}\` is not on your PATH any more: ${shellQuote(bunPath)} ${flags} ${shellQuote(cliBundle)} restore`;
+  return `${switched} Then run restore again — ${again.launcherGone}: ${again.command}`;
 }
 
 /**
@@ -268,6 +286,11 @@ interface TakenBack {
   printed: boolean;
   /** Everything was taken back; false exits restore with 1. */
   ok: boolean;
+  /**
+   * Prints the step for the next run, when something was not taken back. It runs after restore's
+   * own pass, which may remove the launcher: only then is the command it names the one that works.
+   */
+  printRerun: () => void;
 }
 
 /**
@@ -282,15 +305,16 @@ interface TakenBack {
  * still runs, but **not on the files that still hold records**: the plain pass would put an
  * address back and leave the kit's key beside it, and it would drop the records the next run
  * needs. So those files are held back (they stay tracked, with their records), the line says so,
- * and the restore exits 1.
+ * and the restore exits 1. The step for the next run is printed last (`printRerun`), after the
+ * pass that may remove the launcher.
  */
-function takeBackClaudeMemFirst(paths: CliPaths): TakenBack {
+function takeBackClaudeMemFirst(paths: CliPaths, cliBundle: string): TakenBack {
   const short = (path: string) => tildify(path, paths.home);
   const taken = takeBackClaudeMem(paths, { dryRun: false });
   for (const line of [...taken.changes, ...taken.info]) console.log(line);
   const printed = taken.changes.length > 0 || taken.info.length > 0;
   const ok = !taken.incomplete;
-  if (ok) return { heldBack: [], printed, ok };
+  if (ok) return { heldBack: [], printed, ok, printRerun: () => {} };
   console.log(`! ${incompleteTakeBack(false)}.`);
   // A file whose write finished no longer names records, so only what is left is held back.
   let left: string[] = [];
@@ -302,10 +326,16 @@ function takeBackClaudeMemFirst(paths: CliPaths): TakenBack {
   if (left.length > 0) {
     console.log(`! ${left.map((file) => short(file)).join(", ")}: left as it is.`);
   }
-  console.log(
-    `! Run ${COMMAND} restore again once the ! lines above are fixed, to take back what is left and the rest out.`,
-  );
-  return { heldBack: left.map((file) => realTarget(file)), printed, ok };
+  const printRerun = () => {
+    const again = restoreAgain(paths, cliBundle, process.execPath);
+    const fixed = "! Once the ! lines above are fixed, run";
+    console.log(
+      again.launcherGone === null
+        ? `${fixed} \`${again.command}\` again to take back what is left.`
+        : `${fixed} restore again to take back what is left — ${again.launcherGone}: ${again.command}`,
+    );
+  };
+  return { heldBack: left.map((file) => realTarget(file)), printed, ok, printRerun };
 }
 
 /**
@@ -445,7 +475,7 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
     return withLock(
       paths.stateDir,
       async () => {
-        const claudeMem = takeBackClaudeMemFirst(paths);
+        const claudeMem = takeBackClaudeMemFirst(paths, options.cliBundle);
         // Inside the lock: the settings can change while the lock waits (a `gateway on`, a hand
         // edit), so the address each file gets is read now, not before the wait.
         const addresses = offWrites(settingsFiles, paths.stateDir);
@@ -494,6 +524,7 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
         }
         forgetInstructionChoice(paths.stateDir, short);
         console.log(stageOneDone(paths, options.cliBundle, addresses.size > 0));
+        claudeMem.printRerun();
         return !mcp.ok || !claudeMem.ok || results.some((r) => r.action === "no-backup") ? 1 : 0;
       },
       { waitMs: 10_000 },
@@ -575,7 +606,7 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
             break;
         }
       }
-      const claudeMem = takeBackClaudeMemFirst(paths);
+      const claudeMem = takeBackClaudeMemFirst(paths, options.cliBundle);
       const results = restore(paths.stateDir, { except: claudeMem.heldBack });
       if (definitionTracked) service.forget(options.runner);
       // The MCP servers setup registered, and the record of them.
@@ -601,8 +632,10 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
         browser.lines.length === 0
       ) {
         if (!forgot) console.log("Nothing to restore: cc-smart-dev-kit has nothing in any file.");
+        claudeMem.printRerun();
         return claudeMem.ok ? 0 : 1;
       }
+      claudeMem.printRerun();
       return !mcp.ok || !claudeMem.ok || results.some((r) => r.action === "no-backup") ? 1 : 0;
     },
     { waitMs: 10_000 },
