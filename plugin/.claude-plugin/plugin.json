@@ -1,17 +1,12 @@
 {
   "name": "cc-smart-dev-kit",
-  "version": "6.7.2",
+  "version": "7.0.0",
   "description": "Use any model with Claude Code, for any project: a local gateway, hooks, skills, agents and machine setup.",
   "author": {
     "name": "SellAnyBiz"
   },
   "repository": "https://github.com/sellanybiz/cc-smart-dev-kit",
   "dependencies": [
-    {
-      "name": "claude-mem",
-      "marketplace": "thedotmack",
-      "version": ">=15.0.0"
-    },
     {
       "name": "frontend-design",
       "marketplace": "claude-plugins-official"

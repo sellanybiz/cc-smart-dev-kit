@@ -13,9 +13,13 @@
  * setup writes again is written without it — the form Claude Code writes itself.
  */
 import { readFileSync } from "node:fs";
+import { messageOf } from "../error-message";
 
 /** The byte order mark, as `readFileSync(…, "utf8")` hands it over: one U+FEFF character. */
 const BOM = "﻿";
+
+/** A quoted piece of a parse error: Bun quotes the token it stops at (`Unexpected identifier "abc"`). */
+const QUOTED = /"[\s\S]*"|'[^']*'/g;
 
 /** `text` without a leading byte order mark. */
 export function withoutBom(text: string): string {
@@ -25,6 +29,15 @@ export function withoutBom(text: string): string {
 /** The JSON value in `text`, a leading byte order mark skipped. Throws like `JSON.parse`. */
 export function parseUserJson(text: string): unknown {
   return JSON.parse(withoutBom(text));
+}
+
+/**
+ * What a parse error of `parseUserJson` says, safe to print: the kind of error without what it
+ * quotes. The runtime's message quotes the piece of the file it stops at, and in a settings file
+ * that piece can be a key or a token. Every quoted span becomes `…`.
+ */
+export function jsonParseReason(error: unknown): string {
+  return messageOf(error).replace(QUOTED, "…");
 }
 
 /** The JSON value in `file`. Throws when it cannot be read or is not JSON. */

@@ -23,7 +23,12 @@ import { applyManagedJson } from "../setup/managed-json";
 import { subprocessGuard } from "../testing/port-guard";
 import { git, tempDir } from "../testing/temp";
 import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
-import { capturingRunner, companionsBehind, companionsBehindDetail } from "./apply";
+import {
+  capturingRunner,
+  companionsBehind,
+  companionsBehindDetail,
+  neededDependencies,
+} from "./apply";
 import {
   backgroundCheck,
   backgroundCheckArgv,
@@ -83,8 +88,8 @@ interface MachineOptions {
   majorNotes?: string;
   /** The `dependencies` of the plugin.json a refresh brings; absent: the copy has none. */
   newDependencies?: unknown;
-  /** The claude-mem version installed beside the plugin; absent: not installed. */
-  claudeMem?: string;
+  /** The frontend-design version installed beside the plugin; absent: not installed. */
+  companion?: string;
 }
 
 /** A temp machine as `claude plugin install cc-smart-dev-kit@cc-smart-dev-kit` leaves it, with fakes on PATH. */
@@ -104,15 +109,21 @@ function machine(options: MachineOptions = {}) {
   mkdirSync(join(copy, ".claude-plugin"), { recursive: true });
   mkdirSync(join(copy, "plugin", ".claude-plugin"), { recursive: true });
   mkdirSync(installPath, { recursive: true });
-  const claudeMemPath = join(plugins, "cache", "thedotmack", "claude-mem", "installed");
-  mkdirSync(claudeMemPath, { recursive: true });
+  const companionPath = join(
+    plugins,
+    "cache",
+    "claude-plugins-official",
+    "frontend-design",
+    "installed",
+  );
+  mkdirSync(companionPath, { recursive: true });
   const installed = (version: string) =>
     JSON.stringify({
       plugins: {
         "cc-smart-dev-kit@cc-smart-dev-kit": [{ installPath, scope: "user", version }],
-        ...(options.claudeMem !== undefined && {
-          "claude-mem@thedotmack": [
-            { installPath: claudeMemPath, scope: "user", version: options.claudeMem },
+        ...(options.companion !== undefined && {
+          "frontend-design@claude-plugins-official": [
+            { installPath: companionPath, scope: "user", version: options.companion },
           ],
         }),
       },
@@ -720,12 +731,14 @@ describe("a failure: when it counts, and who is told", () => {
   describe("an update a companion plugin stops, check after check", () => {
     const HOUR = 60 * 60 * 1000;
     const REFUSED =
-      "cc-smart-dev-kit 1.1.0 was not installed, because of a companion plugin it needs: claude-mem@thedotmack 14.2.0 is outside >=15.0.0. First run: claude plugin update claude-mem@thedotmack";
-    /** A machine whose claude-mem is too old for the version a refresh brings. */
+      "cc-smart-dev-kit 1.1.0 was not installed, because of a companion plugin it needs: frontend-design@claude-plugins-official 1.4.0 is outside >=2.0.0. First run: claude plugin update frontend-design@claude-plugins-official";
+    /** A machine whose frontend-design is too old for the version a refresh brings. */
     const refusing = () =>
       machine({
-        claudeMem: "14.2.0",
-        newDependencies: [{ marketplace: "thedotmack", name: "claude-mem", version: ">=15.0.0" }],
+        companion: "1.4.0",
+        newDependencies: [
+          { marketplace: "claude-plugins-official", name: "frontend-design", version: ">=2.0.0" },
+        ],
         remoteHead: HEAD_B,
       });
     /** One background check at `nowMs` with the fake claude; `claude: null` fails another way. */
@@ -1048,12 +1061,14 @@ describe("cc-smart-dev-kit update", () => {
 });
 
 describe("a companion plugin the new version needs", () => {
-  const NEEDS_15 = [{ marketplace: "thedotmack", name: "claude-mem", version: ">=15.0.0" }];
+  const NEEDS_2 = [
+    { marketplace: "claude-plugins-official", name: "frontend-design", version: ">=2.0.0" },
+  ];
   const TOO_OLD =
-    "cc-smart-dev-kit 1.1.0 was not installed, because of a companion plugin it needs: claude-mem@thedotmack 14.2.0 is outside >=15.0.0. First run: claude plugin update claude-mem@thedotmack";
+    "cc-smart-dev-kit 1.1.0 was not installed, because of a companion plugin it needs: frontend-design@claude-plugins-official 1.4.0 is outside >=2.0.0. First run: claude plugin update frontend-design@claude-plugins-official";
 
   test("in the new version's range: `update` installs it", async () => {
-    const m = machine({ claudeMem: "15.1.0", newDependencies: NEEDS_15, remoteHead: HEAD_B });
+    const m = machine({ companion: "2.1.0", newDependencies: NEEDS_2, remoteHead: HEAD_B });
     const run = await m.cli(["update"]);
     expect(run.stderr).toBe("");
     expect(run.exitCode).toBe(0);
@@ -1061,7 +1076,7 @@ describe("a companion plugin the new version needs", () => {
   }, 30_000);
 
   test("outside it: `update` refreshes, installs nothing, and says which companion and the command", async () => {
-    const m = machine({ claudeMem: "14.2.0", newDependencies: NEEDS_15, remoteHead: HEAD_B });
+    const m = machine({ companion: "1.4.0", newDependencies: NEEDS_2, remoteHead: HEAD_B });
     const run = await m.cli(["update"]);
     expect(run.exitCode).toBe(1);
     expect(run.stderr).toBe(`${TOO_OLD}\n`);
@@ -1071,7 +1086,7 @@ describe("a companion plugin the new version needs", () => {
   }, 30_000);
 
   test("outside it, in the background: recorded as failed, and the next session start says it once", async () => {
-    const m = machine({ claudeMem: "14.2.0", newDependencies: NEEDS_15, remoteHead: HEAD_B });
+    const m = machine({ companion: "1.4.0", newDependencies: NEEDS_2, remoteHead: HEAD_B });
     await m.hook();
     const last = await m.settled();
     expect(last).toMatchObject({ detail: TOO_OLD, result: "failed" });
@@ -1084,39 +1099,49 @@ describe("a companion plugin the new version needs", () => {
   }, 30_000);
 
   test("not installed: the update runs (Claude Code installs it; doctor names it with its own fix)", async () => {
-    const m = machine({ newDependencies: NEEDS_15, remoteHead: HEAD_B });
+    const m = machine({ newDependencies: NEEDS_2, remoteHead: HEAD_B });
     const run = await m.cli(["update"]);
     expect(run.exitCode).toBe(0);
     expect(m.installedVersion()).toBe("1.1.0");
   }, 30_000);
 
-  test("the new version's dependencies cannot be read: this version's own list decides", async () => {
-    const m = machine({ claudeMem: "1.0.0", newDependencies: "memory", remoteHead: HEAD_B });
+  test("the new version's dependencies cannot be read: this version's own list decides, and it names no range", async () => {
+    const m = machine({ companion: "1.0.0", newDependencies: "memory", remoteHead: HEAD_B });
     const run = await m.cli(["update"]);
-    expect(run.exitCode).toBe(1);
-    expect(run.stderr).toStartWith(
-      "cc-smart-dev-kit 1.1.0 was not installed, because of a companion plugin it needs: claude-mem@thedotmack 1.0.0 is outside >=",
-    );
-    expect(run.stderr).toEndWith(". First run: claude plugin update claude-mem@thedotmack\n");
-    expect(m.installedVersion()).toBe("1.0.0");
+    expect(run.stderr).toBe("");
+    expect(run.exitCode).toBe(0);
+    expect(m.installedVersion()).toBe("1.1.0");
   }, 30_000);
 
+  test("neededDependencies: the copy's own list when its plugin.json reads, this version's list when it does not", () => {
+    const own = [{ marketplace: "claude-plugins-official", name: "own-list", version: ">=3.0.0" }];
+    const dir = tempDir("needed-dependencies");
+    const manifest = join(dir, "plugin.json");
+    expect(neededDependencies(manifest, own)).toEqual(own);
+    writeFileSync(manifest, "{not json");
+    expect(neededDependencies(manifest, own)).toEqual(own);
+    writeFileSync(manifest, JSON.stringify({ dependencies: "memory" }));
+    expect(neededDependencies(manifest, own)).toEqual(own);
+    writeFileSync(manifest, JSON.stringify({ dependencies: NEEDS_2 }));
+    expect(neededDependencies(manifest, own)).toEqual(NEEDS_2);
+  });
+
   test("companionsBehind: each companion outside its range or with no version number, never an unknown marketplace", () => {
-    const m = machine({ claudeMem: "8713c5b11005" });
+    const m = machine({ companion: "8713c5b11005" });
     const behind = companionsBehind(m.paths, [
-      ...NEEDS_15,
+      ...NEEDS_2,
       { marketplace: "elsewhere", name: "other", version: ">=1.0.0" },
-      { marketplace: "claude-plugins-official", name: "frontend-design" },
+      { marketplace: "claude-plugins-official", name: "not-installed", version: ">=1.0.0" },
     ]);
     expect(behind).toEqual([
       {
-        fix: "claude plugin update claude-mem@thedotmack",
+        fix: "claude plugin update frontend-design@claude-plugins-official",
         ok: false,
-        text: "claude-mem@thedotmack 8713c5b11005: its version is unknown (not a version number), so cc-smart-dev-kit cannot check it against >=15.0.0",
+        text: "frontend-design@claude-plugins-official 8713c5b11005: its version is unknown (not a version number), so cc-smart-dev-kit cannot check it against >=2.0.0",
       },
     ]);
     expect(companionsBehindDetail("2.0.0", [...behind, ...behind])).toBe(
-      "cc-smart-dev-kit 2.0.0 was not installed, because of a companion plugin it needs: claude-mem@thedotmack 8713c5b11005: its version is unknown (not a version number), so cc-smart-dev-kit cannot check it against >=15.0.0; claude-mem@thedotmack 8713c5b11005: its version is unknown (not a version number), so cc-smart-dev-kit cannot check it against >=15.0.0. First run: claude plugin update claude-mem@thedotmack",
+      "cc-smart-dev-kit 2.0.0 was not installed, because of a companion plugin it needs: frontend-design@claude-plugins-official 8713c5b11005: its version is unknown (not a version number), so cc-smart-dev-kit cannot check it against >=2.0.0; frontend-design@claude-plugins-official 8713c5b11005: its version is unknown (not a version number), so cc-smart-dev-kit cannot check it against >=2.0.0. First run: claude plugin update frontend-design@claude-plugins-official",
     );
   });
 });

@@ -9,7 +9,6 @@ import { join } from "node:path";
 import { COMMAND, VERSION } from "../build-info";
 import { USAGE as GATEWAY_USAGE } from "../gateway/commands";
 import { USAGE as JOB_USAGE } from "../jobs/commands";
-import { TAKE_OVER_KEY_NOTE } from "../machine/claude-mem-choices";
 import { USAGE as OMNIROUTE_USAGE } from "../omniroute/commands";
 import { PORTAL_USAGE } from "../portal/command";
 import { WORKFLOW_USAGE } from "../workflow/commands";
@@ -77,6 +76,19 @@ describe("the command table", () => {
     );
   });
 
+  test("setup's help names the dependency's marketplace and auto memory, written by hand", () => {
+    const help = (helpTextFor(["setup"]) ?? "").replace(/\s+/g, " ");
+    expect(help).toContain(
+      "adds the marketplace of each companion plugin it depends on (claude-plugins-official), turns on Claude Code's auto memory (autoMemoryEnabled: true in ~/.claude/settings.json, only while it holds no value),",
+    );
+    expect(help).not.toContain("companion plugins' marketplaces");
+  });
+
+  test("claude-mem is no command any more: no help row and no dispatch case", () => {
+    expect(helpTextFor(["claude-mem"])).toBeNull();
+    expect(dispatcherCases()).not.toContain('"claude-mem"');
+  });
+
   test("CM-12: the status line's help names the workflow's warning share, not a typed 85", () => {
     expect(helpTextFor(["statusline"])).toContain(
       `a warning from ${workflowDefaults.alerts.usagePercent} %`,
@@ -134,15 +146,6 @@ describe("a help request", () => {
       `Unknown option: --x\nSee: ${COMMAND} doctor --help`,
     );
     expect(unknownCommand("nope")).toBe(`Unknown command: nope\nSee: ${COMMAND} --help`);
-  });
-});
-
-describe("the claude-mem help and the take-over's own note", () => {
-  test("the help says what the take-over prints about a key, in the same words", () => {
-    // Two copies of one sentence (the help is hand-wrapped, the note is printed in one line):
-    // they must not drift. The wrap is the only difference.
-    const help = COMMAND_HELP.find((row) => row.name === "claude-mem")?.help ?? "";
-    expect(help.replace(/\s+/g, " ")).toContain(TAKE_OVER_KEY_NOTE);
   });
 });
 

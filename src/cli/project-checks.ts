@@ -66,6 +66,7 @@ import {
   allWiredHandlers,
   projectSettingsFiles,
   retiredEngineHookOf,
+  strongestSetting,
   type WiredHandler,
   wiredHandlers,
 } from "../hooks/settings-hooks";
@@ -106,7 +107,7 @@ import { resolvePlans } from "../workflow/resolve";
 import { parseGitVersion, tooOldToCover } from "../workflow/review-cover";
 import { oldNamesIn, workflowDefaults } from "../workflow/schema";
 import { WORKTREES_GITIGNORE_ENTRY } from "../worktrees/paths";
-import type { Check } from "./check";
+import { type Check, notChecked } from "./check";
 import { type CliPaths, tildify } from "./paths";
 import {
   defaultBranchOf,
@@ -407,22 +408,23 @@ async function worktreeLines(
  * one wins, as Claude Code reads them (`settings.local.json` over `settings.json`).
  */
 function baseRefOf(sources: string[]): string | null {
-  let baseRef: string | null = null;
-  for (const file of sources) {
-    if (!existsSync(file)) continue;
-    try {
-      const parsed = readUserJson(file);
-      if (typeof parsed !== "object" || parsed === null) continue;
-      const worktree = (parsed as { worktree?: unknown }).worktree;
-      if (typeof worktree !== "object" || worktree === null) continue;
-      const value = (worktree as { baseRef?: unknown }).baseRef;
-      if (typeof value === "string") baseRef = value;
-    } catch {
-      // Not JSON even past a byte order mark (which Claude Code skips, as readUserJson does):
-      // Claude Code cannot read it either.
-    }
-  }
-  return baseRef;
+  return (
+    strongestSetting(sources, (file) => {
+      if (!existsSync(file)) return undefined;
+      try {
+        const parsed = readUserJson(file);
+        if (typeof parsed !== "object" || parsed === null) return undefined;
+        const worktree = (parsed as { worktree?: unknown }).worktree;
+        if (typeof worktree !== "object" || worktree === null) return undefined;
+        const value = (worktree as { baseRef?: unknown }).baseRef;
+        return typeof value === "string" ? value : undefined;
+      } catch {
+        // Not JSON even past a byte order mark (which Claude Code skips, as readUserJson does):
+        // Claude Code cannot read it either.
+        return undefined;
+      }
+    })?.value ?? null
+  );
 }
 
 interface PluginHook {
@@ -920,6 +922,30 @@ function shadcnLintLines(root: string): ProjectLine[] {
   return lines;
 }
 
+/** Where Claude Code reads the project's settings: the folder the session started in. */
+function projectDirOf(checkout: Checkout, env: Env): string {
+  return env.CLAUDE_PROJECT_DIR !== undefined && env.CLAUDE_PROJECT_DIR !== ""
+    ? env.CLAUDE_PROJECT_DIR
+    : checkout.root;
+}
+
+/**
+ * The settings files Claude Code reads for the project of `cwd`, the shared one first and the
+ * local one last; none outside git. Git that cannot answer gives none too: `projectChecks` names
+ * that failure on its own line. It locates the checkout `projectChecks` locates again in the same
+ * `doctor` run, on purpose: they treat a git failure differently, a shared lookup would change a
+ * signature with many callers, and a cache would go stale in the portal's long-lived process.
+ * The cost is one more git call.
+ */
+export async function projectSettingsOf(cwd: string, env: Env): Promise<string[]> {
+  try {
+    const checkout = existsSync(cwd) ? await locateCheckoutAsync(cwd, { env }) : null;
+    return checkout === null ? [] : projectSettingsFiles(projectDirOf(checkout, env));
+  } catch {
+    return [];
+  }
+}
+
 /** The project checks for the folder `cwd`; none outside git. */
 export async function projectChecks(
   cwd: string,
@@ -939,11 +965,7 @@ export async function projectChecks(
     return [{ ok: false, text: `project: ${checkoutFailure(error)}`, fix: GIT_FIX }];
   }
   if (checkout === null) return [];
-  // Where Claude Code reads the project's settings: the folder the session started in.
-  const projectDir =
-    env.CLAUDE_PROJECT_DIR !== undefined && env.CLAUDE_PROJECT_DIR !== ""
-      ? env.CLAUDE_PROJECT_DIR
-      : checkout.root;
+  const projectDir = projectDirOf(checkout, env);
   const sources = projectSettingsFiles(projectDir);
   // Read before the project's file: a file the retired engine left fields in fails to load,
   // and its hook lines are named all the same — `project init` fixes both in one run.
@@ -1028,7 +1050,7 @@ export function planCapChecks(
   try {
     cap = resolvePlans(paths, config).maxPhases;
   } catch (error) {
-    return [{ ok: true, info: true, text: `project plans: not checked, ${messageOf(error)}` }];
+    return [notChecked("project plans", error)];
   }
   const read = readWorkStore(paths, (db) => allTasks(db, context.project));
   if (read.state !== "ready") return [];

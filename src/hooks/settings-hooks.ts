@@ -120,6 +120,23 @@ export function projectSettingsFiles(projectDir: string): string[] {
   ];
 }
 
+/**
+ * What a setting is, by the strongest of `files` that has one (`read` answers `undefined` for a
+ * file that has none), and the file it came from; null when no file has it. `files` run weakest
+ * first, the order `projectSettingsFiles` gives (Claude Code reads the local file over the
+ * shared one, and the user's file under both): the last one with a value wins.
+ */
+export function strongestSetting<T>(
+  files: readonly string[],
+  read: (file: string) => T | undefined,
+): { file: string; value: T } | null {
+  for (const file of [...files].reverse()) {
+    const value = read(file);
+    if (value !== undefined) return { file, value };
+  }
+  return null;
+}
+
 /** Every handler a settings file wires, whatever its event: `doctor`'s old-name check reads this. */
 export function allWiredHandlers(file: string): WiredHandler[] {
   const hooks = hooksOf(file);

@@ -96,7 +96,6 @@ export function world(options: WorldOptions = {}) {
   const paths = cliPaths({ HOME: home, CLAUDE_CONFIG_DIR: configDir });
   const pluginIds = [
     "cc-smart-dev-kit@cc-smart-dev-kit",
-    "claude-mem@thedotmack",
     "frontend-design@claude-plugins-official",
     ...(options.plugins ?? []),
   ];
@@ -104,14 +103,11 @@ export function world(options: WorldOptions = {}) {
   for (const id of pluginIds) {
     const installPath = join(configDir, "plugins", "cache", id.replace("@", "/"), "1.0.0");
     mkdirSync(installPath, { recursive: true });
-    installed[id] = [
-      { scope: "user", installPath, version: id.startsWith("claude-mem") ? "15.5.0" : "1.0.0" },
-    ];
+    installed[id] = [{ scope: "user", installPath, version: "1.0.0" }];
   }
   writeFileSync(paths.installedPluginsFile, JSON.stringify({ version: 2, plugins: installed }));
   const marketplaces = [
     "cc-smart-dev-kit",
-    "thedotmack",
     "claude-plugins-official",
     ...(options.marketplaces ?? []),
   ];

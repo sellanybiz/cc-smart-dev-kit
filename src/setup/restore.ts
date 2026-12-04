@@ -106,7 +106,7 @@ function restoreWholeFile(file: string, entry: ChangedEntry, stateDir: string): 
 }
 
 /** True when nothing but an empty object or empty text is left. */
-function isEmpty(file: string): boolean {
+export function isEmptyFile(file: string): boolean {
   if (!existsSync(file)) return false;
   const text = readFileSync(file, "utf8").trim();
   return text === "" || text === "{}";
@@ -168,7 +168,7 @@ function restorePartly(
   }
 
   // cc-smart-dev-kit created the file, and only an empty shell of ours is left: remove it.
-  if (createdByUs(entry) && isEmpty(file)) {
+  if (createdByUs(entry) && isEmptyFile(file)) {
     const backup = removeManagedFile(stateDir, file);
     return { file, action: "removed", details, savedAs: savedAs ?? backup };
   }

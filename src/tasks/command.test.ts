@@ -1,15 +1,10 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { cliPaths } from "../cli/paths";
-import { claudeMemDb, mistakenImport } from "../testing/claude-mem-db";
+import { COMMAND } from "../build-info";
 import { writeSessionRecord } from "../testing/hooks";
 import { subprocessGuard } from "../testing/port-guard";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
 import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
-import { taskContext } from "./context";
-import { openWorkDb, workDbFile } from "./work/db";
-import { addNote } from "./work/store";
 
 setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
 
@@ -276,132 +271,10 @@ test("task command stacks a plan on another with --stacked-on and clears it with
   expect((await run("set", "#2", "--stacked-on", "p", "--no-stack")).code).toBe(2);
 });
 
-test("task import claude-mem leaves claude-mem's own lists out, and drops what an earlier import took", async () => {
-  const home = tempDir();
-  const cwd = tempDir();
-  git(cwd, "init", "-b", "main");
-  git(cwd, "commit", "--allow-empty", "-m", "initial");
-  const guard = subprocessGuard();
-  const env = {
-    ...cleanGitEnv(),
-    ...guard.env,
-    HOME: home,
-    CLAUDE_CONFIG_DIR: join(home, ".claude"),
-    PATH: `${dirname(process.execPath)}:${dirname(Bun.which("git") ?? "/usr/bin/git")}`,
-  };
-  const paths = cliPaths(env);
-  mkdirSync(dirname(paths.claudeMemSettingsFile), { recursive: true });
-  const at = Date.UTC(2026, 10, 1);
-  claudeMemDb(
-    [
-      ["my-focus", { task: "Focus area: Billing", status: "suggested" }, at],
-      ["owner-goals", { task: "Ask: Ship faster", status: "todo" }, at],
-      ["release-work", { task: "Ship it", status: "todo" }, at],
-    ],
-    dirname(paths.claudeMemSettingsFile),
-  );
-  const context = taskContext(cwd, env);
-  if (!context.ok) throw new Error(context.why);
-  const store = openWorkDb(workDbFile(paths), { mode: "write" });
-  mistakenImport(store, context.project, at);
-  // A session noted the item of another such list: it may be someone's work, so it stays open.
-  const rules = mistakenImport(store, context.project, at, "my-rules");
-  const session = { sessionId: "session", pid: null, procStart: null };
-  const noted = addNote(store, rules.item.id, "mine", session, at);
-  if (!noted.ok) throw new Error(noted.why);
-  store.close();
-  async function run(...args: string[]) {
-    const child = Bun.spawn([Bun.which("bun") ?? "bun", ...guard.args, CLI, "task", ...args], {
-      cwd,
-      env,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    return {
-      code: await child.exited,
-      lines: (await new Response(child.stdout).text()).trimEnd().split("\n"),
-      error: await new Response(child.stderr).text(),
-    };
-  }
-  const own = "Left out claude-mem's own lists (its My Work data): my-focus, owner-goals.";
-  const kept = `Left #3 "my-rules" open: claude-mem's own list, which an earlier import took as work, but a session made or changed #4 in it. Close what is not work yourself.`;
-  expect(await run("import", "claude-mem", "--project", "home", "--dry-run")).toEqual({
-    code: 0,
-    lines: [
-      "release-work",
-      "  Ship it",
-      `Would drop #1 "my-focus" (2 open tasks): claude-mem's own list, which an earlier import took as work.`,
-      kept,
-      own,
-      "Dry run: nothing was changed.",
-    ],
-    error: "",
+test("task import claude-mem is gone: an unknown word, exit 2, the usage line", async () => {
+  expect(await taskCli()("import", "claude-mem")).toEqual({
+    code: 2,
+    text: "",
+    error: `Unknown task command: import\nSee: ${COMMAND} task --help\n`,
   });
-  expect(await run("import", "claude-mem", "--project", "home")).toEqual({
-    code: 0,
-    lines: [
-      "release-work",
-      "  Ship it",
-      `Dropped #1 "my-focus" (2 open tasks): claude-mem's own list, which an earlier import took as work.`,
-      kept,
-      own,
-      "Imported 2 work tasks from claude-mem's open lists.",
-    ],
-    error: "",
-  });
-  expect(await run("import", "claude-mem", "--project", "home")).toEqual({
-    code: 0,
-    lines: [kept, own, "Nothing new to import."],
-    error: "",
-  });
-});
-
-test("task import claude-mem is refused up front by a project file this kit cannot use; its dry run still answers", async () => {
-  const home = tempDir();
-  const cwd = tempDir();
-  git(cwd, "init", "-b", "main");
-  git(cwd, "commit", "--allow-empty", "-m", "initial");
-  mkdirSync(join(cwd, ".claude"));
-  writeFileSync(
-    join(cwd, ".claude", "cc-smart-dev-kit.json"),
-    JSON.stringify({ requires: ">=99.0" }),
-  );
-  const guard = subprocessGuard();
-  const env = {
-    ...cleanGitEnv(),
-    ...guard.env,
-    HOME: home,
-    CLAUDE_CONFIG_DIR: join(home, ".claude"),
-    PATH: `${dirname(process.execPath)}:${dirname(Bun.which("git") ?? "/usr/bin/git")}`,
-  };
-  const paths = cliPaths(env);
-  mkdirSync(dirname(paths.claudeMemSettingsFile), { recursive: true });
-  claudeMemDb(
-    [["release-work", { task: "Ship it", status: "todo" }, Date.UTC(2026, 10, 1)]],
-    dirname(paths.claudeMemSettingsFile),
-  );
-  const run = async (...args: string[]) => {
-    const child = Bun.spawn([Bun.which("bun") ?? "bun", ...guard.args, CLI, "task", ...args], {
-      cwd,
-      env,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    return {
-      code: await child.exited,
-      out: await new Response(child.stdout).text(),
-      error: await new Response(child.stderr).text(),
-    };
-  };
-  const refused = await run("import", "claude-mem", "--project", "home");
-  expect(refused.code).not.toBe(0);
-  expect(refused.error).toContain("Task writes are refused: ");
-  expect(refused.error).toContain(">=99.0");
-  // Refused before the store is opened: there is no store yet.
-  expect(existsSync(workDbFile(paths))).toBe(false);
-  const dry = await run("import", "claude-mem", "--project", "home", "--dry-run");
-  expect([dry.code, dry.out]).toEqual([
-    0,
-    "release-work\n  Ship it\nDry run: nothing was changed.\n",
-  ]);
 });

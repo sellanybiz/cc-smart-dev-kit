@@ -1494,13 +1494,14 @@ describe("cc-smart-dev-kit restore: the gateway in two stages", () => {
     "~ ~/.claude/settings.json: removed env.ENABLE_TOOL_SEARCH, env.ANTHROPIC_BASE_URL, env, modelPicker; everything else kept";
 
   /**
-   * What stage 1 says when it removed the launcher: `cc-smart-dev-kit` is off the PATH, so it
-   * names the `bun --no-env-file …` form the README's install step uses.
+   * What stage 1 says on a machine with no launcher (these runs never made one):
+   * `cc-smart-dev-kit` is off the PATH, so it names the `bun --no-env-file …` form the README's
+   * install step uses.
    */
-  const STAGE_1_AGAIN = `Every running Claude session switches to Anthropic by itself, within about a second — a request one made just before it switched would be cut off by a stop in the same run. Then run restore again — this one removed the launcher (~/.local/bin/cc-smart-dev-kit), so \`cc-smart-dev-kit\` is not on your PATH any more: ${shellQuote(process.execPath)} '--no-env-file' '--config=${join(dirname(dirname(BUILT_CLI)), "bunfig.toml")}' '${BUILT_CLI}' restore`;
+  const STAGE_1_AGAIN = `Every running Claude session switches to Anthropic by itself, within about a second — a request one made just before it switched would be cut off by a stop in the same run. Then run restore again — there is no launcher at ~/.local/bin/cc-smart-dev-kit, so \`cc-smart-dev-kit\` is not on your PATH: ${shellQuote(process.execPath)} '--no-env-file' '--config=${join(dirname(dirname(BUILT_CLI)), "bunfig.toml")}' '${BUILT_CLI}' restore`;
 
   /** The same run when nothing was written: the address is the person's, so sessions keep the router. */
-  const STAGE_1_UNWRITTEN = `No settings file had an address of ours to switch (an address you set, changed or removed is yours, and restore leaves it), so nothing was written and running Claude sessions may still use the router. Restart them, and change any address of yours that still names the router, before the second run: when the router stops, a session that still uses it fails. Then run restore again — this one removed the launcher (~/.local/bin/cc-smart-dev-kit), so \`cc-smart-dev-kit\` is not on your PATH any more: ${shellQuote(process.execPath)} '--no-env-file' '--config=${join(dirname(dirname(BUILT_CLI)), "bunfig.toml")}' '${BUILT_CLI}' restore`;
+  const STAGE_1_UNWRITTEN = `No settings file had an address of ours to switch (an address you set, changed or removed is yours, and restore leaves it), so nothing was written and running Claude sessions may still use the router. Restart them, and change any address of yours that still names the router, before the second run: when the router stops, a session that still uses it fails. Then run restore again — there is no launcher at ~/.local/bin/cc-smart-dev-kit, so \`cc-smart-dev-kit\` is not on your PATH: ${shellQuote(process.execPath)} '--no-env-file' '--config=${join(dirname(dirname(BUILT_CLI)), "bunfig.toml")}' '${BUILT_CLI}' restore`;
 
   test("stageOneDone: the command that works, with the launcher gone and with it still there", () => {
     const home = tempDir("stage-one");

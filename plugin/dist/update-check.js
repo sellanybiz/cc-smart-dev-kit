@@ -7,14 +7,9 @@ var COMMAND = "cc-smart-dev-kit";
 
 // src/build-info/index.ts
 var info = {
-  version: "6.7.2",
+  version: "7.0.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
-    {
-      name: "claude-mem",
-      marketplace: "thedotmack",
-      version: ">=15.0.0"
-    },
     {
       name: "frontend-design",
       marketplace: "claude-plugins-official"
@@ -99,21 +94,12 @@ function cliPaths(env = process.env) {
     portalHeldFile: join2(claudeConfigDir, "cc-smart-dev-kit", "portal-held.json"),
     omnirouteStateFile: join2(claudeConfigDir, "cc-smart-dev-kit", "omniroute.json"),
     routerUnitFile: join2(router.home, ".config", "systemd", "user", "cc-smart-dev-kit-router.service"),
-    claudeMemSettingsFile: join2(claudeMemDataDir(env, router.home), "settings.json"),
     routerSocketFile: join2(router.home, ".config", "systemd", "user", "cc-smart-dev-kit-router.socket"),
     workflowConfigFile: join2(router.home, ".config", "cc-smart-dev-kit", "workflow.json"),
     machinesFile: join2(router.home, ".config", "cc-smart-dev-kit", "machines.json"),
     tmuxConfFile: join2(router.home, ".tmux.conf"),
     tavilyKeyFile: join2(claudeConfigDir, "cc-smart-dev-kit", "tavily.key")
   };
-}
-function claudeMemDataDir(env, home) {
-  const dir = env.CLAUDE_MEM_DATA_DIR;
-  if (!dir)
-    return join2(home, ".claude-mem");
-  if (dir === "~")
-    return home;
-  return dir.startsWith("~/") ? join2(home, dir.slice(2)) : dir;
 }
 function tildify(path, home) {
   const rest = path.slice(home.length);
@@ -1444,11 +1430,15 @@ import { join as join7 } from "path";
 // src/setup/user-json.ts
 import { readFileSync as readFileSync6 } from "fs";
 var BOM = "\uFEFF";
+var QUOTED = /"[\s\S]*"|'[^']*'/g;
 function withoutBom(text) {
   return text.startsWith(BOM) ? text.slice(BOM.length) : text;
 }
 function parseUserJson(text) {
   return JSON.parse(withoutBom(text));
+}
+function jsonParseReason(error) {
+  return messageOf(error).replace(QUOTED, "\u2026");
 }
 function readUserJson(file) {
   return parseUserJson(readFileSync6(file, "utf8"));
@@ -1456,6 +1446,9 @@ function readUserJson(file) {
 
 // src/setup/managed-json.ts
 var OWNED_FILE = "owned.json";
+function ownedFile(stateDir) {
+  return join7(stateDir, OWNED_FILE);
+}
 var TAKEN_SECRET_LEFT = "a taken-over key's value is never kept; its claim is dropped and the key stays";
 var TAKEN_VALUE_HELD = "already holds the value it had before cc-smart-dev-kit took it over; the claim is dropped";
 
@@ -1490,8 +1483,7 @@ function parseJsonObject(text, file) {
   try {
     parsed = parseUserJson(text);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`${file} is not valid JSON (${reason}). Fix it by hand, then run again.`);
+    throw new Error(`${file} is not valid JSON (${jsonParseReason(error)}). Fix it by hand, then run again.`);
   }
   if (!isObject(parsed))
     throw new Error(`${file} must hold a JSON object.`);
@@ -1518,10 +1510,21 @@ function toRecord(entry, file) {
   throw new Error(`Invalid ${file}: an owned key that is neither a path nor a record`);
 }
 function readOwned(stateDir) {
-  const file = join7(stateDir, OWNED_FILE);
+  const file = ownedFile(stateDir);
   if (!existsSync5(file))
     return {};
-  const parsed = JSON.parse(readFileSync7(file, "utf8"));
+  let text;
+  try {
+    text = readFileSync7(file, "utf8");
+  } catch (error) {
+    throw new Error(`${file} cannot be read (${messageOf(error)})`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`${file} is not valid JSON (${jsonParseReason(error)})`);
+  }
   if (!isObject(parsed))
     throw new Error(`Invalid ${file}: expected an object`);
   const owned = {};
@@ -1533,7 +1536,7 @@ function readOwned(stateDir) {
   return owned;
 }
 function writeOwned(stateDir, owned) {
-  atomicWrite(join7(stateDir, OWNED_FILE), `${JSON.stringify(owned, null, 2)}
+  atomicWrite(ownedFile(stateDir), `${JSON.stringify(owned, null, 2)}
 `, 384);
 }
 function ownedKeys(stateDir, file) {
@@ -1688,20 +1691,6 @@ function applyOnce(file, options, owned) {
     setKey(data, path, value);
     changes.push({ path, before: current.found ? current.value : undefined, after: value });
     updated.push(recordFor(path, value));
-  }
-  for (const [path, value] of options.claim ?? []) {
-    const current = getKey(data, path);
-    if (!current.found || !Bun.deepEquals(current.value, value, true)) {
-      skipped.push({ path, reason: "not the value it was taken over with; left alone" });
-      continue;
-    }
-    const record = recordFor(path, value);
-    record.taken = true;
-    if (isSecret(path))
-      record.wasSha256 = hashOf(value);
-    else
-      record.was = value;
-    updated.push(record);
   }
   for (const [path, value] of options.release ?? []) {
     const current = getKey(data, path);
@@ -2509,7 +2498,7 @@ function restoreWholeFile(file, entry, stateDir) {
     ...result.backup && { savedAs: result.backup }
   };
 }
-function isEmpty(file) {
+function isEmptyFile(file) {
   if (!existsSync11(file))
     return false;
   const text = readFileSync13(file, "utf8").trim();
@@ -2560,7 +2549,7 @@ function restorePartly(file, entry, stateDir, options) {
       details.push(`the line ${JSON.stringify(line)}`);
     savedAs ??= result.backup;
   }
-  if (createdByUs(entry) && isEmpty(file)) {
+  if (createdByUs(entry) && isEmptyFile(file)) {
     const backup = removeManagedFile(stateDir, file);
     return { file, action: "removed", details, savedAs: savedAs ?? backup };
   }
@@ -2843,7 +2832,6 @@ var WRITTEN_VERSION = new RegExp(`v?(${NUMBER})(?:\\.(${NUMBER})(?:\\.(${NUMBER}
 
 // src/machine/companions.ts
 var MARKETPLACE_SOURCES = {
-  thedotmack: "thedotmack/claude-mem",
   "claude-plugins-official": "anthropics/claude-plugins-official"
 };
 function companions(dependencies = DEPENDENCIES) {
@@ -3034,11 +3022,11 @@ async function applyUpdate(paths, claude, run, say, onMajor) {
   const after = findUserInstall(paths.installedPluginsFile)?.version ?? null;
   return { after, before, detail: "", ok: true };
 }
-function neededDependencies(manifest) {
+function neededDependencies(manifest, own = DEPENDENCIES) {
   try {
     return readManifestDependencies(manifest);
   } catch {
-    return DEPENDENCIES;
+    return own;
   }
 }
 function companionsBehind(paths, dependencies) {

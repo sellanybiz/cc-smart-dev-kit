@@ -3,6 +3,63 @@
 What each release changed, newest first. A release's **What to run** steps are the ones to do
 in your own terminal after the update; the user guide is [README.md](README.md).
 
+## 7.0.0
+
+- **claude-mem leaves the kit.** You said: "we need to drop claude-mem support and all of it
+  fully from our plugin", then "and enable claude auto memory instead." The plugin no longer
+  depends on claude-mem and no longer manages it. These are gone:
+  - the dependency in the plugin's manifest, and its marketplace in the installers (they add
+    two marketplaces now, not three);
+  - setup's claude-mem step: the two start-block switches, and the route that sent its
+    summaries to the gateway's scout model;
+  - the `cc-smart-dev-kit claude-mem` command;
+  - the claude-mem card on the portal's Machine page, with its actions;
+  - `cc-smart-dev-kit task import claude-mem`;
+  - `doctor`'s claude-mem checks (one line stays until setup has run: the next item), and every
+    mention in the skills. Where a skill named claude-mem's search tools, it now names `Grep`,
+    `Read` and `Explore`.
+- **Setup takes back, once, what an older setup left in claude-mem's settings file.** It removes
+  the keys the kit wrote there, but only while they still hold the kit's value. A value you
+  had before the kit took a key over comes back. A value you changed since stays yours. The
+  choices file in the kit's state folder goes. A claude-mem settings file the kit itself
+  created, and that is empty after this, is removed too (backup first). Setup prints each
+  change, never a key's value, and names the copy it kept of the file as it was.
+  `setup --dry-run` shows the same changes, says where a real run keeps that copy, and changes
+  nothing. What cannot be taken back (a file setup cannot read, a write that fails) is one `!`
+  line each, never with a piece of the file in it: the rest of setup still runs, and setup
+  exits 1. Until the take-back has run, `doctor` shows one ✗ line for it, with the fix.
+  `restore` does the same take-back. The detail: `docs/design/claude-mem.md`.
+- **claude-mem stays installed, and it is yours.** The kit never removes a plugin. To remove it,
+  run `claude plugin uninstall claude-mem@thedotmack`, or `claude plugin prune` (read
+  `claude plugin prune --dry-run` first: it lists what it would remove).
+- **If you keep claude-mem,** its settings are back to what they would be without the kit. Its
+  own to-do list and memory-use block come back at session start, beside the kit's task list.
+  Its summaries run on its own default again, on your Claude login, not on the gateway. To keep
+  the two blocks off, set `CLAUDE_MEM_WORK_STATE_ENABLED` and
+  `CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED` to `"false"` by hand in its settings file.
+- **Memory is Claude Code's own auto memory.** Setup writes `autoMemoryEnabled: true` to
+  `~/.claude/settings.json` as a key it owns, so `restore` removes it. A value you set yourself
+  stays as it is, and a key you removed after the kit wrote it stays removed. When your own
+  value keeps auto memory off, setup and `doctor` say so in one `!` line. Both read
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY` by Claude Code's documented values, in any casing: the
+  value in the `env` of a settings file counts before the shell's; `1`, `true`, `yes` or `on`
+  turns memory off (one `!` line that names where it is set); `0`, `false`, `no` or `off` forces
+  it on whatever the key says (no warning about the key; a `·` line says where it is set); any
+  other value decides nothing. `doctor` also reads the current project's settings files and
+  names the one that turns memory off. Setup reads the user level only.
+  These are warnings, never failures. The memory-routing skill points at the memory folder and
+  its `MEMORY.md` index.
+- **A major version.** 7.0.0 removes two commands, so the background self-update holds it until
+  you run `cc-smart-dev-kit update` yourself: nothing changes on a machine before that.
+
+**What to run:**
+
+1. Before you update: if you still have open claude-mem lists, run
+   `cc-smart-dev-kit task import claude-mem` in each project that has them. The command is gone
+   after the update. Running the installer again is an update too, with no hold and no note.
+2. `cc-smart-dev-kit update`, then `cc-smart-dev-kit setup`, then restart open Claude Code
+   sessions.
+
 ## 6.7.2
 
 A second slop audit (`.claude/audits/2026-11-26-slop-homes-2.md`) found seven more copies of a

@@ -2,7 +2,6 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
-  existsSync,
   lstatSync,
   mkdirSync,
   readdirSync,
@@ -12,6 +11,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { messageOf } from "../error-message";
+import { takenOverRecord, takenSecretRecord, writeOwnedRecords } from "../testing/owned-records";
 import { tempDir } from "../testing/temp";
 import {
   applyManagedJson,
@@ -20,6 +21,7 @@ import {
   formatKeyPath,
   type KeyPath,
   type OwnedRecord,
+  ownedFiles,
   parseJsonObject,
 } from "./managed-json";
 import { restore } from "./restore";
@@ -42,6 +44,20 @@ describe("parseJsonObject", () => {
     expect(() => parseJsonObject("[1]", "origin/main:x.json")).toThrow(
       "origin/main:x.json must hold a JSON object.",
     );
+  });
+
+  test("the error keeps the kind of the parse error and holds no piece of the file", () => {
+    const token = "abcd1234efgh5678wxyz";
+    let message = "";
+    try {
+      parseJsonObject(`{"key": ${token}}`, "x.json");
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toStartWith(
+      "x.json is not valid JSON (JSON Parse error: Unexpected identifier",
+    );
+    expect(message).not.toContain(token);
   });
 });
 
@@ -618,65 +634,14 @@ describe("formatKeyPath", () => {
   });
 });
 
-describe("a key cc-smart-dev-kit takes over, and one it gives back", () => {
-  test("claim: the key becomes ours with the value it holds, and the file is not written", () => {
-    const { file, stateDir } = setup({ a: "theirs", b: "ours" });
-    const before = readFileSync(file, "utf8");
-    const result = applyManagedJson({
-      file,
-      stateDir,
-      claim: [
-        [["a"], "theirs"],
-        [["missing"], "gone"],
-      ],
-    });
-    // Nothing was written: no change, no backup, and the file is byte for byte the same.
-    expect(result.changes).toEqual([]);
-    expect(result.written).toBe(false);
-    expect(result.backup).toBe(null);
-    expect(readFileSync(file, "utf8")).toBe(before);
-    expect(result.skipped).toEqual([
-      { path: ["missing"], reason: "not the value it was taken over with; left alone" },
-    ]);
-    // The record keeps the value it held, which is what restore writes back, and says the key
-    // is a taken-over one: its value is the person's, never replaced by another.
-    expect(read(join(stateDir, "owned.json"))).toEqual({
-      [file]: [{ path: ["a"], value: "theirs", was: "theirs", taken: true }],
-    });
-  });
+/** A take-over an older setup recorded, which no writer makes any more: written as it was left. */
+const tookOver = (stateDir: string, file: string, ...records: OwnedRecord[]) =>
+  writeOwnedRecords(stateDir, { [file]: records });
 
-  test("claim: a key that holds another value is left alone, and not owned", () => {
+describe("a take-over an older setup recorded, and a key given back", () => {
+  test("a take-over, then a write: the value it held then is kept, and restore can put it back", () => {
     const { file, stateDir } = setup({ a: "theirs" });
-    const result = applyManagedJson({ file, stateDir, claim: [[["a"], "someone-elses"]] });
-    expect(result.skipped).toEqual([
-      { path: ["a"], reason: "not the value it was taken over with; left alone" },
-    ]);
-    expect(read(file).a).toBe("theirs");
-    // Nothing was claimed, so there is no owned.json at all: no record proves nothing.
-    expect(existsSync(join(stateDir, "owned.json"))).toBe(false);
-  });
-
-  test("claim: a secret keeps its hash alone, and the hash it was taken over with", () => {
-    const { file, stateDir } = setup({ key: "sk-planted-0001" });
-    applyManagedJson({
-      file,
-      stateDir,
-      claim: [[["key"], "sk-planted-0001"]],
-      secret: (path) => path.at(-1) === "key",
-    });
-    const owned = readFileSync(join(stateDir, "owned.json"), "utf8");
-    expect(owned).not.toContain("PLANTED");
-    // The record keeps the hash and the hash it was taken over with, never the value: a release
-    // can then prove the key is still the person's own, and leave it where it is.
-    const hash = createHash("sha256").update(JSON.stringify("sk-planted-0001")).digest("hex");
-    expect(read(join(stateDir, "owned.json"))).toEqual({
-      [file]: [{ path: ["key"], sha256: hash, taken: true, wasSha256: hash }],
-    });
-  });
-
-  test("claim, then a write: the value it held then is kept, and restore can put it back", () => {
-    const { file, stateDir } = setup({ a: "theirs" });
-    applyManagedJson({ file, stateDir, claim: [[["a"], "theirs"]] });
+    tookOver(stateDir, file, takenOverRecord(["a"], "theirs"));
     applyManagedJson({ file, stateDir, set: [[["a"], "ours"]] });
     expect(read(file).a).toBe("ours");
     expect(read(join(stateDir, "owned.json"))).toEqual({
@@ -703,8 +668,8 @@ describe("a key cc-smart-dev-kit takes over, and one it gives back", () => {
 
   test("release: a value the person changed since is theirs, and is never written over", () => {
     const { file, stateDir } = setup({ a: "theirs" });
-    applyManagedJson({ file, stateDir, claim: [[["a"], "theirs"]] });
-    // The person edits claude-mem's file by hand, after the take-over.
+    tookOver(stateDir, file, takenOverRecord(["a"], "theirs"));
+    // The person edits the file by hand, after the take-over.
     writeFileSync(file, `${JSON.stringify({ a: "their-newer-value" }, null, 2)}\n`);
     const result = applyManagedJson({ file, stateDir, release: [[["a"], "theirs"]] });
     expect(result.changes).toEqual([]);
@@ -720,7 +685,7 @@ describe("a key cc-smart-dev-kit takes over, and one it gives back", () => {
   test("release with no value: a taken secret's key stays as the person set it", () => {
     const { file, stateDir } = setup({ key: "sk-planted-0001" });
     const secret = (path: KeyPath) => path.at(-1) === "key";
-    applyManagedJson({ file, stateDir, claim: [[["key"], "sk-planted-0001"]], secret });
+    tookOver(stateDir, file, takenSecretRecord(["key"], "sk-planted-0001"));
     const before = readFileSync(file, "utf8");
     const result = applyManagedJson({ file, stateDir, release: [[["key"], undefined]], secret });
     // The key's value is never kept, so there is nothing to write: the claim goes and the key
@@ -741,7 +706,7 @@ describe("a key cc-smart-dev-kit takes over, and one it gives back", () => {
   test("release with no value: a key the kit replaced since stays too, and its claim goes", () => {
     const { file, stateDir } = setup({ key: "sk-planted-0001" });
     const secret = (path: KeyPath) => path.at(-1) === "key";
-    applyManagedJson({ file, stateDir, claim: [[["key"], "sk-planted-0001"]], secret });
+    tookOver(stateDir, file, takenSecretRecord(["key"], "sk-planted-0001"));
     // The person picks another key through the kit: the kit writes it.
     applyManagedJson({ file, stateDir, set: [[["key"], "sk-planted-0002"]], secret });
     const result = applyManagedJson({ file, stateDir, release: [[["key"], undefined]], secret });
@@ -760,7 +725,7 @@ describe("a key cc-smart-dev-kit takes over, and one it gives back", () => {
   test("release with no value: a taken secret removed since has nothing to give back", () => {
     const { file, stateDir } = setup({ key: "sk-planted-0001" });
     const secret = (path: KeyPath) => path.at(-1) === "key";
-    applyManagedJson({ file, stateDir, claim: [[["key"], "sk-planted-0001"]], secret });
+    tookOver(stateDir, file, takenSecretRecord(["key"], "sk-planted-0001"));
     // The person removes the key by hand, after the take-over.
     writeFileSync(file, `${JSON.stringify({}, null, 2)}\n`);
     const result = applyManagedJson({ file, stateDir, release: [[["key"], undefined]], secret });
@@ -775,18 +740,15 @@ describe("a key cc-smart-dev-kit takes over, and one it gives back", () => {
   test("the record written before a file write carries was, taken and the hash it took", () => {
     const { file, stateDir } = setup({ a: "theirs", key: "sk-planted-0001" });
     const secret = (path: KeyPath) => path.at(-1) === "key";
-    applyManagedJson({
-      file,
+    tookOver(
       stateDir,
-      claim: [
-        [["a"], "theirs"],
-        [["key"], "sk-planted-0001"],
-      ],
-      secret,
-    });
+      file,
+      takenOverRecord(["a"], "theirs"),
+      takenSecretRecord(["key"], "sk-planted-0001"),
+    );
     const hash = createHash("sha256").update(JSON.stringify("sk-planted-0001")).digest("hex");
     let pending: unknown = null;
-    // `onBeforeWrite` runs after the claim's own write and before the file's: a crash there
+    // `onBeforeWrite` runs after the record is written and before the file is: a crash there
     // leaves this record, so it must still say the keys were taken over.
     applyManagedJson({
       file,
@@ -815,7 +777,7 @@ describe("a key cc-smart-dev-kit takes over, and one it gives back", () => {
 
   test("removal: a taken-over value is put back, never removed", () => {
     const { file, stateDir } = setup({ a: "theirs" });
-    applyManagedJson({ file, stateDir, claim: [[["a"], "theirs"]] });
+    tookOver(stateDir, file, takenOverRecord(["a"], "theirs"));
     applyManagedJson({ file, stateDir, set: [[["a"], "ours"]] });
     const result = applyManagedJson({ file, stateDir, remove: [["a"]] });
     // cc-smart-dev-kit never wrote "theirs": removing the key would take the person's value away.
@@ -826,7 +788,7 @@ describe("a key cc-smart-dev-kit takes over, and one it gives back", () => {
 
   test("removal: a taken-over value the file already holds is not written again", () => {
     const { file, stateDir } = setup({ a: "theirs" });
-    applyManagedJson({ file, stateDir, claim: [[["a"], "theirs"]] });
+    tookOver(stateDir, file, takenOverRecord(["a"], "theirs"));
     const before = readFileSync(file, "utf8");
     const result = applyManagedJson({ file, stateDir, remove: [["a"]] });
     // Nothing differs from what is on disk: no change, no write, no backup, no new file.
@@ -849,7 +811,7 @@ describe("a key cc-smart-dev-kit takes over, and one it gives back", () => {
   test("withdraw: the key the kit wrote goes, also over a taken-over secret, and the claim with it", () => {
     const { file, stateDir } = setup({ key: "sk-planted-0001", other: 1 });
     const secret = (path: KeyPath) => path.at(-1) === "key";
-    applyManagedJson({ file, stateDir, claim: [[["key"], "sk-planted-0001"]], secret });
+    tookOver(stateDir, file, takenSecretRecord(["key"], "sk-planted-0001"));
     applyManagedJson({ file, stateDir, set: [[["key"], "sk-kit-0002"]], secret });
     // `remove` would leave it (a taken-over secret); `withdraw` takes the kit's own key out.
     const result = applyManagedJson({ file, stateDir, withdraw: [["key"]], secret });
@@ -874,7 +836,7 @@ describe("a key cc-smart-dev-kit takes over, and one it gives back", () => {
   test("release: a secret written back leaves the file at 600", () => {
     const { file, stateDir } = setup({ key: "sk-planted-0001" });
     const secret = (path: KeyPath) => path.at(-1) === "key";
-    applyManagedJson({ file, stateDir, claim: [[["key"], "sk-planted-0001"]], secret });
+    tookOver(stateDir, file, takenSecretRecord(["key"], "sk-planted-0001"));
     applyManagedJson({ file, stateDir, set: [[["key"], "sk-kit-0002"]], secret });
     chmodSync(file, 0o644);
     applyManagedJson({ file, stateDir, release: [[["key"], "sk-planted-0001"]], secret });
@@ -885,7 +847,7 @@ describe("a key cc-smart-dev-kit takes over, and one it gives back", () => {
   test("removal: a taken-over secret is left as it is, and its claim goes", () => {
     const { file, stateDir } = setup({ key: "sk-planted-0001" });
     const secret = (path: KeyPath) => path.at(-1) === "key";
-    applyManagedJson({ file, stateDir, claim: [[["key"], "sk-planted-0001"]], secret });
+    tookOver(stateDir, file, takenSecretRecord(["key"], "sk-planted-0001"));
     const result = applyManagedJson({ file, stateDir, remove: [["key"]], secret });
     expect(result.changes).toEqual([]);
     expect(read(file).key).toBe("sk-planted-0001");
@@ -896,5 +858,61 @@ describe("a key cc-smart-dev-kit takes over, and one it gives back", () => {
       },
     ]);
     expect(read(join(stateDir, "owned.json"))).toEqual({});
+  });
+});
+
+describe("ownedFiles", () => {
+  test("lists each file owned.json holds a record for, by real path, and none with an empty list", () => {
+    const { dir, file, stateDir } = setup();
+    expect(ownedFiles(stateDir)).toEqual([]);
+    const other = join(dir, "other.json");
+    writeFileSync(other, "{}\n");
+    applyManagedJson({ file, stateDir, set: [[["theme"], "dark"]] });
+    applyManagedJson({ file: other, stateDir, set: [[["key"], 1]] });
+    expect(ownedFiles(stateDir)).toEqual([file, other]);
+    writeFileSync(
+      join(stateDir, "owned.json"),
+      JSON.stringify({ [file]: [["theme"]], [other]: [] }),
+    );
+    expect(ownedFiles(stateDir)).toEqual([file]);
+  });
+
+  test("an owned.json that is not an object of lists is refused, naming the file", () => {
+    const { stateDir } = setup();
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(join(stateDir, "owned.json"), "[]");
+    expect(() => ownedFiles(stateDir)).toThrow(/owned\.json: expected an object$/);
+  });
+
+  test("an owned.json that is not JSON is refused naming the file, with no piece of its text", () => {
+    const { stateDir } = setup();
+    const token = "abcd1234efgh5678wxyz";
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(join(stateDir, "owned.json"), `{"a": ${token}}`);
+    let message = "";
+    try {
+      ownedFiles(stateDir);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toStartWith(
+      `${join(stateDir, "owned.json")} is not valid JSON (JSON Parse error`,
+    );
+    expect(message).not.toContain(token);
+  });
+
+  test("an owned.json that cannot be opened is a read error, never called invalid JSON", () => {
+    const { stateDir } = setup();
+    // A folder in its place: the file is there, and reading it fails before any parse.
+    mkdirSync(join(stateDir, "owned.json"), { recursive: true });
+    let message = "";
+    try {
+      ownedFiles(stateDir);
+    } catch (error) {
+      message = messageOf(error);
+    }
+    // The runtime's message for a folder holds no path: ours names the file.
+    expect(message).toStartWith(`${join(stateDir, "owned.json")} cannot be read (EISDIR`);
+    expect(message).not.toContain("not valid JSON");
   });
 });

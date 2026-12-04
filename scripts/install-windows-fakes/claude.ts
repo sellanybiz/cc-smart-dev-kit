@@ -42,7 +42,6 @@ export interface Context {
 /** Where each marketplace's source lands, by the name Claude Code gives the marketplace. */
 export const MARKETPLACE_NAMES: Record<string, string> = {
   "anthropics/claude-plugins-official": "claude-plugins-official",
-  "thedotmack/claude-mem": "thedotmack",
 };
 
 export function contextFromEnv(): Context {

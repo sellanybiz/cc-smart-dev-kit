@@ -7,7 +7,6 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { COMMAND } from "../../build-info/names";
 import { cliPaths } from "../../cli/paths";
-import { claudeMemDb } from "../../testing/claude-mem-db";
 import { hookEnv, makeRepo } from "../../testing/hooks";
 import { overlapLines, overlapNotes, sharedWords } from "../../testing/overlap-lines";
 import { tempDir } from "../../testing/temp";
@@ -16,7 +15,6 @@ import { type OverlapCheck, warnOverlaps } from "../files-check";
 import { createTaskOps, type TaskAnswer } from "../ops";
 import { openWorkDb, workDbFile } from "./db";
 import { sessionEnded } from "./identity";
-import { importClaudeMem } from "./import-claude-mem";
 import { classifyLeadPlans, type LeadPlanState } from "./lead-plans";
 import { allTasks, eventsOf, heldPlans, isLead, taskById } from "./queries";
 import {
@@ -34,6 +32,8 @@ import type { ClaimProcess, Result, Who, WorkClaim, WorkTask } from "./types";
 const LEAD: Who = { sessionId: "lead", pid: 4101, procStart: "41010" };
 const CHILD: Who = { sessionId: "child", pid: 5202, procStart: "52020" };
 const OTHER: Who = { sessionId: "other", pid: 6303, procStart: "63030" };
+/** A terminal with no Claude identity, like the importer: neither maker nor claim. */
+const NO_SESSION: Who = { sessionId: null, pid: null, procStart: null };
 const NOBODY: ClaimProcess = { live: () => false, gone: () => false, ended: () => false };
 
 function ok<T>(result: Result<T>): T {
@@ -191,7 +191,7 @@ test("only an open, pending plan of the caller's own is reserved, and the caller
   expect(why(reserve(db, "alpha", { who: OTHER }))).toBe(
     '#1 "alpha" belongs to another session: only its owner reserves it',
   );
-  expect(why(reserve(db, "alpha", { who: { sessionId: null, pid: null, procStart: null } }))).toBe(
+  expect(why(reserve(db, "alpha", { who: NO_SESSION }))).toBe(
     "reserve needs a resolvable calling session",
   );
   ok(updateTask(db, alpha.id, { status: "in_progress" }, LEAD, 2));
@@ -1424,41 +1424,56 @@ test("a step started in a plan holds the plan, so a later reservation that overl
   ]);
 });
 
-const DAY = 86400000;
-/** A claude-mem import into project "p": one open list holding one item that is "doing". */
-function importDoing(db: Db) {
-  const file = claudeMemDb([
-    ["Plan", { status: "todo" }, 5 * DAY],
-    ["Plan", { task: "Doing", status: "doing" }, 6 * DAY],
-  ]);
-  return importClaudeMem({
-    claudeMemDb: file,
-    workDb: db,
-    project: "p",
-    claudeMemProject: "home",
-    dryRun: false,
-    now: 20,
-  });
+/** A plan no session made, with one step that is already running: the shape an older import left. */
+function unownedDoing(db: Db) {
+  const root = ok(
+    createTask(db, { project: "p", subject: "Plan", kind: "plan", plan: "older" }, NO_SESSION, 1),
+  );
+  const phase = ok(
+    createTask(
+      db,
+      {
+        project: "p",
+        subject: "Items",
+        kind: "phase",
+        phase: "A",
+        plan: "older",
+        parentId: root.id,
+      },
+      NO_SESSION,
+      2,
+    ),
+  );
+  return ok(
+    createTask(
+      db,
+      { project: "p", subject: "Doing", parentId: phase.id, status: "in_progress" },
+      NO_SESSION,
+      3,
+    ),
+  );
 }
 
-test("an import beside a reserved plan stores its running item, and the reservation stands", () => {
+test("a running task no session owns, beside a reserved plan, leaves the reservation standing", () => {
   const { db } = setup();
   plan(db, "alpha", ["src/a/"]);
   expect(ok(reserve(db, "alpha")).lead).not.toBeNull();
-  // The import is the kit's own write: no session starts the imported plan.
-  expect(ok(importDoing(db)).imported.map((t) => [t.subject, t.status])).toEqual([
-    ["Plan", "pending"],
-    ["Doing", "in_progress"],
+  const doing = unownedDoing(db);
+  expect([doing.status, doing.createdBy, doing.creator, doing.claim]).toEqual([
+    "in_progress",
+    null,
+    null,
+    null,
   ]);
   expect(heldPlans(db, "p", LEAD).map((h) => [h.plan.plan, h.why])).toEqual([
     ["alpha", "reserved"],
   ]);
 });
 
-test("an imported running item holds no plan: a reservation beside it is allowed", () => {
+test("a running task no session owns holds no plan: a reservation beside it is allowed", () => {
   const { db } = setup();
   plan(db, "alpha", ["src/a/"]);
-  ok(importDoing(db));
+  unownedDoing(db);
   expect(allTasks(db, "p").some((t) => t.subject === "Doing" && t.status === "in_progress")).toBe(
     true,
   );
@@ -1489,8 +1504,6 @@ test("a running task holds its plan when a session made it or a process claims i
   };
   // A session known by its id alone (no process): its task keeps the maker, with no claim.
   const BARE: Who = { sessionId: "bare", pid: null, procStart: null };
-  // A terminal with no Claude identity, like the importer: neither maker nor claim.
-  const NONE: Who = { sessionId: null, pid: null, procStart: null };
   const beta = laid("beta", ["src/b/"], OTHER);
   const gamma = laid("gamma", ["src/g/"], OTHER);
   const made = ok(
@@ -1506,7 +1519,7 @@ test("a running task holds its plan when a session made it or a process claims i
     createTask(
       db,
       { project: "p", subject: "no one's", parentId: gamma, status: "in_progress" },
-      NONE,
+      NO_SESSION,
       3,
     ),
   );
@@ -1514,7 +1527,7 @@ test("a running task holds its plan when a session made it or a process claims i
   // A task no session made, started by a Claude process: no maker, but the start claims it.
   const delta = laid("delta", ["src/d/"], OTHER);
   const unmade = ok(
-    createTask(db, { project: "p", subject: "unmade step", parentId: delta }, NONE, 3),
+    createTask(db, { project: "p", subject: "unmade step", parentId: delta }, NO_SESSION, 3),
   );
   const claimed = ok(updateTask(db, unmade.id, { status: "in_progress" }, LEAD, 4));
   expect([claimed.createdBy, claimed.creator, claimed.claim?.pid]).toEqual([null, null, 4101]);

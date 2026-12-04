@@ -7,6 +7,7 @@ import {
   allWiredHandlers,
   matcherSelects,
   projectSettingsFiles,
+  strongestSetting,
   wiredHandlers,
 } from "./settings-hooks";
 
@@ -110,4 +111,47 @@ test("projectSettingsFiles: the project's settings.json and settings.local.json"
     join("/p", ".claude", "settings.json"),
     join("/p", ".claude", "settings.local.json"),
   ]);
+});
+
+describe("strongestSetting: the value of the strongest settings file that has one", () => {
+  const files = ["user", "shared", "local"];
+  const fromTable = (table: Record<string, string>) => (file: string) => table[file];
+
+  test("the last file with a value wins, and the answer names it", () => {
+    expect(strongestSetting(files, fromTable({ user: "u", shared: "s" }))).toEqual({
+      file: "shared",
+      value: "s",
+    });
+    expect(strongestSetting(files, fromTable({ user: "u", shared: "s", local: "l" }))).toEqual({
+      file: "local",
+      value: "l",
+    });
+  });
+
+  test("a file with no value is skipped, and none at all is null", () => {
+    expect(strongestSetting(files, fromTable({ user: "u" }))).toEqual({ file: "user", value: "u" });
+    expect(strongestSetting(files, fromTable({}))).toBeNull();
+    expect(strongestSetting([], fromTable({ user: "u" }))).toBeNull();
+  });
+
+  test("an empty or false value is still a value", () => {
+    expect(strongestSetting(files, (file) => (file === "local" ? "" : "u"))).toEqual({
+      file: "local",
+      value: "",
+    });
+    expect(strongestSetting(files, (file) => file !== "local")).toEqual({
+      file: "local",
+      value: false,
+    });
+  });
+
+  test("it stops at the first file that answers and leaves the list as it was", () => {
+    const asked: string[] = [];
+    strongestSetting(files, (file) => {
+      asked.push(file);
+      return file === "shared" ? "s" : undefined;
+    });
+    expect(asked).toEqual(["local", "shared"]);
+    expect(files).toEqual(["user", "shared", "local"]);
+  });
 });

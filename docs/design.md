@@ -18,7 +18,7 @@ parts, then the part you are changing.
 | [Instructions, skills and agents](design/instructions.md) | The general text every session loads, the skills, the 5 agents, and the output style. |
 | [Per-project opt-in](design/project-json.md) | `.claude/cc-smart-dev-kit.json`: every field, and how a project adds its own part to a general skill. |
 | [Updates](design/updates.md) | The hourly background check, the major-version hold, and `cc-smart-dev-kit update`'s steps. |
-| [Companion plugins](design/companions.md) | claude-mem and frontend-design: why the plugin does not load without them. |
+| [Companion plugins](design/companions.md) | frontend-design: why the plugin does not load without it. |
 | [Notes](design/notes.md) | Neutral by design, keeping up with Claude Code, and the alternatives we did not take. |
 
 ## The gateway and its machine
@@ -37,7 +37,7 @@ parts, then the part you are changing.
 
 | Page | What it holds |
 |---|---|
-| [How `setup` changes user files](design/setup.md) | The managed writers, what is never taken, the lock, backups, `--dry-run`, `restore`, and who changes what and when. |
+| [How `setup` changes user files](design/setup.md) | The managed writers, what is never taken, the lock, backups, `--dry-run`, `restore`, who changes what and when, the subagent cap, and auto memory (the key, its states, what `doctor` reads). |
 
 ## Hooks
 
@@ -61,4 +61,4 @@ parts, then the part you are changing.
 
 | Page | What it holds |
 |---|---|
-| [claude-mem](design/claude-mem.md) | Memory only since D75 (with D68's history), claude-mem on the gateway's scout slot, the choices from the portal or the command, and the take-over of a value set by hand. |
+| [claude-mem](design/claude-mem.md) | The retirement in 7.0.0: what an older setup left in claude-mem's settings, what `setup` takes back, what it leaves. |

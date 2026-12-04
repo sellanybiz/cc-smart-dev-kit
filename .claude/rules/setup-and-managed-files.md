@@ -74,13 +74,11 @@ Each of them:
   the next write. This is general, in `applyManagedJson`: every caller gets it.
 - **The one exception: an unchosen value.** A caller may name, per key, the values that
   mean "nobody chose this yet" (`unchosen`): a program's own default that the program
-  wrote into its file itself. claude-mem does that on its first run, so its keys
-  may be taken while they hold `""` (or `claude` for its provider, or `true` for a start
-  block). Any other value
-  is the person's choice: `claudeMemPlan` then leaves that key alone. Restore removes
-  the key, and the program falls back to the same default.
-- **A secret is never printed.** A key whose value is a secret (claude-mem's API key) is
-  named in `secret`: an error says "a secret", and setup's output masks it.
+  wrote into its file itself. The browser's setup does that for the name Chrome gives a
+  profile it just made (`src/browser/setup.ts`): a plugin cannot tell it from a name a
+  person typed, so that key may be taken. Restore removes the key.
+- **A secret is never printed.** A key whose value is a secret (the Tavily key,
+  `TAVILY_API_KEY`) is named in `secret`: an error says "a secret", and setup's output masks it.
 - **List entries:** setup adds an entry at the end and owns it; it never changes,
   reorders or removes an entry it did not add, and an entry already there stays
   unowned. Each entry is owned per source (a project); it leaves the list when its last
@@ -158,8 +156,7 @@ Each of them:
 ## `--dry-run` and `restore`
 
 - **`--dry-run`** goes through the same steps and writes nothing at all: no user file,
-  no state folder, no lock. It reaches no network either: a check it would make (the
-  claude-mem backend) is printed as "would check …". Every new step takes `dryRun` and
+  no state folder, no lock. It reaches no network either. Every new step takes `dryRun` and
   is tested with it.
   Setup always runs this read-only pass first, outside the lock, also without
   `--dry-run`: a key the user set stops it before anything is written.
@@ -175,8 +172,8 @@ Each of them:
     entry. Its record is its own file, never a `changed.json` kind, so an older running
     cc-smart-dev-kit never reads a kind it refuses.
   - Plugins and marketplaces setup added with `claude plugin …` stay: they are Claude
-    Code's own changes to its own files, and removing claude-mem would remove the
-    person's memory plugin.
+    Code's own changes to its own files, and removing a companion plugin would remove one the
+    person may use.
   - Markdown: removes the managed block and keeps the text around it.
   - Lines (`file-line`): removes exactly the lines in `changed.json` and keeps every
     other line, in the person's own order. A line the person edited or removed since is
@@ -196,10 +193,12 @@ Each of them:
     changes nothing. When the baseline backup is missing, the file is left alone.
 - A new kind of managed change must say how `restore` undoes it, with a test.
 - **What a retired piece left is taken back by setup with the same helpers** (Serena, 0.6.0:
-  `src/mcp/retired.ts`): a registration only while the record proves it is setup's own, a
-  file through `removeManagedFile` (backup first) and `forgetChange`, never a file that a
-  registration of the person's still names. `--dry-run` shows each step; `doctor` has one ✗
-  line until it is done.
+  `src/mcp/retired.ts`; claude-mem, 7.0.0: `src/machine/claude-mem-retired.ts`, which takes
+  back its owned keys through `applyManagedJson`, restores taken-over values, removes the
+  choices file (its own, no backup), stops tracking a settings file once nothing of the kit's
+  is left in it): a registration only while the record proves it is setup's own, a user's file
+  through `removeManagedFile` (backup first) and `forgetChange`, never a file a registration
+  of the person's still names. `--dry-run` shows each step; `doctor` has one ✗ line until done.
 - **A service is a managed change too.** When `gateway setup` installed the router (its
   copy or unit is in `changed.json`), `restore` works in two stages, because running
   sessions must leave the router before it stops. A running session follows a **changed**
@@ -235,6 +234,7 @@ Each of them:
   key; every other restored file is forgotten as usual. "Written again" means a key of the
   `writeInstead` list only: a value a take-over recorded that comes back (`RestoreResult.putBack`)
   is the person's own, leaves nothing of ours in the file, and does not keep it tracked.
+  Setup makes no take-over now; the records an older one made are still read and put back.
 
 ## The launcher
 

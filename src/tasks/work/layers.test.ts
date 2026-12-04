@@ -4,8 +4,8 @@
  * and the portal all meet the same one.
  */
 import { expect, test } from "bun:test";
-import { legacyCreateTask } from "../../testing/claude-mem-db";
 import { hookEnv } from "../../testing/hooks";
+import { legacyCreateTask } from "../../testing/legacy-tasks";
 import { tempDir } from "../../testing/temp";
 import { createTaskOps } from "../ops";
 import { openWorkDb, type WorkDb, workDbFile, writeWork } from "./db";

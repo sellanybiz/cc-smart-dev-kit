@@ -3,20 +3,22 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PLUGIN_ID, VERSION } from "../build-info";
-import { applyClaudeMem, claudeMemPlan, TODO_TOOLS_KEY } from "../machine/claude-mem";
 import { applyManagedJson } from "../setup/managed-json";
 import { applyTaskPermissions } from "../setup/task-tools";
+import { TODO_TOOLS_KEY } from "../tasks/words";
 import { hookEnv } from "../testing/hooks";
-import { tempDir } from "../testing/temp";
+import { git, tempDir } from "../testing/temp";
 import {
+  autoMemoryChecks,
+  type Check,
   checkedCacheCheck,
   checkLine,
   checkPlugin,
   checkPortal,
   checkReviewAgent,
   checkWorkflowNames,
-  claudeMemChecks,
   countChecks,
+  type DoctorProject,
   doctorReport,
   doctorVerdict,
   groupSummary,
@@ -61,6 +63,207 @@ describe("doctor: the hooks' checked folder", () => {
       );
     },
   );
+});
+
+describe("doctor: Claude Code's auto memory", () => {
+  const FILE = "~/.claude/settings.json";
+  function bare() {
+    const home = tempDir("doctor-auto-memory");
+    const configDir = join(home, ".claude");
+    mkdirSync(join(configDir, "plugins"), { recursive: true });
+    return cliPaths({ HOME: home, CLAUDE_CONFIG_DIR: configDir });
+  }
+  /** A repository with the given project settings files, and the project doctor runs in. */
+  function repo(files: { shared?: unknown; local?: unknown }) {
+    const dir = tempDir("doctor-auto-memory-project");
+    git(dir, "init", "-q");
+    mkdirSync(join(dir, ".claude"));
+    if (files.shared !== undefined) {
+      writeFileSync(join(dir, ".claude", "settings.json"), JSON.stringify(files.shared));
+    }
+    if (files.local !== undefined) {
+      writeFileSync(join(dir, ".claude", "settings.local.json"), JSON.stringify(files.local));
+    }
+    return { cwd: dir, pluginHooksFile: join(dir, "hooks.json") };
+  }
+  const lines = async (paths: CliPaths, env = {}, project: DoctorProject | null = null) =>
+    (await autoMemoryChecks(paths, env, project)).map(checkLine);
+  const setSettings = (paths: CliPaths, content: unknown) => {
+    mkdirSync(dirname(paths.settingsFile), { recursive: true });
+    writeFileSync(paths.settingsFile, JSON.stringify(content));
+  };
+  const setByKit = (paths: CliPaths) =>
+    applyManagedJson({
+      file: paths.settingsFile,
+      stateDir: paths.stateDir,
+      set: [[["autoMemoryEnabled"], true]],
+    });
+
+  test("before setup, on a machine with no settings file: Claude Code's default, with run setup", async () => {
+    expect(await lines(bare())).toEqual([
+      "· auto memory: Claude Code's own default, which is on in a local session; to have the kit set it too, run: cc-smart-dev-kit setup",
+    ]);
+  });
+
+  test("after setup: on, and the kit's", async () => {
+    const paths = bare();
+    setByKit(paths);
+    expect(await lines(paths)).toEqual([
+      `· auto memory: on (autoMemoryEnabled is true in ${FILE}, set by cc-smart-dev-kit); /memory in Claude Code turns it off`,
+    ]);
+  });
+
+  test("the person's own true: on, and theirs; a value that turns it off: a warning, never a failure", async () => {
+    const paths = bare();
+    setSettings(paths, { autoMemoryEnabled: true });
+    expect(await lines(paths)).toEqual([
+      `· auto memory: on (your own autoMemoryEnabled in ${FILE})`,
+    ]);
+    setSettings(paths, { autoMemoryEnabled: false });
+    const checks = await autoMemoryChecks(paths, {}, null);
+    expect(checks.map(checkLine)).toEqual([
+      `! auto memory is off by your own autoMemoryEnabled in ${FILE}, and the kit keeps lasting facts there; to turn it on, remove the key or use /memory`,
+    ]);
+    expect(countChecks(checks).fail).toBe(0);
+    setSettings(paths, { autoMemoryEnabled: "true" });
+    expect((await lines(paths))[0]).toContain(
+      `! auto memory may be off: your own autoMemoryEnabled in ${FILE} is "true", not true`,
+    );
+  });
+
+  test("the kit's key removed since: an information line", async () => {
+    const paths = bare();
+    setByKit(paths);
+    setSettings(paths, {});
+    expect(await lines(paths)).toEqual([
+      `· auto memory: Claude Code's own default, which is on in a local session (you removed autoMemoryEnabled from ${FILE}; cc-smart-dev-kit leaves it removed)`,
+    ]);
+  });
+
+  test("the switch variable in the process environment turns it off, over a kit key that is on", async () => {
+    const paths = bare();
+    setByKit(paths);
+    expect(await lines(paths, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" })).toEqual([
+      "! auto memory is off here: CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the environment this command runs in Fix: remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from your shell, or from the settings file whose env sets it (a Claude Code session puts those there too); cc-smart-dev-kit doctor in the project's folder names that file",
+    ]);
+    expect((await lines(paths, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" }))[0]).toStartWith(
+      "· auto memory: on",
+    );
+  });
+
+  test("in a project whose files do not set the switch, the fix does not send the person back to doctor", async () => {
+    const paths = bare();
+    setByKit(paths);
+    expect(
+      await lines(paths, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" }, repo({ shared: {} })),
+    ).toEqual([
+      "! auto memory is off here: CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the environment this command runs in Fix: remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from your shell, or from the settings file whose env sets it (a Claude Code session puts those there too); cc-smart-dev-kit does not read managed settings, so check there too",
+    ]);
+  });
+
+  test("a value that is neither on nor off decides nothing: the key's own line, no switch", async () => {
+    const paths = bare();
+    setByKit(paths);
+    for (const value of ["abc", "", "2"]) {
+      expect(await lines(paths, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: value })).toEqual([
+        `· auto memory: on (autoMemoryEnabled is true in ${FILE}, set by cc-smart-dev-kit); /memory in Claude Code turns it off`,
+      ]);
+    }
+  });
+
+  test("a value in any casing of the documented words: TRUE turns it off, Off forces it on", async () => {
+    const paths = bare();
+    setSettings(paths, { autoMemoryEnabled: false });
+    expect((await lines(paths, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "TRUE" }))[0]).toStartWith(
+      "! auto memory is off here: CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the environment this command runs in",
+    );
+    expect(await lines(paths, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "Off" })).toEqual([
+      '· auto memory: on (CLAUDE_CODE_DISABLE_AUTO_MEMORY is "Off" in the environment this command runs in, which forces it on whatever autoMemoryEnabled says)',
+    ]);
+  });
+
+  test("the same switch in the shell and in the user settings: one line, naming the file Claude Code obeys", async () => {
+    const paths = bare();
+    setSettings(paths, { env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } });
+    expect(await lines(paths, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" })).toEqual([
+      `! auto memory is off here: CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the env of ${FILE} Fix: remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from the env of ${FILE}`,
+    ]);
+  });
+
+  test("the switch set to 0 forces it on: the person's own false is no warning, and the line says where", async () => {
+    const paths = bare();
+    setSettings(paths, { autoMemoryEnabled: false });
+    expect(await lines(paths, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" })).toEqual([
+      '· auto memory: on (CLAUDE_CODE_DISABLE_AUTO_MEMORY is "0" in the environment this command runs in, which forces it on whatever autoMemoryEnabled says)',
+    ]);
+    setSettings(paths, { autoMemoryEnabled: false, env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" } });
+    expect(await lines(paths)).toEqual([
+      `· auto memory: on (CLAUDE_CODE_DISABLE_AUTO_MEMORY is "0" in the env of ${FILE}, which forces it on whatever autoMemoryEnabled says)`,
+    ]);
+    // The settings file's value replaces the shell's: 0 there beats a 1 in the shell.
+    expect((await lines(paths, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" }))[0]).toStartWith(
+      '· auto memory: on (CLAUDE_CODE_DISABLE_AUTO_MEMORY is "0" in the env of',
+    );
+  });
+
+  test("the switch variable in the env of the user settings", async () => {
+    const paths = bare();
+    setSettings(paths, { env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } });
+    expect(await lines(paths)).toEqual([
+      `! auto memory is off here: CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the env of ${FILE} Fix: remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from the env of ${FILE}`,
+    ]);
+  });
+
+  test("a project's own files: the local one over the shared one, and with no project only the user level", async () => {
+    const paths = bare();
+    const off = repo({ shared: { autoMemoryEnabled: false } });
+    const sharedFile = join(off.cwd, ".claude", "settings.json");
+    expect(await lines(paths, {}, off)).toEqual([
+      `! auto memory is off here: autoMemoryEnabled is false in ${sharedFile} Fix: remove autoMemoryEnabled from ${sharedFile}, or set it to true there`,
+    ]);
+    const local = repo({
+      shared: { autoMemoryEnabled: false },
+      local: { autoMemoryEnabled: true },
+    });
+    setSettings(paths, { autoMemoryEnabled: false });
+    expect(await lines(paths, {}, local)).toEqual([
+      `· auto memory: on (autoMemoryEnabled is true in ${join(local.cwd, ".claude", "settings.local.json")}, which Claude Code reads over your user settings)`,
+    ]);
+    expect((await lines(paths, {}, null))[0]).toStartWith("! auto memory is off by your own");
+  });
+
+  test("a folder that is not in a repository reads the user level only", async () => {
+    const paths = bare();
+    const plain = { cwd: tempDir("doctor-auto-memory-plain"), pluginHooksFile: "none" };
+    expect(await lines(paths, {}, plain)).toEqual([
+      "· auto memory: Claude Code's own default, which is on in a local session; to have the kit set it too, run: cc-smart-dev-kit setup",
+    ]);
+  });
+
+  test("an owned.json that cannot be read: the error's own words, and no blame on the settings file", async () => {
+    const paths = bare();
+    setSettings(paths, {});
+    mkdirSync(paths.stateDir, { recursive: true });
+    writeFileSync(join(paths.stateDir, "owned.json"), "[1]");
+    const checks = await autoMemoryChecks(paths, {}, null);
+    expect(checks).toHaveLength(1);
+    const line = checkLine(checks[0] as Check);
+    expect(line).toStartWith("· auto memory: not checked, Invalid ");
+    expect(line).toContain("Invalid ~/.claude/cc-smart-dev-kit/owned.json: expected an object");
+    expect(line).not.toContain(paths.home);
+    expect(line).not.toContain(`${FILE} cannot be read`);
+  });
+
+  test("a settings file that cannot be read: a note, not a failure", async () => {
+    const paths = bare();
+    mkdirSync(dirname(paths.settingsFile), { recursive: true });
+    writeFileSync(paths.settingsFile, "{bad");
+    const checks = await autoMemoryChecks(paths, {}, null);
+    expect(checks).toHaveLength(1);
+    const line = checkLine(checks[0] as Check);
+    expect(line).toStartWith(`· auto memory: not checked, ${FILE} is not valid JSON`);
+    expect(line).not.toContain(paths.home);
+  });
 });
 
 describe("doctor: personal review agent migration", () => {
@@ -161,50 +364,17 @@ describe("doctor: the portal (D10)", () => {
   });
 });
 
-describe("doctor: claude-mem's start blocks (D68)", () => {
-  const WORK_STATE = "CLAUDE_MEM_WORK_STATE_ENABLED";
-  const MEMORY = "CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED";
-  const SHORT = "~/.claude-mem/settings.json";
-  const SEEDED = {
-    CLAUDE_MEM_MODEL: "claude-haiku-4-5-20251001",
-    CLAUDE_MEM_PROVIDER: "claude",
-    [WORK_STATE]: "",
-    [MEMORY]: "true",
-  };
-
-  /** A temp home with claude-mem installed, and its settings file when `settings` is given. */
-  function world(settings?: unknown, installed = true) {
-    const home = tempDir("doctor-claude-mem");
+describe("doctor: the task tools (D68, D75)", () => {
+  /** A temp home with no plugin installed: the task tools are checked on every machine. */
+  function bare() {
+    const home = tempDir("doctor-task-tools");
     const configDir = join(home, ".claude");
     mkdirSync(join(configDir, "plugins"), { recursive: true });
-    const paths = cliPaths({ HOME: home, CLAUDE_CONFIG_DIR: configDir });
-    if (installed) {
-      const installPath = join(home, "plugins", "claude-mem");
-      mkdirSync(installPath, { recursive: true });
-      writeFileSync(
-        paths.installedPluginsFile,
-        JSON.stringify({
-          version: 2,
-          plugins: {
-            "claude-mem@thedotmack": [{ scope: "user", installPath, version: "13.40.0" }],
-          },
-        }),
-      );
-    }
-    if (settings !== undefined) {
-      mkdirSync(join(home, ".claude-mem"), { recursive: true });
-      writeFileSync(paths.claudeMemSettingsFile, JSON.stringify(settings, null, 2), {
-        mode: 0o600,
-      });
-    }
-    return { home, paths };
+    return cliPaths({ HOME: home, CLAUDE_CONFIG_DIR: configDir });
   }
 
-  /** What setup writes: the memory-use block off, and the task-tools key owned. */
-  function afterSetup(paths: ReturnType<typeof world>["paths"]) {
-    const planned = claudeMemPlan(paths);
-    if (!("plan" in planned)) throw new Error("expected a plan");
-    applyClaudeMem(paths, planned.plan, false);
+  /** What setup writes: the task permissions, and the retired opt-in key owned. */
+  function afterSetup(paths: CliPaths) {
     applyTaskPermissions(paths, true, false);
     applyManagedJson({
       file: paths.settingsFile,
@@ -213,182 +383,45 @@ describe("doctor: claude-mem's start blocks (D68)", () => {
     });
   }
 
-  const lines = (paths: ReturnType<typeof world>["paths"]) =>
-    claudeMemChecks(paths)
-      .filter((check) => !check.text.startsWith("claude-mem's My Work auto-refresh"))
-      .map(checkLine);
-
-  test("D68: task tools are checked without claude-mem", () => {
-    const w = world(undefined, false);
-    expect(checkLine(taskToolsCheck(w.paths))).toBe(
+  test("D68: task tools are checked on a machine with nothing else installed", () => {
+    expect(checkLine(taskToolsCheck(bare()))).toBe(
       "✗ task tools: missing allow rule mcp__cc-smart-dev-kit-tasks__*; missing deny rules TaskCreate, TaskUpdate, TaskList, TaskGet, TodoWrite Fix: cc-smart-dev-kit setup",
     );
-  });
-
-  test("D68: old setup's false and default memory-use report both reasons in order", () => {
-    const w = world(SEEDED);
-    applyManagedJson({
-      file: w.paths.claudeMemSettingsFile,
-      stateDir: w.paths.stateDir,
-      set: [[[WORK_STATE], "false"]],
-      unchosen: () => true,
-    });
-    expect(lines(w.paths)).toEqual([
-      `✗ claude-mem's start blocks in ${SHORT}: work state is off (set by cc-smart-dev-kit setup), memory-use block is on (claude-mem's default). The memory-use block must be off so the kit owns instruction routing; it still points at work_state_write Fix: cc-smart-dev-kit setup`,
-    ]);
-  });
-
-  test("D68: not installed: no line", () => {
-    expect(lines(world(SEEDED, false).paths)).toEqual([]);
-  });
-
-  test("D68: claude-mem's defaults: ✗ with setup as the command to run", () => {
-    expect(lines(world(SEEDED).paths)).toEqual([
-      `✗ claude-mem's start blocks in ${SHORT}: work state is on (claude-mem's default), memory-use block is on (claude-mem's default). The memory-use block must be off so the kit owns instruction routing; it still points at work_state_write. Work state must be off so the kit owns the task list Fix: cc-smart-dev-kit setup`,
-    ]);
-  });
-
-  test("D68: setup set memory-use and the task tools: ✓ each, naming setup", () => {
-    const w = world(SEEDED);
-    afterSetup(w.paths);
-    expect(lines(w.paths)).toEqual([
-      `✓ claude-mem's start blocks in ${SHORT}: work state is off (set by cc-smart-dev-kit setup), memory-use block is off (set by cc-smart-dev-kit setup)`,
-    ]);
-  });
-
-  test("F4: a settings file saved with a byte-order mark reads like any other: setup's key is seen", () => {
-    // An editor on Windows saves UTF-8 with a byte order mark, which `JSON.parse` refuses.
-    // Setup reads the file through `readUserJson` and sees the key, so doctor must too — or
-    // it says the key is missing while setup says it is there.
-    const w = world(SEEDED);
-    afterSetup(w.paths);
-    writeFileSync(w.paths.settingsFile, `\uFEFF${readFileSync(w.paths.settingsFile, "utf8")}`);
-    expect(lines(w.paths)).toEqual([
-      `✓ claude-mem's start blocks in ${SHORT}: work state is off (set by cc-smart-dev-kit setup), memory-use block is off (set by cc-smart-dev-kit setup)`,
-    ]);
-  });
-
-  test("D68: a person's own value is information, never a failure", () => {
-    const w = world(SEEDED);
-    afterSetup(w.paths);
-    const file = w.paths.claudeMemSettingsFile;
-    const settings = JSON.parse(readFileSync(file, "utf8"));
-    settings[WORK_STATE] = "true";
-    writeFileSync(file, JSON.stringify(settings, null, 2));
-    expect(lines(w.paths)).toEqual([
-      `· claude-mem's start blocks in ${SHORT}: work state is on (your choice), memory-use block is off (set by cc-smart-dev-kit setup)`,
-    ]);
-  });
-
-  test("D75: both start blocks off from setup pass, with no task-tools key at all", () => {
-    const w = world(SEEDED);
-    const planned = claudeMemPlan(w.paths);
-    if (!("plan" in planned)) throw new Error("expected a plan");
-    // Only claude-mem's keys written: the start-block line does not read the task tools.
-    applyClaudeMem(w.paths, planned.plan, false);
-    expect(lines(w.paths)).toEqual([
-      `✓ claude-mem's start blocks in ${SHORT}: work state is off (set by cc-smart-dev-kit setup), memory-use block is off (set by cc-smart-dev-kit setup)`,
-    ]);
-  });
-
-  test("D75: a task-tools value the person set leaves the start-block line as it was", () => {
-    const w = world(SEEDED);
-    afterSetup(w.paths);
-    const settings = JSON.parse(readFileSync(w.paths.settingsFile, "utf8"));
-    settings.env.CLAUDE_CODE_ENABLE_TODO_TOOLS = "0";
-    writeFileSync(w.paths.settingsFile, JSON.stringify(settings, null, 2));
-    expect(lines(w.paths)).toEqual([
-      `✓ claude-mem's start blocks in ${SHORT}: work state is off (set by cc-smart-dev-kit setup), memory-use block is off (set by cc-smart-dev-kit setup)`,
-    ]);
   });
 
   test("D75: allow and deny entries in place (also behind a BOM); without them ✗ with setup", () => {
-    const w = world(SEEDED);
-    afterSetup(w.paths);
+    const paths = bare();
+    afterSetup(paths);
     const on = "✓ task tools: the kit's tools are allowed and the built-in task lists are hidden";
-    expect(checkLine(taskToolsCheck(w.paths))).toBe(on);
-    writeFileSync(w.paths.settingsFile, `﻿${readFileSync(w.paths.settingsFile, "utf8")}`);
-    expect(checkLine(taskToolsCheck(w.paths))).toBe(on);
+    expect(checkLine(taskToolsCheck(paths))).toBe(on);
+    writeFileSync(paths.settingsFile, `﻿${readFileSync(paths.settingsFile, "utf8")}`);
+    expect(checkLine(taskToolsCheck(paths))).toBe(on);
     writeFileSync(
-      w.paths.settingsFile,
+      paths.settingsFile,
       JSON.stringify({ env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: "0" } }),
     );
-    expect(checkLine(taskToolsCheck(w.paths))).toBe(
+    expect(checkLine(taskToolsCheck(paths))).toBe(
       "✗ task tools: missing allow rule mcp__cc-smart-dev-kit-tasks__*; missing deny rules TaskCreate, TaskUpdate, TaskList, TaskGet, TodoWrite Fix: cc-smart-dev-kit setup",
     );
-    const oldKey = oldTodoToolsKeyCheck(w.paths);
+    const oldKey = oldTodoToolsKeyCheck(paths);
     expect(oldKey === null ? null : checkLine(oldKey)).toBe(
       "· ~/.claude/settings.json: env.CLAUDE_CODE_ENABLE_TODO_TOOLS is yours and no longer used; it can go, the kit's own task list replaced Claude Code's",
     );
-    writeFileSync(w.paths.settingsFile, "{}");
-    expect(oldTodoToolsKeyCheck(w.paths)).toBeNull();
+    writeFileSync(paths.settingsFile, "{}");
+    expect(oldTodoToolsKeyCheck(paths)).toBeNull();
     writeFileSync(
-      w.paths.settingsFile,
+      paths.settingsFile,
       JSON.stringify({ env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: "0" } }),
     );
     applyManagedJson({
-      file: w.paths.settingsFile,
-      stateDir: w.paths.stateDir,
+      file: paths.settingsFile,
+      stateDir: paths.stateDir,
       set: [[["env", TODO_TOOLS_KEY], "0"]],
       unchosen: () => true,
     });
-    expect(checkLine(taskToolsCheck(w.paths))).toBe(
+    expect(checkLine(taskToolsCheck(paths))).toBe(
       "✗ task tools: missing allow rule mcp__cc-smart-dev-kit-tasks__*; missing deny rules TaskCreate, TaskUpdate, TaskList, TaskGet, TodoWrite Fix: cc-smart-dev-kit setup",
     );
-  });
-
-  test("D75: work state off from setup passes; a person's own on is information", () => {
-    const w = world(SEEDED);
-    afterSetup(w.paths);
-    applyManagedJson({
-      file: w.paths.claudeMemSettingsFile,
-      stateDir: w.paths.stateDir,
-      set: [[[WORK_STATE], "false"]],
-      unchosen: () => true,
-    });
-    expect(lines(w.paths)).toEqual([
-      `✓ claude-mem's start blocks in ${SHORT}: work state is off (set by cc-smart-dev-kit setup), memory-use block is off (set by cc-smart-dev-kit setup)`,
-    ]);
-    const settings = JSON.parse(readFileSync(w.paths.claudeMemSettingsFile, "utf8"));
-    settings[WORK_STATE] = "true";
-    settings[MEMORY] = "true";
-    writeFileSync(w.paths.claudeMemSettingsFile, JSON.stringify(settings));
-    expect(lines(w.paths)).toEqual([
-      `· claude-mem's start blocks in ${SHORT}: work state is on (your choice), memory-use block is on (your choice)`,
-    ]);
-  });
-
-  test("My Work auto-refresh reports its default, explicit off, and nested settings", () => {
-    const enabled =
-      '· claude-mem\'s My Work auto-refresh is on (default). It can run logged-in agents outside the note-taker route shown by the kit. To turn it off: set CLAUDE_MEM_WORK_VIEW_AUTO_REFRESH to "false" in ~/.claude-mem/settings.json';
-    const disabled =
-      "· claude-mem's My Work auto-refresh is off in ~/.claude-mem/settings.json; it will not launch logged-in agents outside the note-taker route";
-    expect(claudeMemChecks(world(SEEDED).paths).map(checkLine)).toContain(enabled);
-    for (const value of ["false", false]) {
-      expect(
-        claudeMemChecks(world({ ...SEEDED, CLAUDE_MEM_WORK_VIEW_AUTO_REFRESH: value }).paths).map(
-          checkLine,
-        ),
-      ).toContain(disabled);
-      expect(
-        claudeMemChecks(
-          world({ env: { ...SEEDED, CLAUDE_MEM_WORK_VIEW_AUTO_REFRESH: value } }).paths,
-        ).map(checkLine),
-      ).toContain(disabled);
-    }
-    expect(
-      claudeMemChecks(world({ ...SEEDED, CLAUDE_MEM_WORK_VIEW_AUTO_REFRESH: "true" }).paths).map(
-        checkLine,
-      ),
-    ).toContain(enabled.replace("on (default)", "on"));
-  });
-
-  test("D68: an unreadable settings file is a warning, never a failure", () => {
-    const w = world(SEEDED);
-    writeFileSync(w.paths.claudeMemSettingsFile, "{not json");
-    expect(lines(w.paths)).toEqual([
-      `! ${SHORT} cannot be read (it is not valid JSON, or not a JSON object). Fix it by hand, then run cc-smart-dev-kit setup again.`,
-    ]);
   });
 });
 

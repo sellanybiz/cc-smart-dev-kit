@@ -19,7 +19,6 @@ import type {
   McpServerRow,
 } from "@/api/types";
 import { ActionButton, ActionResultLine, useAction } from "@/components/action-button";
-import { ClaudeMemCard } from "@/components/claude-mem-card";
 import { CommandLine } from "@/components/copy-button";
 import { GatewayKeyPart } from "@/components/gateway-key";
 import { HeavyJobsCard } from "@/components/heavy-jobs";
@@ -607,7 +606,6 @@ function MachinePage({ data }: { data: MachineData }) {
         <McpCard servers={data.mcp} />
         <BrowserCard data={data} />
         <OmnirouteCard data={data} />
-        <ClaudeMemCard facts={data.claudeMem} />
         {data.autoMode !== null && <AutoModeCard change={data.autoMode} />}
         <WorktreesCard />
       </PagePad>

@@ -12,9 +12,8 @@ The main session coordinates. Fresh builders implement phases; they never start 
 review themselves. Keep narration to a short line. Do not ask whether to continue between phases.
 
 The kit's plan, build, review and commit flows, and the project's own release steps, govern
-the work the kit drives. Another plugin's build, run or release skills (claude-mem's `build`,
-`do`, `release`, `version-bump`) run only when the person asks; the project's workflow settings
-(`cc-smart-dev-kit workflow show`) still decide what is committed, pushed or merged.
+the work the kit drives. Another plugin's build, run or release skills run only when the
+person asks; the project's workflow settings (`cc-smart-dev-kit workflow show`) still decide what is committed, pushed or merged.
 
 ## 1. Read the design and ledger
 

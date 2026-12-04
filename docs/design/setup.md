@@ -52,7 +52,7 @@ The guarantees:
 - **Never someone else's key:** a key that exists with another value and is not owned
   is never overwritten; setup stops and says so. One exception, named per key: a value
   that means "nobody chose this yet" — a program's own default, which that program wrote
-  into its file itself (claude-mem seeds every default on its first run). Such a key may
+  into its file itself (a program may seed every default on its first run). Such a key may
   be taken; restore removes it, and the program falls back to the same default. Setup checks `settings.json` before it
   writes the launcher, so such a key (for example `autoUpdate: true`) stops it before
   anything is written.
@@ -135,14 +135,11 @@ auto-mode entries, and is left out when no terminal can ask.
 
 Managed deny entries remove `TaskCreate`, `TaskUpdate`, `TaskList`, `TaskGet` and
 `TodoWrite` from Claude's tools. They never deny `TaskStop` or `TaskOutput`. Setup takes
-back its own `env.CLAUDE_CODE_ENABLE_TODO_TOOLS` opt-in from D68. It sets claude-mem's
-`CLAUDE_MEM_WORK_STATE_ENABLED` to `"false"`; a `"true"` the person sets after that stays.
-Restore undoes the managed registration, permission entries and settings, not the person's
+back its own `env.CLAUDE_CODE_ENABLE_TODO_TOOLS` opt-in from D68. Restore undoes the managed registration, permission entries and settings, not the person's
 choices or task data.
 
-After updating, run setup and restart Claude Code. Run `task import claude-mem` once to
-move open lists; the import is not an automatic setup step. Doctor checks the server,
-allow and deny entries, claude-mem's switch, work-store schema and integrity, and in a
+After updating, run setup and restart Claude Code. Doctor checks the server,
+allow and deny entries, work-store schema and integrity, and in a
 project the task-file findings from `task check`. [Task design](tasks.md) owns the stores,
 commands and guards. The status line adds rows for current work: the plan, its phases and the current phase's tasks
 ([Task design](tasks.md) § The hooks and pages that read it has the rows).
@@ -160,12 +157,17 @@ commands and guards. The status line adds rows for current work: the plan, its p
 - **The move to the Claude defaults (D66) is `setup`'s alone.** Once per machine, in its own
   section of the report ("Gateway"): a backup of `gateway.json`, every slot's chain moved to
   Claude (a machine's chain waits in `kept`, a profile's is removed) and every fallback switch
-  removed, the gateway turned off through `gateway off`'s code (`turnOff`), claude-mem back on
-  Claude, one line per change. `doctor` says in one `·` line when a `gateway.json` still waits
+  removed, the gateway turned off through `gateway off`'s code (`turnOff`), one line per change. `doctor` says in one `·` line when a `gateway.json` still waits
   for it. Its marker (`claude-by-default` in the state
   folder) is written at the first real setup on every machine; `--dry-run` writes nothing, and
   `restore` leaves the marker, as it leaves `gateway.json`. A session start and the background
   update never reach it (a test walks their imports). `docs/gateway.md` § Slots and defaults.
+- **The take-back of what an older setup left in claude-mem's settings is `setup`'s and
+  `restore`'s alone.** Both run `takeBackClaudeMem` under their own lock, once, from the records
+  in `owned.json` (setup's read-only pass runs it too, as a dry run outside the lock, and writes
+  nothing); no hook and no background step reaches it. [claude-mem](claude-mem.md) holds
+  what it takes back and what it leaves, and says that an incomplete take-back makes `setup` and
+  `restore` exit 1.
 - **The gateway menu refresh is a separate setup step.** After the defaults step is done,
   setup retires the old kit-owned Fable pin and refreshes `modelPicker` only for our still-owned
   active router address (`ourActiveGateway`, which doctor asks too); otherwise it removes an
@@ -198,6 +200,123 @@ not to retry. The key exists from Claude Code v2.1.217; the live check is still 
 `src/setup/max-subagents.ts`): the kit's value, the person's own value, a key the person removed
 (Claude Code's own default), or no key yet, each with how to change it. Setup prints the same
 line when it leaves a person's value alone, and one line when it sets or changes its own.
+
+## Auto memory
+
+Memory is Claude Code's own auto memory: notes Claude writes itself under
+`~/.claude/projects/<project>/memory/` (the default folder; Claude Code's `autoMemoryDirectory`
+setting moves it, and the kit does not read that setting), with a `MEMORY.md` index that loads at
+session start. It is on by default in a local session. Setup writes one key to make that explicit,
+`autoMemoryEnabled: true` in the user settings, through the same `applyManagedJson` write as the
+other keys. `src/setup/auto-memory.ts` is the one home of the key (`AUTO_MEMORY_KEY`), of the
+variable that turns memory off (`AUTO_MEMORY_OFF_ENV`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY`) and of
+the words. There is no flag, no question and no "declined" file: nothing here differs between
+people yet.
+
+What setup does with the key, by what the file holds:
+
+| The user key | Setup | Setup says |
+|---|---|---|
+| not there, never written by the kit | writes `true`, owned | one `·` line: auto memory is on, set by the kit (a dry run says "would turn auto memory on") |
+| `true`, written by the kit | nothing | nothing |
+| `true`, the person's own | nothing; the key stays unowned | nothing |
+| `false`, or any other value (a string, a number) | nothing | one `!` line, on every run: auto memory is off by the person's own key, the kit keeps lasting facts there, and to turn it on remove the key or use `/memory` |
+| removed after the kit wrote it | nothing | one `·` line: Claude Code's own default, which is on in a local session, and the key stays removed |
+
+The line is in setup's "Claude Code settings" section, next to the other settings lines. The
+kit's `true` counts as the kit's only while it holds `true`: it only ever writes that, so any
+other value is the person's, even under an older record that kept no value.
+
+**The switch variable changes the line, never the key.** Setup has no project, so it reads the
+user level only (`planAutoMemory` takes the process environment and reads the user settings'
+`env`; it reads no project file). It prints one line at most. When `CLAUDE_CODE_DISABLE_AUTO_MEMORY`
+turns memory off, that line is one `!` warning about the variable, and never "on": it names where
+the variable is set and how to remove it. When the variable forces memory on, the person's own
+`false` draws no warning and the line says the variable forces it on. The key is still written
+(or left) by the rules in the table: the variable is the person's to remove.
+
+`doctor` reads the same sources for the folder it runs in, and prints one line for each cause
+instead: here the variable's `!` line and, when the user key is not `true`, the person's own key's
+`!` line too. So on one machine setup can print one warning where `doctor` prints two, and
+setup says nothing about a project file that turns memory off. When the variable's value comes
+from the process environment, setup (which runs where a Claude Code session may have put a
+project's settings `env` into that environment) cannot tell which file set it. Its line says the
+value is in "the environment this command runs in", and the fix says to remove it from the shell
+or from the settings file whose `env` sets it, and that `doctor` in the project's folder names that
+file. `doctor` uses the same words when no settings file it reads sets the variable. One wording,
+`PROCESS_ENV_PLACE` and `PROCESS_ENV_REMOVE_FROM` in `src/setup/auto-memory.ts`; the update
+check's `doctor` line types its own "your environment", which is a different check.
+
+**A write that races.** The `/memory` toggle can write the key after setup read the file and
+before setup writes it. The writer reads the file again before it writes, finds a value that is
+not the kit's, and raises its `ForeignKeyError` for the key, as it does for every owned key; it
+writes nothing, so the person's value stays, and the next setup run says only the warning above.
+`src/setup/auto-memory.test.ts` proves it.
+
+**Why a value of the person's own stays.** The key is the person's switch. A `false` they wrote,
+or the `/memory` toggle wrote, is a choice, and "never take what is not ours" holds: setup never
+overwrites it and never takes it over. It does not stay quiet, because the kit keeps lasting facts
+in auto memory, and with it off they have no home. Hence the warning, with the way to turn it on.
+Doctor shows the same warning, and it never fails a check.
+
+**`restore`** removes the key like every owned key: the kit's `true` goes; a value the person
+wrote or changed to stays, and the claim goes. A `true` the person wrote was never owned and
+stays too.
+
+**What `doctor` reads.** One line in the plugin group (`autoMemoryChecks`, `src/cli/doctor.ts`),
+for the folder `doctor` runs in. It is a `·` line when auto memory is on, saying whose the value
+is: the kit's, the person's, or Claude Code's own default with `setup` as the hint. It is a `!`
+line for each thing that turns auto memory off, never a failure. The things it looks for are:
+
+- **One value of `CLAUDE_CODE_DISABLE_AUTO_MEMORY`** (`autoMemoryOff`). Claude Code writes each
+  `env` entry of a settings file into its process environment, replacing the value the shell
+  passed, "in most sessions". The kit reads it that way and does not know the sessions that keep
+  the shell's value (below). So the value in force is the `env` of the strongest settings file
+  that sets the variable (the local project file, then the shared project file, then the user
+  file), and only when no file sets it, the process environment. A value that turns memory off
+  gives one `!` line that names only that place, with a fix that works there. For the shell's
+  value the fix names the shell and the settings file whose `env` sets it, and then one more
+  step: with no project file read (setup, or `doctor` outside a project) it sends the person to
+  `cc-smart-dev-kit doctor` in the project's folder; with project files read and none setting the
+  variable it says instead that the kit does not read managed settings, because `doctor` has just
+  looked and sending the person to run it again would tell them nothing. Inside a Claude Code
+  session the shell's copy and the settings' copy are one switch, so they are one line too;
+- **The values** are the env-vars page's for a variable that turns a behavior on or off, in any
+  casing: `1`, `true`, `yes` and `on` turn memory off; `0`, `false`, `no` and `off` force it on
+  (`readSwitch`; the update switches' reader, `isSet`, is not used, because it counts any other
+  word as set). An empty value and any other value decide nothing: no line;
+- **A value that forces memory on** wins over `autoMemoryEnabled` (documented). Then no key is
+  read, no warning about a key is printed, and one `·` line says the variable forces it on and
+  where it is set;
+- `autoMemoryEnabled: false` in the project's `.claude/settings.local.json` or
+  `.claude/settings.json`; a project file that sets `true` is read over a user `false`, and then
+  the user key's warning is left out;
+- the user key holding a value that is not `true`, as above.
+
+The project's files come from the folder `doctor` runs in (`projectSettingsOf`, which finds the
+checkout the way the project checks do and honours `CLAUDE_PROJECT_DIR`). With no project here,
+or git that cannot answer, only the user level and the environment are read. **Managed
+(enterprise) settings are not read**: a policy there that turns memory off is not seen, and
+`doctor` reports memory as on. Managed settings' `env` is not read either, though Claude Code
+applies it over the same variable in user and project settings. The user settings file or
+`owned.json` that cannot be read gives one `·` line, "not checked", with the error's own words
+(the files shown with `~`): it blames no file the error does not name. A project settings file
+that cannot be read gives no line: Claude Code cannot read it either.
+
+**Not proved against Claude Code.** The key and the toggle are from Claude Code's memory docs; the
+variable and its values are from the env-vars page, which also gives the order of a settings
+file's `env` over the shell's value (and, between files, settings precedence). The sessions that
+keep the shell's value are in the settings reference ("How `env` values interact with your
+shell"): "When the Claude Desktop app or a self-hosted environment runner starts the session, the
+launch environment it builds takes precedence instead." The kit does not detect those sessions.
+`docs/claude-code-contract.md` has the row, and says what is not proved. Whether the `/memory`
+toggle writes `true` or removes the key when it turns memory on is not known. Both
+leave the kit's behaviour right: a `true` over the kit's record stays the kit's, and a removal is
+the person's choice and stays removed.
+
+Only the main session saves to auto memory, as the memory-routing skill says. A subagent, or a
+session with no memory folder (memory off), puts what is worth keeping in
+its report or a task note, and the main session saves it.
 
 ## Optional Herdr GUI
 

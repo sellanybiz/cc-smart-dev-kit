@@ -838,6 +838,18 @@ describe("Claude Code's own worktrees, and the retired engine", () => {
     expect(await check(repo)).toEqual([]);
   });
 
+  test("the local settings file's baseRef wins over the shared one, whichever says head", async () => {
+    const repo = makeRepo();
+    writeClaudeFile(repo, "cc-smart-dev-kit.json", { worktrees: { base: "dev" } });
+    writeClaudeFile(repo, "settings.json", { worktree: { baseRef: "head" } });
+    writeClaudeFile(repo, "settings.local.json", { worktree: { baseRef: "fresh" } });
+    ignoreWorktrees(repo);
+    expect(await check(repo)).toHaveLength(1);
+    writeClaudeFile(repo, "settings.json", { worktree: { baseRef: "fresh" } });
+    writeClaudeFile(repo, "settings.local.json", { worktree: { baseRef: "head" } });
+    expect(await check(repo)).toEqual([]);
+  });
+
   test("baseRef head in a settings file saved with a byte order mark (Windows Notepad): nothing", async () => {
     const repo = makeRepo();
     writeClaudeFile(repo, "cc-smart-dev-kit.json", { worktrees: { base: "dev" } });

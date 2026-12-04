@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseUserJson } from "./user-json";
+import { messageOf } from "../error-message";
+import { jsonParseReason, parseUserJson } from "./user-json";
 import {
   atomicWrite,
   type ChangedEntry,
@@ -18,6 +19,11 @@ export type KeyPath = readonly string[];
 
 /** The keys cc-smart-dev-kit owns, per file: `<stateDir>/owned.json`. */
 const OWNED_FILE = "owned.json";
+
+/** Where the record of owned keys is: the one home of its name, for a line that names the file. */
+export function ownedFile(stateDir: string): string {
+  return join(stateDir, OWNED_FILE);
+}
 
 /**
  * What a release or a removal says about a taken-over secret: its value was never kept, so there
@@ -48,8 +54,8 @@ export interface OwnedRecord {
   value?: unknown;
   sha256?: string;
   /**
-   * The value the key held just before cc-smart-dev-kit took it over (`claim`), and it stays
-   * through every later write: `restore` writes it back instead of removing the key, because
+   * The value the key held just before an older setup took it over, and it stays through every
+   * later write: `restore` writes it back instead of removing the key, because
    * cc-smart-dev-kit never wrote that value. A secret's value is never kept, so a taken-over
    * key has no `was`; its `wasSha256` stands in for it.
    */
@@ -60,13 +66,13 @@ export interface OwnedRecord {
    * never replaced it, and a release with no value leaves the key exactly as it is. A key whose
    * hash differs is the one cc-smart-dev-kit wrote since: the restore of a take-over keeps it only
    * next to the address it was written for, and otherwise puts back the earlier key from the
-   * backup whose copy hashes to this (`restoreTakenOver`).
+   * backup whose copy hashes to this.
    */
   wasSha256?: string;
   /**
-   * True for a key cc-smart-dev-kit took over (`claim`): it holds a value cc-smart-dev-kit never
-   * wrote, so the person's own value is never replaced by another (a person's key is not a
-   * backend's key). A secret's is set even though its value is not kept.
+   * True for a key an older setup took over: it holds a value cc-smart-dev-kit never wrote, so
+   * the person's own value is never replaced by another (a person's key is not a backend's
+   * key). A secret's is set even though its value is not kept.
    */
   taken?: boolean;
 }
@@ -88,14 +94,6 @@ export interface ManagedJsonOptions {
   /** Keys to remove. Only keys cc-smart-dev-kit owns, and that still hold its value, are removed. */
   remove?: readonly KeyPath[];
   /**
-   * Keys to take over as cc-smart-dev-kit's own **without changing them**: each must hold exactly
-   * this value now. The file is not written; the record keeps the value the key held (`was`), so
-   * `restore` writes it back. A secret's value is never kept: its `wasSha256` stands in for it.
-   * A key that holds another value, or is not there, is skipped in words. What stops a value the
-   * person set by hand from refusing a change for ever.
-   */
-  claim?: ReadonlyArray<readonly [KeyPath, unknown]>;
-  /**
    * Keys to give back: writes each value and drops cc-smart-dev-kit's claim, so nothing of ours is
    * left to remove and the key is the person's again. What puts a taken-over value back. A pair
    * whose value is `undefined` writes nothing: it drops the claim and leaves the key as it is,
@@ -106,8 +104,8 @@ export interface ManagedJsonOptions {
    * Keys to take out **and give up**, whatever was taken over there: removes a key only while it
    * still holds the value cc-smart-dev-kit wrote, and drops the claim either way. `remove` leaves
    * a taken-over secret where it is (`TAKEN_SECRET_LEFT`); this is for the one case where leaving
-   * it is wrong — the key the kit wrote has no home any more (`restoreTakenOver`: it was written
-   * for an address the restore changes back) and the person's own value cannot be put back.
+   * it is wrong — the key the kit wrote has no home any more (it was written
+   * for an address that goes back) and the person's own value cannot be put back.
    */
   withdraw?: readonly KeyPath[];
   dryRun?: boolean;
@@ -201,8 +199,9 @@ export function parseJsonObject(
     // the race check compares with the file exactly as read.
     parsed = parseUserJson(text);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`${file} is not valid JSON (${reason}). Fix it by hand, then run again.`);
+    throw new Error(
+      `${file} is not valid JSON (${jsonParseReason(error)}). Fix it by hand, then run again.`,
+    );
   }
   if (!isObject(parsed)) throw new Error(`${file} must hold a JSON object.`);
   return { data: parsed, indent: detectIndent(text), text };
@@ -234,9 +233,22 @@ function toRecord(entry: unknown, file: string): OwnedRecord {
 }
 
 function readOwned(stateDir: string): OwnedState {
-  const file = join(stateDir, OWNED_FILE);
+  const file = ownedFile(stateDir);
   if (!existsSync(file)) return {};
-  const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+  // Read before the parse: a file that cannot be opened is not "invalid JSON". The runtime's own
+  // message does not always name the file (a folder in its place), so this one does.
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    throw new Error(`${file} cannot be read (${messageOf(error)})`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`${file} is not valid JSON (${jsonParseReason(error)})`);
+  }
   if (!isObject(parsed)) throw new Error(`Invalid ${file}: expected an object`);
   const owned: OwnedState = {};
   for (const [target, entries] of Object.entries(parsed)) {
@@ -247,7 +259,14 @@ function readOwned(stateDir: string): OwnedState {
 }
 
 function writeOwned(stateDir: string, owned: OwnedState): void {
-  atomicWrite(join(stateDir, OWNED_FILE), `${JSON.stringify(owned, null, 2)}\n`, 0o600);
+  atomicWrite(ownedFile(stateDir), `${JSON.stringify(owned, null, 2)}\n`, 0o600);
+}
+
+/** Every file (its real path) owned.json holds at least one record for. */
+export function ownedFiles(stateDir: string): string[] {
+  return Object.entries(readOwned(stateDir))
+    .filter(([, records]) => records.length > 0)
+    .map(([file]) => file);
 }
 
 /** The keys cc-smart-dev-kit owns in `file` (its real path), from owned.json. */
@@ -429,9 +448,6 @@ export function createdObjects(stateDir: string, file: string): (path: KeyPath) 
  *   theirs. Setting it throws ForeignKeyError like any foreign key; removing it leaves it
  *   and gives up the ownership.
  * - A key that already has the wanted value but is not owned is left alone, unowned.
- * - `claim` takes over a key that already holds exactly that value, and writes no file: the key
- *   becomes cc-smart-dev-kit's, and the record keeps the value it held (`was`), so `restore`
- *   writes that value back instead of removing a value cc-smart-dev-kit never wrote.
  * - `release` writes a value and gives the key up: the file holds it, nothing of cc-smart-dev-kit's
  *   is left there, and `restore` has nothing to remove. A key the person changed since it was
  *   taken over keeps their value: the claim goes, their change stays.
@@ -524,23 +540,6 @@ function applyOnce(
     updated.push(recordFor(path, value));
   }
 
-  // A claim changes nothing in the file: it makes the key cc-smart-dev-kit's, keeping the value
-  // it held then, so a later change may set it and `restore` writes that value back.
-  for (const [path, value] of options.claim ?? []) {
-    const current = getKey(data, path);
-    if (!current.found || !Bun.deepEquals(current.value, value, true)) {
-      skipped.push({ path, reason: "not the value it was taken over with; left alone" });
-      continue;
-    }
-    const record = recordFor(path, value);
-    record.taken = true;
-    // Only a value cc-smart-dev-kit may keep: a secret's is never written down. Its hash stands in
-    // for the value, so a release with no value can prove cc-smart-dev-kit never replaced it.
-    if (isSecret(path)) record.wasSha256 = hashOf(value);
-    else record.was = value;
-    updated.push(record);
-  }
-
   // A release writes the value back and gives the key up: nothing of cc-smart-dev-kit's is left
   // to remove, and a later setup sees the value as the person's again.
   for (const [path, value] of options.release ?? []) {
@@ -617,8 +616,8 @@ function applyOnce(
     // release would; a secret's is never kept, so its key stays exactly as it is.
     const held = ownedHere.find((entry) => samePath(entry.path, path));
     if (held?.was !== undefined) {
-      // The file may already hold it (a claim, and the kit never replaced the value): nothing to
-      // write, so no change, no backup. The claim goes either way (`dropped` above).
+      // The file may already hold it (the record is there, and the kit never replaced the value):
+      // nothing to write, so no change, no backup. The record goes either way (`dropped` above).
       if (Bun.deepEquals(current.value, held.was, true)) {
         skipped.push({ path, reason: TAKEN_VALUE_HELD });
         continue;

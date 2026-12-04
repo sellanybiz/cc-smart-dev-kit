@@ -13,7 +13,7 @@ D23 (2026-10-21) turned both of claude-mem's start blocks off: work state and th
 
 The overflow came from the memory-use block alone. That makes this a safe change, not a workaround.
 
-## Research (condensed; the full research: [`.claude/research/archive/2026-10-29-claude-mem-work-state.md`](../research/archive/2026-10-29-claude-mem-work-state.md))
+## Research (condensed; the full research: [`.claude/research/archive/2026-10-29-claude-mem-work-state.md`](../../research/archive/2026-10-29-claude-mem-work-state.md))
 
 Read from claude-mem 15.4.0's `scripts/worker-service.cjs`:
 - **The work-state block is capped at 3,000 characters.** `Gle=3e3`, and `Kle` cuts the list with "...N more lines; read them with work_state_read".

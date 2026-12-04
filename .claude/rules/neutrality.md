@@ -15,12 +15,12 @@ messages, branch names.
   `.claude-plugin/marketplace.json` (`owner`) and `plugin/.claude-plugin/plugin.json`
   (`author`, `repository`). Nothing else in those two files names anyone either.
 - **Exception 2, third-party package coordinates:** the ids of the third-party plugins
-  and marketplaces the plugin depends on or installs — a plugin id
-  (`claude-mem@thedotmack`), a dependency's marketplace name, the GitHub `owner/repo` a
-  marketplace is added from (`warpdotdev/claude-code-warp`). They are addresses a
-  machine needs, allowed in the manifests, in code and in the docs that name the
-  command to run. They never stand for the owner, a person or a team in prose, and
-  never point at the publisher's own projects.
+  and marketplaces the plugin depends on or installs, or once did (an uninstall command, keys
+  taken back from an older setup) — a plugin id (`frontend-design@claude-plugins-official`),
+  a dependency's marketplace name, the GitHub `owner/repo` a marketplace is added from
+  (`anthropics/claude-plugins-official`). They are addresses a machine needs, allowed in the
+  manifests, in code and in the docs that name the command to run. They never stand for the
+  owner, a person or a team in prose, and never point at the publisher's own projects.
 - **Exception 3, GitHub's own merge-commit title.** A merge commit GitHub writes for a
   pull request names the repository and branch it came from (`Merge pull request #9 from
   <owner>/<branch>`). That line is GitHub's, not ours: it holds the publisher's account the

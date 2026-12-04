@@ -12,7 +12,7 @@ import { capturePrinted, printed, world } from "../testing/fake-machine";
 import { tempDir } from "../testing/temp";
 import { settingsEnv } from "../update/opt-out";
 import { applyManagedJson, readJsonObject } from "./managed-json";
-import { parseUserJson, readUserJson, withoutBom } from "./user-json";
+import { jsonParseReason, parseUserJson, readUserJson, withoutBom } from "./user-json";
 
 capturePrinted();
 
@@ -68,5 +68,29 @@ describe("ST-10: a settings file saved with a byte order mark", () => {
     expect(await w.setup()).toBe(0);
     expect(printed.join("\n")).not.toContain("does not list the");
     expect(readFileSync(w.paths.settingsFile, "utf8").startsWith(BOM)).toBe(false);
+  });
+});
+
+describe("jsonParseReason", () => {
+  const reasonOf = (text: string): string => {
+    try {
+      parseUserJson(text);
+    } catch (error) {
+      return jsonParseReason(error);
+    }
+    throw new Error("the text parsed");
+  };
+
+  test("keeps the kind of error and drops what it quotes of the text", () => {
+    expect(reasonOf('{"key": abcd1234efgh5678wxyz}')).toBe(
+      "JSON Parse error: Unexpected identifier …",
+    );
+    expect(reasonOf('{"key": @abc}')).toBe("JSON Parse error: Unrecognized token …");
+    expect(reasonOf('{"key": "x\\u12"}')).toBe("JSON Parse error: … is not a valid unicode escape");
+  });
+
+  test("a message that quotes nothing stays as it is", () => {
+    expect(reasonOf('{"key":')).toBe("JSON Parse error: Unexpected EOF");
+    expect(reasonOf('{"key": "never ends')).toBe("JSON Parse error: Unterminated string");
   });
 });

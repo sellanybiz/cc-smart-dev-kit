@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { legacyCreateTask as createTask } from "../../testing/claude-mem-db";
+import { legacyCreateTask as createTask } from "../../testing/legacy-tasks";
 import { tempDir } from "../../testing/temp";
 import { openWorkDb, workDbFile } from "./db";
 import { holdingSteps } from "./read";

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { legacyCreateTask as createTask } from "../../testing/claude-mem-db";
+import { legacyCreateTask as createTask } from "../../testing/legacy-tasks";
 import { tempDir } from "../../testing/temp";
 import { openWorkDb, type WorkDb, workDbFile, writeWork } from "./db";
 import { type LaidPhase, layPhase, updateTask } from "./store";
