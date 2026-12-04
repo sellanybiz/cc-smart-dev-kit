@@ -194,11 +194,11 @@ Each of them:
 - A new kind of managed change must say how `restore` undoes it, with a test.
 - **What a retired piece left is taken back by setup with the same helpers** (Serena, 0.6.0:
   `src/mcp/retired.ts`; claude-mem, 7.0.0: `src/machine/claude-mem-retired.ts`, which takes
-  back its owned keys through `applyManagedJson`, puts a taken-over value back and removes the
-  choices file): a registration only while the record proves it is setup's own, a
-  file through `removeManagedFile` (backup first) and `forgetChange`, never a file that a
-  registration of the person's still names. `--dry-run` shows each step; `doctor` has one ✗
-  line until it is done.
+  back its owned keys through `applyManagedJson`, restores taken-over values, removes the
+  choices file (its own, no backup), stops tracking a settings file once nothing of the kit's
+  is left in it): a registration only while the record proves it is setup's own, a user's file
+  through `removeManagedFile` (backup first) and `forgetChange`, never a file a registration
+  of the person's still names. `--dry-run` shows each step; `doctor` has one ✗ line until done.
 - **A service is a managed change too.** When `gateway setup` installed the router (its
   copy or unit is in `changed.json`), `restore` works in two stages, because running
   sessions must leave the router before it stops. A running session follows a **changed**

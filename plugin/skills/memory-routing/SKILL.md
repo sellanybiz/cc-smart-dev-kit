@@ -52,9 +52,9 @@ run: `/cc-smart-dev-kit:tasks`.
 ## Saving to memory
 
 **Only the main session saves** — the one the person talks to. A subagent
-puts what is worth keeping in its report, and the session it reports to saves it. A session with
-no memory folder (auto memory off) does the same, in its report or a task
-note: the main session's memory is not loaded into a subagent.
+puts what is worth keeping in its report, and the session it reports to saves it: a subagent does
+not load the main session's memory. A session with no memory folder (auto memory off) does the
+same, in its report or a task note: it has nowhere to save.
 
 **Search before you save.** With auto memory, the index (`MEMORY.md`) is already in your
 context and the topic files sit in the memory folder: read the index and `Grep` the folder (no `Grep` tool: `/cc-smart-dev-kit:impact-analysis` § Before the change) — the
