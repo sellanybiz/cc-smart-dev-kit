@@ -56,7 +56,7 @@ in your own terminal after the update; the user guide is [README.md](README.md).
 
 1. Before you update: if you still have open claude-mem lists, run
    `cc-smart-dev-kit task import claude-mem` in each project that has them. The command is gone
-   after the update.
+   after the update. Running the installer again is an update too, with no hold and no note.
 2. `cc-smart-dev-kit update`, then `cc-smart-dev-kit setup`, then restart open Claude Code
    sessions.
 

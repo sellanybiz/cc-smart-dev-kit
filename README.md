@@ -282,7 +282,8 @@ own auto memory. Coming from 6.x:
 
 1. **Before updating**, if you still have open claude-mem lists, run
    `cc-smart-dev-kit task import claude-mem` once, in the folder whose lists you want. After
-   the update this command is gone.
+   the update this command is gone. Running the installer again is an update too: it moves an
+   older copy to 7.0.0 at once, with no hold and no note, so import first there as well.
 2. **Update, then run `cc-smart-dev-kit setup`.** It takes back, once, what an older setup left
    in claude-mem's settings file: the two start-block switches, the model route and key it
    wrote there, and the choices file in the kit's state folder. A claude-mem settings file that
