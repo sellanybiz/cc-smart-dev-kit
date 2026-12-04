@@ -78,7 +78,7 @@ only with the person's yes; when they are away, stay on `opus` at `xhigh`.
 | Task | Agent |
 |---|---|
 | Symbol questions — callers, references, definitions, rename impact — across many files | `Explore` (built-in, read-only), with the exact names and "every hit"; one lookup: `Grep` for the name as a whole word (`\bname\b`) yourself, then `Read` |
-| A file's or a module's structure — its functions, exports, outline | yourself for one file: `Grep` it for `export`, `function` or `class`, then `Read` the body you need; across the repo, `Explore` with the exact names |
+| A file's or a module's structure — its functions, exports, outline | yourself for one file; across the repo, `Explore` with the exact names — how: `/cc-smart-dev-kit:impact-analysis` § Before the change |
 | Text-shaped searches — strings, comments, TODOs, "every file that mentions X" | `Explore` (built-in, read-only); say how thorough |
 | A plan for non-trivial work | `Plan` (built-in, read-only); it returns the text, you write the file |
 | A phase with a task brief and done-check | `cc-smart-dev-kit:builder`, or `rules-maintainer` for instruction files; execute through `/cc-smart-dev-kit:build` |
