@@ -1302,7 +1302,12 @@ function readOwned(stateDir) {
   const file = ownedFile(stateDir);
   if (!existsSync7(file))
     return {};
-  const text = readFileSync8(file, "utf8");
+  let text;
+  try {
+    text = readFileSync8(file, "utf8");
+  } catch (error) {
+    throw new Error(`${file} cannot be read (${messageOf(error)})`);
+  }
   let parsed;
   try {
     parsed = JSON.parse(text);
@@ -21612,7 +21617,7 @@ function checkedCacheProblem(paths, exists = existsSync20) {
     return `cannot be written${code === undefined ? "" : ` (${code})`}`;
   }
 }
-var PARSER_FINGERPRINT = "31f723c993734d3917606abeacc3d0f70d0676a22b7bac32dd367562ac8c66b6", CHECKED_DIR = "checked", CHECKED_CACHE_LIMIT = 64, CHECKED_FILE_MAX_BYTES, CHECKED_TEMP_MAX_AGE_MS = 60000, ENTRY_FORMAT = 1, TEMP_NAME, PARSE;
+var PARSER_FINGERPRINT = "cd557fdd80feaa20e29f56fa34ef471daca166fbe1740996ac34e86377e344f2", CHECKED_DIR = "checked", CHECKED_CACHE_LIMIT = 64, CHECKED_FILE_MAX_BYTES, CHECKED_TEMP_MAX_AGE_MS = 60000, ENTRY_FORMAT = 1, TEMP_NAME, PARSE;
 var init_checked_config = __esm(() => {
   init_build_info();
   init_locate();
@@ -56464,7 +56469,7 @@ function describe4(result, short) {
 var UNITS = `${UNIT_NAME} and ${SOCKET_NAME}`;
 var STOP_WARNING = "cc-smart-dev-kit-router is running. Stopping it cuts the answers in flight in running Claude sessions on this machine.";
 var NOW_WARNING = `restore --now stops cc-smart-dev-kit-router while Claude sessions still use it: every running Claude session fails until it restarts.`;
-function restoreAgain(paths, cliBundle, bunPath) {
+function restoreAgain(paths, cliBundle, bunPath, hadLauncher) {
   const launcher = join90(paths.binDir, LAUNCHER_NAME);
   if (existsSync74(launcher))
     return { command: `${COMMAND} restore`, launcherGone: null };
@@ -56472,12 +56477,12 @@ function restoreAgain(paths, cliBundle, bunPath) {
   const flags = [shellQuote("--no-env-file"), shellQuote(`--config=${bunfig}`)].join(" ");
   return {
     command: `${shellQuote(bunPath)} ${flags} ${shellQuote(cliBundle)} restore`,
-    launcherGone: `this one removed the launcher (${tildify(launcher, paths.home)}), so \`${COMMAND}\` is not on your PATH any more`
+    launcherGone: hadLauncher ? `this one removed the launcher (${tildify(launcher, paths.home)}), so \`${COMMAND}\` is not on your PATH any more` : `there is no launcher at ${tildify(launcher, paths.home)}, so \`${COMMAND}\` is not on your PATH`
   };
 }
-function stageOneDone(paths, cliBundle, wrote = false, bunPath = process.execPath) {
+function stageOneDone(paths, cliBundle, wrote = false, bunPath = process.execPath, hadLauncher = true) {
   const switched = wrote ? "Every running Claude session switches to Anthropic by itself, within about a second \u2014 a request one made just before it switched would be cut off by a stop in the same run." : "No settings file had an address of ours to switch (an address you set, changed or removed is yours, and restore leaves it), so nothing was written and running Claude sessions may still use the router. Restart them, and change any address of yours that still names the router, before the second run: when the router stops, a session that still uses it fails.";
-  const again = restoreAgain(paths, cliBundle, bunPath);
+  const again = restoreAgain(paths, cliBundle, bunPath, hadLauncher);
   if (again.launcherGone === null) {
     return `${switched} Then run \`${again.command}\` again to stop and remove the router.`;
   }
@@ -56537,7 +56542,7 @@ function forgetInstructionChoice(stateDir, short) {
   console.log(`- ${short(forgotten)}: removed (your --no-instructions choice; the next setup installs the instructions)`);
   return true;
 }
-function takeBackClaudeMemFirst(paths, cliBundle) {
+function takeBackClaudeMemFirst(paths, cliBundle, hadLauncher) {
   const short = (path) => tildify(path, paths.home);
   const taken = takeBackClaudeMem(paths, { dryRun: false });
   for (const line of [...taken.changes, ...taken.info])
@@ -56555,7 +56560,7 @@ function takeBackClaudeMemFirst(paths, cliBundle) {
     console.log(`! ${left.map((file) => short(file)).join(", ")}: left as it is.`);
   }
   const printRerun = () => {
-    const again = restoreAgain(paths, cliBundle, process.execPath);
+    const again = restoreAgain(paths, cliBundle, process.execPath, hadLauncher);
     const fixed = "! Once the ! lines above are fixed, run";
     console.log(again.launcherGone === null ? `${fixed} \`${again.command}\` again to take back what is left.` : `${fixed} restore again to take back what is left \u2014 ${again.launcherGone}: ${again.command}`);
   };
@@ -56597,6 +56602,7 @@ function offWrites(files, stateDir) {
 async function runRestore(paths, options) {
   const short = (path) => tildify(path, paths.home);
   const changed = readChanged(paths.stateDir);
+  const hadLauncher = existsSync74(join90(paths.binDir, LAUNCHER_NAME));
   const browserRecord = readBrowserSetupRecord(paths.stateDir);
   const routerFiles = [
     realTarget(paths.routerCopy),
@@ -56618,33 +56624,36 @@ async function runRestore(paths, options) {
   const copies = routerTracked ? copyWarnings(settingsFiles, short) : [];
   if (sessionsUseRouter && !options.now) {
     return withLock(paths.stateDir, async () => {
-      const claudeMem = takeBackClaudeMemFirst(paths, options.cliBundle);
-      const addresses = offWrites(settingsFiles, paths.stateDir);
-      const excludeFiles = addresses.size === 0 ? [] : Object.entries(changed).filter(([, entry]) => entry.kinds.includes("file-line") && entry.lines?.includes(PERSONAL_EXCLUDE_LINE)).map(([file]) => file);
-      const results = restore(paths.stateDir, {
-        except: [...routerFiles, ...excludeFiles, ...claudeMem.heldBack],
-        writeInstead: (file, path) => {
-          const address = addresses.get(file);
-          return samePath(path, BASE_URL_PATH) && address !== undefined ? { value: address } : undefined;
+      const claudeMem = takeBackClaudeMemFirst(paths, options.cliBundle, hadLauncher);
+      try {
+        const addresses = offWrites(settingsFiles, paths.stateDir);
+        const excludeFiles = addresses.size === 0 ? [] : Object.entries(changed).filter(([, entry]) => entry.kinds.includes("file-line") && entry.lines?.includes(PERSONAL_EXCLUDE_LINE)).map(([file]) => file);
+        const results = restore(paths.stateDir, {
+          except: [...routerFiles, ...excludeFiles, ...claudeMem.heldBack],
+          writeInstead: (file, path) => {
+            const address = addresses.get(file);
+            return samePath(path, BASE_URL_PATH) && address !== undefined ? { value: address } : undefined;
+          }
+        });
+        print(results, short);
+        for (const line of copies)
+          console.log(line);
+        const removedRetired = results.some((result) => result.details.some((detail) => RETIRED_GATEWAY_ENV_KEYS.some((key) => detail.includes(key))));
+        if (removedRetired) {
+          console.log("  The retired model keys are removed, and apply at each session's next restart: until then a running session sends its slot name to Anthropic and fails.");
         }
-      });
-      print(results, short);
-      for (const line of copies)
-        console.log(line);
-      const removedRetired = results.some((result) => result.details.some((detail) => RETIRED_GATEWAY_ENV_KEYS.some((key) => detail.includes(key))));
-      if (removedRetired) {
-        console.log("  The retired model keys are removed, and apply at each session's next restart: until then a running session sends its slot name to Anthropic and fails.");
+        const mcp = removeMcp(paths, options, short);
+        for (const line of mcp.lines)
+          console.log(line);
+        for (const line of removeBrowser(paths, browserRecord, options.runner).lines) {
+          console.log(line);
+        }
+        forgetInstructionChoice(paths.stateDir, short);
+        console.log(stageOneDone(paths, options.cliBundle, addresses.size > 0, process.execPath, hadLauncher));
+        return !mcp.ok || !claudeMem.ok || results.some((r) => r.action === "no-backup") ? 1 : 0;
+      } finally {
+        claudeMem.printRerun();
       }
-      const mcp = removeMcp(paths, options, short);
-      for (const line of mcp.lines)
-        console.log(line);
-      for (const line of removeBrowser(paths, browserRecord, options.runner).lines) {
-        console.log(line);
-      }
-      forgetInstructionChoice(paths.stateDir, short);
-      console.log(stageOneDone(paths, options.cliBundle, addresses.size > 0));
-      claudeMem.printRerun();
-      return !mcp.ok || !claudeMem.ok || results.some((r) => r.action === "no-backup") ? 1 : 0;
     }, { waitMs: 1e4 });
   }
   for (const line of copies)
@@ -56689,34 +56698,36 @@ async function runRestore(paths, options) {
           break;
       }
     }
-    const claudeMem = takeBackClaudeMemFirst(paths, options.cliBundle);
-    const results = restore(paths.stateDir, { except: claudeMem.heldBack });
-    if (definitionTracked)
-      service.forget(options.runner);
-    const mcp = removeMcp(paths, options, short);
-    const browser = removeBrowser(paths, browserRecord, options.runner);
-    rmSync23(restartPendingFile(paths.stateDir), { force: true });
-    const stateGone = routerTracked && existsSync74(paths.gatewayStateFile);
-    if (stateGone)
-      rmSync23(paths.gatewayStateFile, { force: true });
-    print(results, short);
-    if (stateGone) {
-      console.log(`- ${short(paths.gatewayStateFile)}: removed (the router's limit state)`);
-    }
-    for (const line of mcp.lines)
-      console.log(line);
-    for (const line of browser.lines)
-      console.log(line);
-    const forgotInstructions = forgetInstructionChoice(paths.stateDir, short);
-    const forgot = forgotInstructions || claudeMem.printed;
-    if (results.length === 0 && !stateGone && mcp.lines.length === 0 && browser.lines.length === 0) {
-      if (!forgot)
-        console.log("Nothing to restore: cc-smart-dev-kit has nothing in any file.");
+    const claudeMem = takeBackClaudeMemFirst(paths, options.cliBundle, hadLauncher);
+    try {
+      const results = restore(paths.stateDir, { except: claudeMem.heldBack });
+      if (definitionTracked)
+        service.forget(options.runner);
+      const mcp = removeMcp(paths, options, short);
+      const browser = removeBrowser(paths, browserRecord, options.runner);
+      rmSync23(restartPendingFile(paths.stateDir), { force: true });
+      const stateGone = routerTracked && existsSync74(paths.gatewayStateFile);
+      if (stateGone)
+        rmSync23(paths.gatewayStateFile, { force: true });
+      print(results, short);
+      if (stateGone) {
+        console.log(`- ${short(paths.gatewayStateFile)}: removed (the router's limit state)`);
+      }
+      for (const line of mcp.lines)
+        console.log(line);
+      for (const line of browser.lines)
+        console.log(line);
+      const forgotInstructions = forgetInstructionChoice(paths.stateDir, short);
+      const forgot = forgotInstructions || claudeMem.printed;
+      if (results.length === 0 && !stateGone && mcp.lines.length === 0 && browser.lines.length === 0) {
+        if (!forgot)
+          console.log("Nothing to restore: cc-smart-dev-kit has nothing in any file.");
+        return claudeMem.ok ? 0 : 1;
+      }
+      return !mcp.ok || !claudeMem.ok || results.some((r) => r.action === "no-backup") ? 1 : 0;
+    } finally {
       claudeMem.printRerun();
-      return claudeMem.ok ? 0 : 1;
     }
-    claudeMem.printRerun();
-    return !mcp.ok || !claudeMem.ok || results.some((r) => r.action === "no-backup") ? 1 : 0;
   }, { waitMs: 1e4 });
 }
 

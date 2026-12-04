@@ -110,11 +110,14 @@ a line in its result (below).
   verdict says a real run would not finish (with the change count, when there is one); a dry
   run still exits 0, as every dry run does. `restore` exits 1 too, holds back the files that
   still name records, and ends with one line of its own that says to run `restore` again, also
-  when no file is held back. That line is the last one printed, after the pass, in both stages
-  and with `--now`, because the pass can remove the launcher that setup created: it names
-  `cc-smart-dev-kit restore` while the launcher exists, and otherwise the long form (`bun
-  --no-env-file --config=… …/dist/cli.js restore`) with the reason, the same command stage 1's
-  last line uses. `doctor` shows its ✗ line for the same state.
+  when no file is held back. That line is the last one `restore` prints, after the pass, in both
+  stages and with `--now`, because the pass can remove the launcher that setup created; it is
+  printed also when the pass itself stops on an error (an `owned.json` that cannot be read stops
+  it, and the entry point's error line then follows). It names `cc-smart-dev-kit restore` while
+  the launcher exists, and otherwise the long form (`bun --no-env-file --config=…
+  …/dist/cli.js restore`) with the reason (this run removed the launcher, or there was none),
+  the same command stage 1's closing sentence (`stageOneDone`) uses. `doctor` shows its ✗ line
+  for the same state.
 - **Only a changed claude-mem file asks for a restart, and for a backup.** The choices file is a
   file of the kit's own: removing it alone adds no restart step and no "each changed file has a
   backup" sentence to setup's verdict.

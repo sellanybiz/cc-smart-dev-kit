@@ -115,9 +115,21 @@ describe("restore takes back what an older setup left in claude-mem's settings",
   const claudeMemFile = (paths: CliPaths) => join(paths.home, ".claude-mem", "settings.json");
   const readSettings = (file: string) => JSON.parse(readFileSync(file, "utf8"));
   const RERUN_START = "! Once the ! lines above are fixed, run";
-  /** The rerun line of a machine with no launcher: the long form, and why. */
-  const rerunWithoutLauncher = (home: string) =>
-    `${RERUN_START} restore again to take back what is left — this one removed the launcher (~/.local/bin/cc-smart-dev-kit), so \`cc-smart-dev-kit\` is not on your PATH any more: ${shellQuote(process.execPath)} '--no-env-file' '--config=${join(home, "plugin", "bunfig.toml")}' '${join(home, "plugin", "dist", "cli.js")}' restore`;
+  /** The rerun line's long form, after the reason the short command does not work. */
+  const rerunLong = (home: string, why: string) =>
+    `${RERUN_START} restore again to take back what is left — ${why}: ${shellQuote(process.execPath)} '--no-env-file' '--config=${join(home, "plugin", "bunfig.toml")}' '${join(home, "plugin", "dist", "cli.js")}' restore`;
+  /** On a machine that had no launcher when the run began. */
+  const rerunNoLauncher = (home: string) =>
+    rerunLong(
+      home,
+      "there is no launcher at ~/.local/bin/cc-smart-dev-kit, so `cc-smart-dev-kit` is not on your PATH",
+    );
+  /** After a run that removed the launcher setup had created. */
+  const rerunLauncherRemoved = (home: string) =>
+    rerunLong(
+      home,
+      "this one removed the launcher (~/.local/bin/cc-smart-dev-kit), so `cc-smart-dev-kit` is not on your PATH any more",
+    );
 
   /** The file as 6.x setup left it, written by hand: the two switches "false", owned, not tracked. */
   function untracked(paths: CliPaths): string {
@@ -321,7 +333,7 @@ describe("restore takes back what an older setup left in claude-mem's settings",
           `! ${SHORT}: left as it is.`,
         ].join("\n"),
       );
-      expect(printed.at(-1)).toBe(rerunWithoutLauncher(home));
+      expect(printed.at(-1)).toBe(rerunNoLauncher(home));
       // One rerun step, not two.
       expect(out.match(/restore again/g)).toHaveLength(1);
       expect(out).not.toContain(KIT);
@@ -345,7 +357,7 @@ describe("restore takes back what an older setup left in claude-mem's settings",
     expect(out).toContain(`! ${SHORT}: left as it is.\n`);
     expect(out).toContain("settings was not all taken back.\n");
     expect(out.match(/restore again/g)).toHaveLength(1);
-    expect(printed.at(-1)).toBe(rerunWithoutLauncher(home));
+    expect(printed.at(-1)).toBe(rerunNoLauncher(home));
     // Repaired, the next run takes it back.
     writeFileSync(file, JSON.stringify({ ...SEEDED, [WORK_STATE]: "false", [MEMORY]: "false" }));
     printed.length = 0;
@@ -373,7 +385,7 @@ describe("restore takes back what an older setup left in claude-mem's settings",
       expect(existsSync(join(paths.binDir, LAUNCHER_NAME))).toBe(false);
       expect(printed.indexOf(LAUNCHER_LINE)).toBeGreaterThan(-1);
       // The last line, so the last `!` line, and after the launcher's removal.
-      expect(printed.at(-1)).toBe(rerunWithoutLauncher(home));
+      expect(printed.at(-1)).toBe(rerunLauncherRemoved(home));
       expect(printed.filter((line) => line.startsWith(RERUN_START))).toHaveLength(1);
     });
 
@@ -401,7 +413,7 @@ describe("restore takes back what an older setup left in claude-mem's settings",
         });
         printed.length = 0;
         expect(await runRestore(paths, { ...options(true), now })).toBe(1);
-        expect(printed.at(-1)).toBe(rerunWithoutLauncher(home));
+        expect(printed.at(-1)).toBe(rerunLauncherRemoved(home));
         expect(printed.indexOf(LAUNCHER_LINE)).toBeGreaterThan(-1);
       }
     });
@@ -415,9 +427,24 @@ describe("restore takes back what an older setup left in claude-mem's settings",
     expect(printed).toEqual([
       "! ~/.claude/cc-smart-dev-kit/owned.json: cannot be read (~/.claude/cc-smart-dev-kit/owned.json is not valid JSON (JSON Parse error: Unexpected identifier …)), so what an older cc-smart-dev-kit left in claude-mem's settings stays; repair ~/.claude/cc-smart-dev-kit/owned.json by hand (it lists the keys cc-smart-dev-kit owns; cc-smart-dev-kit restore needs it).",
       "! what an older cc-smart-dev-kit left in claude-mem's settings was not all taken back.",
-      rerunWithoutLauncher(home),
+      rerunNoLauncher(home),
     ]);
     expect(printed.join("\n")).not.toContain(token);
+  });
+
+  test("an owned.json that cannot be read stops restore's own pass: the rerun step is still the last line", async () => {
+    const { home, options, paths } = machine();
+    // A settings key of the kit's: restore's own pass reads owned.json for it, and throws.
+    applyManagedJson({
+      file: paths.settingsFile,
+      stateDir: paths.stateDir,
+      set: [[["env", TODO_TOOLS_KEY], "1"]],
+    });
+    writeFileSync(join(paths.stateDir, "owned.json"), "{not json");
+    printed.length = 0;
+    await expect(runRestore(paths, options(true))).rejects.toThrow(/owned\.json is not valid JSON/);
+    expect(printed.at(-1)).toBe(rerunNoLauncher(home));
+    expect(printed.filter((line) => line.startsWith(RERUN_START))).toHaveLength(1);
   });
 
   test("PM1: the choices file the portal's card wrote is removed, and a restore of nothing else is not 'nothing'", async () => {

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { messageOf } from "../error-message";
 import { jsonParseReason, parseUserJson } from "./user-json";
 import {
   atomicWrite,
@@ -234,8 +235,14 @@ function toRecord(entry: unknown, file: string): OwnedRecord {
 function readOwned(stateDir: string): OwnedState {
   const file = ownedFile(stateDir);
   if (!existsSync(file)) return {};
-  // Read before the parse: a file that cannot be opened is not "invalid JSON".
-  const text = readFileSync(file, "utf8");
+  // Read before the parse: a file that cannot be opened is not "invalid JSON". The runtime's own
+  // message does not always name the file (a folder in its place), so this one does.
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    throw new Error(`${file} cannot be read (${messageOf(error)})`);
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);

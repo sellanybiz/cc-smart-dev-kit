@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { messageOf } from "../error-message";
 import { takenOverRecord, takenSecretRecord, writeOwnedRecords } from "../testing/owned-records";
 import { tempDir } from "../testing/temp";
 import {
@@ -904,7 +905,14 @@ describe("ownedFiles", () => {
     const { stateDir } = setup();
     // A folder in its place: the file is there, and reading it fails before any parse.
     mkdirSync(join(stateDir, "owned.json"), { recursive: true });
-    expect(() => ownedFiles(stateDir)).toThrow(/EISDIR/);
-    expect(() => ownedFiles(stateDir)).not.toThrow(/not valid JSON/);
+    let message = "";
+    try {
+      ownedFiles(stateDir);
+    } catch (error) {
+      message = messageOf(error);
+    }
+    // The runtime's message for a folder holds no path: ours names the file.
+    expect(message).toStartWith(`${join(stateDir, "owned.json")} cannot be read (EISDIR`);
+    expect(message).not.toContain("not valid JSON");
   });
 });

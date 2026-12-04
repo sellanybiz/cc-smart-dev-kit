@@ -93,12 +93,14 @@ export const NOW_WARNING = `restore --now stops cc-smart-dev-kit-router while Cl
  * is the README's own `bun --no-env-file --config=… …/dist/cli.js restore` form, with this CLI's
  * bundle (`RestoreOptions.cliBundle`, the installed version's own `dist/cli.js`) and the bun
  * running this command (`bunPath`, `process.execPath`), so it works on a machine whose PATH has
- * no bun, and `launcherGone` says why. Call it after the pass that may remove the launcher.
+ * no bun, and `launcherGone` says why: this run removed the launcher (`hadLauncher`: it was there
+ * when the run began), or there was none. Call it after the pass that may remove the launcher.
  */
 function restoreAgain(
   paths: CliPaths,
   cliBundle: string,
   bunPath: string,
+  hadLauncher: boolean,
 ): { command: string; launcherGone: null | string } {
   const launcher = join(paths.binDir, LAUNCHER_NAME);
   if (existsSync(launcher)) return { command: `${COMMAND} restore`, launcherGone: null };
@@ -109,7 +111,9 @@ function restoreAgain(
   const flags = [shellQuote("--no-env-file"), shellQuote(`--config=${bunfig}`)].join(" ");
   return {
     command: `${shellQuote(bunPath)} ${flags} ${shellQuote(cliBundle)} restore`,
-    launcherGone: `this one removed the launcher (${tildify(launcher, paths.home)}), so \`${COMMAND}\` is not on your PATH any more`,
+    launcherGone: hadLauncher
+      ? `this one removed the launcher (${tildify(launcher, paths.home)}), so \`${COMMAND}\` is not on your PATH any more`
+      : `there is no launcher at ${tildify(launcher, paths.home)}, so \`${COMMAND}\` is not on your PATH`,
   };
 }
 
@@ -131,6 +135,7 @@ export function stageOneDone(
   cliBundle: string,
   wrote = false,
   bunPath: string = process.execPath,
+  hadLauncher = true,
 ): string {
   // The switch sentence only when an address was really written: an address the person set,
   // changed or removed is theirs and stays as it is (`offAddressOf`), so its running sessions
@@ -138,7 +143,7 @@ export function stageOneDone(
   const switched = wrote
     ? "Every running Claude session switches to Anthropic by itself, within about a second — a request one made just before it switched would be cut off by a stop in the same run."
     : "No settings file had an address of ours to switch (an address you set, changed or removed is yours, and restore leaves it), so nothing was written and running Claude sessions may still use the router. Restart them, and change any address of yours that still names the router, before the second run: when the router stops, a session that still uses it fails.";
-  const again = restoreAgain(paths, cliBundle, bunPath);
+  const again = restoreAgain(paths, cliBundle, bunPath, hadLauncher);
   if (again.launcherGone === null) {
     return `${switched} Then run \`${again.command}\` again to stop and remove the router.`;
   }
@@ -308,7 +313,11 @@ interface TakenBack {
  * and the restore exits 1. The step for the next run is printed last (`printRerun`), after the
  * pass that may remove the launcher.
  */
-function takeBackClaudeMemFirst(paths: CliPaths, cliBundle: string): TakenBack {
+function takeBackClaudeMemFirst(
+  paths: CliPaths,
+  cliBundle: string,
+  hadLauncher: boolean,
+): TakenBack {
   const short = (path: string) => tildify(path, paths.home);
   const taken = takeBackClaudeMem(paths, { dryRun: false });
   for (const line of [...taken.changes, ...taken.info]) console.log(line);
@@ -327,7 +336,7 @@ function takeBackClaudeMemFirst(paths: CliPaths, cliBundle: string): TakenBack {
     console.log(`! ${left.map((file) => short(file)).join(", ")}: left as it is.`);
   }
   const printRerun = () => {
-    const again = restoreAgain(paths, cliBundle, process.execPath);
+    const again = restoreAgain(paths, cliBundle, process.execPath, hadLauncher);
     const fixed = "! Once the ! lines above are fixed, run";
     console.log(
       again.launcherGone === null
@@ -433,6 +442,8 @@ function offWrites(files: readonly string[], stateDir: string): Map<string, stri
 export async function runRestore(paths: CliPaths, options: RestoreOptions): Promise<number> {
   const short = (path: string) => tildify(path, paths.home);
   const changed = readChanged(paths.stateDir);
+  // Read before any pass: a launcher this run removes and one that was never there are said apart.
+  const hadLauncher = existsSync(join(paths.binDir, LAUNCHER_NAME));
   // The browser's record is read BEFORE `restore` runs: the record file is a managed file, so
   // restore takes it back, and what it says is what the browser's own cleanup has to undo.
   const browserRecord = readBrowserSetupRecord(paths.stateDir);
@@ -475,57 +486,70 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
     return withLock(
       paths.stateDir,
       async () => {
-        const claudeMem = takeBackClaudeMemFirst(paths, options.cliBundle);
-        // Inside the lock: the settings can change while the lock waits (a `gateway on`, a hand
-        // edit), so the address each file gets is read now, not before the wait.
-        const addresses = offWrites(settingsFiles, paths.stateDir);
-        // A personal file kept for stage 2 must keep its `.git/info/exclude` line too: the line
-        // is a separate `file-line` entry, and removing it here would let git see the file
-        // (holding Anthropic's address) and commit it to the team. So the exclusion lines stay
-        // tracked while any address is written; stage 2 removes them with the personal files.
-        const excludeFiles =
-          addresses.size === 0
-            ? []
-            : Object.entries(changed)
-                .filter(
-                  ([, entry]) =>
-                    entry.kinds.includes("file-line") &&
-                    entry.lines?.includes(PERSONAL_EXCLUDE_LINE),
-                )
-                .map(([file]) => file);
-        const results = restore(paths.stateDir, {
-          except: [...routerFiles, ...excludeFiles, ...claudeMem.heldBack],
-          writeInstead: (file, path) => {
-            const address = addresses.get(file);
-            return samePath(path, BASE_URL_PATH) && address !== undefined
-              ? { value: address }
-              : undefined;
-          },
-        });
-        print(results, short);
-        for (const line of copies) console.log(line);
-        // A retired model key is removed in this same write: a running session keeps the slot
-        // name and now sends it to Anthropic, which does not know it, so it fails until it
-        // restarts. Say so; the address key's change needs no restart.
-        const removedRetired = results.some((result) =>
-          result.details.some((detail) =>
-            RETIRED_GATEWAY_ENV_KEYS.some((key) => detail.includes(key)),
-          ),
-        );
-        if (removedRetired) {
-          console.log(
-            "  The retired model keys are removed, and apply at each session's next restart: until then a running session sends its slot name to Anthropic and fails.",
+        const claudeMem = takeBackClaudeMemFirst(paths, options.cliBundle, hadLauncher);
+        // The rerun line is printed last, also when the pass below throws (an `owned.json` that
+        // cannot be read stops it): the person still needs the command that works then.
+        try {
+          // Inside the lock: the settings can change while the lock waits (a `gateway on`, a hand
+          // edit), so the address each file gets is read now, not before the wait.
+          const addresses = offWrites(settingsFiles, paths.stateDir);
+          // A personal file kept for stage 2 must keep its `.git/info/exclude` line too: the line
+          // is a separate `file-line` entry, and removing it here would let git see the file
+          // (holding Anthropic's address) and commit it to the team. So the exclusion lines stay
+          // tracked while any address is written; stage 2 removes them with the personal files.
+          const excludeFiles =
+            addresses.size === 0
+              ? []
+              : Object.entries(changed)
+                  .filter(
+                    ([, entry]) =>
+                      entry.kinds.includes("file-line") &&
+                      entry.lines?.includes(PERSONAL_EXCLUDE_LINE),
+                  )
+                  .map(([file]) => file);
+          const results = restore(paths.stateDir, {
+            except: [...routerFiles, ...excludeFiles, ...claudeMem.heldBack],
+            writeInstead: (file, path) => {
+              const address = addresses.get(file);
+              return samePath(path, BASE_URL_PATH) && address !== undefined
+                ? { value: address }
+                : undefined;
+            },
+          });
+          print(results, short);
+          for (const line of copies) console.log(line);
+          // A retired model key is removed in this same write: a running session keeps the slot
+          // name and now sends it to Anthropic, which does not know it, so it fails until it
+          // restarts. Say so; the address key's change needs no restart.
+          const removedRetired = results.some((result) =>
+            result.details.some((detail) =>
+              RETIRED_GATEWAY_ENV_KEYS.some((key) => detail.includes(key)),
+            ),
           );
+          if (removedRetired) {
+            console.log(
+              "  The retired model keys are removed, and apply at each session's next restart: until then a running session sends its slot name to Anthropic and fails.",
+            );
+          }
+          const mcp = removeMcp(paths, options, short);
+          for (const line of mcp.lines) console.log(line);
+          for (const line of removeBrowser(paths, browserRecord, options.runner).lines) {
+            console.log(line);
+          }
+          forgetInstructionChoice(paths.stateDir, short);
+          console.log(
+            stageOneDone(
+              paths,
+              options.cliBundle,
+              addresses.size > 0,
+              process.execPath,
+              hadLauncher,
+            ),
+          );
+          return !mcp.ok || !claudeMem.ok || results.some((r) => r.action === "no-backup") ? 1 : 0;
+        } finally {
+          claudeMem.printRerun();
         }
-        const mcp = removeMcp(paths, options, short);
-        for (const line of mcp.lines) console.log(line);
-        for (const line of removeBrowser(paths, browserRecord, options.runner).lines) {
-          console.log(line);
-        }
-        forgetInstructionChoice(paths.stateDir, short);
-        console.log(stageOneDone(paths, options.cliBundle, addresses.size > 0));
-        claudeMem.printRerun();
-        return !mcp.ok || !claudeMem.ok || results.some((r) => r.action === "no-backup") ? 1 : 0;
       },
       { waitMs: 10_000 },
     );
@@ -606,37 +630,40 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
             break;
         }
       }
-      const claudeMem = takeBackClaudeMemFirst(paths, options.cliBundle);
-      const results = restore(paths.stateDir, { except: claudeMem.heldBack });
-      if (definitionTracked) service.forget(options.runner);
-      // The MCP servers setup registered, and the record of them.
-      const mcp = removeMcp(paths, options, short);
-      const browser = removeBrowser(paths, browserRecord, options.runner);
-      // The router is gone: a setup that did not finish has nothing left to finish.
-      rmSync(restartPendingFile(paths.stateDir), { force: true });
-      // So is its limit state: no status line or alert may read a stale fallback from it.
-      const stateGone = routerTracked && existsSync(paths.gatewayStateFile);
-      if (stateGone) rmSync(paths.gatewayStateFile, { force: true });
-      print(results, short);
-      if (stateGone) {
-        console.log(`- ${short(paths.gatewayStateFile)}: removed (the router's limit state)`);
-      }
-      for (const line of mcp.lines) console.log(line);
-      for (const line of browser.lines) console.log(line);
-      const forgotInstructions = forgetInstructionChoice(paths.stateDir, short);
-      const forgot = forgotInstructions || claudeMem.printed;
-      if (
-        results.length === 0 &&
-        !stateGone &&
-        mcp.lines.length === 0 &&
-        browser.lines.length === 0
-      ) {
-        if (!forgot) console.log("Nothing to restore: cc-smart-dev-kit has nothing in any file.");
+      const claudeMem = takeBackClaudeMemFirst(paths, options.cliBundle, hadLauncher);
+      // Printed last, also when the pass throws: see stage 1.
+      try {
+        const results = restore(paths.stateDir, { except: claudeMem.heldBack });
+        if (definitionTracked) service.forget(options.runner);
+        // The MCP servers setup registered, and the record of them.
+        const mcp = removeMcp(paths, options, short);
+        const browser = removeBrowser(paths, browserRecord, options.runner);
+        // The router is gone: a setup that did not finish has nothing left to finish.
+        rmSync(restartPendingFile(paths.stateDir), { force: true });
+        // So is its limit state: no status line or alert may read a stale fallback from it.
+        const stateGone = routerTracked && existsSync(paths.gatewayStateFile);
+        if (stateGone) rmSync(paths.gatewayStateFile, { force: true });
+        print(results, short);
+        if (stateGone) {
+          console.log(`- ${short(paths.gatewayStateFile)}: removed (the router's limit state)`);
+        }
+        for (const line of mcp.lines) console.log(line);
+        for (const line of browser.lines) console.log(line);
+        const forgotInstructions = forgetInstructionChoice(paths.stateDir, short);
+        const forgot = forgotInstructions || claudeMem.printed;
+        if (
+          results.length === 0 &&
+          !stateGone &&
+          mcp.lines.length === 0 &&
+          browser.lines.length === 0
+        ) {
+          if (!forgot) console.log("Nothing to restore: cc-smart-dev-kit has nothing in any file.");
+          return claudeMem.ok ? 0 : 1;
+        }
+        return !mcp.ok || !claudeMem.ok || results.some((r) => r.action === "no-backup") ? 1 : 0;
+      } finally {
         claudeMem.printRerun();
-        return claudeMem.ok ? 0 : 1;
       }
-      claudeMem.printRerun();
-      return !mcp.ok || !claudeMem.ok || results.some((r) => r.action === "no-backup") ? 1 : 0;
     },
     { waitMs: 10_000 },
   );
