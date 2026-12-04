@@ -812,6 +812,21 @@ describe("a settings file the take-back leaves empty", () => {
     expect(dry.changes).toEqual(takeBackClaudeMem(w.paths, { dryRun: false }).changes);
   });
 
+  test("a file the kit created that already holds `{ }`: nothing to write, so the dry run and a real run agree, and the file stays", () => {
+    const w = tracked(true);
+    // The key is gone already (the person took it out by hand); the record still names it.
+    writeFileSync(w.file, "{ }\n");
+    const before = w.state();
+    const dry = takeBackClaudeMem(w.paths, { dryRun: true });
+    expect(w.state()).toEqual(before);
+    const real = takeBackClaudeMem(w.paths, { dryRun: false });
+    expect(dry.changes).toEqual(real.changes);
+    expect(dry.info).toEqual(real.info);
+    expect(real.changes).not.toContain(REMOVED);
+    expect(existsSync(w.file)).toBe(true);
+    expect(readFileSync(w.file, "utf8")).toBe("{ }\n");
+  });
+
   test("a file the person or claude-mem made stays, empty: one the kit tracked, and one it never did", () => {
     const person = tracked(false);
     const back = takeBackClaudeMem(person.paths, { dryRun: false });

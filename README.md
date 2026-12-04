@@ -450,7 +450,11 @@ warning about `autoMemoryEnabled`. Setup reads the user level only: `~/.claude/s
 its environment, never a project's files, and prints one line at most. `doctor` reads the folder
 it runs in too: a project's `.claude/settings.local.json` or `.claude/settings.json` with
 `autoMemoryEnabled: false` turns memory off, and it names which. Neither reads managed
-(enterprise) settings. [Design](docs/design/setup.md#auto-memory); what is
+(enterprise) settings. When the variable comes from your shell, the fix names the shell and the
+settings file whose `env` sets it. Setup, and `doctor` outside a project, end it by sending you
+to `cc-smart-dev-kit doctor` in the project's folder, which names that file; `doctor` in a project
+whose files it read and found none says instead that the kit does not read managed settings, so
+check there too. [Design](docs/design/setup.md#auto-memory); what is
 not proved against Claude Code is in [its
 contract](docs/claude-code-contract.md#relied-on-not-proved-yet).
 
@@ -997,7 +1001,8 @@ as one JSON object instead: `format`, `version`, `ok`, `counts`, and `groups`, e
   `.claude/settings.local.json` (a `true` there is read over your user `false`);
   `CLAUDE_CODE_DISABLE_AUTO_MEMORY` set to `1`, `true`, `yes` or `on` (in any casing), one line for
   the one value Claude Code uses: the `env` of the strongest of those three files that sets it, or
-  the environment `doctor` runs in when none does. When that value is `0`, `false`, `no` or `off`,
+  the environment `doctor` runs in when none does (in a project, its fix ends with the note that the kit
+  does not read managed settings). When that value is `0`, `false`, `no` or `off`,
   it forces memory on: one `·` line says where it is set, and no `autoMemoryEnabled` warning is
   printed; an empty or other value decides nothing. With no project in the folder, only the user
   level is read; managed (enterprise) settings are not read. `~/.claude/settings.json` or the

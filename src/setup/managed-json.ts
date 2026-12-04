@@ -234,9 +234,11 @@ function toRecord(entry: unknown, file: string): OwnedRecord {
 function readOwned(stateDir: string): OwnedState {
   const file = ownedFile(stateDir);
   if (!existsSync(file)) return {};
+  // Read before the parse: a file that cannot be opened is not "invalid JSON".
+  const text = readFileSync(file, "utf8");
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(file, "utf8"));
+    parsed = JSON.parse(text);
   } catch (error) {
     throw new Error(`${file} is not valid JSON (${jsonParseReason(error)})`);
   }

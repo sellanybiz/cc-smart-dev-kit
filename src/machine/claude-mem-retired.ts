@@ -518,7 +518,11 @@ function takeBackRecords(
       );
     }
   }
-  return options.dryRun ? emptiedBy(read.data, result.changes) : isEmptyFile(file);
+  // A dry run wrote nothing, so with changes it simulates the write (which leaves `{}` for an
+  // empty object); with none the file is as it is, and a real run asks the same of the file.
+  return options.dryRun && result.changes.length > 0
+    ? emptiedBy(read.data, result.changes)
+    : isEmptyFile(file);
 }
 
 /**

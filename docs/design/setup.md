@@ -274,7 +274,12 @@ line for each thing that turns auto memory off, never a failure. The things it l
   the shell's value (below). So the value in force is the `env` of the strongest settings file
   that sets the variable (the local project file, then the shared project file, then the user
   file), and only when no file sets it, the process environment. A value that turns memory off
-  gives one `!` line that names only that place, with a fix that works there. Inside a Claude Code
+  gives one `!` line that names only that place, with a fix that works there. For the shell's
+  value the fix names the shell and the settings file whose `env` sets it, and then one more
+  step: with no project file read (setup, or `doctor` outside a project) it sends the person to
+  `cc-smart-dev-kit doctor` in the project's folder; with project files read and none setting the
+  variable it says instead that the kit does not read managed settings, because `doctor` has just
+  looked and sending the person to run it again would tell them nothing. Inside a Claude Code
   session the shell's copy and the settings' copy are one switch, so they are one line too;
 - **The values** are the env-vars page's for a variable that turns a behavior on or off, in any
   casing: `1`, `true`, `yes` and `on` turn memory off; `0`, `false`, `no` and `off` force it on
