@@ -1430,11 +1430,15 @@ import { join as join7 } from "path";
 // src/setup/user-json.ts
 import { readFileSync as readFileSync6 } from "fs";
 var BOM = "\uFEFF";
+var QUOTED = /"[\s\S]*"|'[^']*'/g;
 function withoutBom(text) {
   return text.startsWith(BOM) ? text.slice(BOM.length) : text;
 }
 function parseUserJson(text) {
   return JSON.parse(withoutBom(text));
+}
+function jsonParseReason(error) {
+  return messageOf(error).replace(QUOTED, "\u2026");
 }
 function readUserJson(file) {
   return parseUserJson(readFileSync6(file, "utf8"));
@@ -1479,8 +1483,7 @@ function parseJsonObject(text, file) {
   try {
     parsed = parseUserJson(text);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`${file} is not valid JSON (${reason}). Fix it by hand, then run again.`);
+    throw new Error(`${file} is not valid JSON (${jsonParseReason(error)}). Fix it by hand, then run again.`);
   }
   if (!isObject(parsed))
     throw new Error(`${file} must hold a JSON object.`);
@@ -1510,7 +1513,12 @@ function readOwned(stateDir) {
   const file = ownedFile(stateDir);
   if (!existsSync5(file))
     return {};
-  const parsed = JSON.parse(readFileSync7(file, "utf8"));
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync7(file, "utf8"));
+  } catch (error) {
+    throw new Error(`${file} is not valid JSON (${jsonParseReason(error)})`);
+  }
   if (!isObject(parsed))
     throw new Error(`Invalid ${file}: expected an object`);
   const owned = {};
@@ -2484,7 +2492,7 @@ function restoreWholeFile(file, entry, stateDir) {
     ...result.backup && { savedAs: result.backup }
   };
 }
-function isEmpty(file) {
+function isEmptyFile(file) {
   if (!existsSync11(file))
     return false;
   const text = readFileSync13(file, "utf8").trim();
@@ -2535,7 +2543,7 @@ function restorePartly(file, entry, stateDir, options) {
       details.push(`the line ${JSON.stringify(line)}`);
     savedAs ??= result.backup;
   }
-  if (createdByUs(entry) && isEmpty(file)) {
+  if (createdByUs(entry) && isEmptyFile(file)) {
     const backup = removeManagedFile(stateDir, file);
     return { file, action: "removed", details, savedAs: savedAs ?? backup };
   }

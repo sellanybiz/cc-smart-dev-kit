@@ -6445,11 +6445,16 @@ function withoutBom(text) {
 function parseUserJson(text) {
   return JSON.parse(withoutBom(text));
 }
+function jsonParseReason(error) {
+  return messageOf(error).replace(QUOTED, "\u2026");
+}
 function readUserJson(file) {
   return parseUserJson(readFileSync6(file, "utf8"));
 }
-var BOM = "\uFEFF";
-var init_user_json = () => {};
+var BOM = "\uFEFF", QUOTED;
+var init_user_json = __esm(() => {
+  QUOTED = /"[\s\S]*"|'[^']*'/g;
+});
 
 // src/hooks/detached.ts
 import { spawn } from "child_process";
@@ -6796,8 +6801,7 @@ function parseJsonObject(text, file) {
   try {
     parsed = parseUserJson(text);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`${file} is not valid JSON (${reason}). Fix it by hand, then run again.`);
+    throw new Error(`${file} is not valid JSON (${jsonParseReason(error)}). Fix it by hand, then run again.`);
   }
   if (!isObject2(parsed))
     throw new Error(`${file} must hold a JSON object.`);
@@ -6827,7 +6831,12 @@ function readOwned(stateDir) {
   const file = ownedFile(stateDir);
   if (!existsSync6(file))
     return {};
-  const parsed = JSON.parse(readFileSync11(file, "utf8"));
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync11(file, "utf8"));
+  } catch (error) {
+    throw new Error(`${file} is not valid JSON (${jsonParseReason(error)})`);
+  }
   if (!isObject2(parsed))
     throw new Error(`Invalid ${file}: expected an object`);
   const owned = {};
@@ -20216,6 +20225,10 @@ function checkStatus(check) {
     return "info";
   return "ok";
 }
+function notChecked(label, error, file) {
+  const why = file === undefined ? messageOf(error) : `${file} cannot be read: ${messageOf(error)}`;
+  return { ok: true, info: true, text: `${label}: not checked, ${why}` };
+}
 
 // src/cli/ui/out.ts
 var UNICODE_MARKS = {
@@ -20876,6 +20889,14 @@ function projectSettingsFiles(projectDir) {
     join22(projectDir, ".claude", "settings.json"),
     join22(projectDir, ".claude", "settings.local.json")
   ];
+}
+function strongestSetting(files, read) {
+  for (const file of [...files].reverse()) {
+    const value = read(file);
+    if (value !== undefined)
+      return { file, value };
+  }
+  return null;
 }
 function allWiredHandlers(file) {
   const hooks = hooksOf(file);
@@ -23202,7 +23223,7 @@ import {
   unlinkSync as unlinkSync4
 } from "fs";
 import { dirname as dirname15, join as join32 } from "path";
-var PARSER_FINGERPRINT = "b4ddefd90e808d718df2d5b0eeceb0d5d857f4b4460dc729d35c5658de9234ea";
+var PARSER_FINGERPRINT = "a78ae3ab3052c21673046805dc9d1755777ef0f8e75227261fba5ba892398b45";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -34786,231 +34807,9 @@ function heavyJobChecks(paths, limits, platform = hostPlatform()) {
 // src/machine/claude-mem-retired.ts
 init_build_info();
 init_paths2();
-import { existsSync as existsSync53, rmSync as rmSync13 } from "fs";
-import { join as join62 } from "path";
+import { existsSync as existsSync54, rmSync as rmSync13 } from "fs";
+import { join as join63 } from "path";
 init_managed_json();
-init_write();
-var CLAUDE_MEM_RETIRED_IN = "7.0.0";
-var KEY_PREFIX = "CLAUDE_MEM_";
-var CHOICES_FILE = "claude-mem-choices.json";
-var FAILURE_CHARS = 300;
-var isClaudeMemRecord = (record) => record.path.at(-1)?.startsWith(KEY_PREFIX) ?? false;
-function claudeMemLeftovers(paths) {
-  const files = [];
-  for (const file of ownedFiles(paths.stateDir)) {
-    const records = ownedRecords(paths.stateDir, file).filter(isClaudeMemRecord);
-    if (records.length > 0)
-      files.push({ file, records });
-  }
-  return { files, choicesFile: choicesFileOf(paths) };
-}
-function choicesFileOf(paths) {
-  const choicesFile = join62(paths.stateDir, CHOICES_FILE);
-  return existsSync53(choicesFile) ? choicesFile : null;
-}
-function failureText(error, file, home) {
-  return maskedLine(messageOf(error).replaceAll(file, tildify(file, home)), [], FAILURE_CHARS);
-}
-function readSettingsFile(file) {
-  try {
-    return readJsonObject(file);
-  } catch {
-    return null;
-  }
-}
-function repairOwnedFile(paths) {
-  return `repair ${tildify(ownedFile(paths.stateDir), paths.home)} by hand (it lists the keys ${PLUGIN} owns; ${COMMAND} restore needs it)`;
-}
-var KEEPER_NOTE = "  If you keep claude-mem, its to-do list and memory-use block come back at session start, and its summaries run on its own default, on your Claude login. " + 'To avoid that, uninstall claude-mem, or set CLAUDE_MEM_WORK_STATE_ENABLED and CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED to "false" by hand in its settings.';
-function claudeMemLeftoverCheck(paths) {
-  let left;
-  try {
-    left = claudeMemLeftovers(paths);
-  } catch (error) {
-    const owned = ownedFile(paths.stateDir);
-    return {
-      ok: false,
-      text: `what an older ${PLUGIN} left in claude-mem's settings cannot be found: ${failureText(error, owned, paths.home)}`,
-      fix: `${repairOwnedFile(paths)}, then run ${COMMAND} setup`
-    };
-  }
-  const owed = left.files.map(({ file, records }) => `${records.length === 1 ? "one key" : `${records.length} keys`} in ${tildify(file, paths.home)}`);
-  if (left.choicesFile !== null) {
-    owed.push(`the choices file ${tildify(left.choicesFile, paths.home)}`);
-  }
-  if (owed.length === 0)
-    return null;
-  const unreadable = left.files.filter(({ file }) => readSettingsFile(file) === null).map(({ file }) => tildify(file, paths.home));
-  return {
-    ok: false,
-    text: `${PLUGIN} no longer manages claude-mem (${CLAUDE_MEM_RETIRED_IN}), and setup has not taken back ${owed.join(", ")} yet`,
-    fix: unreadable.length === 0 ? `${COMMAND} setup` : `repair or delete ${unreadable.join(", ")} (claude-mem's own settings, which setup cannot read), then run ${COMMAND} setup`
-  };
-}
-
-// src/setup/auto-memory.ts
-init_build_info();
-
-// src/update/opt-out.ts
-init_user_json();
-var UPDATE_BLOCKING_VARS = [
-  "DISABLE_AUTOUPDATER",
-  "DISABLE_UPDATES",
-  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
-];
-var FORCE_PLUGIN_UPDATES_VAR = "FORCE_AUTOUPDATE_PLUGINS";
-function isSet(value) {
-  if (typeof value !== "string")
-    return false;
-  return !["", "0", "false", "no", "off"].includes(value.trim().toLowerCase());
-}
-function settingsEnv(settingsFile) {
-  try {
-    const parsed = readUserJson(settingsFile);
-    const env = parsed?.env;
-    return typeof env === "object" && env !== null && !Array.isArray(env) ? env : {};
-  } catch {
-    return {};
-  }
-}
-function updateOptOuts(env, fromSettings) {
-  const where = (name) => ({
-    inEnv: isSet(env[name]),
-    inSettings: isSet(fromSettings[name]),
-    name
-  });
-  const force = where(FORCE_PLUGIN_UPDATES_VAR);
-  if (force.inEnv || force.inSettings)
-    return { blocking: [], forced: true };
-  const blocking = UPDATE_BLOCKING_VARS.map(where).filter((v) => v.inEnv || v.inSettings);
-  return { blocking, forced: false };
-}
-
-// src/setup/auto-memory.ts
-init_managed_json();
-init_write();
-var AUTO_MEMORY_KEY = ["autoMemoryEnabled"];
-var AUTO_MEMORY_OFF_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
-var KEY_NAME = AUTO_MEMORY_KEY.join(".");
-var TURN_ON = "to turn it on, remove the key or use /memory";
-function autoMemoryState(settingsFile, stateDir) {
-  const current = getKey(readJsonObject(settingsFile).data, AUTO_MEMORY_KEY);
-  const whose = ownership(ownedRecords(stateDir, realTarget(settingsFile)), AUTO_MEMORY_KEY, current);
-  if (current.found) {
-    return whose === "ours" && current.value === true ? { kind: "ours" } : { kind: "yours", value: current.value };
-  }
-  return whose === "none" ? { kind: "unset" } : { kind: "removed" };
-}
-function autoMemoryLine(state, settingsFile) {
-  switch (state.kind) {
-    case "ours":
-      return {
-        mark: "info",
-        text: `auto memory: on (${KEY_NAME} is true in ${settingsFile}, set by ${COMMAND}); /memory in Claude Code turns it off`
-      };
-    case "yours":
-      if (state.value === true) {
-        return {
-          mark: "info",
-          text: `auto memory: on (your own ${KEY_NAME} in ${settingsFile})`
-        };
-      }
-      return {
-        mark: "warn",
-        text: state.value === false ? `auto memory is off by your own ${KEY_NAME} in ${settingsFile}, and the kit keeps lasting facts there; ${TURN_ON}` : `auto memory may be off: your own ${KEY_NAME} in ${settingsFile} is ${JSON.stringify(state.value)}, not true, and the kit keeps lasting facts there; ${TURN_ON}`
-      };
-    case "removed":
-      return {
-        mark: "info",
-        text: `auto memory: Claude Code's own default, which is on in a local session (you removed ${KEY_NAME} from ${settingsFile}; ${COMMAND} leaves it removed)`
-      };
-    case "unset":
-      return {
-        mark: "info",
-        text: `auto memory: Claude Code's own default, which is on in a local session; to have the kit set it too, run: ${COMMAND} setup`
-      };
-  }
-}
-function switchValue2(options) {
-  const strongestFirst = [...[...options.projectFiles].reverse(), options.userFile];
-  for (const file of strongestFirst) {
-    const value = settingsEnv(file)[AUTO_MEMORY_OFF_ENV];
-    if (typeof value === "string")
-      return { value, place: `the env of ${options.shown(file)}` };
-  }
-  const value = options.env[AUTO_MEMORY_OFF_ENV];
-  return value === undefined ? null : { value, place: "your environment" };
-}
-function autoMemoryOff(options) {
-  const used = switchValue2(options);
-  if (used !== null && !isSet(used.value) && used.value.trim() !== "") {
-    return { forcedOn: { value: used.value, place: used.place }, switches: [], turnedOnBy: null };
-  }
-  const switches = [];
-  if (used !== null && isSet(used.value)) {
-    switches.push({
-      fix: `remove ${AUTO_MEMORY_OFF_ENV} from ${used.place}`,
-      text: `${AUTO_MEMORY_OFF_ENV} is set in ${used.place}`
-    });
-  }
-  const decided = [...options.projectFiles].reverse().map((file) => ({ file, value: projectKey2(file) })).find((entry) => typeof entry.value === "boolean");
-  if (decided?.value === false) {
-    switches.push({
-      text: `${KEY_NAME} is false in ${options.shown(decided.file)}`,
-      fix: `remove ${KEY_NAME} from ${options.shown(decided.file)}, or set it to true there`
-    });
-  }
-  return { forcedOn: null, switches, turnedOnBy: decided?.value === true ? decided.file : null };
-}
-function projectKey2(file) {
-  try {
-    return getKey(readJsonObject(file).data, AUTO_MEMORY_KEY).value;
-  } catch {
-    return;
-  }
-}
-function autoMemoryOffText(entry) {
-  return `auto memory is off here: ${entry.text}`;
-}
-function autoMemoryForcedOnLine(forced) {
-  return {
-    mark: "info",
-    text: `auto memory: on (${AUTO_MEMORY_OFF_ENV} is ${JSON.stringify(forced.value)} in ${forced.place}, which forces it on whatever ${KEY_NAME} says)`
-  };
-}
-function autoMemoryProjectLine(projectFile) {
-  return {
-    mark: "info",
-    text: `auto memory: on (${KEY_NAME} is true in ${projectFile}, which Claude Code reads over your user settings)`
-  };
-}
-
-// src/setup/auto-update.ts
-init_build_info();
-init_lock();
-init_managed_json();
-init_write();
-var AUTO_UPDATE_KEY = ["extraKnownMarketplaces", MARKETPLACE, "autoUpdate"];
-function autoUpdateState(paths) {
-  const current = getKey(readJsonObject(paths.settingsFile).data, AUTO_UPDATE_KEY);
-  if (current.found) {
-    if (current.value !== true)
-      return "off";
-    const records = ownedRecords(paths.stateDir, realTarget(paths.settingsFile));
-    return ownership(records, AUTO_UPDATE_KEY, current) === "ours" ? "ours" : "yours";
-  }
-  return marketplaceAutoUpdate(paths.knownMarketplacesFile, MARKETPLACE) === true ? "known" : "off";
-}
-
-// src/cli/doctor.ts
-init_installed_plugins();
-
-// src/setup/instructions.ts
-import { existsSync as existsSync55, readdirSync as readdirSync20, readFileSync as readFileSync64, rmSync as rmSync14 } from "fs";
-import { join as join64, relative as relative5, sep as sep3 } from "path";
-init_path_compare();
-init_installed_plugins();
-init_lock();
 
 // src/setup/restore.ts
 init_path_compare();
@@ -35018,8 +34817,8 @@ init_path_compare();
 // src/setup/managed-entries.ts
 init_managed_json();
 init_write();
-import { existsSync as existsSync54, readFileSync as readFileSync63 } from "fs";
-import { join as join63 } from "path";
+import { existsSync as existsSync53, readFileSync as readFileSync63 } from "fs";
+import { join as join62 } from "path";
 var OWNED_ENTRIES_FILE = "owned-entries.json";
 var ANCHOR_SOURCE = "";
 function pathKey(path) {
@@ -35029,8 +34828,8 @@ function isOwnedEntry(value) {
   return isObject2(value) && typeof value.entry === "string" && typeof value.source === "string";
 }
 function readOwnedEntries(stateDir) {
-  const file = join63(stateDir, OWNED_ENTRIES_FILE);
-  if (!existsSync54(file))
+  const file = join62(stateDir, OWNED_ENTRIES_FILE);
+  if (!existsSync53(file))
     return {};
   const parsed = JSON.parse(readFileSync63(file, "utf8"));
   const valid = isObject2(parsed) && Object.values(parsed).every((lists) => isObject2(lists) && Object.values(lists).every((list) => Array.isArray(list) && list.every(isOwnedEntry)));
@@ -35040,7 +34839,7 @@ function readOwnedEntries(stateDir) {
   return parsed;
 }
 function writeOwnedEntries(stateDir, state) {
-  atomicWrite(join63(stateDir, OWNED_ENTRIES_FILE), `${JSON.stringify(state, null, 2)}
+  atomicWrite(join62(stateDir, OWNED_ENTRIES_FILE), `${JSON.stringify(state, null, 2)}
 `, 384);
 }
 function withRecords(state, file, key, records) {
@@ -35195,7 +34994,248 @@ var PLUGIN_CACHE = `plugins/cache/${MARKETPLACE}/${PLUGIN}/`;
 init_managed_json();
 init_write();
 
+// src/machine/claude-mem-retired.ts
+init_write();
+var CLAUDE_MEM_RETIRED_IN = "7.0.0";
+var KEY_PREFIX = "CLAUDE_MEM_";
+var CHOICES_FILE = "claude-mem-choices.json";
+var FAILURE_CHARS = 300;
+var isClaudeMemRecord = (record) => record.path.at(-1)?.startsWith(KEY_PREFIX) ?? false;
+function claudeMemLeftovers(paths) {
+  const files = [];
+  for (const file of ownedFiles(paths.stateDir)) {
+    const records = ownedRecords(paths.stateDir, file).filter(isClaudeMemRecord);
+    if (records.length > 0)
+      files.push({ file, records });
+  }
+  return { files, choicesFile: choicesFileOf(paths) };
+}
+function choicesFileOf(paths) {
+  const choicesFile = join63(paths.stateDir, CHOICES_FILE);
+  return existsSync54(choicesFile) ? choicesFile : null;
+}
+function failureText(error, file, home) {
+  return maskedLine(messageOf(error).replaceAll(file, tildify(file, home)), [], FAILURE_CHARS);
+}
+function readSettingsFile(file) {
+  try {
+    return readJsonObject(file);
+  } catch {
+    return null;
+  }
+}
+function repairOwnedFile(paths) {
+  return `repair ${tildify(ownedFile(paths.stateDir), paths.home)} by hand (it lists the keys ${PLUGIN} owns; ${COMMAND} restore needs it)`;
+}
+var KEEPER_NOTE = "  If you keep claude-mem, its to-do list and memory-use block come back at session start, and its summaries run on its own default, on your Claude login. " + 'To avoid that, uninstall claude-mem, or set CLAUDE_MEM_WORK_STATE_ENABLED and CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED to "false" by hand in its settings.';
+function claudeMemLeftoverCheck(paths) {
+  let left;
+  try {
+    left = claudeMemLeftovers(paths);
+  } catch (error) {
+    const owned = ownedFile(paths.stateDir);
+    return {
+      ok: false,
+      text: `what an older ${PLUGIN} left in claude-mem's settings cannot be found: ${failureText(error, owned, paths.home)}`,
+      fix: `${repairOwnedFile(paths)}, then run ${COMMAND} setup`
+    };
+  }
+  const owed = left.files.map(({ file, records }) => `${records.length === 1 ? "one key" : `${records.length} keys`} in ${tildify(file, paths.home)}`);
+  if (left.choicesFile !== null) {
+    owed.push(`the choices file ${tildify(left.choicesFile, paths.home)}`);
+  }
+  if (owed.length === 0)
+    return null;
+  const unreadable = left.files.filter(({ file }) => readSettingsFile(file) === null).map(({ file }) => tildify(file, paths.home));
+  return {
+    ok: false,
+    text: `${PLUGIN} no longer manages claude-mem (${CLAUDE_MEM_RETIRED_IN}), and setup has not taken back ${owed.join(", ")} yet`,
+    fix: unreadable.length === 0 ? `${COMMAND} setup` : `repair or delete ${unreadable.join(", ")} (claude-mem's own settings, which setup cannot read), then run ${COMMAND} setup`
+  };
+}
+
+// src/setup/auto-memory.ts
+init_build_info();
+
+// src/update/opt-out.ts
+init_user_json();
+var UPDATE_BLOCKING_VARS = [
+  "DISABLE_AUTOUPDATER",
+  "DISABLE_UPDATES",
+  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
+];
+var FORCE_PLUGIN_UPDATES_VAR = "FORCE_AUTOUPDATE_PLUGINS";
+function isSet(value) {
+  if (typeof value !== "string")
+    return false;
+  return !["", "0", "false", "no", "off"].includes(value.trim().toLowerCase());
+}
+function settingsEnv(settingsFile) {
+  try {
+    const parsed = readUserJson(settingsFile);
+    const env = parsed?.env;
+    return typeof env === "object" && env !== null && !Array.isArray(env) ? env : {};
+  } catch {
+    return {};
+  }
+}
+function updateOptOuts(env, fromSettings) {
+  const where = (name) => ({
+    inEnv: isSet(env[name]),
+    inSettings: isSet(fromSettings[name]),
+    name
+  });
+  const force = where(FORCE_PLUGIN_UPDATES_VAR);
+  if (force.inEnv || force.inSettings)
+    return { blocking: [], forced: true };
+  const blocking = UPDATE_BLOCKING_VARS.map(where).filter((v) => v.inEnv || v.inSettings);
+  return { blocking, forced: false };
+}
+
+// src/setup/auto-memory.ts
+init_managed_json();
+init_write();
+var AUTO_MEMORY_KEY = ["autoMemoryEnabled"];
+var AUTO_MEMORY_OFF_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
+var KEY_NAME = formatKeyPath(AUTO_MEMORY_KEY);
+var TURN_ON = "to turn it on, remove the key or use /memory";
+var LASTING_FACTS = "and the kit keeps lasting facts there";
+var TURNS_IT_OFF = "/memory in Claude Code turns it off";
+var OWN_DEFAULT = "Claude Code's own default, which is on in a local session";
+function autoMemoryState(settingsFile, stateDir) {
+  const current = getKey(readJsonObject(settingsFile).data, AUTO_MEMORY_KEY);
+  const whose = ownership(ownedRecords(stateDir, realTarget(settingsFile)), AUTO_MEMORY_KEY, current);
+  if (current.found) {
+    return whose === "ours" && current.value === true ? { kind: "ours" } : { kind: "yours", value: current.value };
+  }
+  return whose === "none" ? { kind: "unset" } : { kind: "removed" };
+}
+function autoMemoryLine(state, settingsFile) {
+  switch (state.kind) {
+    case "ours":
+      return {
+        mark: "info",
+        text: `auto memory: on (${KEY_NAME} is true in ${settingsFile}, set by ${COMMAND}); ${TURNS_IT_OFF}`
+      };
+    case "yours":
+      if (state.value === true) {
+        return {
+          mark: "info",
+          text: `auto memory: on (your own ${KEY_NAME} in ${settingsFile})`
+        };
+      }
+      return {
+        mark: "warn",
+        text: state.value === false ? `auto memory is off by your own ${KEY_NAME} in ${settingsFile}, ${LASTING_FACTS}; ${TURN_ON}` : `auto memory may be off: your own ${KEY_NAME} in ${settingsFile} is ${JSON.stringify(state.value)}, not true, ${LASTING_FACTS}; ${TURN_ON}`
+      };
+    case "removed":
+      return {
+        mark: "info",
+        text: `auto memory: ${OWN_DEFAULT} (you removed ${KEY_NAME} from ${settingsFile}; ${COMMAND} leaves it removed)`
+      };
+    case "unset":
+      return {
+        mark: "info",
+        text: `auto memory: ${OWN_DEFAULT}; to have the kit set it too, run: ${COMMAND} setup`
+      };
+  }
+}
+var PROCESS_ENV_PLACE = "the environment this command runs in";
+var PROCESS_ENV_REMOVE_FROM = `your shell, or from the settings file whose env sets it (a Claude Code session puts those there too); ${COMMAND} doctor in the project's folder names that file`;
+var SWITCH_TURNS_OFF = ["1", "true", "yes", "on"];
+var SWITCH_FORCES_ON = ["0", "false", "no", "off"];
+function readSwitch(value) {
+  const word = value.toLowerCase();
+  if (SWITCH_TURNS_OFF.includes(word))
+    return "turnsOff";
+  return SWITCH_FORCES_ON.includes(word) ? "forcesOn" : null;
+}
+function switchValue2(options) {
+  const fromFile = strongestSetting([options.userFile, ...options.projectFiles], (file) => {
+    const value = settingsEnv(file)[AUTO_MEMORY_OFF_ENV];
+    return typeof value === "string" ? value : undefined;
+  });
+  if (fromFile !== null) {
+    const place = `the env of ${options.shown(fromFile.file)}`;
+    return { value: fromFile.value, place, removeFrom: place };
+  }
+  const value = options.env[AUTO_MEMORY_OFF_ENV];
+  return value === undefined ? null : { value, place: PROCESS_ENV_PLACE, removeFrom: PROCESS_ENV_REMOVE_FROM };
+}
+function autoMemoryOff(options) {
+  const used = switchValue2(options);
+  const reading = used === null ? null : readSwitch(used.value);
+  if (used !== null && reading === "forcesOn") {
+    return { forcedOn: { value: used.value, place: used.place }, switches: [], turnedOnBy: null };
+  }
+  const switches = [];
+  if (used !== null && reading === "turnsOff") {
+    switches.push({
+      fix: `remove ${AUTO_MEMORY_OFF_ENV} from ${used.removeFrom}`,
+      text: `${AUTO_MEMORY_OFF_ENV} is set in ${used.place}`
+    });
+  }
+  const decided = strongestSetting(options.projectFiles, (file) => {
+    const value = projectKey2(file);
+    return typeof value === "boolean" ? value : undefined;
+  });
+  if (decided?.value === false) {
+    switches.push({
+      text: `${KEY_NAME} is false in ${options.shown(decided.file)}`,
+      fix: `remove ${KEY_NAME} from ${options.shown(decided.file)}, or set it to true there`
+    });
+  }
+  return { forcedOn: null, switches, turnedOnBy: decided?.value === true ? decided.file : null };
+}
+function projectKey2(file) {
+  try {
+    return getKey(readJsonObject(file).data, AUTO_MEMORY_KEY).value;
+  } catch {
+    return;
+  }
+}
+function autoMemoryOffText(entry) {
+  return `auto memory is off here: ${entry.text}`;
+}
+function autoMemoryForcedOnLine(forced) {
+  return {
+    mark: "info",
+    text: `auto memory: on (${AUTO_MEMORY_OFF_ENV} is ${JSON.stringify(forced.value)} in ${forced.place}, which forces it on whatever ${KEY_NAME} says)`
+  };
+}
+function autoMemoryProjectLine(projectFile) {
+  return {
+    mark: "info",
+    text: `auto memory: on (${KEY_NAME} is true in ${projectFile}, which Claude Code reads over your user settings)`
+  };
+}
+
+// src/setup/auto-update.ts
+init_build_info();
+init_lock();
+init_managed_json();
+init_write();
+var AUTO_UPDATE_KEY = ["extraKnownMarketplaces", MARKETPLACE, "autoUpdate"];
+function autoUpdateState(paths) {
+  const current = getKey(readJsonObject(paths.settingsFile).data, AUTO_UPDATE_KEY);
+  if (current.found) {
+    if (current.value !== true)
+      return "off";
+    const records = ownedRecords(paths.stateDir, realTarget(paths.settingsFile));
+    return ownership(records, AUTO_UPDATE_KEY, current) === "ours" ? "ours" : "yours";
+  }
+  return marketplaceAutoUpdate(paths.knownMarketplacesFile, MARKETPLACE) === true ? "known" : "off";
+}
+
+// src/cli/doctor.ts
+init_installed_plugins();
+
 // src/setup/instructions.ts
+import { existsSync as existsSync55, readdirSync as readdirSync20, readFileSync as readFileSync64, rmSync as rmSync14 } from "fs";
+import { join as join64, relative as relative5, sep as sep3 } from "path";
+init_path_compare();
+init_installed_plugins();
+init_lock();
 init_write();
 var ALWAYS_ON_FILE = "core.md";
 function optOutFile(stateDir) {
@@ -39576,23 +39616,22 @@ async function worktreeLines(config, sources, checkout, env) {
   return lines;
 }
 function baseRefOf2(sources) {
-  let baseRef = null;
-  for (const file of sources) {
+  return strongestSetting(sources, (file) => {
     if (!existsSync63(file))
-      continue;
+      return;
     try {
       const parsed = readUserJson(file);
       if (typeof parsed !== "object" || parsed === null)
-        continue;
+        return;
       const worktree = parsed.worktree;
       if (typeof worktree !== "object" || worktree === null)
-        continue;
+        return;
       const value = worktree.baseRef;
-      if (typeof value === "string")
-        baseRef = value;
-    } catch {}
-  }
-  return baseRef;
+      return typeof value === "string" ? value : undefined;
+    } catch {
+      return;
+    }
+  })?.value ?? null;
 }
 function readPluginHooks(file) {
   const parsed = JSON.parse(readFileSync70(file, "utf8"));
@@ -40031,7 +40070,7 @@ function planCapChecks(cwd, env, paths, config) {
   try {
     cap = resolvePlans(paths, config).maxPhases;
   } catch (error) {
-    return [{ ok: true, info: true, text: `project plans: not checked, ${messageOf(error)}` }];
+    return [notChecked("project plans", error)];
   }
   const read = readWorkStore(paths, (db) => allTasks(db, context.project));
   if (read.state !== "ready")
@@ -40442,10 +40481,6 @@ function checkAutoUpdate(paths) {
       };
   }
 }
-function notChecked(label, error, file) {
-  const why = file === undefined ? messageOf(error) : `${file} cannot be read: ${messageOf(error)}`;
-  return { ok: true, info: true, text: `${label}: not checked, ${why}` };
-}
 function checkMaxSubagents(paths) {
   const file = tildify(paths.settingsFile, paths.home);
   try {
@@ -40479,7 +40514,8 @@ async function autoMemoryChecks(paths, env, project) {
   try {
     line = autoMemoryLine(autoMemoryState(paths.settingsFile, paths.stateDir), file);
   } catch (error) {
-    return [...warnings, notChecked("auto memory", error)];
+    const shown = [paths.settingsFile, ownedFile(paths.stateDir)].reduce((text, path) => text.replaceAll(path, tildify(path, paths.home)), messageOf(error));
+    return [...warnings, notChecked("auto memory", shown)];
   }
   if (line.mark === "warn" && off.turnedOnBy === null) {
     warnings.push({ ok: true, warn: true, text: line.text });

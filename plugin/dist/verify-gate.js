@@ -324,11 +324,15 @@ import { existsSync as existsSync2 } from "fs";
 // src/setup/user-json.ts
 import { readFileSync as readFileSync3 } from "fs";
 var BOM = "\uFEFF";
+var QUOTED = /"[\s\S]*"|'[^']*'/g;
 function withoutBom(text) {
   return text.startsWith(BOM) ? text.slice(BOM.length) : text;
 }
 function parseUserJson(text) {
   return JSON.parse(withoutBom(text));
+}
+function jsonParseReason(error) {
+  return messageOf(error).replace(QUOTED, "\u2026");
 }
 function readUserJson(file) {
   return parseUserJson(readFileSync3(file, "utf8"));
@@ -567,7 +571,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "b4ddefd90e808d718df2d5b0eeceb0d5d857f4b4460dc729d35c5658de9234ea";
+var PARSER_FINGERPRINT = "a78ae3ab3052c21673046805dc9d1755777ef0f8e75227261fba5ba892398b45";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -2554,8 +2558,7 @@ function parseJsonObject(text, file) {
   try {
     parsed = parseUserJson(text);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`${file} is not valid JSON (${reason}). Fix it by hand, then run again.`);
+    throw new Error(`${file} is not valid JSON (${jsonParseReason(error)}). Fix it by hand, then run again.`);
   }
   if (!isObject(parsed))
     throw new Error(`${file} must hold a JSON object.`);

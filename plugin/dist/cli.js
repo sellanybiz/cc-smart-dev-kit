@@ -1213,6 +1213,11 @@ var init_doctor = __esm(() => {
   TOKEN_COMMAND = `${COMMAND} browser token`;
 });
 
+// src/error-message.ts
+function messageOf(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
 // src/setup/user-json.ts
 import { readFileSync as readFileSync7 } from "fs";
 function withoutBom(text) {
@@ -1221,11 +1226,16 @@ function withoutBom(text) {
 function parseUserJson(text) {
   return JSON.parse(withoutBom(text));
 }
+function jsonParseReason(error) {
+  return messageOf(error).replace(QUOTED, "\u2026");
+}
 function readUserJson(file) {
   return parseUserJson(readFileSync7(file, "utf8"));
 }
-var BOM = "\uFEFF";
-var init_user_json = () => {};
+var BOM = "\uFEFF", QUOTED;
+var init_user_json = __esm(() => {
+  QUOTED = /"[\s\S]*"|'[^']*'/g;
+});
 
 // src/setup/managed-json.ts
 import { createHash } from "crypto";
@@ -1262,8 +1272,7 @@ function parseJsonObject(text, file) {
   try {
     parsed = parseUserJson(text);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`${file} is not valid JSON (${reason}). Fix it by hand, then run again.`);
+    throw new Error(`${file} is not valid JSON (${jsonParseReason(error)}). Fix it by hand, then run again.`);
   }
   if (!isObject(parsed))
     throw new Error(`${file} must hold a JSON object.`);
@@ -1293,7 +1302,12 @@ function readOwned(stateDir) {
   const file = ownedFile(stateDir);
   if (!existsSync7(file))
     return {};
-  const parsed = JSON.parse(readFileSync8(file, "utf8"));
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync8(file, "utf8"));
+  } catch (error) {
+    throw new Error(`${file} is not valid JSON (${jsonParseReason(error)})`);
+  }
   if (!isObject(parsed))
     throw new Error(`Invalid ${file}: expected an object`);
   const owned = {};
@@ -7699,11 +7713,6 @@ var init_zod = __esm(() => {
   init_external();
 });
 
-// src/error-message.ts
-function messageOf(error) {
-  return error instanceof Error ? error.message : String(error);
-}
-
 // src/gateway/history.ts
 import { Database } from "bun:sqlite";
 import { mkdirSync as mkdirSync5, statSync as statSync4 } from "fs";
@@ -9287,6 +9296,10 @@ function checkStatus(check) {
   if (check.info === true)
     return "info";
   return "ok";
+}
+function notChecked(label, error, file) {
+  const why = file === undefined ? messageOf(error) : `${file} cannot be read: ${messageOf(error)}`;
+  return { ok: true, info: true, text: `${label}: not checked, ${why}` };
 }
 function groupTitle(group) {
   return CHECK_GROUPS.find((entry) => entry.id === group)?.title ?? group;
@@ -21598,7 +21611,7 @@ function checkedCacheProblem(paths, exists = existsSync20) {
     return `cannot be written${code === undefined ? "" : ` (${code})`}`;
   }
 }
-var PARSER_FINGERPRINT = "b4ddefd90e808d718df2d5b0eeceb0d5d857f4b4460dc729d35c5658de9234ea", CHECKED_DIR = "checked", CHECKED_CACHE_LIMIT = 64, CHECKED_FILE_MAX_BYTES, CHECKED_TEMP_MAX_AGE_MS = 60000, ENTRY_FORMAT = 1, TEMP_NAME, PARSE;
+var PARSER_FINGERPRINT = "a78ae3ab3052c21673046805dc9d1755777ef0f8e75227261fba5ba892398b45", CHECKED_DIR = "checked", CHECKED_CACHE_LIMIT = 64, CHECKED_FILE_MAX_BYTES, CHECKED_TEMP_MAX_AGE_MS = 60000, ENTRY_FORMAT = 1, TEMP_NAME, PARSE;
 var init_checked_config = __esm(() => {
   init_build_info();
   init_locate();
@@ -23658,8 +23671,94 @@ var init_limits = __esm(() => {
   SET_MEMORY = `${COMMAND} job set memory <n>`;
 });
 
+// src/setup/managed-markdown.ts
+import { existsSync as existsSync27, readFileSync as readFileSync31 } from "fs";
+function countOf(text, marker) {
+  return text.split(marker).length - 1;
+}
+function findBlock(current, file) {
+  const begins = countOf(current, BLOCK_BEGIN);
+  const ends = countOf(current, BLOCK_END);
+  if (begins === 0 && ends === 0)
+    return null;
+  const start = current.indexOf(BLOCK_BEGIN);
+  const end = current.indexOf(BLOCK_END);
+  if (begins !== 1 || ends !== 1 || end < start) {
+    throw new Error(`${file} has a broken cc-smart-dev-kit block (${begins} begin and ${ends} end markers). ` + "Fix it by hand: keep one begin marker and one end marker after it.");
+  }
+  return { start, end: end + BLOCK_END.length };
+}
+function renderManagedMarkdown(current, body, file = "the file") {
+  const block = `${BLOCK_BEGIN}
+${body.replace(/\n+$/, "")}
+${BLOCK_END}`;
+  const found = findBlock(current, file);
+  if (found === null) {
+    if (current === "")
+      return `${block}
+`;
+    const separator = current.endsWith(`
+
+`) ? "" : current.endsWith(`
+`) ? `
+` : `
+
+`;
+    return `${current}${separator}${block}
+`;
+  }
+  return `${current.slice(0, found.start)}${block}${current.slice(found.end)}`;
+}
+function renderWithoutBlock(current, file = "the file") {
+  const found = findBlock(current, file);
+  if (found === null)
+    return current;
+  let before = current.slice(0, found.start);
+  let after = current.slice(found.end);
+  if (after.startsWith(`
+`))
+    after = after.slice(1);
+  if (before === "" && after.startsWith(`
+`))
+    after = after.slice(1);
+  if (before.endsWith(`
+
+`) && (after === "" || after.startsWith(`
+`))) {
+    before = before.slice(0, -1);
+  }
+  return `${before}${after}`;
+}
+function writeMarkdown(options, render) {
+  const file = realTarget(options.file);
+  return retryOnConcurrentChange(file, () => {
+    const text = existsSync27(file) ? readFileSync31(file, "utf8") : null;
+    const next = render(text ?? "", file);
+    if (text === null && next === "")
+      return { outcome: "unchanged", backup: null };
+    options.onBeforeWrite?.();
+    return writeManagedFile(file, next, {
+      stateDir: options.stateDir,
+      kind: "markdown-block",
+      newFileMode: 420,
+      expectedContent: text,
+      ...options.dryRun !== undefined && { dryRun: options.dryRun }
+    });
+  });
+}
+function applyManagedMarkdown(options) {
+  return writeMarkdown(options, (current, file) => renderManagedMarkdown(current, options.body, file));
+}
+function removeManagedMarkdown(options) {
+  return writeMarkdown(options, renderWithoutBlock);
+}
+var BLOCK_BEGIN = "<!-- cc-smart-dev-kit:begin -->", BLOCK_END = "<!-- cc-smart-dev-kit:end -->";
+var init_managed_markdown = __esm(() => {
+  init_write();
+});
+
 // src/machine/companions.ts
-import { existsSync as existsSync26 } from "fs";
+import { existsSync as existsSync30 } from "fs";
 function companions(dependencies = DEPENDENCIES) {
   return dependencies.map((dependency) => {
     const source = MARKETPLACE_SOURCES[dependency.marketplace];
@@ -23676,7 +23775,7 @@ function companions(dependencies = DEPENDENCIES) {
   });
 }
 function readJson(file) {
-  if (!existsSync26(file))
+  if (!existsSync30(file))
     return null;
   try {
     const parsed = readUserJson(file);
@@ -23701,7 +23800,7 @@ function comparableVersion(version) {
 }
 function companionInstall(paths, companion) {
   const install = findUserInstall(paths.installedPluginsFile, companion.id);
-  return install === null || !existsSync26(install.installPath) ? null : install;
+  return install === null || !existsSync30(install.installPath) ? null : install;
 }
 function companionState(paths, companion) {
   const install = companionInstall(paths, companion);
@@ -23843,14 +23942,14 @@ var init_task_server_name = __esm(() => {
 });
 
 // src/setup/marketplace-access.ts
-import { existsSync as existsSync29, readFileSync as readFileSync31 } from "fs";
-import { join as join29 } from "path";
+import { existsSync as existsSync33, readFileSync as readFileSync35 } from "fs";
+import { join as join31 } from "path";
 function marketplaceSource(knownMarketplacesFile, name, env = process.env) {
-  if (!existsSync29(knownMarketplacesFile))
+  if (!existsSync33(knownMarketplacesFile))
     return { kind: "missing" };
   let known;
   try {
-    known = JSON.parse(readFileSync31(knownMarketplacesFile, "utf8"));
+    known = JSON.parse(readFileSync35(knownMarketplacesFile, "utf8"));
   } catch {
     return { kind: "missing" };
   }
@@ -24054,10 +24153,10 @@ function marketplaceAutoUpdate(knownMarketplacesFile, name) {
   return typeof autoUpdate === "boolean" ? autoUpdate : undefined;
 }
 function knownMarketplaceEntry(knownMarketplacesFile, name) {
-  if (!existsSync29(knownMarketplacesFile))
+  if (!existsSync33(knownMarketplacesFile))
     return null;
   try {
-    const known = JSON.parse(readFileSync31(knownMarketplacesFile, "utf8"));
+    const known = JSON.parse(readFileSync35(knownMarketplacesFile, "utf8"));
     const entry = known?.[name];
     return typeof entry === "object" && entry !== null && !Array.isArray(entry) ? entry : null;
   } catch {
@@ -24080,11 +24179,11 @@ function pluginFolderIn(marketplaceJson, plugin) {
 function marketplaceCopyVersion(location, plugin) {
   let folder = "plugin";
   try {
-    folder = pluginFolderIn(readFileSync31(join29(location, ".claude-plugin", "marketplace.json"), "utf8"), plugin) ?? folder;
+    folder = pluginFolderIn(readFileSync35(join31(location, ".claude-plugin", "marketplace.json"), "utf8"), plugin) ?? folder;
   } catch {}
-  const manifest = join29(location, folder, ".claude-plugin", "plugin.json");
+  const manifest = join31(location, folder, ".claude-plugin", "plugin.json");
   try {
-    const version = JSON.parse(readFileSync31(manifest, "utf8"))?.version;
+    const version = JSON.parse(readFileSync35(manifest, "utf8"))?.version;
     return { manifest, version: typeof version === "string" ? version : null };
   } catch {
     return { manifest, version: null };
@@ -24103,12 +24202,12 @@ var init_marketplace_access = __esm(() => {
 import {
   accessSync as accessSync3,
   constants as constants3,
-  existsSync as existsSync32,
-  readdirSync as readdirSync13,
-  readFileSync as readFileSync34,
+  existsSync as existsSync36,
+  readdirSync as readdirSync14,
+  readFileSync as readFileSync38,
   realpathSync as realpathSync6
 } from "fs";
-import { dirname as dirname15, join as join31 } from "path";
+import { dirname as dirname16, join as join33 } from "path";
 function tokenize(text) {
   const words = [];
   let word = "";
@@ -24172,16 +24271,16 @@ function namesOmniroute(word) {
 function userUnits(dir) {
   let names;
   try {
-    names = readdirSync13(dir);
+    names = readdirSync14(dir);
   } catch {
     return [];
   }
   const units = [];
   for (const name of names.filter((entry) => entry.endsWith(".service")).sort()) {
-    const file = join31(dir, name);
+    const file = join33(dir, name);
     let argv;
     try {
-      argv = unitExecStart(readFileSync34(file, "utf8"));
+      argv = unitExecStart(readFileSync38(file, "utf8"));
     } catch {
       continue;
     }
@@ -24192,7 +24291,7 @@ function userUnits(dir) {
 }
 function versionOf(folder, name) {
   try {
-    const manifest = JSON.parse(readFileSync34(join31(folder, "package.json"), "utf8"));
+    const manifest = JSON.parse(readFileSync38(join33(folder, "package.json"), "utf8"));
     const wanted = manifest;
     if (wanted.name !== name || typeof wanted.version !== "string")
       return null;
@@ -24202,11 +24301,11 @@ function versionOf(folder, name) {
   }
 }
 function packageFolderOf(script, name) {
-  let dir = dirname15(script);
+  let dir = dirname16(script);
   for (let step = 0;step < 8; step += 1) {
     if (versionOf(dir, name) !== null)
       return dir;
-    const up = dirname15(dir);
+    const up = dirname16(dir);
     if (up === dir)
       break;
     dir = up;
@@ -24217,23 +24316,23 @@ function globalRootOf(folder, which) {
   const bun = /^(.*)\/install\/global\/node_modules\/[^/]+$/.exec(folder);
   if (bun !== null) {
     const prefix = bun[1] ?? "";
-    const own = join31(prefix, "bin", "bun");
-    return { kind: "bun", manager: existsSync32(own) ? own : which("bun") ?? "bun" };
+    const own = join33(prefix, "bin", "bun");
+    return { kind: "bun", manager: existsSync36(own) ? own : which("bun") ?? "bun" };
   }
   const npm = /^(.*)\/lib\/node_modules\/[^/]+$/.exec(folder);
   if (npm !== null) {
     const prefix = npm[1] ?? "";
-    const own = join31(prefix, "bin", "npm");
-    return { kind: "npm", manager: existsSync32(own) ? own : which("npm") ?? "npm" };
+    const own = join33(prefix, "bin", "npm");
+    return { kind: "npm", manager: existsSync36(own) ? own : which("npm") ?? "npm" };
   }
   return null;
 }
 function guessFolders(env, home, systemFolders) {
-  const bunInstall = env.BUN_INSTALL ?? join31(home, ".bun");
+  const bunInstall = env.BUN_INSTALL ?? join33(home, ".bun");
   return [
-    join31(bunInstall, "install", "global", "node_modules", PACKAGE),
-    join31(home, ".local", "share", "bun", "install", "global", "node_modules", PACKAGE),
-    ...systemFolders.map((folder) => join31(folder, PACKAGE))
+    join33(bunInstall, "install", "global", "node_modules", PACKAGE),
+    join33(home, ".local", "share", "bun", "install", "global", "node_modules", PACKAGE),
+    ...systemFolders.map((folder) => join33(folder, PACKAGE))
   ];
 }
 function fromPath(which) {
@@ -24249,7 +24348,7 @@ function fromPath(which) {
 }
 function findOmniroute(options) {
   const { paths, env } = options;
-  const units = userUnits(dirname15(paths.routerUnitFile));
+  const units = userUnits(dirname16(paths.routerUnitFile));
   const unit = units.find((entry) => entry.argv.some(namesOmniroute)) ?? units.find((entry) => entry.argv.some((word) => word.includes(PACKAGE))) ?? null;
   const script = unit?.argv.find(namesOmniroute) ?? null;
   const fromUnit = script === null ? null : packageFolderOf(script, PACKAGE);
@@ -24314,13 +24413,13 @@ function writable(dir) {
   }
 }
 function installIsWritable(install) {
-  return writable(install.folder) && writable(dirname15(install.folder));
+  return writable(install.folder) && writable(dirname16(install.folder));
 }
 var PACKAGE = "omniroute", NAME = "OmniRoute", SYSTEM_PACKAGE_FOLDERS;
 var init_install = __esm(() => {
   SYSTEM_PACKAGE_FOLDERS = [
-    join31("/usr", "local", "lib", "node_modules"),
-    join31("/usr", "lib", "node_modules")
+    join33("/usr", "local", "lib", "node_modules"),
+    join33("/usr", "lib", "node_modules")
   ];
 });
 
@@ -24398,7 +24497,7 @@ var init_registry = __esm(() => {
 });
 
 // src/omniroute/commands.ts
-import { existsSync as existsSync33, readFileSync as readFileSync35 } from "fs";
+import { existsSync as existsSync37, readFileSync as readFileSync39 } from "fs";
 function emptyState() {
   return { previous: null, version: 1 };
 }
@@ -24428,7 +24527,7 @@ function parseState(text) {
 }
 function readState(file) {
   try {
-    return parseState(readFileSync35(file, "utf8")) ?? emptyState();
+    return parseState(readFileSync39(file, "utf8")) ?? emptyState();
   } catch {
     return emptyState();
   }
@@ -24441,7 +24540,7 @@ function stateFile(paths) {
 }
 function readOrNull(path) {
   try {
-    return readFileSync35(path, "utf8");
+    return readFileSync39(path, "utf8");
   } catch {
     return null;
   }
@@ -24467,7 +24566,7 @@ async function omnirouteFacts(ctx) {
   });
   let backend = null;
   let model = null;
-  if (found.install !== null && existsSync33(ctx.paths.gatewayConfigFile)) {
+  if (found.install !== null && existsSync37(ctx.paths.gatewayConfigFile)) {
     try {
       const config = loadConfigFile(ctx.paths.gatewayConfigFile);
       backend = omnirouteBackend(config, found.unit, readOrNull);
@@ -24825,6 +24924,95 @@ var init_ports = __esm(() => {
   };
 });
 
+// src/hooks/settings-hooks.ts
+import { existsSync as existsSync38 } from "fs";
+import { join as join34 } from "path";
+function retiredEngineHookOf(command) {
+  return RETIRED_ENGINE_LINE.exec(command)?.[3] ?? null;
+}
+function matcherSelects(matcher, subject) {
+  if (matcher === undefined || matcher === null || matcher === "" || matcher === "*")
+    return true;
+  if (typeof matcher !== "string")
+    return false;
+  if (subject === null)
+    return true;
+  if (/^[A-Za-z0-9_\- ,|]*$/.test(matcher)) {
+    return matcher.split(/[|,]/).map((part) => part.trim()).includes(subject);
+  }
+  try {
+    return new RegExp(matcher).test(subject);
+  } catch {
+    return false;
+  }
+}
+function hooksOf(file) {
+  if (!existsSync38(file))
+    return null;
+  try {
+    const parsed = readUserJson(file);
+    if (typeof parsed !== "object" || parsed === null)
+      return null;
+    const hooks = parsed.hooks;
+    return typeof hooks === "object" && hooks !== null && !Array.isArray(hooks) ? hooks : null;
+  } catch {
+    return null;
+  }
+}
+function describeHandler(handler) {
+  if (typeof handler !== "object" || handler === null)
+    return "(a hook)";
+  const { type, command, args } = handler;
+  if (typeof command !== "string")
+    return typeof type === "string" ? `(a ${type} hook)` : "(a hook)";
+  const rest = Array.isArray(args) ? args.filter((arg) => typeof arg === "string") : [];
+  return [command, ...rest].join(" ");
+}
+function wiredHandlers(file, event, subject) {
+  const groups = hooksOf(file)?.[event];
+  if (!Array.isArray(groups))
+    return [];
+  return groups.flatMap((group) => {
+    if (typeof group !== "object" || group === null)
+      return [];
+    const { matcher, hooks } = group;
+    if (!Array.isArray(hooks) || !matcherSelects(matcher, subject))
+      return [];
+    return hooks.map((handler) => ({ file, command: describeHandler(handler) }));
+  });
+}
+function projectSettingsFiles(projectDir) {
+  return [
+    join34(projectDir, ".claude", "settings.json"),
+    join34(projectDir, ".claude", "settings.local.json")
+  ];
+}
+function strongestSetting(files, read) {
+  for (const file of [...files].reverse()) {
+    const value = read(file);
+    if (value !== undefined)
+      return { file, value };
+  }
+  return null;
+}
+function allWiredHandlers(file) {
+  const hooks = hooksOf(file);
+  if (hooks === null)
+    return [];
+  return Object.keys(hooks).flatMap((event) => wiredHandlers(file, event, null));
+}
+var RETIRED_ENGINE_HOOKS, RETIRED_ENGINE_LINE;
+var init_settings_hooks = __esm(() => {
+  init_names();
+  init_user_json();
+  RETIRED_ENGINE_HOOKS = [
+    "worktree-create",
+    "worktree-remove",
+    "subagent-stop"
+  ];
+  RETIRED_ENGINE_LINE = new RegExp(String.raw`(^|[\s/"'])${COMMAND}(\.cmd)?["']?\s+["']?hook["']?\s+["']?(${RETIRED_ENGINE_HOOKS.join("|")})["']?(\s|;|$)`);
+});
+
 // src/update/opt-out.ts
 function isSet(value) {
   if (typeof value !== "string")
@@ -24900,7 +25088,7 @@ function planUserKey(options, file) {
         set: [[AUTO_MEMORY_KEY, true]],
         note: {
           mark: "info",
-          text: options.dryRun ? `would turn auto memory on: ${KEY_NAME} true in ${file}` : `auto memory: on (${KEY_NAME} set to true by ${COMMAND}); /memory in Claude Code turns it off`
+          text: options.dryRun ? `would turn auto memory on: ${KEY_NAME} true in ${file}` : `auto memory: on (${KEY_NAME} set to true by ${COMMAND}); ${TURNS_IT_OFF}`
         }
       };
     case "ours":
@@ -24916,7 +25104,7 @@ function autoMemoryLine(state, settingsFile) {
     case "ours":
       return {
         mark: "info",
-        text: `auto memory: on (${KEY_NAME} is true in ${settingsFile}, set by ${COMMAND}); /memory in Claude Code turns it off`
+        text: `auto memory: on (${KEY_NAME} is true in ${settingsFile}, set by ${COMMAND}); ${TURNS_IT_OFF}`
       };
     case "yours":
       if (state.value === true) {
@@ -24927,43 +25115,55 @@ function autoMemoryLine(state, settingsFile) {
       }
       return {
         mark: "warn",
-        text: state.value === false ? `auto memory is off by your own ${KEY_NAME} in ${settingsFile}, and the kit keeps lasting facts there; ${TURN_ON}` : `auto memory may be off: your own ${KEY_NAME} in ${settingsFile} is ${JSON.stringify(state.value)}, not true, and the kit keeps lasting facts there; ${TURN_ON}`
+        text: state.value === false ? `auto memory is off by your own ${KEY_NAME} in ${settingsFile}, ${LASTING_FACTS}; ${TURN_ON}` : `auto memory may be off: your own ${KEY_NAME} in ${settingsFile} is ${JSON.stringify(state.value)}, not true, ${LASTING_FACTS}; ${TURN_ON}`
       };
     case "removed":
       return {
         mark: "info",
-        text: `auto memory: Claude Code's own default, which is on in a local session (you removed ${KEY_NAME} from ${settingsFile}; ${COMMAND} leaves it removed)`
+        text: `auto memory: ${OWN_DEFAULT} (you removed ${KEY_NAME} from ${settingsFile}; ${COMMAND} leaves it removed)`
       };
     case "unset":
       return {
         mark: "info",
-        text: `auto memory: Claude Code's own default, which is on in a local session; to have the kit set it too, run: ${COMMAND} setup`
+        text: `auto memory: ${OWN_DEFAULT}; to have the kit set it too, run: ${COMMAND} setup`
       };
   }
 }
+function readSwitch(value) {
+  const word = value.toLowerCase();
+  if (SWITCH_TURNS_OFF.includes(word))
+    return "turnsOff";
+  return SWITCH_FORCES_ON.includes(word) ? "forcesOn" : null;
+}
 function switchValue(options) {
-  const strongestFirst = [...[...options.projectFiles].reverse(), options.userFile];
-  for (const file of strongestFirst) {
+  const fromFile = strongestSetting([options.userFile, ...options.projectFiles], (file) => {
     const value = settingsEnv(file)[AUTO_MEMORY_OFF_ENV];
-    if (typeof value === "string")
-      return { value, place: `the env of ${options.shown(file)}` };
+    return typeof value === "string" ? value : undefined;
+  });
+  if (fromFile !== null) {
+    const place = `the env of ${options.shown(fromFile.file)}`;
+    return { value: fromFile.value, place, removeFrom: place };
   }
   const value = options.env[AUTO_MEMORY_OFF_ENV];
-  return value === undefined ? null : { value, place: "your environment" };
+  return value === undefined ? null : { value, place: PROCESS_ENV_PLACE, removeFrom: PROCESS_ENV_REMOVE_FROM };
 }
 function autoMemoryOff(options) {
   const used = switchValue(options);
-  if (used !== null && !isSet(used.value) && used.value.trim() !== "") {
+  const reading = used === null ? null : readSwitch(used.value);
+  if (used !== null && reading === "forcesOn") {
     return { forcedOn: { value: used.value, place: used.place }, switches: [], turnedOnBy: null };
   }
   const switches = [];
-  if (used !== null && isSet(used.value)) {
+  if (used !== null && reading === "turnsOff") {
     switches.push({
-      fix: `remove ${AUTO_MEMORY_OFF_ENV} from ${used.place}`,
+      fix: `remove ${AUTO_MEMORY_OFF_ENV} from ${used.removeFrom}`,
       text: `${AUTO_MEMORY_OFF_ENV} is set in ${used.place}`
     });
   }
-  const decided = [...options.projectFiles].reverse().map((file) => ({ file, value: projectKey(file) })).find((entry) => typeof entry.value === "boolean");
+  const decided = strongestSetting(options.projectFiles, (file) => {
+    const value = projectKey(file);
+    return typeof value === "boolean" ? value : undefined;
+  });
   if (decided?.value === false) {
     switches.push({
       text: `${KEY_NAME} is false in ${options.shown(decided.file)}`,
@@ -24994,100 +25194,18 @@ function autoMemoryProjectLine(projectFile) {
     text: `auto memory: on (${KEY_NAME} is true in ${projectFile}, which Claude Code reads over your user settings)`
   };
 }
-var AUTO_MEMORY_KEY, AUTO_MEMORY_OFF_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY", KEY_NAME, TURN_ON = "to turn it on, remove the key or use /memory";
+var AUTO_MEMORY_KEY, AUTO_MEMORY_OFF_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY", KEY_NAME, TURN_ON = "to turn it on, remove the key or use /memory", LASTING_FACTS = "and the kit keeps lasting facts there", TURNS_IT_OFF = "/memory in Claude Code turns it off", OWN_DEFAULT = "Claude Code's own default, which is on in a local session", PROCESS_ENV_PLACE = "the environment this command runs in", PROCESS_ENV_REMOVE_FROM, SWITCH_TURNS_OFF, SWITCH_FORCES_ON;
 var init_auto_memory = __esm(() => {
   init_build_info();
+  init_settings_hooks();
   init_opt_out();
   init_managed_json();
   init_write();
   AUTO_MEMORY_KEY = ["autoMemoryEnabled"];
-  KEY_NAME = AUTO_MEMORY_KEY.join(".");
-});
-
-// src/setup/managed-markdown.ts
-import { existsSync as existsSync34, readFileSync as readFileSync36 } from "fs";
-function countOf(text, marker) {
-  return text.split(marker).length - 1;
-}
-function findBlock(current, file) {
-  const begins = countOf(current, BLOCK_BEGIN);
-  const ends = countOf(current, BLOCK_END);
-  if (begins === 0 && ends === 0)
-    return null;
-  const start = current.indexOf(BLOCK_BEGIN);
-  const end = current.indexOf(BLOCK_END);
-  if (begins !== 1 || ends !== 1 || end < start) {
-    throw new Error(`${file} has a broken cc-smart-dev-kit block (${begins} begin and ${ends} end markers). ` + "Fix it by hand: keep one begin marker and one end marker after it.");
-  }
-  return { start, end: end + BLOCK_END.length };
-}
-function renderManagedMarkdown(current, body, file = "the file") {
-  const block = `${BLOCK_BEGIN}
-${body.replace(/\n+$/, "")}
-${BLOCK_END}`;
-  const found = findBlock(current, file);
-  if (found === null) {
-    if (current === "")
-      return `${block}
-`;
-    const separator = current.endsWith(`
-
-`) ? "" : current.endsWith(`
-`) ? `
-` : `
-
-`;
-    return `${current}${separator}${block}
-`;
-  }
-  return `${current.slice(0, found.start)}${block}${current.slice(found.end)}`;
-}
-function renderWithoutBlock(current, file = "the file") {
-  const found = findBlock(current, file);
-  if (found === null)
-    return current;
-  let before = current.slice(0, found.start);
-  let after = current.slice(found.end);
-  if (after.startsWith(`
-`))
-    after = after.slice(1);
-  if (before === "" && after.startsWith(`
-`))
-    after = after.slice(1);
-  if (before.endsWith(`
-
-`) && (after === "" || after.startsWith(`
-`))) {
-    before = before.slice(0, -1);
-  }
-  return `${before}${after}`;
-}
-function writeMarkdown(options, render) {
-  const file = realTarget(options.file);
-  return retryOnConcurrentChange(file, () => {
-    const text = existsSync34(file) ? readFileSync36(file, "utf8") : null;
-    const next = render(text ?? "", file);
-    if (text === null && next === "")
-      return { outcome: "unchanged", backup: null };
-    options.onBeforeWrite?.();
-    return writeManagedFile(file, next, {
-      stateDir: options.stateDir,
-      kind: "markdown-block",
-      newFileMode: 420,
-      expectedContent: text,
-      ...options.dryRun !== undefined && { dryRun: options.dryRun }
-    });
-  });
-}
-function applyManagedMarkdown(options) {
-  return writeMarkdown(options, (current, file) => renderManagedMarkdown(current, options.body, file));
-}
-function removeManagedMarkdown(options) {
-  return writeMarkdown(options, renderWithoutBlock);
-}
-var BLOCK_BEGIN = "<!-- cc-smart-dev-kit:begin -->", BLOCK_END = "<!-- cc-smart-dev-kit:end -->";
-var init_managed_markdown = __esm(() => {
-  init_write();
+  KEY_NAME = formatKeyPath(AUTO_MEMORY_KEY);
+  PROCESS_ENV_REMOVE_FROM = `your shell, or from the settings file whose env sets it (a Claude Code session puts those there too); ${COMMAND} doctor in the project's folder names that file`;
+  SWITCH_TURNS_OFF = ["1", "true", "yes", "on"];
+  SWITCH_FORCES_ON = ["0", "false", "no", "off"];
 });
 
 // src/setup/max-subagents.ts
@@ -25160,13 +25278,13 @@ var init_max_subagents = __esm(() => {
 });
 
 // src/setup/retry-watchdog.ts
-import { existsSync as existsSync39 } from "fs";
-import { join as join36 } from "path";
+import { existsSync as existsSync40 } from "fs";
+import { join as join37 } from "path";
 function retryWatchdogDeclinedFile(stateDir) {
-  return join36(stateDir, "retry-watchdog-declined");
+  return join37(stateDir, "retry-watchdog-declined");
 }
 function retryWatchdogDeclined(stateDir) {
-  return existsSync39(retryWatchdogDeclinedFile(stateDir));
+  return existsSync40(retryWatchdogDeclinedFile(stateDir));
 }
 function turnsOn(value) {
   return ["1", "on", "true", "yes"].includes(String(value).trim().toLowerCase());
@@ -25737,10 +25855,10 @@ var init_queries = __esm(() => {
 
 // src/tasks/work/db.ts
 import { Database as Database3 } from "bun:sqlite";
-import { chmodSync as chmodSync2, existsSync as existsSync40, mkdirSync as mkdirSync12, renameSync as renameSync3, rmSync as rmSync8, writeFileSync as writeFileSync4 } from "fs";
-import { dirname as dirname17, join as join37 } from "path";
+import { chmodSync as chmodSync2, existsSync as existsSync41, mkdirSync as mkdirSync12, renameSync as renameSync3, rmSync as rmSync8, writeFileSync as writeFileSync4 } from "fs";
+import { dirname as dirname17, join as join38 } from "path";
 function workDbFile(paths) {
-  return join37(paths.stateDir, "tasks", "work.db");
+  return join38(paths.stateDir, "tasks", "work.db");
 }
 function restoreHolds(sqlite, projects, originalHolds, moved) {
   for (const tasks of projects.values()) {
@@ -25793,7 +25911,7 @@ function repairTaskLayers(sqlite, file) {
   let backed = false;
   const move = (row, parent, above) => {
     if (!backed) {
-      if (!existsSync40(`${file}.v4.bak`)) {
+      if (!existsSync41(`${file}.v4.bak`)) {
         try {
           writeFileSync4(`${file}.v4.bak.tmp`, sqlite.serialize(), { mode: 384 });
           renameSync3(`${file}.v4.bak.tmp`, `${file}.v4.bak`);
@@ -25855,7 +25973,7 @@ function repairTaskLayers(sqlite, file) {
 }
 function openWorkDb(file, options) {
   const hook = options.mode === "hook";
-  const fresh = !existsSync40(file);
+  const fresh = !existsSync41(file);
   if (hook && fresh)
     throw new Error("task store does not exist");
   if (!hook)
@@ -25983,7 +26101,7 @@ var init_db = __esm(() => {
 
 // src/update/major.ts
 import { readFileSync as readFileSync41 } from "fs";
-import { join as join38 } from "path";
+import { join as join39 } from "path";
 function majorOf(version) {
   const major = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)/.exec(version.trim())?.[1];
   return major === undefined ? null : Number(major);
@@ -26022,7 +26140,7 @@ function readMajorNotes(location, from, to) {
   if (location === null)
     return [];
   try {
-    return majorNotesBetween(readFileSync41(join38(location, MAJOR_NOTES_PATH), "utf8"), from, to);
+    return majorNotesBetween(readFileSync41(join39(location, MAJOR_NOTES_PATH), "utf8"), from, to);
   } catch {
     return [];
   }
@@ -26045,13 +26163,13 @@ function majorHeldDetail(version, notes) {
 var MAJOR_NOTES_PATH, NOTE_MAX = 120;
 var init_major = __esm(() => {
   init_build_info();
-  MAJOR_NOTES_PATH = join38("src", "update", "major-notes.json");
+  MAJOR_NOTES_PATH = join39("src", "update", "major-notes.json");
 });
 
 // src/update/state.ts
 import {
   appendFileSync,
-  existsSync as existsSync41,
+  existsSync as existsSync42,
   mkdirSync as mkdirSync13,
   readdirSync as readdirSync16,
   readFileSync as readFileSync42,
@@ -26059,16 +26177,16 @@ import {
   statSync as statSync16,
   writeFileSync as writeFileSync5
 } from "fs";
-import { join as join39 } from "path";
+import { join as join40 } from "path";
 function updateFiles(stateDir) {
   return {
-    hold: join39(stateDir, "update-hold"),
-    check: join39(stateDir, "update-check.json"),
-    reported: join39(stateDir, "update-reported"),
-    major: join39(stateDir, "update-major.json"),
-    log: join39(stateDir, "update.log"),
-    lockDir: join39(stateDir, "update"),
-    sessions: join39(stateDir, "sessions")
+    hold: join40(stateDir, "update-hold"),
+    check: join40(stateDir, "update-check.json"),
+    reported: join40(stateDir, "update-reported"),
+    major: join40(stateDir, "update-major.json"),
+    log: join40(stateDir, "update.log"),
+    lockDir: join40(stateDir, "update"),
+    sessions: join40(stateDir, "sessions")
   };
 }
 function unreachableSince(check) {
@@ -26110,12 +26228,12 @@ function readLastCheck(files) {
   }
 }
 function writeLastCheck(files, check) {
-  ensureDir(join39(files.check, ".."));
+  ensureDir(join40(files.check, ".."));
   atomicWrite(files.check, `${JSON.stringify(check, null, 2)}
 `, 384);
 }
 function isHeld(files) {
-  return existsSync41(files.hold);
+  return existsSync42(files.hold);
 }
 function heldSince(files) {
   try {
@@ -26128,7 +26246,7 @@ function heldSince(files) {
 function hold(files, nowMs) {
   if (isHeld(files))
     return false;
-  ensureDir(join39(files.hold, ".."));
+  ensureDir(join40(files.hold, ".."));
   atomicWrite(files.hold, `${isoSeconds(nowMs)}
 `, 384);
   return true;
@@ -26146,7 +26264,7 @@ function isoSeconds(ms) {
   return `${new Date(ms).toISOString().slice(0, 19)}Z`;
 }
 function appendLogLine(logFile, line, nowMs) {
-  ensureDir(join39(logFile, ".."));
+  ensureDir(join40(logFile, ".."));
   try {
     if (statSync16(logFile).size > LOG_MAX_BYTES) {
       const text = readFileSync42(logFile, "utf8");
@@ -26193,7 +26311,7 @@ function runningSessions(files) {
   } catch {
     return [];
   }
-  return names.filter((name) => SESSION_FILE.test(name)).map((name) => readSession(join39(files.sessions, name))).filter((session) => session !== null && isRunning(session));
+  return names.filter((name) => SESSION_FILE.test(name)).map((name) => readSession(join40(files.sessions, name))).filter((session) => session !== null && isRunning(session));
 }
 var CHECK_INTERVAL_MS, LOG_MAX_BYTES, RESULTS, UNREACHABLE_FAILS_AFTER_HOURS = 24, UNREACHABLE_FAILS_AFTER_MS, UNREACHABLE_WORDS = "cannot read the marketplace", SESSION_FILE;
 var init_state = __esm(() => {
@@ -26295,12 +26413,12 @@ var init_io = __esm(() => {
 });
 
 // src/worktrees/paths.ts
-import { basename as basename8, dirname as dirname19, join as join40 } from "path";
+import { basename as basename8, dirname as dirname19, join as join41 } from "path";
 function worktreesFolder(repoRoot) {
-  return join40(repoRoot, ...WORKTREES_FOLDER_SEGMENTS);
+  return join41(repoRoot, ...WORKTREES_FOLDER_SEGMENTS);
 }
 function worktreePath(repoRoot, name) {
-  return join40(worktreesFolder(repoRoot), name);
+  return join41(worktreesFolder(repoRoot), name);
 }
 function worktreeBranch(name) {
   return `worktree-${name}`;
@@ -26322,87 +26440,6 @@ var init_paths3 = __esm(() => {
   WORKTREES_FOLDER_SEGMENTS = [".claude", "worktrees"];
   WORKTREES_GITIGNORE_ENTRY = `${WORKTREES_FOLDER_SEGMENTS.join("/")}/`;
   SUBAGENT_BRANCH_PREFIX = worktreeBranch(SUBAGENT_NAME_PREFIX);
-});
-
-// src/hooks/settings-hooks.ts
-import { existsSync as existsSync44 } from "fs";
-import { join as join43 } from "path";
-function retiredEngineHookOf(command) {
-  return RETIRED_ENGINE_LINE.exec(command)?.[3] ?? null;
-}
-function matcherSelects(matcher, subject) {
-  if (matcher === undefined || matcher === null || matcher === "" || matcher === "*")
-    return true;
-  if (typeof matcher !== "string")
-    return false;
-  if (subject === null)
-    return true;
-  if (/^[A-Za-z0-9_\- ,|]*$/.test(matcher)) {
-    return matcher.split(/[|,]/).map((part) => part.trim()).includes(subject);
-  }
-  try {
-    return new RegExp(matcher).test(subject);
-  } catch {
-    return false;
-  }
-}
-function hooksOf(file) {
-  if (!existsSync44(file))
-    return null;
-  try {
-    const parsed = readUserJson(file);
-    if (typeof parsed !== "object" || parsed === null)
-      return null;
-    const hooks = parsed.hooks;
-    return typeof hooks === "object" && hooks !== null && !Array.isArray(hooks) ? hooks : null;
-  } catch {
-    return null;
-  }
-}
-function describeHandler(handler) {
-  if (typeof handler !== "object" || handler === null)
-    return "(a hook)";
-  const { type, command, args } = handler;
-  if (typeof command !== "string")
-    return typeof type === "string" ? `(a ${type} hook)` : "(a hook)";
-  const rest = Array.isArray(args) ? args.filter((arg) => typeof arg === "string") : [];
-  return [command, ...rest].join(" ");
-}
-function wiredHandlers(file, event, subject) {
-  const groups = hooksOf(file)?.[event];
-  if (!Array.isArray(groups))
-    return [];
-  return groups.flatMap((group) => {
-    if (typeof group !== "object" || group === null)
-      return [];
-    const { matcher, hooks } = group;
-    if (!Array.isArray(hooks) || !matcherSelects(matcher, subject))
-      return [];
-    return hooks.map((handler) => ({ file, command: describeHandler(handler) }));
-  });
-}
-function projectSettingsFiles(projectDir) {
-  return [
-    join43(projectDir, ".claude", "settings.json"),
-    join43(projectDir, ".claude", "settings.local.json")
-  ];
-}
-function allWiredHandlers(file) {
-  const hooks = hooksOf(file);
-  if (hooks === null)
-    return [];
-  return Object.keys(hooks).flatMap((event) => wiredHandlers(file, event, null));
-}
-var RETIRED_ENGINE_HOOKS, RETIRED_ENGINE_LINE;
-var init_settings_hooks = __esm(() => {
-  init_names();
-  init_user_json();
-  RETIRED_ENGINE_HOOKS = [
-    "worktree-create",
-    "worktree-remove",
-    "subagent-stop"
-  ];
-  RETIRED_ENGINE_LINE = new RegExp(String.raw`(^|[\s/"'])${COMMAND}(\.cmd)?["']?\s+["']?hook["']?\s+["']?(${RETIRED_ENGINE_HOOKS.join("|")})["']?(\s|;|$)`);
 });
 
 // src/hooks/budget.ts
@@ -30423,7 +30460,7 @@ function policyUnread(branch, why, policy = "merge policy") {
 function workflowUnread(error) {
   return `the workflow settings cannot be read (${messageOf(error)})`;
 }
-function notChecked(what, env) {
+function notChecked2(what, env) {
   const why = ghMissing(env) ? "gh is not installed" : `gh could not read ${what}`;
   return `cc-smart-dev-kit could not check this merge: ${why}. Approve the merge yourself if it is right.`;
 }
@@ -39570,7 +39607,7 @@ function verdictLine2(verdict, subject, env) {
   if (verdict.kind === "refused")
     return `${subject}: asks \u2014 ${verdict.reason}`;
   if (verdict.kind === "unread")
-    return `${subject}: asks \u2014 ${notChecked(verdict.what, env)}`;
+    return `${subject}: asks \u2014 ${notChecked2(verdict.what, env)}`;
   return `${subject}: asks \u2014 ${notInTime(verdict.what)}`;
 }
 function mergeCheckArgs(argv) {
@@ -47662,9 +47699,508 @@ init_build_info();
 init_paths2();
 init_plain_text();
 init_managed_json();
+import { existsSync as existsSync29, rmSync as rmSync5 } from "fs";
+import { join as join28 } from "path";
+
+// src/setup/restore.ts
+init_path_compare();
+import { existsSync as existsSync28, readdirSync as readdirSync12, readFileSync as readFileSync32, rmdirSync } from "fs";
+import { dirname as dirname14 } from "path";
+
+// src/setup/managed-entries.ts
+init_managed_json();
 init_write();
-import { existsSync as existsSync25, rmSync as rmSync5 } from "fs";
+import { existsSync as existsSync25, readFileSync as readFileSync29 } from "fs";
 import { join as join26 } from "path";
+var OWNED_ENTRIES_FILE = "owned-entries.json";
+var ANCHOR_SOURCE = "";
+function pathKey(path) {
+  return JSON.stringify(path);
+}
+function isOwnedEntry(value) {
+  return isObject(value) && typeof value.entry === "string" && typeof value.source === "string";
+}
+function readOwnedEntries(stateDir) {
+  const file = join26(stateDir, OWNED_ENTRIES_FILE);
+  if (!existsSync25(file))
+    return {};
+  const parsed = JSON.parse(readFileSync29(file, "utf8"));
+  const valid = isObject(parsed) && Object.values(parsed).every((lists) => isObject(lists) && Object.values(lists).every((list) => Array.isArray(list) && list.every(isOwnedEntry)));
+  if (!valid) {
+    throw new Error(`Invalid ${file}: expected { <file>: { <key path>: [{ "entry", "source" }] } }`);
+  }
+  return parsed;
+}
+function writeOwnedEntries(stateDir, state) {
+  atomicWrite(join26(stateDir, OWNED_ENTRIES_FILE), `${JSON.stringify(state, null, 2)}
+`, 384);
+}
+function withRecords(state, file, key, records) {
+  const lists = { ...state[file] ?? {} };
+  if (records.length === 0)
+    delete lists[key];
+  else
+    lists[key] = records;
+  const next = { ...state };
+  if (Object.keys(lists).length === 0)
+    delete next[file];
+  else
+    next[file] = lists;
+  return next;
+}
+function ownedEntries(stateDir, file) {
+  return readOwnedEntries(stateDir)[file] ?? {};
+}
+function applyOnce2(file, options, plan, snapshot) {
+  const { path } = options;
+  const key = pathKey(path);
+  const { data, indent, text } = readJsonObject(file);
+  const current = getKey(data, path);
+  if (current.found && !(Array.isArray(current.value) && current.value.every((item) => typeof item === "string"))) {
+    throw new ForeignKeyError(`${file}: ${formatKeyPath(path)} is not a list of strings. cc-smart-dev-kit does not change it.`);
+  }
+  const list = current.found ? [...current.value] : [];
+  const records = [...snapshot[file]?.[key] ?? []];
+  const live = records.filter((record) => list.includes(record.entry));
+  const added = [];
+  const removed = [];
+  const skipped = [];
+  let kept;
+  if (plan.kind === "all") {
+    kept = [];
+  } else {
+    const wanted = [...new Set(plan.entries)].filter((entry) => entry !== plan.anchor);
+    kept = live.filter((record) => record.source !== plan.source || wanted.includes(record.entry));
+    for (const entry of wanted) {
+      const ownedHere = kept.some((r) => r.entry === entry && r.source === plan.source);
+      if (ownedHere)
+        continue;
+      const ownedByCcSmartDevKit = kept.some((r) => r.entry === entry);
+      if (list.includes(entry) && !ownedByCcSmartDevKit) {
+        skipped.push(entry);
+        continue;
+      }
+      if (!list.includes(entry)) {
+        if (list.length === 0 && plan.anchor !== undefined && !current.found) {
+          list.push(plan.anchor);
+          added.push(plan.anchor);
+          kept.push({ entry: plan.anchor, source: ANCHOR_SOURCE });
+        }
+        list.push(entry);
+        added.push(entry);
+      }
+      kept.push({ entry, source: plan.source });
+    }
+  }
+  for (const record of live) {
+    if (record.source === ANCHOR_SOURCE)
+      continue;
+    if (kept.some((r) => r.entry === record.entry))
+      continue;
+    if (removed.includes(record.entry))
+      continue;
+    const at = list.indexOf(record.entry);
+    if (at !== -1) {
+      list.splice(at, 1);
+      removed.push(record.entry);
+    }
+  }
+  const anchorRecord = kept.find((r) => r.source === ANCHOR_SOURCE) ?? live.find((r) => r.source === ANCHOR_SOURCE);
+  let dropList = false;
+  if (anchorRecord !== undefined) {
+    const onlyAnchor = list.every((entry) => entry === anchorRecord.entry);
+    if (onlyAnchor) {
+      kept = kept.filter((r) => r.source !== ANCHOR_SOURCE);
+      if (list.length > 0)
+        removed.push(anchorRecord.entry);
+      list.length = 0;
+      dropList = true;
+    } else if (plan.kind === "source" && !kept.includes(anchorRecord)) {
+      kept.push(anchorRecord);
+    }
+  }
+  const listChanged = added.length > 0 || removed.length > 0;
+  const recordsChanged = JSON.stringify(kept) !== JSON.stringify(records);
+  if (options.dryRun || !listChanged && !recordsChanged) {
+    return { file, added, removed, skipped, written: false, backup: null };
+  }
+  if (!listChanged) {
+    writeOwnedEntries(options.stateDir, withRecords(snapshot, file, key, kept));
+    return { file, added, removed, skipped, written: false, backup: null };
+  }
+  const created = createdObjects(options.stateDir, file);
+  if (dropList || list.length === 0 && created(path)) {
+    deleteKey(data, path);
+    for (let depth = path.length - 1;depth > 0; depth -= 1) {
+      const parentPath = path.slice(0, depth);
+      const parent = getKey(data, parentPath);
+      if (!created(parentPath) || !parent.found || !isObject(parent.value) || Object.keys(parent.value).length > 0)
+        break;
+      deleteKey(data, parentPath);
+    }
+  } else
+    setKey(data, path, list);
+  const claimed = withRecords(snapshot, file, key, [
+    ...live,
+    ...kept.filter((r) => !live.includes(r))
+  ]);
+  writeOwnedEntries(options.stateDir, claimed);
+  options.onBeforeWrite?.();
+  let result;
+  try {
+    result = writeManagedFile(file, `${JSON.stringify(data, null, indent)}
+`, {
+      stateDir: options.stateDir,
+      kind: "json-entries",
+      newFileMode: 384,
+      expectedContent: text
+    });
+  } catch (error) {
+    writeOwnedEntries(options.stateDir, snapshot);
+    throw error;
+  }
+  writeOwnedEntries(options.stateDir, withRecords(snapshot, file, key, kept));
+  return {
+    file,
+    added,
+    removed,
+    skipped,
+    written: result.outcome !== "unchanged",
+    backup: result.backup
+  };
+}
+function applyManagedEntries(options) {
+  const file = realTarget(options.file);
+  const snapshot = readOwnedEntries(options.stateDir);
+  return retryOnConcurrentChange(file, () => applyOnce2(file, options, {
+    kind: "source",
+    source: options.source,
+    entries: options.entries,
+    ...options.anchor !== undefined && { anchor: options.anchor }
+  }, snapshot));
+}
+function removeAllOwnedEntries(stateDir, file) {
+  const real = realTarget(file);
+  const removed = [];
+  let backup = null;
+  for (const key of Object.keys(ownedEntries(stateDir, real))) {
+    const path = JSON.parse(key);
+    const snapshot = readOwnedEntries(stateDir);
+    const result = retryOnConcurrentChange(real, () => applyOnce2(real, { stateDir, path }, { kind: "all" }, snapshot));
+    removed.push(...result.removed);
+    backup ??= result.backup;
+  }
+  return { removed, backup };
+}
+
+// src/setup/restore.ts
+init_managed_folder();
+
+// src/setup/managed-hook.ts
+init_names();
+init_managed_json();
+init_write();
+import { existsSync as existsSync26, readFileSync as readFileSync30 } from "fs";
+import { join as join27 } from "path";
+var OWNED_HOOKS_FILE = "owned-hooks.json";
+function isHookHandler(value) {
+  return isObject(value) && typeof value.type === "string" && typeof value.command === "string" && (value.timeout === undefined || typeof value.timeout === "number");
+}
+function isHookEntry(value) {
+  return isObject(value) && Array.isArray(value.hooks) && value.hooks.every(isHookHandler) && (value.matcher === undefined || typeof value.matcher === "string");
+}
+var PLUGIN_ROOT = "${CLAUDE_PLUGIN_ROOT}";
+var NOTIFY_BUNDLE = /(?:^|[\\/\s"'])dist[\\/]notify\.js(?:\s|"|'|$)/;
+var PLUGIN_CACHE = `plugins/cache/${MARKETPLACE}/${PLUGIN}/`;
+function normalized(command) {
+  return command.replaceAll("\\", "/");
+}
+function runsPluginNotify(command) {
+  if (!NOTIFY_BUNDLE.test(command))
+    return false;
+  const path = normalized(command);
+  return command.includes(PLUGIN_ROOT) || path.includes(`${COMMAND}-bun.sh`) || path.includes(PLUGIN_CACHE);
+}
+function isCreatedAround(value) {
+  return isObject(value) && typeof value.event === "boolean" && typeof value.hooks === "boolean";
+}
+function isOwnedHookRecord(value) {
+  return isObject(value) && isHookEntry(value.entry) && isCreatedAround(value.created);
+}
+function readOwnedHooks(stateDir) {
+  const file = join27(stateDir, OWNED_HOOKS_FILE);
+  if (!existsSync26(file))
+    return {};
+  const parsed = JSON.parse(readFileSync30(file, "utf8"));
+  const valid = isObject(parsed) && Object.values(parsed).every((events) => isObject(events) && Object.values(events).every(isOwnedHookRecord));
+  if (!valid) {
+    throw new Error(`Invalid ${file}: expected { <file>: { <event>: { entry, created } } }`);
+  }
+  return parsed;
+}
+function writeOwnedHooks(stateDir, state) {
+  atomicWrite(join27(stateDir, OWNED_HOOKS_FILE), `${JSON.stringify(state, null, 2)}
+`, 384);
+}
+function withRecord(state, file, event, record) {
+  const events = { ...state[file] ?? {} };
+  if (record === null)
+    delete events[event];
+  else
+    events[event] = record;
+  const next = { ...state };
+  if (Object.keys(events).length === 0)
+    delete next[file];
+  else
+    next[file] = events;
+  return next;
+}
+function eventList(data, file, event) {
+  const hooks = data.hooks;
+  if (hooks !== undefined && !isObject(hooks)) {
+    throw new ForeignKeyError(`${file}: ${formatKeyPath(["hooks"])} is not an object. cc-smart-dev-kit does not change it.`);
+  }
+  const list = isObject(hooks) ? hooks[event] : undefined;
+  if (list === undefined)
+    return null;
+  if (!Array.isArray(list)) {
+    throw new ForeignKeyError(`${file}: ${formatKeyPath(["hooks", event])} is not a list. cc-smart-dev-kit does not change it.`);
+  }
+  return [...list];
+}
+function indexOf(list, wanted) {
+  return list.findIndex((entry) => Bun.deepEquals(entry, wanted, true));
+}
+function removeManagedHooks(stateDir, file, options = {}) {
+  const real = realTarget(file);
+  const snapshot = readOwnedHooks(stateDir);
+  const events = snapshot[real];
+  if (events === undefined)
+    return { removed: [], written: false, backup: null };
+  return retryOnConcurrentChange(real, () => {
+    const { data, indent, text } = readJsonObject(real);
+    const removed = [];
+    let backup = null;
+    let written = false;
+    let next = snapshot;
+    for (const [event, record] of Object.entries(events)) {
+      if (options.matches !== undefined && !options.matches(event, record.entry))
+        continue;
+      const list = eventList(data, real, event);
+      if (list === null) {
+        next = withRecord(next, real, event, null);
+        continue;
+      }
+      const at = indexOf(list, record.entry);
+      if (at !== -1) {
+        list.splice(at, 1);
+        removed.push(formatKeyPath(["hooks", event]));
+        if (list.length === 0 && record.created.event) {
+          deleteKey(data, ["hooks", event]);
+          const hooks = getKey(data, ["hooks"]);
+          if (record.created.hooks && hooks.found && isObject(hooks.value) && Object.keys(hooks.value).length === 0) {
+            deleteKey(data, ["hooks"]);
+          }
+        } else {
+          data.hooks = isObject(data.hooks) ? data.hooks : {};
+          data.hooks[event] = list;
+        }
+      }
+      next = withRecord(next, real, event, null);
+    }
+    if (options.dryRun)
+      return { removed, written: false, backup: null };
+    if (removed.length > 0) {
+      const result = writeManagedFile(real, `${JSON.stringify(data, null, indent)}
+`, {
+        stateDir,
+        record: false,
+        newFileMode: 384,
+        expectedContent: text
+      });
+      written = result.outcome !== "unchanged";
+      backup = result.backup;
+    }
+    if (!Bun.deepEquals(next, snapshot, true))
+      writeOwnedHooks(stateDir, next);
+    return { removed, written, backup };
+  });
+}
+function removeAllManagedHooks(stateDir, options = {}) {
+  const state = readOwnedHooks(stateDir);
+  const results = [];
+  for (const file of Object.keys(state)) {
+    if (options.except?.has(file) === true)
+      continue;
+    if (options.only !== undefined && options.only !== null && !options.only.has(file))
+      continue;
+    const result = removeManagedHooks(stateDir, file);
+    results.push({ file, ...result });
+  }
+  return results;
+}
+
+// src/setup/restore.ts
+init_managed_json();
+init_managed_line();
+init_managed_markdown();
+init_write();
+function writeEach(file, keys, options) {
+  const remove = [];
+  const write = [];
+  for (const key of keys) {
+    const instead = options.writeInstead?.(file, key);
+    if (instead === undefined)
+      remove.push(key);
+    else
+      write.push([key, instead.value]);
+  }
+  return { remove, write };
+}
+function createdByUs(entry) {
+  return entry.baseline?.endsWith(ABSENT_SUFFIX) ?? false;
+}
+function restoreWholeFile(file, entry, stateDir) {
+  const baseline = listBackups(stateDir, file).find((backup) => backup.path === entry.baseline);
+  if (!baseline)
+    return { file, action: "no-backup", details: [] };
+  if (baseline.absent) {
+    if (!existsSync28(file))
+      return { file, action: "unchanged", details: [] };
+    return { file, action: "removed", details: [], savedAs: removeManagedFile(stateDir, file) };
+  }
+  const result = writeManagedFile(file, readFileSync32(baseline.path, "utf8"), {
+    stateDir,
+    kind: "whole-file",
+    mode: baseline.mode
+  });
+  if (result.outcome === "unchanged")
+    return { file, action: "unchanged", details: [] };
+  return {
+    file,
+    action: "restored",
+    details: [],
+    ...result.backup && { savedAs: result.backup }
+  };
+}
+function isEmptyFile(file) {
+  if (!existsSync28(file))
+    return false;
+  const text = readFileSync32(file, "utf8").trim();
+  return text === "" || text === "{}";
+}
+function restorePartly(file, entry, stateDir, options) {
+  const details = [];
+  const written = [];
+  const putBack = [];
+  let savedAs = null;
+  if (entry.kinds.includes("json-keys")) {
+    const keys = ownedKeys(stateDir, file);
+    if (keys.length > 0) {
+      const { remove, write } = writeEach(file, keys, options);
+      const result = applyManagedJson({
+        file,
+        stateDir,
+        ...write.length > 0 && { set: write },
+        remove,
+        createdObject: createdObjects(stateDir, file)
+      });
+      for (const change of result.changes) {
+        const path = formatKeyPath(change.path);
+        if (change.after === undefined)
+          details.push(path);
+        else if (write.some(([key]) => samePath(key, change.path)))
+          written.push({ path, value: change.after });
+        else
+          putBack.push(path);
+      }
+      savedAs ??= result.backup;
+    }
+  }
+  if (entry.kinds.includes("json-entries")) {
+    const result = removeAllOwnedEntries(stateDir, file);
+    details.push(...result.removed.map((removed) => `the entry ${JSON.stringify(removed)}`));
+    savedAs ??= result.backup;
+  }
+  if (entry.kinds.includes("markdown-block")) {
+    const result = removeManagedMarkdown({ file, stateDir });
+    if (result.outcome !== "unchanged")
+      details.push("the cc-smart-dev-kit block");
+    savedAs ??= result.backup;
+  }
+  if (entry.kinds.includes("file-line")) {
+    const result = removeManagedLines({ file, lines: entry.lines ?? [], stateDir });
+    for (const line of result.removed)
+      details.push(`the line ${JSON.stringify(line)}`);
+    savedAs ??= result.backup;
+  }
+  if (createdByUs(entry) && isEmptyFile(file)) {
+    const backup = removeManagedFile(stateDir, file);
+    return { file, action: "removed", details, savedAs: savedAs ?? backup };
+  }
+  if (details.length === 0 && written.length === 0 && putBack.length === 0) {
+    return { file, action: "unchanged", details };
+  }
+  return {
+    file,
+    action: "cleaned",
+    details,
+    ...written.length > 0 && { written },
+    ...putBack.length > 0 && { putBack },
+    ...savedAs && { savedAs }
+  };
+}
+function restore(stateDir, options = {}) {
+  const except = new Set(options.except ?? []);
+  const only = options.only === undefined ? null : new Set(options.only);
+  const hooks = new Map(removeAllManagedHooks(stateDir, { except, only }).map((result) => [result.file, result]));
+  const entries = Object.entries(readChanged(stateDir)).filter(([file]) => !except.has(file) && (only === null || only.has(file)));
+  const results = entries.map(([file, entry]) => {
+    const result = entry.kinds.includes("whole-file") ? restoreWholeFile(file, entry, stateDir) : restorePartly(file, entry, stateDir, options);
+    const hook = hooks.get(file);
+    if (hook !== undefined) {
+      hooks.delete(file);
+      for (const where of hook.removed)
+        result.details.push(`the hook entry in ${where}`);
+      if (hook.backup !== null)
+        result.savedAs ??= hook.backup;
+      if (result.action === "unchanged" && hook.removed.length > 0)
+        result.action = "cleaned";
+    }
+    const holdsWritten = (result.written ?? []).length > 0;
+    if (result.action !== "no-backup" && !holdsWritten)
+      forgetChange(stateDir, file);
+    if (result.action === "removed")
+      removeEmptyFolders(file, stateDir);
+    return result;
+  });
+  for (const folder of readOwnedFolders(stateDir)) {
+    if (except.has(folder) || only !== null && !only.has(folder))
+      continue;
+    if (removeManagedFolder(folder, stateDir))
+      results.push({ file: folder, action: "removed", details: [] });
+  }
+  for (const [file, hook] of hooks) {
+    results.push({
+      file,
+      action: hook.removed.length > 0 ? "cleaned" : "unchanged",
+      details: hook.removed.map((where) => `the hook entry in ${where}`),
+      ...hook.backup !== null && { savedAs: hook.backup }
+    });
+  }
+  return results;
+}
+function removeEmptyFolders(file, stateDir) {
+  const root = realTarget(stateDir);
+  let dir = dirname14(file);
+  while (isStrictlyInside(dir, root) && existsSync28(dir) && readdirSync12(dir).length === 0) {
+    rmdirSync(dir);
+    dir = dirname14(dir);
+  }
+}
+
+// src/machine/claude-mem-retired.ts
+init_write();
 var CLAUDE_MEM_RETIRED_IN = "7.0.0";
 var KEY_PREFIX = "CLAUDE_MEM_";
 var CHOICES_FILE = "claude-mem-choices.json";
@@ -47685,8 +48221,8 @@ function claudeMemLeftovers(paths) {
   return { files, choicesFile: choicesFileOf(paths) };
 }
 function choicesFileOf(paths) {
-  const choicesFile = join26(paths.stateDir, CHOICES_FILE);
-  return existsSync25(choicesFile) ? choicesFile : null;
+  const choicesFile = join28(paths.stateDir, CHOICES_FILE);
+  return existsSync29(choicesFile) ? choicesFile : null;
 }
 function failureText(error, file, home) {
   return maskedLine(messageOf(error).replaceAll(file, tildify(file, home)), [], FAILURE_CHARS);
@@ -47701,12 +48237,10 @@ function readSettingsFile(file) {
 function repairOwnedFile(paths) {
   return `repair ${tildify(ownedFile(paths.stateDir), paths.home)} by hand (it lists the keys ${PLUGIN} owns; ${COMMAND} restore needs it)`;
 }
-function incompleteTakeBack(rerun) {
-  return {
-    text: `what an older ${PLUGIN} left in claude-mem's settings was not all taken back`,
-    fix: `fix what the ! lines above name, then run ${COMMAND} ${rerun} again`
-  };
+function incompleteTakeBack(dryRun) {
+  return `what an older ${PLUGIN} left in claude-mem's settings ${dryRun ? "would not all be taken back" : "was not all taken back"}`;
 }
+var CLAUDE_MEM_RESTART_NOTE = "claude-mem's start hook reads its new settings then too, and its worker reads them when it starts.";
 function isSecretPath(path) {
   const key = path.at(-1);
   return key === API_KEY || key === OPENROUTER_API_KEY || key === OPENROUTER_API_KEY_POOL;
@@ -47769,7 +48303,7 @@ function entryOf(stateDir, file, records, data, record) {
   return { kind: "own", record };
 }
 function say(entry, where) {
-  const { backups, home, key, now, short, skipped, written } = where;
+  const { copy, home, key, now, short, skipped, written } = where;
   if (entry.kind === "secret") {
     const { plan } = entry;
     if ((plan.kind === "give-back" || plan.kind === "withdraw") && !written) {
@@ -47805,7 +48339,7 @@ function say(entry, where) {
       return { change: `~ ${short}: ${key}: put back as it was before ${PLUGIN} took it over` };
     }
     return {
-      change: isSecretPath(entry.record.path) ? `- ${short}: ${key}: removed (a key ${PLUGIN} wrote; the file with it is backed up in ${backups})` : `- ${short}: ${key}: removed (${PLUGIN} set it)`
+      change: isSecretPath(entry.record.path) ? `- ${short}: ${key}: removed (a key ${PLUGIN} wrote; ${copy})` : `- ${short}: ${key}: removed (${PLUGIN} set it)`
     };
   }
   const mine = entry.kind === "plain" && Bun.deepEquals(now.value, entry.was, true);
@@ -47823,22 +48357,35 @@ var nothingTakenBack = () => ({
 function takeBackFile(paths, file, records, options) {
   const out = nothingTakenBack();
   try {
-    takeBackRecords(paths, file, records, options, out);
-    if (!options.dryRun && !out.incomplete)
-      forgetWhenNothingLeft(paths.stateDir, file);
+    const leftEmpty = takeBackRecords(paths, file, records, options, out);
+    if (!out.incomplete)
+      settleFile(paths, file, leftEmpty, options.dryRun, out);
   } catch (error) {
-    out.changes.push(`! ${tildify(file, paths.home)}: could not be taken back (${failureText(error, file, paths.home)})`);
+    out.changes.push(readSettingsFile(file) === null ? unreadableLine(tildify(file, paths.home)) : `! ${tildify(file, paths.home)}: could not be taken back (${failureText(error, file, paths.home)})`);
     out.incomplete = true;
   }
   return out;
+}
+function unreadableLine(short) {
+  return `! ${short}: cannot be read (it is not valid JSON, not an object, or not readable), so what an older ${PLUGIN} left in it stays. Repair or delete it.`;
+}
+function emptiedBy(data, changes) {
+  const after = structuredClone(data);
+  for (const change of changes) {
+    if (change.after === undefined)
+      deleteKey(after, change.path);
+    else
+      setKey(after, change.path, change.after);
+  }
+  return Object.keys(after).length === 0;
 }
 function takeBackRecords(paths, file, records, options, out) {
   const short = tildify(file, paths.home);
   const read = readSettingsFile(file);
   if (read === null) {
-    out.changes.push(`! ${short}: cannot be read (it is not valid JSON, not an object, or not readable), so what an older ${PLUGIN} left in it stays. Repair or delete it.`);
+    out.changes.push(unreadableLine(short));
     out.incomplete = true;
-    return;
+    return false;
   }
   const entries = records.map((record) => entryOf(paths.stateDir, file, records, read.data, record));
   const release = [];
@@ -47871,13 +48418,14 @@ function takeBackRecords(paths, file, records, options, out) {
   });
   if (read.text === null) {
     out.info.push(`  ${short}: is not there any more; ${PLUGIN}'s claims on its keys are dropped`);
-    return;
+    return false;
   }
   const backups = `${tildify(backupDir(paths.stateDir, file), paths.home)}/`;
+  const copy = options.dryRun ? `a real run keeps a copy of the file with it in ${backups}` : result.backup === null ? `the file with it is backed up in ${backups}` : `the file with it is backed up at ${tildify(result.backup, paths.home)}`;
   for (const entry of entries) {
     const path = entry.record.path;
     const said = say(entry, {
-      backups,
+      copy,
       home: paths.home,
       key: formatKeyPath(path),
       now: getKey(read.data, path),
@@ -47898,14 +48446,23 @@ function takeBackRecords(paths, file, records, options, out) {
       out.info.push(`  ${short}: a copy of the file as it was is in ${tildify(result.backup, paths.home)}`);
     }
   }
+  return options.dryRun ? emptiedBy(read.data, result.changes) : isEmptyFile(file);
 }
-function forgetWhenNothingLeft(stateDir, file) {
+function settleFile(paths, file, leftEmpty, dryRun, out) {
   const target = realTarget(file);
-  if (readChanged(stateDir)[target]?.kinds.some((kind) => kind !== "json-keys"))
+  const entry = readChanged(paths.stateDir)[target];
+  if (entry === undefined || entry.kinds.some((kind) => kind !== "json-keys"))
     return;
-  if (ownedRecords(stateDir, file).length > 0)
+  if (!ownedRecords(paths.stateDir, file).every(isClaudeMemRecord))
     return;
-  forgetChange(stateDir, target);
+  if (createdByUs(entry) && leftEmpty) {
+    if (!dryRun)
+      removeManagedFile(paths.stateDir, file);
+    out.changes.push(`- ${tildify(file, paths.home)}: removed (${PLUGIN} created it, and nothing is left in it)`);
+    out.changed = true;
+  }
+  if (!dryRun)
+    forgetChange(paths.stateDir, target);
 }
 function takeBackClaudeMem(paths, options) {
   const total = nothingTakenBack();
@@ -47975,11 +48532,11 @@ init_paths2();
 
 // src/mcp/records.ts
 init_write();
-import { existsSync as existsSync27, readFileSync as readFileSync29 } from "fs";
-import { join as join27 } from "path";
+import { existsSync as existsSync31, readFileSync as readFileSync33 } from "fs";
+import { join as join29 } from "path";
 var RECORD_FILE = "mcp-servers.json";
 function mcpRecordsFile(stateDir) {
-  return join27(stateDir, RECORD_FILE);
+  return join29(stateDir, RECORD_FILE);
 }
 function isRecord(value) {
   if (typeof value !== "object" || value === null)
@@ -47988,9 +48545,9 @@ function isRecord(value) {
   return typeof json === "string" && typeof at === "string" && (pending === undefined || typeof pending === "boolean");
 }
 function readMcpRecords(stateDir, file = mcpRecordsFile(stateDir)) {
-  if (!existsSync27(file))
+  if (!existsSync31(file))
     return {};
-  const parsed = JSON.parse(readFileSync29(file, "utf8"));
+  const parsed = JSON.parse(readFileSync33(file, "utf8"));
   const servers = parsed?.servers;
   if (typeof servers !== "object" || servers === null || !Object.values(servers).every((entry) => isRecord(entry))) {
     throw new Error(`Invalid ${file}: expected { "servers": { <name>: { json, at } } }`);
@@ -48035,12 +48592,12 @@ function markMcpServerAdding(stateDir, name, json, now, file = mcpRecordsFile(st
 // src/mcp/register.ts
 init_paths2();
 init_user_json();
-import { existsSync as existsSync28, readFileSync as readFileSync30 } from "fs";
-import { dirname as dirname14, join as join28, resolve as resolve7 } from "path";
+import { existsSync as existsSync32, readFileSync as readFileSync34 } from "fs";
+import { dirname as dirname15, join as join30, resolve as resolve7 } from "path";
 function readUserServers(file) {
   let text;
   try {
-    text = readFileSync30(file, "utf8");
+    text = readFileSync34(file, "utf8");
   } catch (error) {
     return error.code === "ENOENT" ? {} : null;
   }
@@ -48325,9 +48882,9 @@ function projectMcpFiles(cwd) {
   const files = [];
   let folder = resolve7(cwd);
   for (let depth = 0;depth < 40; depth += 1) {
-    files.push(join28(folder, ".mcp.json"));
-    const parent = dirname14(folder);
-    if (parent === folder || existsSync28(join28(folder, ".git")))
+    files.push(join30(folder, ".mcp.json"));
+    const parent = dirname15(folder);
+    if (parent === folder || existsSync32(join30(folder, ".git")))
       break;
     folder = parent;
   }
@@ -48340,15 +48897,15 @@ init_paths2();
 init_user_json();
 init_write();
 import {
-  existsSync as existsSync30,
+  existsSync as existsSync34,
   lstatSync as lstatSync2,
-  readdirSync as readdirSync12,
-  readFileSync as readFileSync32,
-  rmdirSync,
+  readdirSync as readdirSync13,
+  readFileSync as readFileSync36,
+  rmdirSync as rmdirSync2,
   rmSync as rmSync6,
   statSync as statSync14
 } from "fs";
-import { join as join30 } from "path";
+import { join as join32 } from "path";
 
 // src/mcp/servers.ts
 init_task_server_name();
@@ -48482,11 +49039,11 @@ function mcpServerStatus(paths, stateDir = paths.stateDir) {
 // src/mcp/retired.ts
 var SERENA_RETIRED_IN = "0.6.0";
 function serenaLeftoverPaths(paths) {
-  const folder = join30(paths.dataDir, "serena");
+  const folder = join32(paths.dataDir, "serena");
   return {
     folder,
-    contextFile: join30(folder, "contexts", "worktree.yml"),
-    recordDir: join30(paths.stateDir, "serena-root")
+    contextFile: join32(folder, "contexts", "worktree.yml"),
+    recordDir: join32(paths.stateDir, "serena-root")
   };
 }
 var SERENA_SOURCE_PREFIX = "git+https://github.com/oraios/serena@";
@@ -48543,7 +49100,7 @@ function mentions(value, text) {
 function registrationsNaming(userConfigFile, file, takenBack) {
   let text;
   try {
-    text = readFileSync32(userConfigFile, "utf8");
+    text = readFileSync36(userConfigFile, "utf8");
   } catch (error) {
     return error.code === "ENOENT" ? [] : null;
   }
@@ -48570,27 +49127,27 @@ function registrationsNaming(userConfigFile, file, takenBack) {
   return found;
 }
 function emptyWithout(dir, gone) {
-  return readdirSync12(dir).every((name) => {
-    const path = join30(dir, name);
+  return readdirSync13(dir).every((name) => {
+    const path = join32(dir, name);
     if (path === gone)
       return true;
     return lstatSync2(path).isDirectory() && emptyWithout(path, gone);
   });
 }
-function removeEmptyFolders(dir) {
-  for (const name of readdirSync12(dir)) {
-    const path = join30(dir, name);
+function removeEmptyFolders2(dir) {
+  for (const name of readdirSync13(dir)) {
+    const path = join32(dir, name);
     if (lstatSync2(path).isDirectory())
-      removeEmptyFolders(path);
+      removeEmptyFolders2(path);
   }
-  if (readdirSync12(dir).length === 0)
-    rmdirSync(dir);
+  if (readdirSync13(dir).length === 0)
+    rmdirSync2(dir);
 }
 function isFile2(path) {
-  return existsSync30(path) && statSync14(path).isFile();
+  return existsSync34(path) && statSync14(path).isFile();
 }
 function isFolder2(path) {
-  return existsSync30(path) && lstatSync2(path).isDirectory();
+  return existsSync34(path) && lstatSync2(path).isDirectory();
 }
 function planSerenaCleanup(paths, takenBack) {
   const where = serenaLeftoverPaths(paths);
@@ -48626,7 +49183,7 @@ function applySerenaCleanup(paths, plan, dryRun) {
   }
   if (plan.folder !== null) {
     if (!dryRun)
-      removeEmptyFolders(plan.folder);
+      removeEmptyFolders2(plan.folder);
     changes.push(`- ${short(plan.folder)}/: removed (Serena's folder, empty now)`);
   }
   if (plan.recordDir !== null) {
@@ -48689,11 +49246,11 @@ function retiredChecks(paths) {
 init_file_mode();
 init_managed_json();
 init_user_json();
-import { existsSync as existsSync31, readFileSync as readFileSync33, statSync as statSync15 } from "fs";
+import { existsSync as existsSync35, readFileSync as readFileSync37, statSync as statSync15 } from "fs";
 var TAVILY_ENV_KEY = "TAVILY_API_KEY";
 var TAVILY_KEY_PATH = ["env", TAVILY_ENV_KEY];
 function settingsEnvValue(file, name) {
-  if (!existsSync31(file))
+  if (!existsSync35(file))
     return null;
   let parsed;
   try {
@@ -48726,7 +49283,7 @@ function readTavilyKey(paths, env, platform = hostPlatform()) {
   return fromFile;
 }
 function readKeyFile(paths, platform) {
-  if (!existsSync31(paths.tavilyKeyFile)) {
+  if (!existsSync35(paths.tavilyKeyFile)) {
     return {
       source: "none",
       reason: `no ${TAVILY_ENV_KEY} in the environment, in the settings, or in a key file: put the key there` + `${platform === "win32" ? "" : " (chmod 600)"}, or set the variable, then run setup again`
@@ -48736,7 +49293,7 @@ function readKeyFile(paths, platform) {
   let text;
   try {
     mode = statSync15(paths.tavilyKeyFile).mode & 4095;
-    text = readFileSync33(paths.tavilyKeyFile, "utf8");
+    text = readFileSync37(paths.tavilyKeyFile, "utf8");
   } catch (error) {
     return {
       source: "none",
@@ -48920,539 +49477,40 @@ init_path_compare();
 init_installed_plugins();
 init_lock();
 init_managed_markdown();
-import { existsSync as existsSync38, readdirSync as readdirSync15, readFileSync as readFileSync40, rmSync as rmSync7 } from "fs";
-import { join as join34, relative as relative2, sep as sep3 } from "path";
-
-// src/setup/restore.ts
-init_path_compare();
-import { existsSync as existsSync37, readdirSync as readdirSync14, readFileSync as readFileSync39, rmdirSync as rmdirSync2 } from "fs";
-import { dirname as dirname16 } from "path";
-
-// src/setup/managed-entries.ts
-init_managed_json();
-init_write();
-import { existsSync as existsSync35, readFileSync as readFileSync37 } from "fs";
-import { join as join32 } from "path";
-var OWNED_ENTRIES_FILE = "owned-entries.json";
-var ANCHOR_SOURCE = "";
-function pathKey(path) {
-  return JSON.stringify(path);
-}
-function isOwnedEntry(value) {
-  return isObject(value) && typeof value.entry === "string" && typeof value.source === "string";
-}
-function readOwnedEntries(stateDir) {
-  const file = join32(stateDir, OWNED_ENTRIES_FILE);
-  if (!existsSync35(file))
-    return {};
-  const parsed = JSON.parse(readFileSync37(file, "utf8"));
-  const valid = isObject(parsed) && Object.values(parsed).every((lists) => isObject(lists) && Object.values(lists).every((list) => Array.isArray(list) && list.every(isOwnedEntry)));
-  if (!valid) {
-    throw new Error(`Invalid ${file}: expected { <file>: { <key path>: [{ "entry", "source" }] } }`);
-  }
-  return parsed;
-}
-function writeOwnedEntries(stateDir, state) {
-  atomicWrite(join32(stateDir, OWNED_ENTRIES_FILE), `${JSON.stringify(state, null, 2)}
-`, 384);
-}
-function withRecords(state, file, key, records) {
-  const lists = { ...state[file] ?? {} };
-  if (records.length === 0)
-    delete lists[key];
-  else
-    lists[key] = records;
-  const next = { ...state };
-  if (Object.keys(lists).length === 0)
-    delete next[file];
-  else
-    next[file] = lists;
-  return next;
-}
-function ownedEntries(stateDir, file) {
-  return readOwnedEntries(stateDir)[file] ?? {};
-}
-function applyOnce2(file, options, plan, snapshot) {
-  const { path } = options;
-  const key = pathKey(path);
-  const { data, indent, text } = readJsonObject(file);
-  const current = getKey(data, path);
-  if (current.found && !(Array.isArray(current.value) && current.value.every((item) => typeof item === "string"))) {
-    throw new ForeignKeyError(`${file}: ${formatKeyPath(path)} is not a list of strings. cc-smart-dev-kit does not change it.`);
-  }
-  const list = current.found ? [...current.value] : [];
-  const records = [...snapshot[file]?.[key] ?? []];
-  const live = records.filter((record) => list.includes(record.entry));
-  const added = [];
-  const removed = [];
-  const skipped = [];
-  let kept;
-  if (plan.kind === "all") {
-    kept = [];
-  } else {
-    const wanted = [...new Set(plan.entries)].filter((entry) => entry !== plan.anchor);
-    kept = live.filter((record) => record.source !== plan.source || wanted.includes(record.entry));
-    for (const entry of wanted) {
-      const ownedHere = kept.some((r) => r.entry === entry && r.source === plan.source);
-      if (ownedHere)
-        continue;
-      const ownedByCcSmartDevKit = kept.some((r) => r.entry === entry);
-      if (list.includes(entry) && !ownedByCcSmartDevKit) {
-        skipped.push(entry);
-        continue;
-      }
-      if (!list.includes(entry)) {
-        if (list.length === 0 && plan.anchor !== undefined && !current.found) {
-          list.push(plan.anchor);
-          added.push(plan.anchor);
-          kept.push({ entry: plan.anchor, source: ANCHOR_SOURCE });
-        }
-        list.push(entry);
-        added.push(entry);
-      }
-      kept.push({ entry, source: plan.source });
-    }
-  }
-  for (const record of live) {
-    if (record.source === ANCHOR_SOURCE)
-      continue;
-    if (kept.some((r) => r.entry === record.entry))
-      continue;
-    if (removed.includes(record.entry))
-      continue;
-    const at = list.indexOf(record.entry);
-    if (at !== -1) {
-      list.splice(at, 1);
-      removed.push(record.entry);
-    }
-  }
-  const anchorRecord = kept.find((r) => r.source === ANCHOR_SOURCE) ?? live.find((r) => r.source === ANCHOR_SOURCE);
-  let dropList = false;
-  if (anchorRecord !== undefined) {
-    const onlyAnchor = list.every((entry) => entry === anchorRecord.entry);
-    if (onlyAnchor) {
-      kept = kept.filter((r) => r.source !== ANCHOR_SOURCE);
-      if (list.length > 0)
-        removed.push(anchorRecord.entry);
-      list.length = 0;
-      dropList = true;
-    } else if (plan.kind === "source" && !kept.includes(anchorRecord)) {
-      kept.push(anchorRecord);
-    }
-  }
-  const listChanged = added.length > 0 || removed.length > 0;
-  const recordsChanged = JSON.stringify(kept) !== JSON.stringify(records);
-  if (options.dryRun || !listChanged && !recordsChanged) {
-    return { file, added, removed, skipped, written: false, backup: null };
-  }
-  if (!listChanged) {
-    writeOwnedEntries(options.stateDir, withRecords(snapshot, file, key, kept));
-    return { file, added, removed, skipped, written: false, backup: null };
-  }
-  const created = createdObjects(options.stateDir, file);
-  if (dropList || list.length === 0 && created(path)) {
-    deleteKey(data, path);
-    for (let depth = path.length - 1;depth > 0; depth -= 1) {
-      const parentPath = path.slice(0, depth);
-      const parent = getKey(data, parentPath);
-      if (!created(parentPath) || !parent.found || !isObject(parent.value) || Object.keys(parent.value).length > 0)
-        break;
-      deleteKey(data, parentPath);
-    }
-  } else
-    setKey(data, path, list);
-  const claimed = withRecords(snapshot, file, key, [
-    ...live,
-    ...kept.filter((r) => !live.includes(r))
-  ]);
-  writeOwnedEntries(options.stateDir, claimed);
-  options.onBeforeWrite?.();
-  let result;
-  try {
-    result = writeManagedFile(file, `${JSON.stringify(data, null, indent)}
-`, {
-      stateDir: options.stateDir,
-      kind: "json-entries",
-      newFileMode: 384,
-      expectedContent: text
-    });
-  } catch (error) {
-    writeOwnedEntries(options.stateDir, snapshot);
-    throw error;
-  }
-  writeOwnedEntries(options.stateDir, withRecords(snapshot, file, key, kept));
-  return {
-    file,
-    added,
-    removed,
-    skipped,
-    written: result.outcome !== "unchanged",
-    backup: result.backup
-  };
-}
-function applyManagedEntries(options) {
-  const file = realTarget(options.file);
-  const snapshot = readOwnedEntries(options.stateDir);
-  return retryOnConcurrentChange(file, () => applyOnce2(file, options, {
-    kind: "source",
-    source: options.source,
-    entries: options.entries,
-    ...options.anchor !== undefined && { anchor: options.anchor }
-  }, snapshot));
-}
-function removeAllOwnedEntries(stateDir, file) {
-  const real = realTarget(file);
-  const removed = [];
-  let backup = null;
-  for (const key of Object.keys(ownedEntries(stateDir, real))) {
-    const path = JSON.parse(key);
-    const snapshot = readOwnedEntries(stateDir);
-    const result = retryOnConcurrentChange(real, () => applyOnce2(real, { stateDir, path }, { kind: "all" }, snapshot));
-    removed.push(...result.removed);
-    backup ??= result.backup;
-  }
-  return { removed, backup };
-}
-
-// src/setup/restore.ts
-init_managed_folder();
-
-// src/setup/managed-hook.ts
-init_names();
-init_managed_json();
-init_write();
-import { existsSync as existsSync36, readFileSync as readFileSync38 } from "fs";
-import { join as join33 } from "path";
-var OWNED_HOOKS_FILE = "owned-hooks.json";
-function isHookHandler(value) {
-  return isObject(value) && typeof value.type === "string" && typeof value.command === "string" && (value.timeout === undefined || typeof value.timeout === "number");
-}
-function isHookEntry(value) {
-  return isObject(value) && Array.isArray(value.hooks) && value.hooks.every(isHookHandler) && (value.matcher === undefined || typeof value.matcher === "string");
-}
-var PLUGIN_ROOT = "${CLAUDE_PLUGIN_ROOT}";
-var NOTIFY_BUNDLE = /(?:^|[\\/\s"'])dist[\\/]notify\.js(?:\s|"|'|$)/;
-var PLUGIN_CACHE = `plugins/cache/${MARKETPLACE}/${PLUGIN}/`;
-function normalized(command) {
-  return command.replaceAll("\\", "/");
-}
-function runsPluginNotify(command) {
-  if (!NOTIFY_BUNDLE.test(command))
-    return false;
-  const path = normalized(command);
-  return command.includes(PLUGIN_ROOT) || path.includes(`${COMMAND}-bun.sh`) || path.includes(PLUGIN_CACHE);
-}
-function isCreatedAround(value) {
-  return isObject(value) && typeof value.event === "boolean" && typeof value.hooks === "boolean";
-}
-function isOwnedHookRecord(value) {
-  return isObject(value) && isHookEntry(value.entry) && isCreatedAround(value.created);
-}
-function readOwnedHooks(stateDir) {
-  const file = join33(stateDir, OWNED_HOOKS_FILE);
-  if (!existsSync36(file))
-    return {};
-  const parsed = JSON.parse(readFileSync38(file, "utf8"));
-  const valid = isObject(parsed) && Object.values(parsed).every((events) => isObject(events) && Object.values(events).every(isOwnedHookRecord));
-  if (!valid) {
-    throw new Error(`Invalid ${file}: expected { <file>: { <event>: { entry, created } } }`);
-  }
-  return parsed;
-}
-function writeOwnedHooks(stateDir, state) {
-  atomicWrite(join33(stateDir, OWNED_HOOKS_FILE), `${JSON.stringify(state, null, 2)}
-`, 384);
-}
-function withRecord(state, file, event, record) {
-  const events = { ...state[file] ?? {} };
-  if (record === null)
-    delete events[event];
-  else
-    events[event] = record;
-  const next = { ...state };
-  if (Object.keys(events).length === 0)
-    delete next[file];
-  else
-    next[file] = events;
-  return next;
-}
-function eventList(data, file, event) {
-  const hooks = data.hooks;
-  if (hooks !== undefined && !isObject(hooks)) {
-    throw new ForeignKeyError(`${file}: ${formatKeyPath(["hooks"])} is not an object. cc-smart-dev-kit does not change it.`);
-  }
-  const list = isObject(hooks) ? hooks[event] : undefined;
-  if (list === undefined)
-    return null;
-  if (!Array.isArray(list)) {
-    throw new ForeignKeyError(`${file}: ${formatKeyPath(["hooks", event])} is not a list. cc-smart-dev-kit does not change it.`);
-  }
-  return [...list];
-}
-function indexOf(list, wanted) {
-  return list.findIndex((entry) => Bun.deepEquals(entry, wanted, true));
-}
-function removeManagedHooks(stateDir, file, options = {}) {
-  const real = realTarget(file);
-  const snapshot = readOwnedHooks(stateDir);
-  const events = snapshot[real];
-  if (events === undefined)
-    return { removed: [], written: false, backup: null };
-  return retryOnConcurrentChange(real, () => {
-    const { data, indent, text } = readJsonObject(real);
-    const removed = [];
-    let backup = null;
-    let written = false;
-    let next = snapshot;
-    for (const [event, record] of Object.entries(events)) {
-      if (options.matches !== undefined && !options.matches(event, record.entry))
-        continue;
-      const list = eventList(data, real, event);
-      if (list === null) {
-        next = withRecord(next, real, event, null);
-        continue;
-      }
-      const at = indexOf(list, record.entry);
-      if (at !== -1) {
-        list.splice(at, 1);
-        removed.push(formatKeyPath(["hooks", event]));
-        if (list.length === 0 && record.created.event) {
-          deleteKey(data, ["hooks", event]);
-          const hooks = getKey(data, ["hooks"]);
-          if (record.created.hooks && hooks.found && isObject(hooks.value) && Object.keys(hooks.value).length === 0) {
-            deleteKey(data, ["hooks"]);
-          }
-        } else {
-          data.hooks = isObject(data.hooks) ? data.hooks : {};
-          data.hooks[event] = list;
-        }
-      }
-      next = withRecord(next, real, event, null);
-    }
-    if (options.dryRun)
-      return { removed, written: false, backup: null };
-    if (removed.length > 0) {
-      const result = writeManagedFile(real, `${JSON.stringify(data, null, indent)}
-`, {
-        stateDir,
-        record: false,
-        newFileMode: 384,
-        expectedContent: text
-      });
-      written = result.outcome !== "unchanged";
-      backup = result.backup;
-    }
-    if (!Bun.deepEquals(next, snapshot, true))
-      writeOwnedHooks(stateDir, next);
-    return { removed, written, backup };
-  });
-}
-function removeAllManagedHooks(stateDir, options = {}) {
-  const state = readOwnedHooks(stateDir);
-  const results = [];
-  for (const file of Object.keys(state)) {
-    if (options.except?.has(file) === true)
-      continue;
-    if (options.only !== undefined && options.only !== null && !options.only.has(file))
-      continue;
-    const result = removeManagedHooks(stateDir, file);
-    results.push({ file, ...result });
-  }
-  return results;
-}
-
-// src/setup/restore.ts
-init_managed_json();
-init_managed_line();
-init_managed_markdown();
-init_write();
-function writeEach(file, keys, options) {
-  const remove = [];
-  const write = [];
-  for (const key of keys) {
-    const instead = options.writeInstead?.(file, key);
-    if (instead === undefined)
-      remove.push(key);
-    else
-      write.push([key, instead.value]);
-  }
-  return { remove, write };
-}
-function createdByUs(entry) {
-  return entry.baseline?.endsWith(ABSENT_SUFFIX) ?? false;
-}
-function restoreWholeFile(file, entry, stateDir) {
-  const baseline = listBackups(stateDir, file).find((backup) => backup.path === entry.baseline);
-  if (!baseline)
-    return { file, action: "no-backup", details: [] };
-  if (baseline.absent) {
-    if (!existsSync37(file))
-      return { file, action: "unchanged", details: [] };
-    return { file, action: "removed", details: [], savedAs: removeManagedFile(stateDir, file) };
-  }
-  const result = writeManagedFile(file, readFileSync39(baseline.path, "utf8"), {
-    stateDir,
-    kind: "whole-file",
-    mode: baseline.mode
-  });
-  if (result.outcome === "unchanged")
-    return { file, action: "unchanged", details: [] };
-  return {
-    file,
-    action: "restored",
-    details: [],
-    ...result.backup && { savedAs: result.backup }
-  };
-}
-function isEmpty(file) {
-  if (!existsSync37(file))
-    return false;
-  const text = readFileSync39(file, "utf8").trim();
-  return text === "" || text === "{}";
-}
-function restorePartly(file, entry, stateDir, options) {
-  const details = [];
-  const written = [];
-  const putBack = [];
-  let savedAs = null;
-  if (entry.kinds.includes("json-keys")) {
-    const keys = ownedKeys(stateDir, file);
-    if (keys.length > 0) {
-      const { remove, write } = writeEach(file, keys, options);
-      const result = applyManagedJson({
-        file,
-        stateDir,
-        ...write.length > 0 && { set: write },
-        remove,
-        createdObject: createdObjects(stateDir, file)
-      });
-      for (const change of result.changes) {
-        const path = formatKeyPath(change.path);
-        if (change.after === undefined)
-          details.push(path);
-        else if (write.some(([key]) => samePath(key, change.path)))
-          written.push({ path, value: change.after });
-        else
-          putBack.push(path);
-      }
-      savedAs ??= result.backup;
-    }
-  }
-  if (entry.kinds.includes("json-entries")) {
-    const result = removeAllOwnedEntries(stateDir, file);
-    details.push(...result.removed.map((removed) => `the entry ${JSON.stringify(removed)}`));
-    savedAs ??= result.backup;
-  }
-  if (entry.kinds.includes("markdown-block")) {
-    const result = removeManagedMarkdown({ file, stateDir });
-    if (result.outcome !== "unchanged")
-      details.push("the cc-smart-dev-kit block");
-    savedAs ??= result.backup;
-  }
-  if (entry.kinds.includes("file-line")) {
-    const result = removeManagedLines({ file, lines: entry.lines ?? [], stateDir });
-    for (const line of result.removed)
-      details.push(`the line ${JSON.stringify(line)}`);
-    savedAs ??= result.backup;
-  }
-  if (createdByUs(entry) && isEmpty(file)) {
-    const backup = removeManagedFile(stateDir, file);
-    return { file, action: "removed", details, savedAs: savedAs ?? backup };
-  }
-  if (details.length === 0 && written.length === 0 && putBack.length === 0) {
-    return { file, action: "unchanged", details };
-  }
-  return {
-    file,
-    action: "cleaned",
-    details,
-    ...written.length > 0 && { written },
-    ...putBack.length > 0 && { putBack },
-    ...savedAs && { savedAs }
-  };
-}
-function restore(stateDir, options = {}) {
-  const except = new Set(options.except ?? []);
-  const only = options.only === undefined ? null : new Set(options.only);
-  const hooks = new Map(removeAllManagedHooks(stateDir, { except, only }).map((result) => [result.file, result]));
-  const entries = Object.entries(readChanged(stateDir)).filter(([file]) => !except.has(file) && (only === null || only.has(file)));
-  const results = entries.map(([file, entry]) => {
-    const result = entry.kinds.includes("whole-file") ? restoreWholeFile(file, entry, stateDir) : restorePartly(file, entry, stateDir, options);
-    const hook = hooks.get(file);
-    if (hook !== undefined) {
-      hooks.delete(file);
-      for (const where of hook.removed)
-        result.details.push(`the hook entry in ${where}`);
-      if (hook.backup !== null)
-        result.savedAs ??= hook.backup;
-      if (result.action === "unchanged" && hook.removed.length > 0)
-        result.action = "cleaned";
-    }
-    const holdsWritten = (result.written ?? []).length > 0;
-    if (result.action !== "no-backup" && !holdsWritten)
-      forgetChange(stateDir, file);
-    if (result.action === "removed")
-      removeEmptyFolders2(file, stateDir);
-    return result;
-  });
-  for (const folder of readOwnedFolders(stateDir)) {
-    if (except.has(folder) || only !== null && !only.has(folder))
-      continue;
-    if (removeManagedFolder(folder, stateDir))
-      results.push({ file: folder, action: "removed", details: [] });
-  }
-  for (const [file, hook] of hooks) {
-    results.push({
-      file,
-      action: hook.removed.length > 0 ? "cleaned" : "unchanged",
-      details: hook.removed.map((where) => `the hook entry in ${where}`),
-      ...hook.backup !== null && { savedAs: hook.backup }
-    });
-  }
-  return results;
-}
-function removeEmptyFolders2(file, stateDir) {
-  const root = realTarget(stateDir);
-  let dir = dirname16(file);
-  while (isStrictlyInside(dir, root) && existsSync37(dir) && readdirSync14(dir).length === 0) {
-    rmdirSync2(dir);
-    dir = dirname16(dir);
-  }
-}
-
-// src/setup/instructions.ts
+import { existsSync as existsSync39, readdirSync as readdirSync15, readFileSync as readFileSync40, rmSync as rmSync7 } from "fs";
+import { join as join35, relative as relative2, sep as sep3 } from "path";
 init_write();
 var ALWAYS_ON_FILE = "core.md";
 function optOutFile(stateDir) {
-  return join34(stateDir, "no-instructions");
+  return join35(stateDir, "no-instructions");
 }
 function versionStampFile(stateDir) {
-  return join34(stateDir, "instructions-version");
+  return join35(stateDir, "instructions-version");
 }
 function instructionsOptedOut(stateDir) {
-  return existsSync38(optOutFile(stateDir));
+  return existsSync39(optOutFile(stateDir));
 }
 function readVersionStamp(stateDir) {
   const file = versionStampFile(stateDir);
-  if (!existsSync38(file))
+  if (!existsSync39(file))
     return null;
   const version = readFileSync40(file, "utf8").trim();
   return version === "" ? null : version;
 }
 function instructionsPaths(paths, source) {
-  const target = join34(paths.stateDir, "instructions");
+  const target = join35(paths.stateDir, "instructions");
   return {
     source,
     target,
-    claudeMd: join34(paths.claudeConfigDir, "CLAUDE.md"),
+    claudeMd: join35(paths.claudeConfigDir, "CLAUDE.md"),
     stateDir: paths.stateDir,
-    importPath: claudeImportPath(join34(target, ALWAYS_ON_FILE), paths.home),
+    importPath: claudeImportPath(join35(target, ALWAYS_ON_FILE), paths.home),
     installedPluginsFile: paths.installedPluginsFile
   };
 }
 function instructionsFolder(bundleDir) {
-  const beside = join34(bundleDir, "..", "instructions");
-  return existsSync38(beside) ? beside : join34(bundleDir, "..", "..", "plugin", "instructions");
+  const beside = join35(bundleDir, "..", "instructions");
+  return existsSync39(beside) ? beside : join35(bundleDir, "..", "..", "plugin", "instructions");
 }
 function claudeImportPath(path, home) {
   const rest = path.slice(home.length);
@@ -49467,10 +49525,10 @@ function instructionsBlockBody(importPath) {
 `);
 }
 function listInstructionFiles(source) {
-  if (!existsSync38(source)) {
+  if (!existsSync39(source)) {
     throw new Error(`The plugin's instructions folder is missing: ${source}. Reinstall the plugin.`);
   }
-  const files = readdirSync15(source, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".md")).map((entry) => relative2(source, join34(entry.parentPath, entry.name)).split(sep3).join("/")).sort();
+  const files = readdirSync15(source, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".md")).map((entry) => relative2(source, join35(entry.parentPath, entry.name)).split(sep3).join("/")).sort();
   if (!files.includes(ALWAYS_ON_FILE)) {
     throw new Error(`The plugin's instructions folder has no ${ALWAYS_ON_FILE}: ${source}. Reinstall the plugin.`);
   }
@@ -49518,17 +49576,17 @@ function copyDifferences(paths) {
   const files = listInstructionFiles(paths.source);
   const out = [];
   for (const name of files) {
-    const copy = join34(paths.target, name);
-    if (!existsSync38(copy))
+    const copy = join35(paths.target, name);
+    if (!existsSync39(copy))
       out.push(`${name} is missing`);
-    else if (readFileSync40(copy, "utf8") !== readFileSync40(join34(paths.source, name), "utf8")) {
+    else if (readFileSync40(copy, "utf8") !== readFileSync40(join35(paths.source, name), "utf8")) {
       out.push(`${name} differs`);
     }
   }
   const root = realTarget(paths.target);
-  const wanted = new Set(files.map((name) => realTarget(join34(paths.target, name))));
+  const wanted = new Set(files.map((name) => realTarget(join35(paths.target, name))));
   for (const file of trackedCopies(paths.target, paths.stateDir)) {
-    if (!wanted.has(file) && existsSync38(file)) {
+    if (!wanted.has(file) && existsSync39(file)) {
       out.push(`${relative2(root, file).split(sep3).join("/")} is not shipped any more`);
     }
   }
@@ -49536,7 +49594,7 @@ function copyDifferences(paths) {
 }
 function setInstructionsOptOut(stateDir, optOut, dryRun) {
   const file = optOutFile(stateDir);
-  if (optOut === existsSync38(file))
+  if (optOut === existsSync39(file))
     return null;
   if (!dryRun) {
     if (optOut) {
@@ -49553,7 +49611,7 @@ function setInstructionsOptOut(stateDir, optOut, dryRun) {
 }
 function forgetInstructionsState(stateDir) {
   const optOut = optOutFile(stateDir);
-  const had = existsSync38(optOut);
+  const had = existsSync39(optOut);
   rmSync7(optOut, { force: true });
   rmSync7(versionStampFile(stateDir), { force: true });
   return had ? optOut : null;
@@ -49563,7 +49621,7 @@ function removeCopies(files, stateDir, dryRun) {
     return [];
   if (dryRun) {
     const changed = readChanged(stateDir);
-    return files.filter((file) => existsSync38(file)).map((file) => {
+    return files.filter((file) => existsSync39(file)).map((file) => {
       const entry = changed[file];
       return entry !== undefined && createdByUs(entry) ? { mark: "-", file, what: "removed" } : { mark: "~", file, what: "back as it was before cc-smart-dev-kit" };
     });
@@ -49575,9 +49633,9 @@ function installCopy(paths, dryRun, version) {
   const files = listInstructionFiles(paths.source);
   const wanted = new Set;
   for (const name of files) {
-    const file = join34(paths.target, name);
+    const file = join35(paths.target, name);
     wanted.add(realTarget(file));
-    const result = writeManagedFile(file, readFileSync40(join34(paths.source, name), "utf8"), {
+    const result = writeManagedFile(file, readFileSync40(join35(paths.source, name), "utf8"), {
       stateDir: paths.stateDir,
       kind: "whole-file",
       mode: 420,
@@ -49604,7 +49662,7 @@ function installCopy(paths, dryRun, version) {
 }
 function installInstructions(paths, dryRun, version) {
   const lines = installCopy(paths, dryRun, version);
-  const before = existsSync38(paths.claudeMd) ? readFileSync40(paths.claudeMd, "utf8") : null;
+  const before = existsSync39(paths.claudeMd) ? readFileSync40(paths.claudeMd, "utf8") : null;
   const block = applyManagedMarkdown({
     file: paths.claudeMd,
     stateDir: paths.stateDir,
@@ -49630,7 +49688,7 @@ function installInstructions(paths, dryRun, version) {
 function removeInstructions(paths, dryRun) {
   const lines = [];
   const claudeMd = realTarget(paths.claudeMd);
-  const text = existsSync38(claudeMd) ? readFileSync40(claudeMd, "utf8") : null;
+  const text = existsSync39(claudeMd) ? readFileSync40(claudeMd, "utf8") : null;
   const entry = readChanged(paths.stateDir)[claudeMd];
   if (text?.includes(BLOCK_BEGIN)) {
     if (dryRun) {
@@ -49661,7 +49719,7 @@ init_build_info();
 init_bun_config();
 init_launcher();
 init_write();
-import { join as join35 } from "path";
+import { join as join36 } from "path";
 var LAUNCHER_CMD_NAME = "cc-smart-dev-kit.cmd";
 var FIND_INSTALL_JS2 = [
   "const f=process.argv[process.argv.length-1];",
@@ -49744,10 +49802,10 @@ function launcherCmdArgv(cmdPath, args) {
   return ["cmd.exe", "/c", cmdPath, ...args];
 }
 function launcherArgv(binDir, platform) {
-  return platform === "win32" ? launcherCmdArgv(join35(binDir, LAUNCHER_CMD_NAME), []) : [join35(binDir, LAUNCHER_NAME)];
+  return platform === "win32" ? launcherCmdArgv(join36(binDir, LAUNCHER_CMD_NAME), []) : [join36(binDir, LAUNCHER_NAME)];
 }
 function installLauncherCmd(binDir, options) {
-  const path = join35(binDir, LAUNCHER_CMD_NAME);
+  const path = join36(binDir, LAUNCHER_CMD_NAME);
   const { outcome } = writeManagedFile(path, launcherCmdScript(options.bunPath), {
     stateDir: options.stateDir,
     kind: "whole-file",
@@ -49853,7 +49911,7 @@ function checkGitBash(platform, env, facts) {
 init_build_info();
 init_limit_state();
 import {
-  existsSync as existsSync43,
+  existsSync as existsSync44,
   mkdirSync as mkdirSync16,
   mkdtempSync as mkdtempSync3,
   readFileSync as readFileSync45,
@@ -49862,7 +49920,7 @@ import {
   writeFileSync as writeFileSync6
 } from "fs";
 import { tmpdir as tmpdir4 } from "os";
-import { dirname as dirname20, join as join42 } from "path";
+import { dirname as dirname20, join as join43 } from "path";
 
 // src/hooks/run.ts
 init_paths2();
@@ -49886,8 +49944,8 @@ init_paths3();
 init_zod();
 init_names();
 init_write();
-import { existsSync as existsSync42, mkdirSync as mkdirSync15, readFileSync as readFileSync44 } from "fs";
-import { join as join41 } from "path";
+import { existsSync as existsSync43, mkdirSync as mkdirSync15, readFileSync as readFileSync44 } from "fs";
+import { join as join42 } from "path";
 var CACHE_MISS_SHOW_MS = 60000;
 function isJsonObject10(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -49912,7 +49970,7 @@ function cacheMissRecent(miss, nowMs) {
   return Math.abs(nowMs - miss.at * 1000) < CACHE_MISS_SHOW_MS;
 }
 function cacheMissRecordFile(stateDir) {
-  return join41(stateDir, "cache-miss.json");
+  return join42(stateDir, "cache-miss.json");
 }
 var recordSchema = object({
   at: number2(),
@@ -49920,7 +49978,7 @@ var recordSchema = object({
 });
 function readCacheMissRecord(stateDir) {
   const file = cacheMissRecordFile(stateDir);
-  if (!existsSync42(file))
+  if (!existsSync43(file))
     return null;
   try {
     const parsed = recordSchema.safeParse(JSON.parse(readFileSync44(file, "utf8")));
@@ -49953,7 +50011,7 @@ var LIVE_TOOLS = "EnterWorktree,ExitWorktree,Bash";
 var LIVE_ALLOWED = "EnterWorktree,ExitWorktree,Bash(git status:*)";
 var LIVE_FIX = `run ${COMMAND} doctor --live again; when it fails again, this Claude Code changed what the plugin relies on: report it with these lines`;
 function liveRecordFile(stateDir) {
-  return join42(stateDir, "live-check.json");
+  return join43(stateDir, "live-check.json");
 }
 function readLiveRecord(stateDir) {
   try {
@@ -49968,7 +50026,7 @@ function parseClaudeVersion(output) {
 }
 var LIVE_PROMPT = `Call the EnterWorktree tool with name "${LIVE_NAME}". Then run the Bash command ` + '`git status`. Then call the ExitWorktree tool with action "remove" and discard_changes ' + "true. Then reply with the single word done. Do nothing else.";
 function readLog(file) {
-  if (!existsSync43(file))
+  if (!existsSync44(file))
     return [];
   return readFileSync45(file, "utf8").split(`
 `).filter((line) => line.trim() !== "").flatMap((line) => {
@@ -49986,7 +50044,7 @@ var GIT_ID = {
   GIT_COMMITTER_EMAIL: "live-check@example.com"
 };
 function proveIn(label, repo, expected, deps, env) {
-  const log = join42(dirname20(repo), `${label.replace(/[^a-z]+/gi, "-")}-hooks.log`);
+  const log = join43(dirname20(repo), `${label.replace(/[^a-z]+/gi, "-")}-hooks.log`);
   const session = deps.run([
     "claude",
     "-p",
@@ -50030,13 +50088,13 @@ function proveIn(label, repo, expected, deps, env) {
     text: `${label}: ${created === undefined ? "" : "a WorktreeCreate hook ran; "}the job-route hook ran in ${where}; expected Claude Code's own ${expected.folder}`,
     fix: LIVE_FIX
   });
-  const gone = !existsSync43(expected.folder) && branchLeft.exitCode !== 0;
+  const gone = !existsSync44(expected.folder) && branchLeft.exitCode !== 0;
   lines.push(gone && guardedThere ? {
     ok: true,
     text: `${label}: ExitWorktree removed the folder and the branch ${expected.branch}`
   } : {
     ok: false,
-    text: `${label}: after ExitWorktree${guardedThere ? "" : " (the session never worked in it)"} ${existsSync43(expected.folder) ? "the folder is still there" : "the folder is gone"}, ${branchLeft.exitCode === 0 ? `the branch ${expected.branch} is still there` : "the branch is gone"}`,
+    text: `${label}: after ExitWorktree${guardedThere ? "" : " (the session never worked in it)"} ${existsSync44(expected.folder) ? "the folder is still there" : "the folder is gone"}, ${branchLeft.exitCode === 0 ? `the branch ${expected.branch} is still there` : "the branch is gone"}`,
     fix: LIVE_FIX
   });
   return lines;
@@ -50062,7 +50120,7 @@ function runLiveCheck(paths, env, deps) {
       }
     ];
   }
-  const root = realpathSync7(mkdtempSync3(join42(tmpdir4(), "cc-smart-dev-kit-live-")));
+  const root = realpathSync7(mkdtempSync3(join43(tmpdir4(), "cc-smart-dev-kit-live-")));
   try {
     const gitEnv = { ...env, ...GIT_ID };
     const git = (cwd, ...args) => {
@@ -50070,10 +50128,10 @@ function runLiveCheck(paths, env, deps) {
       if (result.exitCode !== 0)
         throw new Error(`git ${args.join(" ")} failed: ${result.output}`);
     };
-    const plain = join42(root, "plain");
+    const plain = join43(root, "plain");
     mkdirSync16(plain);
     git(plain, "init", "-q", "-b", "main");
-    writeFileSync6(join42(plain, "README.md"), `live check
+    writeFileSync6(join43(plain, "README.md"), `live check
 `);
     git(plain, "add", "README.md");
     git(plain, "commit", "-q", "-m", "first");
@@ -53757,6 +53815,7 @@ init_resolve2();
 init_review_cover();
 init_schema();
 init_paths3();
+init_check();
 init_paths2();
 init_project_init();
 var GIT_FIX = `check that git works in this folder (git status), then run: ${COMMAND} doctor`;
@@ -53934,23 +53993,22 @@ async function worktreeLines(config, sources, checkout, env) {
   return lines;
 }
 function baseRefOf2(sources) {
-  let baseRef = null;
-  for (const file of sources) {
+  return strongestSetting(sources, (file) => {
     if (!existsSync64(file))
-      continue;
+      return;
     try {
       const parsed = readUserJson(file);
       if (typeof parsed !== "object" || parsed === null)
-        continue;
+        return;
       const worktree = parsed.worktree;
       if (typeof worktree !== "object" || worktree === null)
-        continue;
+        return;
       const value = worktree.baseRef;
-      if (typeof value === "string")
-        baseRef = value;
-    } catch {}
-  }
-  return baseRef;
+      return typeof value === "string" ? value : undefined;
+    } catch {
+      return;
+    }
+  })?.value ?? null;
 }
 function readPluginHooks(file) {
   const parsed = JSON.parse(readFileSync63(file, "utf8"));
@@ -54389,7 +54447,7 @@ function planCapChecks(cwd, env, paths, config) {
   try {
     cap = resolvePlans(paths, config).maxPhases;
   } catch (error) {
-    return [{ ok: true, info: true, text: `project plans: not checked, ${messageOf(error)}` }];
+    return [notChecked("project plans", error)];
   }
   const read = readWorkStore(paths, (db) => allTasks(db, context.project));
   if (read.state !== "ready")
@@ -54801,10 +54859,6 @@ function checkAutoUpdate(paths) {
       };
   }
 }
-function notChecked2(label, error, file) {
-  const why = file === undefined ? messageOf(error) : `${file} cannot be read: ${messageOf(error)}`;
-  return { ok: true, info: true, text: `${label}: not checked, ${why}` };
-}
 function checkMaxSubagents(paths) {
   const file = tildify(paths.settingsFile, paths.home);
   try {
@@ -54814,7 +54868,7 @@ function checkMaxSubagents(paths) {
       text: maxSubagentsLine(maxSubagentsState(paths.settingsFile, paths.stateDir), file)
     };
   } catch (error) {
-    return notChecked2("max subagents", error, file);
+    return notChecked("max subagents", error, file);
   }
 }
 async function autoMemoryChecks(paths, env, project) {
@@ -54838,7 +54892,8 @@ async function autoMemoryChecks(paths, env, project) {
   try {
     line = autoMemoryLine(autoMemoryState(paths.settingsFile, paths.stateDir), file);
   } catch (error) {
-    return [...warnings, notChecked2("auto memory", error)];
+    const shown = [paths.settingsFile, ownedFile(paths.stateDir)].reduce((text, path) => text.replaceAll(path, tildify(path, paths.home)), messageOf(error));
+    return [...warnings, notChecked("auto memory", shown)];
   }
   if (line.mark === "warn" && off.turnedOnBy === null) {
     warnings.push({ ok: true, warn: true, text: line.text });
@@ -54865,7 +54920,7 @@ function checkRetryWatchdog(paths) {
       text: retryWatchdogLine(state, tildify(paths.settingsFile, paths.home))
     };
   } catch (error) {
-    return notChecked2("retry watchdog", error, tildify(paths.settingsFile, paths.home));
+    return notChecked("retry watchdog", error, tildify(paths.settingsFile, paths.home));
   }
 }
 function checkUpdatesNotOff(settings, env, paths) {
@@ -56479,15 +56534,15 @@ function takeBackClaudeMemFirst(paths) {
   const ok = !taken.incomplete;
   if (ok)
     return { heldBack: [], printed, ok };
-  const { text, fix } = incompleteTakeBack("restore");
-  console.log(`! ${text}: ${fix}.`);
+  console.log(`! ${incompleteTakeBack(false)}.`);
   let left = [];
   try {
     left = claudeMemLeftovers(paths).files.map(({ file }) => file);
   } catch {}
   if (left.length > 0) {
-    console.log(`! ${left.map((file) => short(file)).join(", ")}: left as it is. Run ${COMMAND} restore again once that is fixed, to take back what is left in it and the rest out.`);
+    console.log(`! ${left.map((file) => short(file)).join(", ")}: left as it is.`);
   }
+  console.log(`! Run ${COMMAND} restore again once the ! lines above are fixed, to take back what is left and the rest out.`);
   return { heldBack: left.map((file) => realTarget(file)), printed, ok };
 }
 function fileUsesRouter(file, stateDir) {
@@ -57100,7 +57155,7 @@ function takeBackClaudeMemStep(paths, dryRun) {
     ...reportLines("companions", taken.info)
   ];
   if (taken.incomplete) {
-    lines.push({ section: "companions", mark: "fail", ...incompleteTakeBack("setup") });
+    lines.push({ section: "companions", mark: "fail", text: incompleteTakeBack(dryRun) });
   }
   return { lines, changed: taken.changed, incomplete: taken.incomplete };
 }
@@ -57223,7 +57278,7 @@ function pathStep(paths, platform, env) {
   };
 }
 function restartStep(claudeMemChanged) {
-  const claudeMem = claudeMemChanged ? " claude-mem's start hook reads its new settings then too, and its worker reads them when it starts." : "";
+  const claudeMem = claudeMemChanged ? ` ${CLAUDE_MEM_RESTART_NOTE}` : "";
   return `Start a new Claude Code session (and restart the ones running): a session reads its settings, instructions, plugins and MCP servers when it starts.${claudeMem}`;
 }
 var RESTART_SECTIONS = new Set([
@@ -57494,6 +57549,13 @@ function setupVerdict(counts, run) {
   const changes = plural(counts.changes, "change", "changes");
   const warnings = plural(counts.warn, "warning", "warnings");
   if (run.dryRun) {
+    if (counts.fail > 0) {
+      const makes = counts.changes > 0 ? `makes ${changes}, but ` : "";
+      return {
+        mark: "fail",
+        text: `A real run ${makes}would not finish: do what the \u2717 and ! lines above say first.`
+      };
+    }
     return {
       mark: "info",
       text: counts.changes > 0 ? `A real run makes ${changes}.` : "Nothing to change. Setup is up to date."
