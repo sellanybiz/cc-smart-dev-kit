@@ -417,8 +417,9 @@ not to retry. The key exists from Claude Code v2.1.217; the live check is still 
 
 #### Auto memory
 
-Memory is Claude Code's own auto memory: notes Claude writes itself, kept in
-`~/.claude/projects/<project>/memory/` with a `MEMORY.md` index that loads at session start.
+Memory is Claude Code's own auto memory: notes Claude writes itself, kept by default in
+`~/.claude/projects/<project>/memory/` (Claude Code's `autoMemoryDirectory` setting moves it) with
+a `MEMORY.md` index that loads at session start.
 It is on by default in a local session (off by default in a self-hosted environment). Setup writes `autoMemoryEnabled: true` in
 `~/.claude/settings.json`, as an owned key, so the kit's lasting facts have a home. `/memory`
 in Claude Code turns it on or off. Only the main session saves to it:
@@ -432,16 +433,22 @@ removed (Claude Code's own default is on in a local session). There is no flag a
 `restore` removes the key while it still holds the kit's `true`.
 
 `CLAUDE_CODE_DISABLE_AUTO_MEMORY` decides over every key, and setup and `doctor` read it the same
-way. `1` turns memory off, and `0` forces it on even when `autoMemoryEnabled` is `false`
-(Claude Code's documented values). Claude Code writes a settings file's `env` entry over the
-value the shell passed, so the value in force is the one in the `env` of the strongest settings
-file that sets it (a project's `.claude/settings.local.json`, then its `.claude/settings.json`,
-then `~/.claude/settings.json`), and the shell's value only when no file sets it. One `!` line
-names the one place that turns memory off, with the fix for that place. A value that forces it on
-gives one `·` line that names where it is set, and no warning about `autoMemoryEnabled`.
-`doctor` reads the folder it runs in too: a project's `.claude/settings.local.json` or
-`.claude/settings.json` with `autoMemoryEnabled: false` turns memory off, and it names which. It
-does not read managed (enterprise) settings. [Design](docs/design/setup.md#auto-memory); what is
+way. `1`, `true`, `yes` and `on` turn memory off, and `0`, `false`, `no` and `off` force it on
+even when `autoMemoryEnabled` is `false`, in any casing (Claude Code's documented values for a
+variable that turns a behavior on or off); an empty or other value decides nothing. Claude Code
+writes a settings file's `env` entry over the value the shell passed in most sessions, so the
+value in force is the one in the `env` of the strongest settings file that sets it (a project's
+`.claude/settings.local.json`, then its `.claude/settings.json`, then `~/.claude/settings.json`),
+and the shell's value only when no file sets it. The kit reads it that way and does not know the
+sessions that keep the shell's value (the Claude Desktop app, a self-hosted runner). `doctor`
+prints one `!` line for each cause that turns memory off (the variable, with the one place that
+sets it and the fix for that place; your own `autoMemoryEnabled`), so it can print two where setup
+prints one. A value that forces memory on gives one `·` line that names where it is set, and no
+warning about `autoMemoryEnabled`. Setup reads the user level only: `~/.claude/settings.json` and
+its environment, never a project's files, and prints one line at most. `doctor` reads the folder
+it runs in too: a project's `.claude/settings.local.json` or `.claude/settings.json` with
+`autoMemoryEnabled: false` turns memory off, and it names which. Neither reads managed
+(enterprise) settings. [Design](docs/design/setup.md#auto-memory); what is
 not proved against Claude Code is in [its
 contract](docs/claude-code-contract.md#relied-on-not-proved-yet).
 
@@ -986,12 +993,14 @@ as one JSON object instead: `format`, `version`, `ok`, `counts`, and `groups`, e
   thing that turns it off, never a failure: your own `autoMemoryEnabled` that is not `true` in
   `~/.claude/settings.json`; `autoMemoryEnabled: false` in the project's `.claude/settings.json` or
   `.claude/settings.local.json` (a `true` there is read over your user `false`);
-  `CLAUDE_CODE_DISABLE_AUTO_MEMORY` set (not empty, `0`, `false`, `no` or `off`), one line for the
-  one value Claude Code uses: the `env` of the strongest of those three files that sets it, or
-  your environment when none does. When that value is `0`, it forces memory on: one `·` line says
-  where it is set, and no `autoMemoryEnabled` warning is printed. With no project in the folder,
-  only the user level is read; managed (enterprise) settings are not read. A file it cannot read
-  gives one `·` line, "not checked", with the error's own words;
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY` set to `1`, `true`, `yes` or `on` (in any casing), one line for
+  the one value Claude Code uses: the `env` of the strongest of those three files that sets it, or
+  the environment `doctor` runs in when none does. When that value is `0`, `false`, `no` or `off`,
+  it forces memory on: one `·` line says where it is set, and no `autoMemoryEnabled` warning is
+  printed; an empty or other value decides nothing. With no project in the folder, only the user
+  level is read; managed (enterprise) settings are not read. `~/.claude/settings.json` or the
+  kit's record of owned keys that cannot be read gives one `·` line, "not checked", with the
+  error's own words; a project settings file that cannot be read gives no line;
 - the current project: when a `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` in the
   current folder or a folder above it imports a cc-smart-dev-kit file
   (`@~/.claude/cc-smart-dev-kit/instructions/…`), that file exists. A missing one loads nothing and

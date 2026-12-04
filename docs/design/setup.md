@@ -204,8 +204,9 @@ line when it leaves a person's value alone, and one line when it sets or changes
 ## Auto memory
 
 Memory is Claude Code's own auto memory: notes Claude writes itself under
-`~/.claude/projects/<project>/memory/`, with a `MEMORY.md` index that loads at session start. It
-is on by default in a local session. Setup writes one key to make that explicit,
+`~/.claude/projects/<project>/memory/` (the default folder; Claude Code's `autoMemoryDirectory`
+setting moves it, and the kit does not read that setting), with a `MEMORY.md` index that loads at
+session start. It is on by default in a local session. Setup writes one key to make that explicit,
 `autoMemoryEnabled: true` in the user settings, through the same `applyManagedJson` write as the
 other keys. `src/setup/auto-memory.ts` is the one home of the key (`AUTO_MEMORY_KEY`), of the
 variable that turns memory off (`AUTO_MEMORY_OFF_ENV`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY`) and of
@@ -226,13 +227,25 @@ The line is in setup's "Claude Code settings" section, next to the other setting
 kit's `true` counts as the kit's only while it holds `true`: it only ever writes that, so any
 other value is the person's, even under an older record that kept no value.
 
-**The switch variable changes the line, never the key.** Setup has no project, so it judges the
-user level the way `doctor` does there (`planAutoMemory` takes the process environment and reads
-the user settings' `env`): when `CLAUDE_CODE_DISABLE_AUTO_MEMORY` turns memory off, the line is
-one `!` warning that names where the variable is set and how to remove it, and never "on"; when
-it forces memory on (`0`), the person's own `false` draws no warning and the line says the
-variable forces it on. The key is still written (or left) by the rules in the table: the
-variable is the person's to remove. Setup and `doctor` therefore agree about the same machine.
+**The switch variable changes the line, never the key.** Setup has no project, so it reads the
+user level only (`planAutoMemory` takes the process environment and reads the user settings'
+`env`; it reads no project file). It prints one line at most. When `CLAUDE_CODE_DISABLE_AUTO_MEMORY`
+turns memory off, that line is one `!` warning about the variable, and never "on": it names where
+the variable is set and how to remove it. When the variable forces memory on, the person's own
+`false` draws no warning and the line says the variable forces it on. The key is still written
+(or left) by the rules in the table: the variable is the person's to remove.
+
+`doctor` reads the same sources for the folder it runs in, and prints one line for each cause
+instead: here the variable's `!` line and, when the user key is not `true`, the person's own key's
+`!` line too. So on one machine setup can print one warning where `doctor` prints two, and
+setup says nothing about a project file that turns memory off. When the variable's value comes
+from the process environment, setup (which runs where a Claude Code session may have put a
+project's settings `env` into that environment) cannot tell which file set it. Its line says the
+value is in "the environment this command runs in", and the fix says to remove it from the shell
+or from the settings file whose `env` sets it, and that `doctor` in the project's folder names that
+file. `doctor` uses the same words when no settings file it reads sets the variable. One wording,
+`PROCESS_ENV_PLACE` and `PROCESS_ENV_REMOVE_FROM` in `src/setup/auto-memory.ts`; the update
+check's `doctor` line types its own "your environment", which is a different check.
 
 **A write that races.** The `/memory` toggle can write the key after setup read the file and
 before setup writes it. The writer reads the file again before it writes, finds a value that is
@@ -257,17 +270,19 @@ line for each thing that turns auto memory off, never a failure. The things it l
 
 - **One value of `CLAUDE_CODE_DISABLE_AUTO_MEMORY`** (`autoMemoryOff`). Claude Code writes each
   `env` entry of a settings file into its process environment, replacing the value the shell
-  passed. So the value in force is the `env` of the strongest settings file that sets the
-  variable (the local project file, then the shared project file, then the user file), and only
-  when no file sets it, the process environment. A value that turns memory off (the same reader
-  the update switches use, `isSet` in `src/update/opt-out.ts`) gives one `!` line that names
-  only that place, with a fix that works there. Inside a Claude Code session the shell's copy
-  and the settings' copy are one switch, so they are one line too;
-- **`0` forces memory on**, whatever `autoMemoryEnabled` says (documented). Then no key is read,
-  no warning about a key is printed, and one `·` line says the variable forces it on and where it
-  is set. Only `1` and `0` are documented. Any other value is read as `isSet` reads it: a value it
-  calls set turns memory off, and one it calls not set (`false`, `no`, `off`) that is not empty
-  forces it on; an empty value does neither. That reading is the kit's, not Claude Code's;
+  passed, "in most sessions". The kit reads it that way and does not know the sessions that keep
+  the shell's value (below). So the value in force is the `env` of the strongest settings file
+  that sets the variable (the local project file, then the shared project file, then the user
+  file), and only when no file sets it, the process environment. A value that turns memory off
+  gives one `!` line that names only that place, with a fix that works there. Inside a Claude Code
+  session the shell's copy and the settings' copy are one switch, so they are one line too;
+- **The values** are the env-vars page's for a variable that turns a behavior on or off, in any
+  casing: `1`, `true`, `yes` and `on` turn memory off; `0`, `false`, `no` and `off` force it on
+  (`readSwitch`; the update switches' reader, `isSet`, is not used, because it counts any other
+  word as set). An empty value and any other value decide nothing: no line;
+- **A value that forces memory on** wins over `autoMemoryEnabled` (documented). Then no key is
+  read, no warning about a key is printed, and one `·` line says the variable forces it on and
+  where it is set;
 - `autoMemoryEnabled: false` in the project's `.claude/settings.local.json` or
   `.claude/settings.json`; a project file that sets `true` is read over a user `false`, and then
   the user key's warning is left out;
@@ -277,12 +292,20 @@ The project's files come from the folder `doctor` runs in (`projectSettingsOf`, 
 checkout the way the project checks do and honours `CLAUDE_PROJECT_DIR`). With no project here,
 or git that cannot answer, only the user level and the environment are read. **Managed
 (enterprise) settings are not read**: a policy there that turns memory off is not seen, and
-`doctor` reports memory as on. A settings file or `owned.json` that cannot be read gives one `·`
-line, "not checked", with the error's own words: it blames no file the error does not name.
+`doctor` reports memory as on. Managed settings' `env` is not read either, though Claude Code
+applies it over the same variable in user and project settings. The user settings file or
+`owned.json` that cannot be read gives one `·` line, "not checked", with the error's own words
+(the files shown with `~`): it blames no file the error does not name. A project settings file
+that cannot be read gives no line: Claude Code cannot read it either.
 
-**Not proved against Claude Code.** The key, the variable and the order are from Claude Code's
-memory docs; `docs/claude-code-contract.md` has the row, and says what is not proved. Whether the
-`/memory` toggle writes `true` or removes the key when it turns memory on is not known. Both
+**Not proved against Claude Code.** The key and the toggle are from Claude Code's memory docs; the
+variable and its values are from the env-vars page, which also gives the order of a settings
+file's `env` over the shell's value (and, between files, settings precedence). The sessions that
+keep the shell's value are in the settings reference ("How `env` values interact with your
+shell"): "When the Claude Desktop app or a self-hosted environment runner starts the session, the
+launch environment it builds takes precedence instead." The kit does not detect those sessions.
+`docs/claude-code-contract.md` has the row, and says what is not proved. Whether the `/memory`
+toggle writes `true` or removes the key when it turns memory on is not known. Both
 leave the kit's behaviour right: a `true` over the kit's record stays the kit's, and a removal is
 the person's choice and stays removed.
 

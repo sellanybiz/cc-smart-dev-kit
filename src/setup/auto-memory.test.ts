@@ -196,7 +196,7 @@ describe("auto memory: setup's plan", () => {
 
 describe("auto memory: setup judges the user level the way doctor does", () => {
   const OFF_TEXT =
-    "auto memory is off here: CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in your environment; remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from your environment";
+    "auto memory is off here: CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the environment this command runs in; remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from your shell, or from the settings file whose env sets it (a Claude Code session puts those there too); cc-smart-dev-kit doctor in the project's folder names that file";
 
   test("the variable turns it off: a warning instead of 'on', and the key is still planned", () => {
     const w = { ...world({ model: "opus" }), env: { [AUTO_MEMORY_OFF_ENV]: "1" } };
@@ -231,7 +231,7 @@ describe("auto memory: setup judges the user level the way doctor does", () => {
     };
     expect(planAutoMemory(w).note).toEqual({
       mark: "info",
-      text: 'auto memory: on (CLAUDE_CODE_DISABLE_AUTO_MEMORY is "0" in your environment, which forces it on whatever autoMemoryEnabled says)',
+      text: 'auto memory: on (CLAUDE_CODE_DISABLE_AUTO_MEMORY is "0" in the environment this command runs in, which forces it on whatever autoMemoryEnabled says)',
     });
     expect(planAutoMemory(w).set).toEqual([]);
   });
@@ -308,23 +308,28 @@ describe("auto memory: what turns it off here", () => {
     expect(autoMemoryOff(project({}))).toEqual({ forcedOn: null, switches: [], turnedOnBy: null });
   });
 
-  test.each(["1", "true", "yes", "anything"])(
-    "the variable %p in the process environment",
+  test.each(["1", "true", "yes", "on", "TRUE", "Yes", "oN"])(
+    "the value %p in the process environment turns it off, naming no file",
     (value) => {
       const result = autoMemoryOff(off({ env: { [AUTO_MEMORY_OFF_ENV]: value } }));
+      expect(result.forcedOn).toBeNull();
       expect(result.switches).toEqual([
         {
-          text: "CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in your environment",
-          fix: "remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from your environment",
+          text: "CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the environment this command runs in",
+          fix: "remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from your shell, or from the settings file whose env sets it (a Claude Code session puts those there too); cc-smart-dev-kit doctor in the project's folder names that file",
         },
       ]);
     },
   );
 
-  test.each(["", "0", "false"])(
-    "the variable %p in the environment does not turn it off",
+  test.each(["", "abc", "2", "enabled", "yes please", " 1", "0 "])(
+    "the value %p in the process environment decides nothing: no switch, nothing forced on",
     (value) => {
-      expect(autoMemoryOff(off({ env: { [AUTO_MEMORY_OFF_ENV]: value } })).switches).toEqual([]);
+      expect(autoMemoryOff(off({ env: { [AUTO_MEMORY_OFF_ENV]: value } }))).toEqual({
+        forcedOn: null,
+        switches: [],
+        turnedOnBy: null,
+      });
     },
   );
 
@@ -357,7 +362,7 @@ describe("auto memory: what turns it off here", () => {
     ]);
   });
 
-  test.each(["0", "false", "no", "off", " 0 "])(
+  test.each(["0", "false", "no", "off", "FALSE", "No", "oFF"])(
     "the value %p forces it on, where the shell sets it: no switch, and no key is read",
     (value) => {
       const result = autoMemoryOff({
@@ -365,12 +370,33 @@ describe("auto memory: what turns it off here", () => {
         env: { [AUTO_MEMORY_OFF_ENV]: value },
       });
       expect(result).toEqual({
-        forcedOn: { place: "your environment", value },
+        forcedOn: { place: "the environment this command runs in", value },
         switches: [],
         turnedOnBy: null,
       });
     },
   );
+
+  test.each(["1", "true", "yes", "on", "TRUE", "oN"])(
+    "the value %p in a settings file's env turns it off there, and the fix names that file",
+    (value) => {
+      const result = autoMemoryOff(project({ user: { env: { [AUTO_MEMORY_OFF_ENV]: value } } }));
+      expect(result.switches).toEqual([
+        {
+          text: "CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the env of <user-settings.json>",
+          fix: "remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from the env of <user-settings.json>",
+        },
+      ]);
+    },
+  );
+
+  test("a value that decides nothing in a settings file still replaces the shell's", () => {
+    const result = autoMemoryOff({
+      ...project({ user: { env: { [AUTO_MEMORY_OFF_ENV]: "abc" } } }),
+      env: { [AUTO_MEMORY_OFF_ENV]: "1" },
+    });
+    expect(result).toEqual({ forcedOn: null, switches: [], turnedOnBy: null });
+  });
 
   test("a settings file replaces the shell's value: 0 over 1 forces it on, and an empty value does neither", () => {
     const zero = { env: { [AUTO_MEMORY_OFF_ENV]: "0" } };

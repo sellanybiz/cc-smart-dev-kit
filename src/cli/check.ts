@@ -8,10 +8,12 @@
  * without one, so `doctor` can print a `Fix:` line under every ✗ (UX-5, UX-13). `text` says
  * what is wrong, and never repeats the fix.
  *
- * Types only, and a small table: nothing here prints. How a check is printed is `out.ts`'s.
+ * Types, a small table and the one line for a check that could not run: nothing here prints. How
+ * a check is printed is `out.ts`'s.
  */
 
 import { COMMAND } from "../build-info/names";
+import { messageOf } from "../error-message";
 
 /** The word before a fix, wherever one is shown: `doctor`, the portal, the installers. */
 export const FIX_LABEL = "Fix:";
@@ -56,6 +58,16 @@ export function checkStatus(check: Check): CheckStatus {
   if (check.warn === true) return "warn";
   if (check.info === true) return "info";
   return "ok";
+}
+
+/**
+ * A check that could not run, never a failure: one `·` line with the error's own words. With the
+ * file the check reads, the line says that file cannot be read; without it, the error names
+ * what it names (a check that reads more than one file).
+ */
+export function notChecked(label: string, error: unknown, file?: string): Check {
+  const why = file === undefined ? messageOf(error) : `${file} cannot be read: ${messageOf(error)}`;
+  return { ok: true, info: true, text: `${label}: not checked, ${why}` };
 }
 
 /**
