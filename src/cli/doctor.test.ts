@@ -144,11 +144,32 @@ describe("doctor: Claude Code's auto memory", () => {
     const paths = bare();
     setByKit(paths);
     expect(await lines(paths, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" })).toEqual([
-      "! auto memory is off here: CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in your environment Fix: remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from your environment",
+      "! auto memory is off here: CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the environment this command runs in Fix: remove CLAUDE_CODE_DISABLE_AUTO_MEMORY from your shell, or from the settings file whose env sets it (a Claude Code session puts those there too); cc-smart-dev-kit doctor in the project's folder names that file",
     ]);
     expect((await lines(paths, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" }))[0]).toStartWith(
       "· auto memory: on",
     );
+  });
+
+  test("a value that is neither on nor off decides nothing: the key's own line, no switch", async () => {
+    const paths = bare();
+    setByKit(paths);
+    for (const value of ["abc", "", "2"]) {
+      expect(await lines(paths, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: value })).toEqual([
+        `· auto memory: on (autoMemoryEnabled is true in ${FILE}, set by cc-smart-dev-kit); /memory in Claude Code turns it off`,
+      ]);
+    }
+  });
+
+  test("a value in any casing of the documented words: TRUE turns it off, Off forces it on", async () => {
+    const paths = bare();
+    setSettings(paths, { autoMemoryEnabled: false });
+    expect((await lines(paths, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "TRUE" }))[0]).toStartWith(
+      "! auto memory is off here: CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in the environment this command runs in",
+    );
+    expect(await lines(paths, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "Off" })).toEqual([
+      '· auto memory: on (CLAUDE_CODE_DISABLE_AUTO_MEMORY is "Off" in the environment this command runs in, which forces it on whatever autoMemoryEnabled says)',
+    ]);
   });
 
   test("the same switch in the shell and in the user settings: one line, naming the file Claude Code obeys", async () => {
@@ -163,7 +184,7 @@ describe("doctor: Claude Code's auto memory", () => {
     const paths = bare();
     setSettings(paths, { autoMemoryEnabled: false });
     expect(await lines(paths, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" })).toEqual([
-      '· auto memory: on (CLAUDE_CODE_DISABLE_AUTO_MEMORY is "0" in your environment, which forces it on whatever autoMemoryEnabled says)',
+      '· auto memory: on (CLAUDE_CODE_DISABLE_AUTO_MEMORY is "0" in the environment this command runs in, which forces it on whatever autoMemoryEnabled says)',
     ]);
     setSettings(paths, { autoMemoryEnabled: false, env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" } });
     expect(await lines(paths)).toEqual([
@@ -218,7 +239,8 @@ describe("doctor: Claude Code's auto memory", () => {
     expect(checks).toHaveLength(1);
     const line = checkLine(checks[0] as Check);
     expect(line).toStartWith("· auto memory: not checked, Invalid ");
-    expect(line).toContain("owned.json: expected an object");
+    expect(line).toContain("Invalid ~/.claude/cc-smart-dev-kit/owned.json: expected an object");
+    expect(line).not.toContain(paths.home);
     expect(line).not.toContain(`${FILE} cannot be read`);
   });
 
@@ -228,9 +250,9 @@ describe("doctor: Claude Code's auto memory", () => {
     writeFileSync(paths.settingsFile, "{bad");
     const checks = await autoMemoryChecks(paths, {}, null);
     expect(checks).toHaveLength(1);
-    expect(checkLine(checks[0] as Check)).toStartWith(
-      `· auto memory: not checked, ${paths.settingsFile} is not valid JSON`,
-    );
+    const line = checkLine(checks[0] as Check);
+    expect(line).toStartWith(`· auto memory: not checked, ${FILE} is not valid JSON`);
+    expect(line).not.toContain(paths.home);
   });
 });
 

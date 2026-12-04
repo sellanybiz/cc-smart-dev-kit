@@ -191,7 +191,7 @@ test("only an open, pending plan of the caller's own is reserved, and the caller
   expect(why(reserve(db, "alpha", { who: OTHER }))).toBe(
     '#1 "alpha" belongs to another session: only its owner reserves it',
   );
-  expect(why(reserve(db, "alpha", { who: { sessionId: null, pid: null, procStart: null } }))).toBe(
+  expect(why(reserve(db, "alpha", { who: NO_SESSION }))).toBe(
     "reserve needs a resolvable calling session",
   );
   ok(updateTask(db, alpha.id, { status: "in_progress" }, LEAD, 2));

@@ -59,7 +59,7 @@ import {
   launcherCmdArgv,
   launcherCmdScript,
 } from "../setup/launcher-cmd";
-import { formatKeyPath, getKey } from "../setup/managed-json";
+import { formatKeyPath, getKey, ownedFile } from "../setup/managed-json";
 import {
   canReadGitRemoteAsync,
   canReadHttp,
@@ -96,6 +96,7 @@ import {
   checkStatus,
   FIX_LABEL,
   groupTitle,
+  notChecked,
   SETUP_FIX,
 } from "./check";
 import { checkGitBash } from "./git-bash";
@@ -498,16 +499,6 @@ function checkAutoUpdate(paths: CliPaths): Check {
 }
 
 /**
- * A check that could not run, never a failure: one `·` line with the error's own words. With the
- * file the check reads, the line says that file cannot be read; without it, the error names
- * what it names (a check that reads more than one file).
- */
-function notChecked(label: string, error: unknown, file?: string): Check {
-  const why = file === undefined ? messageOf(error) : `${file} cannot be read: ${messageOf(error)}`;
-  return { ok: true, info: true, text: `${label}: not checked, ${why}` };
-}
-
-/**
  * Claude Code's own subagent cap (`src/setup/max-subagents.ts`) is a choice, never a failure:
  * one `·` line says how many subagents a session runs at once, and whose value that is.
  */
@@ -559,8 +550,13 @@ export async function autoMemoryChecks(
   try {
     line = autoMemoryLine(autoMemoryState(paths.settingsFile, paths.stateDir), file);
   } catch (error) {
-    // The settings file or `owned.json` can be the unreadable one: the error says which.
-    return [...warnings, notChecked("auto memory", error)];
+    // The settings file or `owned.json` can be the unreadable one: the error names it (a syntax
+    // error in either too), and the line shows the file with `~`.
+    const shown = [paths.settingsFile, ownedFile(paths.stateDir)].reduce(
+      (text, path) => text.replaceAll(path, tildify(path, paths.home)),
+      messageOf(error),
+    );
+    return [...warnings, notChecked("auto memory", shown)];
   }
   // A project file that turns it on is read over the user key, so a `false` there decides nothing.
   if (line.mark === "warn" && off.turnedOnBy === null) {
