@@ -39,10 +39,12 @@ in your own terminal after the update; the user guide is [README.md](README.md).
   `~/.claude/settings.json` as a key it owns, so `restore` removes it. A value you set yourself
   stays as it is, and a key you removed after the kit wrote it stays removed. When your own
   value keeps auto memory off, setup and `doctor` say so in one `!` line. Both read
-  `CLAUDE_CODE_DISABLE_AUTO_MEMORY` the way Claude Code does: the value in the `env` of a
-  settings file counts before the shell's, `1` turns memory off (one `!` line that names where
-  it is set), and `0` forces it on whatever the key says (one `·` line, no warning). `doctor`
-  also reads the current project's settings files and names the one that turns memory off.
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY` by Claude Code's documented values, in any casing: the
+  value in the `env` of a settings file counts before the shell's; `1`, `true`, `yes` or `on`
+  turns memory off (one `!` line that names where it is set); `0`, `false`, `no` or `off` forces
+  it on whatever the key says (no warning about the key; a `·` line says where it is set); any
+  other value decides nothing. `doctor` also reads the current project's settings files and
+  names the one that turns memory off. Setup reads the user level only.
   These are warnings, never failures. The memory-routing skill points at the memory folder and
   its `MEMORY.md` index.
 - **A major version.** 7.0.0 removes two commands, so the background self-update holds it until
