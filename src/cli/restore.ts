@@ -291,8 +291,7 @@ function takeBackClaudeMemFirst(paths: CliPaths): TakenBack {
   const printed = taken.changes.length > 0 || taken.info.length > 0;
   const ok = !taken.incomplete;
   if (ok) return { heldBack: [], printed, ok };
-  const { text, fix } = incompleteTakeBack("restore");
-  console.log(`! ${text}: ${fix}.`);
+  console.log(`! ${incompleteTakeBack(false)}.`);
   // A file whose write finished no longer names records, so only what is left is held back.
   let left: string[] = [];
   try {
@@ -301,10 +300,11 @@ function takeBackClaudeMemFirst(paths: CliPaths): TakenBack {
     // `owned.json` cannot be read, so no file can be named; the plain pass meets the same problem.
   }
   if (left.length > 0) {
-    console.log(
-      `! ${left.map((file) => short(file)).join(", ")}: left as it is. Run ${COMMAND} restore again once that is fixed, to take back what is left in it and the rest out.`,
-    );
+    console.log(`! ${left.map((file) => short(file)).join(", ")}: left as it is.`);
   }
+  console.log(
+    `! Run ${COMMAND} restore again once the ! lines above are fixed, to take back what is left and the rest out.`,
+  );
   return { heldBack: left.map((file) => realTarget(file)), printed, ok };
 }
 

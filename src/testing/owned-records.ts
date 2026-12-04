@@ -4,8 +4,7 @@
  * here, in the shape an older setup left.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { hashOf, type OwnedRecord } from "../setup/managed-json";
+import { hashOf, type OwnedRecord, ownedFile } from "../setup/managed-json";
 
 /**
  * Writes `owned.json`, replacing it: each file's records, as an older setup left them. An
@@ -13,7 +12,7 @@ import { hashOf, type OwnedRecord } from "../setup/managed-json";
  */
 export function writeOwnedRecords(stateDir: string, owned: Record<string, unknown[]>): void {
   mkdirSync(stateDir, { recursive: true });
-  writeFileSync(join(stateDir, "owned.json"), `${JSON.stringify(owned, null, 2)}\n`);
+  writeFileSync(ownedFile(stateDir), `${JSON.stringify(owned, null, 2)}\n`);
 }
 
 /**

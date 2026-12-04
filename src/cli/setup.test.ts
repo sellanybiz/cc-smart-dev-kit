@@ -13,7 +13,7 @@ import { restore } from "../setup/restore";
 import { retryWatchdogDeclinedFile } from "../setup/retry-watchdog";
 import { listBackups, readChanged, writeManagedFile } from "../setup/write";
 import { capturePrinted, changeLines, printed, world } from "../testing/fake-machine";
-import { writeOwnedRecords } from "../testing/owned-records";
+import { takenOverRecord, writeOwnedRecords } from "../testing/owned-records";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
 import { cliPaths } from "./paths";
 import { pathStep, statuslineDeclinedFile } from "./setup";
@@ -527,15 +527,39 @@ describe("setup takes back what an older setup left in claude-mem's settings", (
     expect(readFileSync(file, "utf8")).toBe("{not json");
     expect(printed.filter((line) => line.includes(`! ${SHORT}: cannot be read`))).toHaveLength(1);
     expect(printed.filter((line) => line.includes(INCOMPLETE))).toHaveLength(1);
-    expect(
-      printed.some((line) =>
-        line.includes(
-          "Fix: fix what the ! lines above name, then run cc-smart-dev-kit setup again",
-        ),
-      ),
-    ).toBe(true);
+    // The verdict is the one place of the rerun step: the ✗ line carries no fix of its own.
+    expect(printed.filter((line) => line.includes("run cc-smart-dev-kit setup again"))).toEqual([
+      "✗ Setup is not finished: do what the ✗ and ! lines above say, then run cc-smart-dev-kit setup again. Each changed file has a backup in ~/.claude/cc-smart-dev-kit/backups/.",
+    ]);
+    expect(printed.some((line) => line.includes("Fix: fix what the ! lines"))).toBe(false);
     expect(existsSync(join(w.paths.binDir, "cc-smart-dev-kit"))).toBe(true);
     expect(JSON.stringify(readJson(join(w.paths.stateDir, "owned.json")))).toContain(WORK_STATE);
+  });
+
+  test("a dry run that finds a file it cannot read: the ✗ says what a real run would not do, and the verdict says a real run would not finish", async () => {
+    const w = world();
+    const file = olderSetup(w);
+    expect(await w.setup()).toBe(0);
+    // Setup took it back; a second older setup's keys come again in a file that cannot be read.
+    writeFileSync(
+      join(w.paths.stateDir, "owned.json"),
+      JSON.stringify({ [file]: [{ path: [WORK_STATE], value: "false" }] }),
+    );
+    writeFileSync(file, "{not json");
+    printed.length = 0;
+
+    // A dry run exits 0, as every dry run does, whatever it finds.
+    expect(await w.setup({ dryRun: true })).toBe(0);
+
+    const out = printed.join("\n");
+    expect(out).toContain(
+      "what an older cc-smart-dev-kit left in claude-mem's settings would not all be taken back",
+    );
+    expect(out).not.toContain("was not all taken back");
+    expect(printed).toContain(
+      "✗ A real run would not finish: do what the ✗ and ! lines above say first.",
+    );
+    expect(out).not.toContain("Nothing to change. Setup is up to date.");
   });
 
   // Root writes anywhere, so a folder without write permission is no problem for it.
@@ -603,7 +627,7 @@ describe("setup takes back what an older setup left in claude-mem's settings", (
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify({ ...SEEDED, [WORK_STATE]: "false" }, null, 2));
     writeOwnedRecords(w.paths.stateDir, {
-      [file]: [{ path: [WORK_STATE], taken: true, value: "false", was: "true" }],
+      [file]: [takenOverRecord([WORK_STATE], "true", "false")],
     });
     expect(await w.setup()).toBe(0);
     expect(readJson(file)[WORK_STATE]).toBe("true");

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseUserJson } from "./user-json";
+import { jsonParseReason, parseUserJson } from "./user-json";
 import {
   atomicWrite,
   type ChangedEntry,
@@ -198,8 +198,9 @@ export function parseJsonObject(
     // the race check compares with the file exactly as read.
     parsed = parseUserJson(text);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`${file} is not valid JSON (${reason}). Fix it by hand, then run again.`);
+    throw new Error(
+      `${file} is not valid JSON (${jsonParseReason(error)}). Fix it by hand, then run again.`,
+    );
   }
   if (!isObject(parsed)) throw new Error(`${file} must hold a JSON object.`);
   return { data: parsed, indent: detectIndent(text), text };
@@ -233,7 +234,12 @@ function toRecord(entry: unknown, file: string): OwnedRecord {
 function readOwned(stateDir: string): OwnedState {
   const file = ownedFile(stateDir);
   if (!existsSync(file)) return {};
-  const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    throw new Error(`${file} is not valid JSON (${jsonParseReason(error)})`);
+  }
   if (!isObject(parsed)) throw new Error(`Invalid ${file}: expected an object`);
   const owned: OwnedState = {};
   for (const [target, entries] of Object.entries(parsed)) {

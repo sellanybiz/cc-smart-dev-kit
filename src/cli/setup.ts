@@ -16,7 +16,11 @@ import {
 import { messageOf } from "../gateway/config";
 import { applyModelPickerStep } from "../gateway/model-picker-step";
 import { installGitHooksFolder } from "../jobs/hook-folder";
-import { incompleteTakeBack, takeBackClaudeMem } from "../machine/claude-mem-retired";
+import {
+  CLAUDE_MEM_RESTART_NOTE,
+  incompleteTakeBack,
+  takeBackClaudeMem,
+} from "../machine/claude-mem-retired";
 import {
   companionPlan,
   marketplaceAdded,
@@ -589,7 +593,8 @@ function takeBackClaudeMemStep(paths: CliPaths, dryRun: boolean): ClaudeMemStep 
     ...reportLines("companions", taken.info),
   ];
   if (taken.incomplete) {
-    lines.push({ section: "companions", mark: "fail", ...incompleteTakeBack("setup") });
+    // No fix of its own: the verdict names the rerun step.
+    lines.push({ section: "companions", mark: "fail", text: incompleteTakeBack(dryRun) });
   }
   return { lines, changed: taken.changed, incomplete: taken.incomplete };
 }
@@ -811,9 +816,7 @@ export function pathStep(
 
 /** What a new Claude Code session reads when it starts, said once (and claude-mem's part, when it changed). */
 function restartStep(claudeMemChanged: boolean): string {
-  const claudeMem = claudeMemChanged
-    ? " claude-mem's start hook reads its new settings then too, and its worker reads them when it starts."
-    : "";
+  const claudeMem = claudeMemChanged ? ` ${CLAUDE_MEM_RESTART_NOTE}` : "";
   return `Start a new Claude Code session (and restart the ones running): a session reads its settings, instructions, plugins and MCP servers when it starts.${claudeMem}`;
 }
 
@@ -1280,6 +1283,14 @@ export function setupVerdict(
   const changes = plural(counts.changes, "change", "changes");
   const warnings = plural(counts.warn, "warning", "warnings");
   if (run.dryRun) {
+    // A dry run exits 0 whatever it finds; the verdict says what a real run would do.
+    if (counts.fail > 0) {
+      const makes = counts.changes > 0 ? `makes ${changes}, but ` : "";
+      return {
+        mark: "fail",
+        text: `A real run ${makes}would not finish: do what the ✗ and ! lines above say first.`,
+      };
+    }
     return {
       mark: "info",
       text:
