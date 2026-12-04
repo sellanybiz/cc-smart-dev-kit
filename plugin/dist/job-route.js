@@ -544,7 +544,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "b51b2fe801927a795564fb083fd167dab01ca446dc48d6de601cae2d9ca64778";
+var PARSER_FINGERPRINT = "b4ddefd90e808d718df2d5b0eeceb0d5d857f4b4460dc729d35c5658de9234ea";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;

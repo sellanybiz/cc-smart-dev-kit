@@ -1442,6 +1442,9 @@ function readUserJson(file) {
 
 // src/setup/managed-json.ts
 var OWNED_FILE = "owned.json";
+function ownedFile(stateDir) {
+  return join7(stateDir, OWNED_FILE);
+}
 var TAKEN_SECRET_LEFT = "a taken-over key's value is never kept; its claim is dropped and the key stays";
 var TAKEN_VALUE_HELD = "already holds the value it had before cc-smart-dev-kit took it over; the claim is dropped";
 
@@ -1504,7 +1507,7 @@ function toRecord(entry, file) {
   throw new Error(`Invalid ${file}: an owned key that is neither a path nor a record`);
 }
 function readOwned(stateDir) {
-  const file = join7(stateDir, OWNED_FILE);
+  const file = ownedFile(stateDir);
   if (!existsSync5(file))
     return {};
   const parsed = JSON.parse(readFileSync7(file, "utf8"));
@@ -1519,7 +1522,7 @@ function readOwned(stateDir) {
   return owned;
 }
 function writeOwned(stateDir, owned) {
-  atomicWrite(join7(stateDir, OWNED_FILE), `${JSON.stringify(owned, null, 2)}
+  atomicWrite(ownedFile(stateDir), `${JSON.stringify(owned, null, 2)}
 `, 384);
 }
 function ownedKeys(stateDir, file) {
