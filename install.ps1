@@ -520,7 +520,7 @@ $BunVersion = ""
 if ($DryRun) {
   Write-Output "cc-smart-dev-kit installer: dry run, the plan for this machine. Nothing is changed."
   Write-Output "  repository:   $Repo"
-  Write-Output "  marketplaces: $Repo, anthropics/claude-plugins-official"
+  Write-Output "  marketplaces: $(($MarketplacesToAdd | ForEach-Object { $_.Source }) -join ', ')"
   Write-Output "  plugin:       $Plugin, at the user scope"
 } else {
   # The console, before the first change: every real run asks something (the Bun question,

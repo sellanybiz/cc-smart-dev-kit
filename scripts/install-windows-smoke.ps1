@@ -539,6 +539,7 @@ try {
   $result = Invoke-Install $dry @("-DryRun", $repo)
   Assert-Code "-DryRun" $result 0 $dry
   Assert-Contains "-DryRun" $result.out "cc-smart-dev-kit installer: dry run, the plan for this machine. Nothing is changed."
+  Assert-Contains "-DryRun" $result.out "  marketplaces: example-org/cc-smart-dev-kit, anthropics/claude-plugins-official"
   Assert-Contains "-DryRun" $result.out "Dry run: nothing was written, nothing ran, and no network was reached."
   $calls = Get-Calls $dry
   if ($calls | Where-Object { $_ -like "claude *" -or $_ -like "git *" -or $_ -like "*cli.js*" }) {

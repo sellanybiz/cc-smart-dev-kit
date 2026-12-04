@@ -1221,6 +1221,9 @@ describe("install.sh: a machine, step by step", () => {
     expect(out).toContain(
       "cc-smart-dev-kit installer: dry run, the plan for this machine. Nothing is changed.\n",
     );
+    expect(out).toContain(
+      "  marketplaces: example-org/cc-smart-dev-kit, anthropics/claude-plugins-official\n",
+    );
     expect(out).toContain(`· 4/8 the plan adds: ${REPO}, anthropics/claude-plugins-official\n`);
     expect(out).toContain(
       "Dry run: nothing was written, nothing ran, and no network was reached.\n",

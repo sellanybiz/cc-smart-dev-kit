@@ -486,7 +486,9 @@ main() {
   if [ "$DRY_RUN" = "yes" ]; then
     printf 'cc-smart-dev-kit installer: dry run, the plan for this machine. Nothing is changed.\n'
     printf '  repository:   %s\n' "$REPO"
-    printf '  marketplaces: %s, anthropics/claude-plugins-official\n' "$REPO"
+    printf '  marketplaces: %s' "$REPO"
+    for pair in $COMPANION_MARKETPLACES; do printf ', %s' "${pair#*|}"; done
+    printf '\n'
     printf '  plugin:       %s, at the user scope\n' "$PLUGIN"
   else
     # The terminal, before the first change: every real run asks something (the Bun
