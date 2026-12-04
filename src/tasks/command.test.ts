@@ -1,5 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { dirname, join } from "node:path";
+import { COMMAND } from "../build-info";
 import { writeSessionRecord } from "../testing/hooks";
 import { subprocessGuard } from "../testing/port-guard";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
@@ -268,4 +269,12 @@ test("task command stacks a plan on another with --stacked-on and clears it with
   );
   expect((await run("set", "#2", "--no-stack")).text).toBe('#2 "Built on p" · pending\n');
   expect((await run("set", "#2", "--stacked-on", "p", "--no-stack")).code).toBe(2);
+});
+
+test("task import claude-mem is gone: an unknown word, exit 2, the usage line", async () => {
+  expect(await taskCli()("import", "claude-mem")).toEqual({
+    code: 2,
+    text: "",
+    error: `Unknown task command: import\nSee: ${COMMAND} task --help\n`,
+  });
 });

@@ -85,7 +85,7 @@ export function pluginEnabled(paths: CliPaths, id: string): boolean {
  * check uses the tag's version, so the suffix goes. Null when it is not a version at all
  * (a commit id, for a plugin with no version).
  */
-export function comparableVersion(version: string | null): string | null {
+function comparableVersion(version: string | null): string | null {
   if (version === null) return null;
   const plain = version.replace(/-[0-9a-f]{12}$/, "");
   return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(plain) ? plain : null;

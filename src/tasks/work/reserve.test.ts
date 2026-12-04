@@ -32,6 +32,8 @@ import type { ClaimProcess, Result, Who, WorkClaim, WorkTask } from "./types";
 const LEAD: Who = { sessionId: "lead", pid: 4101, procStart: "41010" };
 const CHILD: Who = { sessionId: "child", pid: 5202, procStart: "52020" };
 const OTHER: Who = { sessionId: "other", pid: 6303, procStart: "63030" };
+/** A terminal with no Claude identity, like the importer: neither maker nor claim. */
+const NO_SESSION: Who = { sessionId: null, pid: null, procStart: null };
 const NOBODY: ClaimProcess = { live: () => false, gone: () => false, ended: () => false };
 
 function ok<T>(result: Result<T>): T {
@@ -1424,9 +1426,8 @@ test("a step started in a plan holds the plan, so a later reservation that overl
 
 /** A plan no session made, with one step that is already running: the shape an older import left. */
 function unownedDoing(db: Db) {
-  const none: Who = { sessionId: null, pid: null, procStart: null };
   const root = ok(
-    createTask(db, { project: "p", subject: "Plan", kind: "plan", plan: "older" }, none, 1),
+    createTask(db, { project: "p", subject: "Plan", kind: "plan", plan: "older" }, NO_SESSION, 1),
   );
   const phase = ok(
     createTask(
@@ -1439,7 +1440,7 @@ function unownedDoing(db: Db) {
         plan: "older",
         parentId: root.id,
       },
-      none,
+      NO_SESSION,
       2,
     ),
   );
@@ -1447,7 +1448,7 @@ function unownedDoing(db: Db) {
     createTask(
       db,
       { project: "p", subject: "Doing", parentId: phase.id, status: "in_progress" },
-      none,
+      NO_SESSION,
       3,
     ),
   );
@@ -1503,8 +1504,6 @@ test("a running task holds its plan when a session made it or a process claims i
   };
   // A session known by its id alone (no process): its task keeps the maker, with no claim.
   const BARE: Who = { sessionId: "bare", pid: null, procStart: null };
-  // A terminal with no Claude identity, like the importer: neither maker nor claim.
-  const NONE: Who = { sessionId: null, pid: null, procStart: null };
   const beta = laid("beta", ["src/b/"], OTHER);
   const gamma = laid("gamma", ["src/g/"], OTHER);
   const made = ok(
@@ -1520,7 +1519,7 @@ test("a running task holds its plan when a session made it or a process claims i
     createTask(
       db,
       { project: "p", subject: "no one's", parentId: gamma, status: "in_progress" },
-      NONE,
+      NO_SESSION,
       3,
     ),
   );
@@ -1528,7 +1527,7 @@ test("a running task holds its plan when a session made it or a process claims i
   // A task no session made, started by a Claude process: no maker, but the start claims it.
   const delta = laid("delta", ["src/d/"], OTHER);
   const unmade = ok(
-    createTask(db, { project: "p", subject: "unmade step", parentId: delta }, NONE, 3),
+    createTask(db, { project: "p", subject: "unmade step", parentId: delta }, NO_SESSION, 3),
   );
   const claimed = ok(updateTask(db, unmade.id, { status: "in_progress" }, LEAD, 4));
   expect([claimed.createdBy, claimed.creator, claimed.claim?.pid]).toEqual([null, null, 4101]);

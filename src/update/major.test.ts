@@ -94,6 +94,19 @@ describe("D33: the notes of a major", () => {
     const major = VERSION.split(".")[0];
     if (major !== "0") expect(Object.keys(table)).toContain(`${major}.0.0`);
   });
+
+  test("D33: this build's major note is shown for an update from the major before it", () => {
+    // A note that is too long or not plain is dropped without a sound: the read would be [].
+    const major = Number(VERSION.split(".")[0]);
+    expect(major).toBeGreaterThan(0);
+    const table = JSON.parse(readFileSync(join(REPO_ROOT, MAJOR_NOTES_PATH), "utf8")) as Record<
+      string,
+      string
+    >;
+    const note = table[`${major}.0.0`] ?? "";
+    expect(note).not.toBe("");
+    expect(readMajorNotes(REPO_ROOT, `${major - 1}.0.0`, VERSION)).toEqual([note]);
+  });
 });
 
 describe("D33: the lines", () => {
