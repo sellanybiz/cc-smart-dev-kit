@@ -644,7 +644,7 @@ describe("a change of folder (CwdChanged)", () => {
       const { w, worktree } = await leftBehind();
       const inner = join(w.repo, "src");
       mkdirSync(inner);
-      await w.run("CwdChanged", { cwd: worktree, old_cwd: worktree, new_cwd: inner });
+      await w.run("CwdChanged", { cwd: inner, old_cwd: worktree, new_cwd: inner });
       expect(w.sent.at(-1)?.bytes).toBe(report(RESUME_ARGV, inner));
       expect(w.record()?.cwd).toBe(inner);
     });
@@ -653,7 +653,7 @@ describe("a change of folder (CwdChanged)", () => {
       const { w, worktree } = await leftBehind();
       const kept = w.record();
       const gone = join(w.repo, "gone");
-      const result = await w.run("CwdChanged", { cwd: gone, new_cwd: gone });
+      const result = await w.run("CwdChanged", { cwd: gone });
       expect(w.sent).toHaveLength(1);
       expect(w.record()).toEqual(kept);
       expect(result.exitCode).toBe(0);
