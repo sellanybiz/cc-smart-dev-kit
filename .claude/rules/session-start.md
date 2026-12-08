@@ -8,6 +8,7 @@ paths:
   - "src/hooks/worktree-leftovers*"
   - "src/hooks/session-name*"
   - "src/hooks/fable-session*"
+  - "src/hooks/herdr-resume*"
   - "src/entries/update-check.ts"
 ---
 
@@ -42,6 +43,19 @@ and its first change goes into a worktree (`mainCheckoutNudge`: no git call, non
 git hooks folder (`refreshGitHooksFolder`, only one setup wrote, only from the installed
 version's session) under the state lock; it never creates the folder, changes the user's
 `CLAUDE.md` block or asks a question. A refresh failure is one stderr line.
+
+## The Herdr resume report
+
+The `herdr-resume` hook (`src/hooks/herdr-resume.ts`) runs at every session start, whatever the
+source, and does two writes, never a question or a service change: one private state file (the
+resume record under `<stateDir>/herdr/resume/`, atomic, mode 600) and one terminal write (an OSC
+7577 report, a single non-blocking `write()` to Claude's own terminal device). It acts only in a
+Herdr terminal that holds the token, in an attended session, off Windows. It never prints to
+stdout, never waits for the terminal, and a failure is one stderr line with exit 0. The token
+comes from the environment only, is hashed in the hook's own process, and is never written to a
+file or a log. It then appends an `unset` of the token and of the resume variables to
+`CLAUDE_ENV_FILE`, so a command Claude runs cannot report for the terminal. The design:
+`docs/design/herdr.md` § Coming back after a restart.
 
 ## The background self-update
 
