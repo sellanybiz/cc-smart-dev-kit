@@ -23,8 +23,8 @@ import {
   terminalEnded,
 } from "../herdr/hc";
 import { KIT_INDEPENDENT, KIT_LEAD } from "../herdr/labels";
-import { paneLife } from "../herdr/pane-life";
-import { listResumeRecords, RESUME_RECORD_MAX_AGE_MS, type ResumeRecord } from "../herdr/resume";
+import { holdsClaudeSession, holdsSession, paneLife } from "../herdr/pane-life";
+import { listResumeRecords, type ResumeRecord } from "../herdr/resume";
 import { type ListedWorktree, listWorktrees, realPath } from "../hooks/git";
 import { liveSessions, sessionRecordOf } from "../hooks/sessions";
 import { callClaude, findClaude } from "../machine/claude";
@@ -278,12 +278,14 @@ function runsOtherSession(
 }
 
 /**
- * Whether Herdr brings this record's session back. Its terminal running Claude (the session the
- * record names), or coming back (`paneLife`), is `pane`. A core that is down or does not answer
- * is `core`, and so is a core whose socket is there while hc cannot run here: a core may run and
- * bring the session back, and a second copy beside it would fight the first. A terminal the core
- * does not list, a finished one, a shell and one that runs another session are no one's to bring
- * back. `answered` takes the labels hc gives for the terminal.
+ * Whether Herdr brings this record's session back. A kept terminal in a state that holds a
+ * session (`holdsSession`: running Claude, a launch on its way, or coming back) is `pane`; so is
+ * a terminal Herdr does not keep while Claude runs in it (`holdsClaudeSession`): without `keep`
+ * Herdr brings nothing back, and a shell prompt or an exited Claude there holds nothing. A core
+ * that is down or does not answer is `core`, and so is a core whose socket is there while hc
+ * cannot run here: a core may run and bring the session back, and a second copy beside it would
+ * fight the first. A terminal the core does not list, a finished one, a shell and one that runs
+ * another session are no one's to bring back. `answered` takes the labels hc gives for the terminal.
  */
 function holdOf(
   record: ResumeRecord,
@@ -296,10 +298,10 @@ function holdOf(
   try {
     const terminal = hcGet(hcOn(record.socket), record.address);
     Object.assign(answered, terminal.labels);
-    const life = paneLife(terminal);
-    if (life === "claude")
-      return runsOtherSession(record, terminal, claudeConfigDir) ? null : "pane";
-    return life === "coming-back" ? "pane" : null;
+    const holds =
+      terminal.keep === true ? holdsSession(paneLife(terminal)) : holdsClaudeSession(terminal);
+    if (!holds) return null;
+    return runsOtherSession(record, terminal, claudeConfigDir) ? null : "pane";
   } catch (error) {
     if (!(error instanceof HcError)) throw error;
     if (terminalEnded(error)) return null;
@@ -309,27 +311,27 @@ function holdOf(
 }
 
 /**
- * Whether a record is a lead's child (`herdr start`, never an independent session). hc's labels
- * for the terminal and the record's own say whose it is; a record the hook wrote before any label
- * reached it carries the launch facts that only a child's start sets.
+ * Whether a record is a lead's child, the one rule `herdr resume` owns a record by: a lead label,
+ * and not independent. The record's labels and the ones hc gave for the terminal both count. The
+ * launch facts do not: an independent session has them too.
  */
 function isLinkedChild(record: ResumeRecord, answered: Record<string, string>): boolean {
   const labels = { ...record.labels, ...answered };
-  if (labels[KIT_INDEPENDENT] !== undefined) return false;
-  return labels[KIT_LEAD] !== undefined || record.child !== null;
+  return !!labels[KIT_LEAD] && !labels[KIT_INDEPENDENT];
 }
 
 /**
- * Asks each record's core about its terminal, for the records that name one of `candidates`. A
- * core that fails to answer is asked once: its sessions come back when it starts, unless its
- * record is older than `RESUME_RECORD_MAX_AGE_MS`: a core that has not come back for that long
- * is no promise.
+ * Asks each record's core about its terminal, for the records that name one of `candidates`
+ * (sessions used in the last `PIN_HOURS`). A core that fails to answer is asked once: its
+ * sessions come back when it starts. That promise ends with the candidate list: a session the
+ * core has not brought back for `PIN_HOURS` is no longer listed. The record's own age is no
+ * measure: a lead's record is written only when its session starts or its agents change.
  */
 function readHerdr(
   records: readonly ResumeRecord[],
   candidates: ReadonlySet<string>,
   hcOn: (socket: string) => HcRunner,
-  facts: { claudeConfigDir: string; now: number },
+  claudeConfigDir: string,
 ): HerdrView {
   const view: HerdrView = { holds: new Map(), linked: new Map() };
   const downCores = new Set<string>();
@@ -338,9 +340,7 @@ function readHerdr(
     .sort((a, b) => b.at - a.at);
   for (const record of newestFirst) {
     const answered: Record<string, string> = {};
-    const asked = holdOf(record, hcOn, downCores, facts.claudeConfigDir, answered);
-    const stale = facts.now - record.at > RESUME_RECORD_MAX_AGE_MS;
-    const hold = asked === "core" && stale ? null : asked;
+    const hold = holdOf(record, hcOn, downCores, claudeConfigDir, answered);
     // A terminal that has it beats a core that is down.
     if (hold !== null && (hold === "pane" || !view.holds.has(record.sessionId)))
       view.holds.set(record.sessionId, hold);
@@ -579,7 +579,7 @@ export async function runSessions(
       sessions.map((session) => session.id).filter((sessionId) => running?.has(sessionId) !== true),
     ),
     deps.hcOnSocket ?? hcOnSocket,
-    { claudeConfigDir: paths.claudeConfigDir, now: deps.now },
+    paths.claudeConfigDir,
   );
   // A session this command opened a moment ago is left out: it is running now, or starting,
   // and opening it again starts a second copy of it.
@@ -639,14 +639,18 @@ export async function runSessions(
   for (const session of sessions) {
     console.log(`  ${sessionLabel(session)}`);
     console.log(`      last used ${clock(session.lastWrite)} · ${stateOf(session)}`);
-    // A lead's child keeps its link only through `herdr resume`, which its own lead runs; a plain
-    // `claude --resume` loses it. Said here once, for the list and for `--open`.
-    const child = herdr.holds.has(session.id) ? undefined : herdr.linked.get(session.id);
-    console.log(
-      child === undefined
-        ? `      claude --resume ${session.id}     (run it in ${mainCheckout})`
-        : `      ${deps.command} herdr resume ${child}     (a lead's child: run it in its lead's own session, where it keeps its link; anywhere else it is refused. --open leaves it alone)`,
-    );
+    // A session Herdr brings back prints no command: a copy run while its core is down is the
+    // second one the hold prevents. A lead's child keeps its link only through `herdr resume`,
+    // which its own lead runs; a plain `claude --resume` loses it. Said here once, for the list
+    // and for `--open`.
+    if (!herdr.holds.has(session.id)) {
+      const child = herdr.linked.get(session.id);
+      console.log(
+        child === undefined
+          ? `      claude --resume ${session.id}     (run it in ${mainCheckout})`
+          : `      ${deps.command} herdr resume ${child}     (a lead's child: run it in its lead's own session, where it keeps its link; anywhere else it is refused. --open leaves it alone)`,
+      );
+    }
     console.log("");
   }
 
