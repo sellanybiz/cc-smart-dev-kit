@@ -48,11 +48,13 @@ version's session) under the state lock; it never creates the folder, changes th
 ## The Herdr resume report
 
 The `herdr-resume` hook (`src/hooks/herdr-resume.ts`) runs at every session start, whatever the
-source, and does two writes, never a question or a service change: one private state file (the
+source (and on a subagent's start or stop and a change of folder, `CwdChanged`), and does two writes, never a question or a service change: one private state file (the
 resume record under `<stateDir>/herdr/resume/`, atomic, mode 600) and one terminal write (an OSC
 7577 report, a single non-blocking `write()` to Claude's own terminal device), both under the
-record's lock. The lock is the one wait the hook may have, bounded to 2 seconds inside its 5-second
-timeout; a lock it cannot have is one stderr line and no report. It acts only in a Herdr terminal
+record's lock; the report's time is read inside it, at the send. The record's `reported` field
+says what hc was last told, so a report that failed is sent again at the next event. The lock is
+the one wait the hook may have, bounded to 2 seconds inside its 5-second timeout; a lock it cannot
+have is one stderr line and no report. It acts only in a Herdr terminal
 that holds the token, in an attended session, off Windows. It never prints to stdout, never waits
 for the terminal, and a failure is one stderr line with exit 0. The token comes from the environment
 only, is hashed in the hook's own process, and is never written to a file or a log. It then appends
