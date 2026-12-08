@@ -1415,5 +1415,7 @@ test("a hand-out that never started: coming back it is with its child, in a shel
   w.panes["herdr:core/t2"] = SHELL;
   const shell = w.line("first");
   expect(shell.state).toBe("stale");
-  expect(shell.text).toBe("its child never took the plan and Claude is not running in its pane");
+  expect(shell.text).toBe(
+    "its child never took the plan and pane t2 is a shell: Claude is not running in it",
+  );
 });

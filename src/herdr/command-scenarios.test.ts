@@ -2933,6 +2933,16 @@ test("start --plan on a gone child with a resume record continues that conversat
   expect(readResumeRecord(p.ctx.paths.stateDir, SOCKET, "t2")).toBeNull();
 });
 
+test("start --plan keeps the old record until the continued child runs Claude", async () => {
+  const p = planWorld();
+  await leftConversation(p, true);
+  // The new terminal is live but has not reported: a failure now must leave the way back.
+  p.rows.t3 = { address: "t3", name: "kit-alpha", state: "live", labels: {}, status: null };
+  expect(await runHerdr([...planLaunch, "--plan", "alpha", "--", "work"], p.ctx)).toBe(0);
+  expect(p.lines.join("\n")).toContain("The resume record of t2 stays");
+  expect(readResumeRecord(p.ctx.paths.stateDir, SOCKET, "t2")).not.toBeNull();
+});
+
 test("start --plan never continues a record whose labels name another plan, or none", async () => {
   for (const labels of [
     { "kit.lead": "core/t1", "kit.plan": "beta", "kit.repo": "/r" },

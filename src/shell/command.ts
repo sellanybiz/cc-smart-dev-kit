@@ -1963,6 +1963,14 @@ function shellCommandString(args: readonly string[]): string | undefined {
   return undefined;
 }
 
+/**
+ * True when `program` is a shell run with a command string (`sh -c '…'`, `zsh -lic '…'`): it runs
+ * that command, where a shell with no `-c` waits at a prompt.
+ */
+export function runsCommandString(program: string, args: readonly string[]): boolean {
+  return SHELLS.has(program) && shellCommandString(args) !== undefined;
+}
+
 /** True when a segment is a shell that reads its script from standard input (`sh <<'EOF'`). */
 function readsStdinShell(segment: string): boolean {
   const invocation = invocationOf(wordsOf(segment));

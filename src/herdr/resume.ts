@@ -336,6 +336,22 @@ export function listResumeRecords(stateDir: string): ResumeRecord[] {
   return recordFiles(stateDir).flatMap((file) => readRecordFile(file) ?? []);
 }
 
+/**
+ * The newest record of this core's terminal called `name`, for a terminal the core no longer
+ * lists: the person gives its name, and a record is kept by address.
+ */
+export function readResumeRecordNamed(
+  stateDir: string,
+  socket: string,
+  name: string,
+): ResumeRecord | null {
+  const key = coreKey(socket);
+  const named = listResumeRecords(stateDir).filter(
+    (record) => record.name === name && coreKey(record.socket) === key,
+  );
+  return named.sort((a, b) => b.at - a.at)[0] ?? null;
+}
+
 export function removeResumeRecord(stateDir: string, socket: string, address: string): void {
   const file = resumeRecordPath(stateDir, socket, address);
   if (file === null) return;

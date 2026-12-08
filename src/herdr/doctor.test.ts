@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { TEST_HOST_VAR } from "../machine/host";
 import { tempDir } from "../testing/temp";
 import { herdrChecks } from "./doctor";
-import type { HcRunner } from "./hc";
+import { defaultHcRunner, type HcRunner } from "./hc";
+import { writeResumeRecord } from "./resume";
 
 test("doctor counts children and warns about a blocked independent session", () => {
   const r: HcRunner = (args) => ({
@@ -92,18 +94,79 @@ function resumeRunner(version: string, terminal: Record<string, unknown>): HcRun
 }
 const IN_PANE = { HC_TERMINAL_ID: "t1" };
 
-test("doctor says whether this terminal comes back after a restart, from hc alone", () => {
+const KEPT_AND_ABLE =
+  "Herdr: this terminal is kept, and its core (hc 0.1.23) can resume a Claude session.";
+const REPORTS =
+  "Herdr: this terminal comes back after a restart: its Claude session reports to its core.";
+
+/** A socket file that exists (a core that runs) and a state folder with this terminal's record. */
+async function paneWorld(recordPid: number | null) {
+  const stateDir = tempDir();
+  const socket = join(tempDir(), "core.sock");
+  writeFileSync(socket, "");
+  if (recordPid !== null)
+    await writeResumeRecord(stateDir, {
+      sessionId: "s1",
+      cwd: "/repo",
+      at: 1,
+      pid: recordPid,
+      socket,
+      address: "t1",
+      name: null,
+      labels: {},
+      child: null,
+      agents: [],
+    });
+  return { stateDir, env: { ...IN_PANE, HC_TERMINAL_SOCKET: socket } };
+}
+
+test("doctor says what it checked for a kept terminal outside Claude: kept, and a core that can resume", () => {
   const kept = resumeRunner("0.1.23", { keep: true });
-  // No OSC7577_TOKEN here: the resume hook hides it from Claude's commands, so doctor run by
-  // Claude never sees it. What hc says (kept, a core new enough) is the whole answer.
-  expect(herdrChecks(kept, IN_PANE)[1]).toEqual({
-    ok: true,
-    text: "Herdr: this terminal comes back after a restart.",
+  // hc has no fact for the terminal's token, so a doctor that is not under a Claude session
+  // promises nothing: it says what it read.
+  expect(herdrChecks(kept, IN_PANE)[1]).toEqual({ ok: true, text: KEPT_AND_ABLE });
+  expect(
+    herdrChecks(kept, IN_PANE, () => ({
+      stateDir: tempDir(),
+      ancestors: [10, 11],
+      underClaude: false,
+    }))[1],
+  ).toEqual({ ok: true, text: KEPT_AND_ABLE });
+});
+
+test("doctor under Claude proves the terminal's token by its record, and warns when there is none", async () => {
+  const kept = resumeRunner("0.1.23", { keep: true });
+  const proof = (stateDir: string) => () => ({
+    stateDir,
+    ancestors: [20, 21, 22],
+    underClaude: true,
   });
-  expect(herdrChecks(kept, { ...IN_PANE, OSC7577_TOKEN: "x" })[1]).toEqual({
+  // The hook wrote a record for a Claude process above doctor: the token exists.
+  const reporting = await paneWorld(21);
+  expect(herdrChecks(kept, reporting.env, proof(reporting.stateDir))[1]).toEqual({
     ok: true,
-    text: "Herdr: this terminal comes back after a restart.",
+    text: REPORTS,
   });
+  // A pane with no token: the hook never wrote a record, whatever hc says.
+  const silent = await paneWorld(null);
+  const noToken = herdrChecks(kept, silent.env, proof(silent.stateDir))[1];
+  expect(noToken).toMatchObject({ warn: true, fix: "open a new Herdr pane and run Claude there" });
+  expect(noToken?.text).toContain("has not reported to its core");
+  // A record of another Claude process is an earlier session's, not this one's.
+  const earlier = await paneWorld(999);
+  expect(herdrChecks(kept, earlier.env, proof(earlier.stateDir))[1]).toMatchObject({ warn: true });
+});
+
+test("doctor says what Windows lacks, not a promise", () => {
+  const win = { ...IN_PANE, [TEST_HOST_VAR]: JSON.stringify({ platform: "win32" }) };
+  expect(herdrChecks(resumeRunner("0.1.23", { keep: true }), win)[1]).toMatchObject({
+    info: true,
+    text: expect.stringContaining("does not come back after a restart on Windows"),
+  });
+});
+
+test("doctor says what it read, from hc alone, for a pane that is not kept", () => {
+  const kept = resumeRunner("0.1.23", { keep: true });
   expect(herdrChecks(resumeRunner("0.1.23", { keep: false }), IN_PANE)[1]).toMatchObject({
     warn: true,
     text: "Herdr: this terminal (t1) is not kept, so Herdr does not bring it back after a restart.",
@@ -155,8 +218,40 @@ test("a core that is down is not asked: hc would start it", () => {
   writeFileSync(live, "");
   expect(herdrChecks(r, { ...IN_PANE, HC_TERMINAL_SOCKET: live })[1]).toEqual({
     ok: true,
-    text: "Herdr: this terminal comes back after a restart.",
+    text: KEPT_AND_ABLE,
   });
+});
+
+test("with the real runner, doctor says it read this terminal's core when it did, and not before", () => {
+  const dir = tempDir();
+  const socket = join(dir, "core.sock");
+  writeFileSync(socket, "");
+  writeFileSync(
+    join(dir, "hc"),
+    `#!/bin/sh
+case "$1" in
+  --version) echo "hc 0.1.23";;
+  get) echo '{"address":"t1","state":"live","labels":{},"keep":true}';;
+  server) echo '{"core":{"id":"core","name":"local"},"version":"0.1.23"}';;
+esac
+`,
+  );
+  chmodSync(join(dir, "hc"), 0o755);
+  const old = process.env.PATH;
+  try {
+    process.env.PATH = dir;
+    const read = herdrChecks(defaultHcRunner, { ...IN_PANE, HC_TERMINAL_SOCKET: socket });
+    expect(read.at(-1)?.text).toBe(
+      "Herdr: this terminal's core answered; its kit children were not counted (hc does not document a no-start status read).",
+    );
+    const unread = herdrChecks(defaultHcRunner, {});
+    expect(unread.at(-1)?.text).toBe(
+      "Herdr: core not checked (hc does not document a no-start status read).",
+    );
+  } finally {
+    if (old === undefined) delete process.env.PATH;
+    else process.env.PATH = old;
+  }
 });
 
 test("doctor counts a child coming back or in a shell apart from the running ones", () => {

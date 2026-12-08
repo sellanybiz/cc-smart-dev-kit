@@ -50,6 +50,10 @@ test("a kept pane whose shell is still launching Claude is not a shell", () => {
   expect(
     launching({ name: "env", argv: ["env", "KIT_HERDR_CHILD={}", "claude", "--resume"] }),
   ).toBe("claude");
+  // Every shell the kit's own shell reader knows runs a launch, mksh too.
+  expect(launching({ name: "mksh", argv: ["/bin/mksh", "-c", 'exec "$0" "$@"', "claude"] })).toBe(
+    "claude",
+  );
   // hc's own recovery of a session with a saved resume command: `<shell> -lic '… __resume …'`.
   expect(
     launching({

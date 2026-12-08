@@ -1,11 +1,14 @@
-import { existsSync } from "node:fs";
 import { COMMAND } from "../build-info/names";
 import type { Check } from "../cli/check";
 import { messageOf } from "../error-message";
 import type { Env } from "../hooks/run";
+import { sessionRecordOf } from "../hooks/sessions";
+import { processAncestors } from "../jobs/ancestry";
+import { hostPlatform } from "../machine/host";
 import {
   coreId,
   coreStatus,
+  coreStopped,
   defaultHcRunner,
   type HcRunner,
   hcGet,
@@ -18,22 +21,64 @@ import {
 } from "./hc";
 import { KIT_INDEPENDENT, KIT_LEAD } from "./labels";
 import { notRunningCounts, paneLives } from "./pane-life";
-import { hcVersionAtLeast } from "./resume";
+import { readResumeRecord, resumeSupported } from "./resume";
+
+/**
+ * What proves that a Claude session reports for the terminal doctor runs in. hc has no fact for
+ * it: the terminal's token is in no command Claude runs, and the resume hook writes the
+ * terminal's record only when it has the token. So the record is the proof, when its Claude
+ * process is one of doctor's ancestors.
+ */
+export interface ResumeProof {
+  stateDir: string;
+  /** Doctor's own ancestors, nearest first. */
+  ancestors: readonly number[];
+  /** Whether one of them is a Claude session. */
+  underClaude: boolean;
+}
+
+/** `ResumeProof` for the process running doctor. */
+export function resumeProofOf(
+  paths: { stateDir: string; claudeConfigDir: string },
+  pid: number = process.pid,
+): ResumeProof {
+  const ancestors = processAncestors(pid);
+  return {
+    stateDir: paths.stateDir,
+    ancestors,
+    underClaude: ancestors.some((ancestor) => runsSession(paths.claudeConfigDir, ancestor)),
+  };
+}
+function runsSession(claudeConfigDir: string, pid: number): boolean {
+  try {
+    return sessionRecordOf(claudeConfigDir, pid) !== null;
+  } catch {
+    return true; // sessionRecordOf throws only for a running process whose session record exists
+  }
+}
 
 /**
  * Whether this terminal, the one the session runs in, comes back after a restart: its core keeps
- * it (`hc keep`) and is new enough to resume a session. Both come from hc, never from this
- * process's environment: the resume hook hides the terminal's token from Claude's commands, so
- * a doctor Claude runs never sees it. A core that is down is not asked: `hc` would start it.
+ * it (`hc keep`) and is new enough to resume a session, and, under Claude, a session of this
+ * terminal reports (`ResumeProof`). A core that is down is not asked: `hc` would start it.
+ * `read` says whether the core answered.
  */
-function resumeCheck(r: HcRunner, env: Env, target: string): Check {
+function resumeCheck(
+  r: HcRunner,
+  env: Env,
+  target: string,
+  readProof: (() => ResumeProof) | undefined,
+): { check: Check; read: boolean } {
   const socket = env.HC_TERMINAL_SOCKET;
-  if (socket && !existsSync(socket))
+  if (socket && coreStopped(socket))
     return {
-      ok: true,
-      warn: true,
-      text: `Herdr: the core of this terminal (${target}) is not running, so it was not checked.`,
-      fix: "Start Herdr, then run doctor again.",
+      read: false,
+      check: {
+        ok: true,
+        warn: true,
+        text: `Herdr: the core of this terminal (${target}) is not running, so it was not checked.`,
+        fix: "Start Herdr, then run doctor again.",
+      },
     };
   let terminal: Terminal;
   let coreVersion: string;
@@ -42,32 +87,71 @@ function resumeCheck(r: HcRunner, env: Env, target: string): Check {
     coreVersion = coreStatus(r).version;
   } catch (error) {
     return {
-      ok: true,
-      warn: true,
-      text: `Herdr: this terminal (${target}) could not be read: ${messageOf(error)}`,
-      fix: "Check that Herdr's core runs, then run doctor again.",
+      read: false,
+      check: {
+        ok: true,
+        warn: true,
+        text: `Herdr: this terminal (${target}) could not be read: ${messageOf(error)}`,
+        fix: "Check that Herdr's core runs, then run doctor again.",
+      },
     };
   }
-  const resumes = hcVersionAtLeast(coreVersion, RESUME_HC_VERSION);
-  if (terminal.keep !== true)
+  const warn = (text: string, fix: string): { check: Check; read: boolean } => ({
+    read: true,
+    check: { ok: true, warn: true, text, fix },
+  });
+  const platform = hostPlatform(env);
+  if (platform === "win32")
     return {
-      ok: true,
-      warn: true,
-      text: `Herdr: this terminal (${terminal.address}) is not kept, so Herdr does not bring it back after a restart.`,
-      fix: resumes
+      read: true,
+      check: {
+        ok: true,
+        info: true,
+        text: "Herdr: a Claude session does not come back after a restart on Windows (it has no resume report).",
+      },
+    };
+  const resumes = resumeSupported(platform, coreVersion);
+  if (terminal.keep !== true)
+    return warn(
+      `Herdr: this terminal (${terminal.address}) is not kept, so Herdr does not bring it back after a restart.`,
+      resumes
         ? `hc keep ${terminal.address}`
         : `hc update (its core, hc ${coreVersion}, is older than ${RESUME_HC_VERSION}), then hc keep ${terminal.address}`,
-    };
+    );
   if (!resumes)
+    return warn(
+      `Herdr: this terminal is kept, but its core (hc ${coreVersion}) is older than ${RESUME_HC_VERSION}, so it cannot bring a Claude session back.`,
+      `Update hc to ${RESUME_HC_VERSION} or newer (hc update).`,
+    );
+  const proof = readProof?.();
+  const record =
+    socket && proof ? readResumeRecord(proof.stateDir, socket, terminal.address) : null;
+  if (record !== null && proof?.ancestors.includes(record.pid))
     return {
-      ok: true,
-      warn: true,
-      text: `Herdr: this terminal is kept, but its core (hc ${coreVersion}) is older than ${RESUME_HC_VERSION}, so it cannot bring a Claude session back.`,
-      fix: `Update hc to ${RESUME_HC_VERSION} or newer (hc update).`,
+      read: true,
+      check: {
+        ok: true,
+        text: "Herdr: this terminal comes back after a restart: its Claude session reports to its core.",
+      },
     };
-  return { ok: true, text: "Herdr: this terminal comes back after a restart." };
+  if (proof?.underClaude)
+    return warn(
+      "Herdr: this terminal is kept, but this Claude session has not reported to its core (the pane has no token: it was made before hc 0.1.23, or its core runs as root), so it comes back as a shell after a restart.",
+      "open a new Herdr pane and run Claude there",
+    );
+  return {
+    read: true,
+    check: {
+      ok: true,
+      text: `Herdr: this terminal is kept, and its core (hc ${coreVersion}) can resume a Claude session.`,
+    },
+  };
 }
-export function herdrChecks(r: HcRunner = defaultHcRunner, env: Env = process.env): Check[] {
+export function herdrChecks(
+  r: HcRunner = defaultHcRunner,
+  env: Env = process.env,
+  readProof?: () => ResumeProof,
+): Check[] {
   let version: string;
   try {
     version = hcVersion(r);
@@ -90,13 +174,16 @@ export function herdrChecks(r: HcRunner = defaultHcRunner, env: Env = process.en
       },
     ];
   const result: Check[] = [{ ok: true, text: `Herdr: hc ${version} is new enough.` }];
-  if (env.HC_TERMINAL_ID) result.push(resumeCheck(r, env, env.HC_TERMINAL_ID));
+  const own = env.HC_TERMINAL_ID ? resumeCheck(r, env, env.HC_TERMINAL_ID, readProof) : null;
+  if (own !== null) result.push(own.check);
   // Owed live proof: with Herdr closed, verify whether hc server status starts a core.
   if (r === defaultHcRunner) {
     result.push({
       ok: true,
       info: true,
-      text: "Herdr: core not checked (hc does not document a no-start status read).",
+      text: own?.read
+        ? "Herdr: this terminal's core answered; its kit children were not counted (hc does not document a no-start status read)."
+        : "Herdr: core not checked (hc does not document a no-start status read).",
     });
     return result;
   }

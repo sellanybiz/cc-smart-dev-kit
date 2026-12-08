@@ -260,7 +260,7 @@ test("an independent session is kept as before, with or without resume", async (
 });
 
 /** What a remote machine answers: its core's version and its platform, and the kit's own version check. */
-function remoteFacts(coreVersion: string | null, uname = "Linux") {
+function remoteFacts(coreVersion: string | null, uname = "Linux", banner = "") {
   const answer = (stdout: string, code = 0) => ({
     code,
     stdout: Buffer.from(stdout).toString("base64"),
@@ -270,8 +270,10 @@ function remoteFacts(coreVersion: string | null, uname = "Linux") {
     if (args.includes("server"))
       return coreVersion === null
         ? answer("", 127)
-        : answer(JSON.stringify({ core: { id: "far", name: "far" }, version: coreVersion }));
-    if (args.includes("uname")) return answer(`${uname}\n`);
+        : answer(
+            `${banner}${JSON.stringify({ core: { id: "far", name: "far" }, version: coreVersion })}\n`,
+          );
+    if (args.includes("uname")) return answer(`${banner}${uname}\n`);
     if (args.includes("--version")) return answer(`${COMMAND} ${VERSION}`);
     return undefined;
   };
@@ -313,6 +315,19 @@ test("a remote child is kept only when the remote machine's own core resumes, re
     ),
   ).toBe(0);
   expect(launched(silent)).not.toContain("--keep");
+  // ...and it says so.
+  expect(silent.text()).toContain("The Herdr core of remote could not be read");
+  expect(silent.text()).toContain("started without --keep");
+});
+
+test("a remote login shell that prints before its command does not cost the child its --keep", async () => {
+  const w = world();
+  w.setRemote(remoteFacts("0.1.23", "Linux", "Welcome to the box\nlast login: today\n"));
+  expect(
+    await runHerdr([...START, "--on", "remote", "--asked", "--cwd", "/repo", "--", "work"], w.ctx),
+  ).toBe(0);
+  expect(launched(w)).toContain("--keep");
+  expect(w.text()).not.toContain("could not be read");
 });
 
 // ---- the pane states in list, send, wait, the follow-up gate ----
@@ -415,6 +430,46 @@ test("wait reports each shell child, then keeps waiting on the children that can
     expect(waited?.skip?.has("far/t5")).toBe(true);
     expect(waited?.skip?.has("t4")).toBe(false);
   }
+});
+
+test("a child that turns into a shell during the wait is reported in the shell words, with no cursor entry", async () => {
+  const w = world();
+  w.rows.t3 = child("t3", { status: { app: "claude-code", state: "working" } });
+  w.ctx.events = () =>
+    Promise.resolve({
+      addresses: ["t3"],
+      news: [{ terminal: "t3", state: "shell", status_ms: null, turn: null }],
+      pending: [],
+      timeout: false,
+    });
+  expect(await runHerdr(["wait"], w.ctx)).toBe(0);
+  expect(w.text()).toContain(
+    `t3: came back without Claude; bring its conversation back: ${COMMAND} herdr resume t3`,
+  );
+  expect(w.text()).not.toContain("status_ms");
+  expect(w.text()).not.toContain("--seen");
+});
+
+test("a wait that times out names a child coming back, or a shell, in the pane state's own words", async () => {
+  const w = world();
+  w.rows.t3 = child("t3", { keep: true });
+  w.rows.t4 = child("t4", { name: "kit-two", status: CLAUDE, keep: true });
+  w.ctx.events = () =>
+    Promise.resolve({ addresses: ["t3", "t4"], news: [], pending: ["t3", "t4"], timeout: true });
+  expect(await runHerdr(["wait"], w.ctx)).toBe(0);
+  expect(w.text()).toContain(
+    "Not settled yet; t3 is coming back after a restart; Herdr is bringing it back",
+  );
+  expect(w.text()).not.toContain("waiting for the person");
+  w.lines.length = 0;
+  w.rows.t4 = child("t4", { name: "kit-two", keep: true, pid: 7, argv: ["zsh", "-l"] });
+  w.ctx.events = () =>
+    Promise.resolve({ addresses: ["t3", "t4"], news: [], pending: ["t4"], timeout: true });
+  expect(await runHerdr(["wait", "--all"], w.ctx)).toBe(0);
+  expect(w.text()).toContain(
+    `Not settled yet; t4 is a shell: Claude is not running in it; bring its conversation back: ${COMMAND} herdr resume t4`,
+  );
+  expect(w.text()).not.toContain("waiting for the person");
 });
 
 test("a follow-up child that is coming back or in a shell blocks a new one with its own fix", async () => {
@@ -556,6 +611,57 @@ test("resume by a terminal's name finds the record kept under its address", asyn
   expect(launched(w)).toContain(record.sessionId);
   expect(readResumeRecord(w.ctx.paths.stateDir, SOCKET, "t2")).toBeNull();
   expect(w.text()).toContain("resumed t2 as t9");
+});
+
+test("resume by name of a terminal hc no longer lists finds its record among this core's", async () => {
+  const w = world();
+  const record = await gone(w);
+  await gone(w, recordOf(w, { address: "t5", name: "kit-two", labels: OWNED, at: 400 }));
+  // Another core's record of the same name is not this core's.
+  await writeResumeRecord(
+    w.ctx.paths.stateDir,
+    recordOf(w, { socket: "/run/hc/other.sock", name: "kit-one", labels: OWNED, at: 900 }),
+  );
+  expect(await runHerdr(["resume", "kit-one"], w.ctx)).toBe(0);
+  expect(w.text()).not.toContain("no longer lists");
+  expect(launched(w)).toContain(record.sessionId);
+  expect(w.text()).toContain("resumed t2 as t9");
+});
+
+test("resume starts the new terminal with the labels a record keeps, not every hc label", async () => {
+  const w = world();
+  await gone(w);
+  w.rows.t2 = child("t2", {
+    keep: true,
+    pid: 7,
+    labels: { ...OWNED, "herdr.seen": "4", where: "tab 2", "herdr.space": "sp1" },
+  });
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
+  const labels = launched(w).filter((_, i) => launched(w)[i - 1] === "--label");
+  expect(labels.sort()).toEqual(["herdr.space=sp1", "kit.lead=core/t1", "kit.repo=/repo"]);
+});
+
+test("a resumed child that has not reported yet leaves the old record, so a failure keeps the conversation", async () => {
+  const w = world();
+  const record = await gone(w);
+  w.rows.t2 = child("t2", { keep: true, pid: 7 });
+  const base = w.ctx.runner as HcRunner;
+  w.ctx.runner = (args, opts) => {
+    const answer = base(args, opts);
+    if (args[0] === "run") w.rows.t9 = { address: "t9", state: "live", labels: {}, status: null };
+    return answer;
+  };
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
+  expect(w.text()).toContain("has not reported yet");
+  expect(readResumeRecord(w.ctx.paths.stateDir, SOCKET, "t2")).toMatchObject({
+    sessionId: record.sessionId,
+  });
+  // A child that reports takes the old record with it.
+  const reported = world();
+  await gone(reported);
+  reported.rows.t2 = child("t2", { keep: true, pid: 7 });
+  expect(await runHerdr(["resume", "t2"], reported.ctx)).toBe(0);
+  expect(readResumeRecord(reported.ctx.paths.stateDir, SOCKET, "t2")).toBeNull();
 });
 
 test("resume of an unlisted terminal with no record is refused", async () => {

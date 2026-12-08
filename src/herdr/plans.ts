@@ -526,7 +526,7 @@ export function judgePlans(input: PlansWorld, only?: string, start?: string): Ju
               base,
               "stale",
               pane.state === "shell"
-                ? "its child never took the plan and Claude is not running in its pane"
+                ? `its child never took the plan and ${paneWords(pane)}`
                 : "its child never took the plan and its pane is gone",
               `relaunch it in its own worktree: ${planStartCommand(slug)}`,
               { pane },

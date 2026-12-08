@@ -5,6 +5,7 @@ import { tempDir } from "../testing/temp";
 import {
   coreId,
   coreStatus,
+  coreStopped,
   defaultHcRunner,
   HcError,
   type HcRunner,
@@ -53,6 +54,11 @@ test("tolerant shapes and version", () => {
   expect(parseCoreStatus(status)).toEqual({ id: "c2", version: "0.1.22" });
   for (const bad of ["", "not json", "[]", '{"version":"0.1.22"}'])
     expect(parseCoreStatus(bad)).toBeNull();
+  // A core is stopped when its socket file is gone; hc is never run to ask it.
+  const socket = join(tempDir(), "core.sock");
+  expect(coreStopped(socket)).toBe(true);
+  writeFileSync(socket, "");
+  expect(coreStopped(socket)).toBe(false);
   expect(terminalEnded(new HcError("finished", "x"))).toBe(true);
   expect(terminalEnded(new HcError("not_found", "x"))).toBe(true);
   expect(terminalEnded(new HcError("unreachable", "x"))).toBe(false);
