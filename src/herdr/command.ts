@@ -86,6 +86,7 @@ import { MachinesFileError, machineRule, readMachines, writeMachines } from "./m
 import {
   holdsClaudeSession,
   isLiveClaude,
+  leftShell,
   notRunningCounts,
   paneLife,
   paneLives,
@@ -194,6 +195,11 @@ function unseen(fact: WaitFact, seen: Seen): boolean {
  * reads what runs in it) each change of its foreground. The wait reads the terminal again at each.
  */
 const RECOVERY_EVENTS = ["lost", "restarted", "foreground"];
+/** Whether this read terminal, kept and live, is a shell Herdr left behind (the wait's own rule: `leftShell`). */
+function leftShellRead(data: unknown): boolean {
+  const terminal = TerminalSchema.safeParse(data);
+  return terminal.success && leftShell(terminal.data);
+}
 /**
  * What a recovery event settles, once its terminal was read again (the event's data is then that
  * terminal). A kept terminal that Herdr is bringing back, or that came back running Claude,
@@ -204,7 +210,7 @@ function recoveryState(type: unknown, data: unknown): "finished" | "shell" | "" 
   const terminal = TerminalSchema.safeParse(data);
   if (!terminal.success || terminal.data.state !== "live" || terminal.data.keep !== true)
     return type === "lost" ? "finished" : "";
-  return paneLife(terminal.data) === "shell" ? "shell" : "";
+  return leftShell(terminal.data) ? "shell" : "";
 }
 /** Whether this terminal is a kept one that Herdr is still bringing back: not yet Claude, not yet a shell it left. */
 function comingBack(data: unknown): boolean {
@@ -214,7 +220,7 @@ function comingBack(data: unknown): boolean {
     terminal.data.state === "live" &&
     terminal.data.keep === true &&
     !isLiveClaude(terminal.data) &&
-    paneLife(terminal.data) !== "shell"
+    !leftShell(terminal.data)
   );
 }
 export function waitFacts(value: unknown, seen: Seen = {}): WaitFact[] {
@@ -250,7 +256,9 @@ export function waitFacts(value: unknown, seen: Seen = {}): WaitFact[] {
         ? recoveryState(p.type, d)
         : ["finished", "removed"].includes(String(p.type))
           ? "finished"
-          : String(st?.state ?? d?.state ?? ""),
+          : p.type === "status" && leftShellRead(d)
+            ? "shell"
+            : String(st?.state ?? d?.state ?? ""),
     status_ms: typeof d?.status_ms === "number" ? d.status_ms : null,
     turn: typeof d?.turn === "number" ? d.turn : typeof p.turn === "number" ? p.turn : null,
   };
@@ -312,6 +320,8 @@ export class WaitBarrier {
     if (typeof p?.terminal === "string") {
       const labels = object(d?.labels) ?? d;
       const recovery = RECOVERY_EVENTS.includes(String(p.type));
+      // A resumed Claude that exits to hc's shell is told by a status event, read again like a recovery event.
+      const shell = p.type === "status" && leftShellRead(d);
       if (recovery) {
         if (comingBack(d)) this.recovering.add(p.terminal);
         else this.recovering.delete(p.terminal);
@@ -319,6 +329,7 @@ export class WaitBarrier {
       if (
         ["removed", "finished"].includes(String(p.type)) ||
         (recovery && recoveryState(p.type, d) !== "") ||
+        shell ||
         (p.type === "labels" && this.lead && labels?.[KIT_LEAD] !== this.lead)
       )
         this.initial?.delete(p.terminal);
@@ -1063,11 +1074,18 @@ function remoteResumable(ctx: HerdrContext, r: HcRunner, machine: string): boole
   const core = status.code === 0 ? lastLineRead(status.stdout, parseCoreStatus) : null;
   if (core === null) return unread("Herdr core", "hc server status --json");
   const uname = remoteResult(r, machine, loginShellArgv("uname", "-s"));
-  const platform =
-    uname.code === 0
-      ? lastLineRead(uname.stdout, (line) => UNAME_PLATFORMS.get(line) ?? null)
-      : null;
-  if (platform === null) return unread("platform", "uname -s");
+  const answered = uname.code === 0 ? uname.stdout : "";
+  const platform = lastLineRead(answered, (line) => UNAME_PLATFORMS.get(line) ?? null);
+  if (platform === null) {
+    // `uname -s` answers one word: a system Herdr does not resume on was read, not missed.
+    const system = lastLineRead(answered, (line) => (/^[\w.-]+$/.test(line) ? line : null));
+    if (system === null) return unread("platform", "uname -s");
+    ctx.out.line(
+      "warn",
+      `${machine} runs ${system}, where Herdr does not bring a child back after a restart, so its child is started without --keep.`,
+    );
+    return false;
+  }
   return resumeSupported(platform, core.version);
 }
 /**
@@ -2215,7 +2233,7 @@ export async function runHerdr(args: string[], ctx: HerdrContext): Promise<numbe
         const before = terminals(r, { [KIT_LEAD]: me.leadId }, true);
         // A child Herdr brought back without Claude never settles: it is news to act on, now, but
         // it holds nothing up: the wait goes on for the children that can settle.
-        const shells = before.filter((t) => paneLife(t) === "shell");
+        const shells = before.filter((t) => leftShell(t));
         for (const t of shells) ctx.out.say(cameBackWithoutClaude(t.address));
         // A follow-up child never settles either, so `--all` must not wait for it.
         const skip = new Set([

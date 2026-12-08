@@ -143,7 +143,7 @@ const recovery = (
 });
 const COMING_BACK = { keep: true };
 const CLAUDE_AGAIN = { keep: true, pid: 7, status: { app: "claude-code", state: "working" } };
-const SHELL_LEFT = { keep: true, pid: 7, foreground: { argv: ["zsh", "-l"] } };
+const SHELL_LEFT = { keep: true, pid: 7, foreground: { pid: 7, argv: ["zsh", "-l"] } };
 
 test("a kept child's loss is not news: Herdr brings it back, and it stays in the barrier", () => {
   const all = new WaitBarrier("all");
@@ -225,7 +225,10 @@ test("a kept child at hc's restarted event, before its foreground is read, stays
   // A plain shell where Claude was: news, and the child leaves the barrier.
   expect(
     all.consume(
-      foreground("t1", { ...JUST_RESTARTED, foreground: { argv: ["/usr/bin/zsh", "-li"] } }),
+      foreground("t1", {
+        ...JUST_RESTARTED,
+        foreground: { pid: 7, argv: ["/usr/bin/zsh", "-li"] },
+      }),
     ),
   ).toBe(false);
   expect(all.news).toEqual([{ terminal: "t1", state: "shell", status_ms: null, turn: null }]);
@@ -254,6 +257,84 @@ test("a recovery that reaches Claude stops being followed, and a foreground even
     }),
   ).toBe(false);
   expect(all.news).toEqual([]);
+});
+
+/** What hc reads while a recovered child's login shell runs a program from its rc file: not the root process. */
+const RC_JOB = { ...JUST_RESTARTED, foreground: { pid: 12, argv: ["fastfetch"] } };
+const ROOT_SHELL = { ...JUST_RESTARTED, foreground: { pid: 7, argv: ["/usr/bin/zsh", "-li"] } };
+
+test("a program the login shell's rc file runs in front keeps the child pending and followed; the root shell after it is news", () => {
+  const all = new WaitBarrier("all");
+  all.consume({ terminals: [child("t1", "working", 1), child("t2", "working", 1)] });
+  all.consume(recovery("lost", "t1", COMING_BACK));
+  all.consume(recovery("restarted", "t1", JUST_RESTARTED));
+  expect(all.consume(foreground("t1", RC_JOB))).toBe(false);
+  expect(all.news).toEqual([]);
+  expect(all.pending()).toEqual(["t1", "t2"]);
+  expect(all.recovers("t1")).toBe(true);
+  // The rc file ends and hc's own shell is the process in front: now it is a shell Herdr left.
+  expect(all.consume(foreground("t1", ROOT_SHELL))).toBe(false);
+  expect(all.news).toEqual([{ terminal: "t1", state: "shell", status_ms: null, turn: null }]);
+  expect(all.pending()).toEqual(["t2"]);
+});
+
+test("a missed snapshot that reads a child in its rc program keeps following it", () => {
+  const all = new WaitBarrier("all");
+  all.consume({ terminals: [child("t1", "working", 1), child("t2", "working", 1)] });
+  all.consume(recovery("restarted", "t1", JUST_RESTARTED));
+  all.consume(foreground("t1", RC_JOB));
+  expect(all.recovers("t1")).toBe(true);
+  all.consume({
+    method: "missed",
+    params: {
+      terminals: [
+        { address: "t1", state: "live", labels: {}, ...RC_JOB },
+        child("t2", "working", 1),
+      ],
+    },
+  });
+  expect(all.recovers("t1")).toBe(true);
+  expect(all.news).toEqual([]);
+  expect(all.consume(foreground("t1", ROOT_SHELL))).toBe(false);
+  expect(all.news).toEqual([{ terminal: "t1", state: "shell", status_ms: null, turn: null }]);
+});
+
+/** hc's `status` event for a kept child, read again by `followEvents`: its data is the terminal. */
+const status = (address: string, terminal: Record<string, unknown>) => ({
+  method: "event",
+  params: {
+    type: "status",
+    terminal: address,
+    data: { address, state: "live", labels: {}, ...terminal },
+  },
+});
+
+test("a recovered child whose resumed Claude exits to hc's shell is news at its status event", () => {
+  const all = new WaitBarrier("all");
+  all.consume({ terminals: [child("t1", "working", 1), child("t2", "working", 1)] });
+  all.consume(recovery("lost", "t1", COMING_BACK));
+  all.consume(recovery("restarted", "t1", JUST_RESTARTED));
+  // Claude runs again: the child leaves its recovery.
+  all.consume(
+    foreground("t1", {
+      ...CLAUDE_AGAIN,
+      foreground: { pid: 21, name: "claude", argv: ["claude"] },
+    }),
+  );
+  expect(all.recovers("t1")).toBe(false);
+  // Claude's status goes with it and hc's script execs the shell: the status event, read again.
+  expect(all.consume(status("t1", { ...ROOT_SHELL, status: null }))).toBe(false);
+  expect(all.news).toEqual([{ terminal: "t1", state: "shell", status_ms: null, turn: null }]);
+  expect(all.pending()).toEqual(["t2"]);
+});
+
+test("a status event of a kept child that runs Claude, or has a program in front, is no shell news", () => {
+  const all = new WaitBarrier("all");
+  all.consume({ terminals: [child("t1", "working", 1), child("t2", "working", 1)] });
+  all.consume(status("t1", { ...CLAUDE_AGAIN, foreground: { pid: 21, argv: ["claude"] } }));
+  all.consume(status("t2", { ...RC_JOB, status: null }));
+  expect(all.news).toEqual([]);
+  expect(all.pending()).toEqual(["t1", "t2"]);
 });
 
 test("a kept child already coming back when the wait starts is followed from the first look", () => {

@@ -268,6 +268,10 @@ function sendReport(
   return null;
 }
 
+function noFolderToReport(named: string): string {
+  return `no folder to report exists (${named}): nothing is reported`;
+}
+
 /**
  * Makes the record, then the report, under the record's lock. Returns what went wrong, or null:
  * a report that hc would refuse (`osc7577Report`) still leaves the record, which `herdr resume`
@@ -289,21 +293,21 @@ async function recordAndReport(
   const child = parseChildLaunch(env[KIT_HERDR_CHILD]);
   if (sessionId === null) return "the hook input names no session";
   // hc opens a shell when the reported folder is gone, so one that no longer exists is never
-  // reported: the next folder the event or Claude's own record names stands in, and with none
-  // that exists there is nothing to send.
-  const folders = [
+  // reported: the next folder the event or Claude's own record names stands in. With none that
+  // exists nothing is reported, but the record still follows the session and its agents.
+  const named = [
     child?.worktree,
     session.sessionId === sessionId ? session.cwd : null,
     stringField(input.new_cwd),
     stringField(input.cwd),
-  ];
-  const cwd = folders.find((folder): folder is string => !!folder && existsSync(folder));
-  if (cwd === undefined)
-    return `no folder to report exists (${folders.find(Boolean) ?? "none named"}): nothing is reported`;
+  ].filter((folder): folder is string => !!folder);
+  const [first] = named;
+  if (first === undefined) return noFolderToReport("none named");
+  const cwd = named.find((folder) => existsSync(folder));
 
   const budget = startBudget(env, Date.now, HERDR_RESUME_HOOK_TIMEOUT_MS, nowMs);
   try {
-    return await updateResumeRecord(
+    const answer = await updateResumeRecord(
       paths.stateDir,
       terminal.socket,
       terminal.address,
@@ -316,18 +320,22 @@ async function recordAndReport(
         // command that differs from what hc was last told (the agents' flip, or a send that
         // failed), or a folder that changed.
         const report =
-          event === "SessionStart" ||
-          !sameSession ||
-          before.reported !== wanted ||
-          before.cwd !== cwd;
-        if (!report && agents.length === known.length) return { record: null };
+          cwd !== undefined &&
+          (event === "SessionStart" ||
+            !sameSession ||
+            before.reported !== wanted ||
+            before.cwd !== cwd);
+        // The record changes with the report, and with what a report needs no folder for: a
+        // session start, a new session, the agents.
+        if (!report && event !== "SessionStart" && sameSession && agents.length === known.length)
+          return { record: null };
         // A new session at this address is the same terminal only when it is the same
         // conversation or the same Claude process (a /clear): an address can come back after
         // a core's state is wiped, and then the old name and labels belong to another child.
         const sameTerminal = sameSession || before?.pid === terminal.pid;
         const record: ResumeRecord = {
           sessionId,
-          cwd,
+          cwd: cwd ?? (sameSession ? before.cwd : first),
           at: facts.now(),
           pid: terminal.pid,
           socket: terminal.socket,
@@ -337,9 +345,9 @@ async function recordAndReport(
           labels: { ...child?.labels, ...(sameTerminal ? before?.labels : {}) },
           child,
           agents,
-          reported: report ? null : (before?.reported ?? null),
+          reported: report || !sameSession ? null : before.reported,
         };
-        if (!report) return { record };
+        if (!report || cwd === undefined) return { record };
         return {
           record,
           afterWrite: () => {
@@ -358,6 +366,7 @@ async function recordAndReport(
       },
       { waitMs: Math.max(0, budget.timeFor(LOCK_WAIT_MS)) },
     );
+    return answer ?? (cwd === undefined ? noFolderToReport(first) : null);
   } catch (error) {
     if (error instanceof LockBusyError)
       return "the resume record is held by another run for too long: no report is sent";

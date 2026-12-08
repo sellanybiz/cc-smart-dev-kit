@@ -4,6 +4,7 @@ import { TerminalSchema } from "./hc";
 import {
   holdsClaudeSession,
   holdsSession,
+  leftShell,
   notRunningCounts,
   paneIs,
   paneLife,
@@ -78,6 +79,25 @@ test("a shell Herdr left behind, or a program of the person's, is a shell", () =
   expect(at(["vim", "notes.md"])).toBe("shell");
   // A program that runs a command string is no shell of ours.
   expect(at(["python3", "-c", "print(1)"])).toBe("shell");
+});
+
+test("only a shell that is the root process in front is one Herdr left behind", () => {
+  const at = (argv: string[], pid: number, keep = true) =>
+    terminal({ keep, pid: 7, argv: LOGIN, foreground: { pid, argv } });
+  // hc's fallback shell is the terminal's own process.
+  expect(leftShell(at(["/usr/bin/zsh", "-li"], 7))).toBe(true);
+  // A program the login shell's rc file runs, or a person's program, has another pid: paneLife
+  // still says shell for it, the wait does not.
+  expect(paneLife(at(["fastfetch"], 12))).toBe("shell");
+  expect(leftShell(at(["fastfetch"], 12))).toBe(false);
+  // A foreground that names no pid cannot be the root.
+  expect(leftShell(terminal({ keep: true, pid: 7, foreground: { argv: ["zsh", "-li"] } }))).toBe(
+    false,
+  );
+  // Whatever is not a shell by paneLife is none by this rule either.
+  expect(leftShell(at(["claude"], 7))).toBe(false);
+  expect(leftShell(at(["/usr/bin/zsh", "-li"], 7, false))).toBe(false);
+  expect(leftShell(null)).toBe(false);
 });
 
 test("a kept pane with a process and no foreground read yet is coming back, unless its command is a launch", () => {

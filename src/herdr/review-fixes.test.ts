@@ -193,7 +193,7 @@ test("a kept child's lost event is read again: nothing while Herdr brings it bac
     chmodSync(file, 0o755);
     expect(await followEvents({}, 1000)).toBe("ended");
     // Kept, with a shell where Claude was: news, with the shell's own state.
-    writeFileSync(file, hcAnswering({ pid: 7, foreground: { argv: ["zsh", "-l"] } }));
+    writeFileSync(file, hcAnswering({ pid: 7, foreground: { pid: 7, argv: ["zsh", "-l"] } }));
     expect(await followEvents({}, 1000)).toMatchObject({
       news: [{ terminal: "t1", state: "shell" }],
       pending: [],
@@ -233,7 +233,7 @@ test("a kept child hc is resuming stays pending at restarted; hc's foreground ev
     });
     expect(await followEvents({}, 1000)).toBe("ended");
     // hc left a plain shell: the foreground event is what makes it news.
-    hcThen({ argv: ["/usr/bin/zsh"], foreground: { argv: ["/usr/bin/zsh", "-li"] } });
+    hcThen({ argv: ["/usr/bin/zsh"], foreground: { pid: 7, argv: ["/usr/bin/zsh", "-li"] } });
     expect(await followEvents({}, 1000)).toMatchObject({
       news: [{ terminal: "t1", state: "shell" }],
       pending: [],

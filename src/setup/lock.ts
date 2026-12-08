@@ -315,7 +315,8 @@ export function lockIsHeld(stateDir: string, fallbackStaleMs = FALLBACK_STALE_MS
  * The lock holds the pid, the start time of that process, the host name and the pid
  * namespace. It is taken over only when its holder is gone (isStale), so a long run keeps
  * it, also one that is busy with synchronous work. A waiting run tries until `waitMs`,
- * then says who holds it.
+ * then says who holds it. When `stateDir` is removed while it waits (a sweep of empty
+ * folders), it makes the folder again and goes on.
  */
 export async function withLock<T>(
   stateDir: string,
@@ -331,7 +332,17 @@ export async function withLock<T>(
 
   for (;;) {
     mine.time = Date.now();
-    if (tryCreate(file, mine, mode)) break;
+    let created: boolean;
+    try {
+      created = tryCreate(file, mine, mode);
+    } catch (error) {
+      // Another run removed the folder while this one waited (a sweep of empty folders): make
+      // it again and try again, within the same wait.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" || Date.now() > deadline) throw error;
+      mkdirSync(stateDir, { recursive: true });
+      continue;
+    }
+    if (created) break;
     const held = readHeld(file);
     if (held === null) continue; // released just now: try again at once
     if (isStale(held, fallbackStaleMs) && takeOverStale(file, held, fallbackStaleMs, mode)) {

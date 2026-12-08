@@ -135,7 +135,9 @@ Each of them:
   cannot be read. Otherwise a live holder is never taken over, however long it runs.
   There is no refresh timer. A run that removes a stale lock first takes the claim file
   `lock.takeover` (O_EXCL), so it never removes a live lock that took the stale one's
-  place. A waiting run tries for up to 10 seconds, then says who holds it.
+  place. A waiting run tries for up to 10 seconds, then says who holds it. When the
+  lock's folder is removed while a run waits (a sweep of empty folders), the run makes the
+  folder again and goes on waiting.
 - **Paths come from `cliPaths()`,** which follows `HOME`, `CLAUDE_CONFIG_DIR` and (on
   Windows, where `HOME` is undefined) `USERPROFILE`. Never call `homedir()` or write
   `~/.claude` anywhere else: tests point these at a temp folder. On Windows the layout is

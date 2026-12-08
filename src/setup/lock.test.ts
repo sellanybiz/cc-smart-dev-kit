@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   statSync,
   utimesSync,
   writeFileSync,
@@ -137,6 +138,23 @@ describe("withLock", () => {
     setTimeout(release, 200);
     await first;
     expect(await second).toBe("second");
+  });
+
+  test("a waiter whose lock folder is removed makes it again and gets the lock", async () => {
+    const stateDir = tempDir("lock");
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const first = withLock(stateDir, () => held);
+    const second = withLock(stateDir, () => "second", { waitMs: 5_000 });
+    // Another run's sweep removes the folder while the second one sleeps between its tries.
+    await Bun.sleep(150);
+    rmSync(stateDir, { recursive: true, force: true });
+    expect(await second).toBe("second");
+    release();
+    await first;
+    expect(existsSync(join(stateDir, "lock"))).toBe(false);
   });
 
   test("a lock whose process is dead is taken over", async () => {
