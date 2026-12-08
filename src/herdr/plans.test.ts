@@ -23,18 +23,23 @@ import type { ClaimProcess, Result, Who, WorkTask } from "../tasks/work/types";
 import { commitConfig, makeClone } from "../testing/hooks";
 import { sharedWords } from "../testing/overlap-lines";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
+import { type HcRunner, TerminalSchema } from "./hc";
 import { launchedHere, writeLaunchRecord } from "./launch-record";
 import {
   changesBetween,
   confirmClaim,
   HANDOUT_GRACE_MS,
   judgePlans,
+  labelledProbe,
   markOf,
   nothingToWaitFor,
   type Pane,
   type PlanLine,
   type PlansWorld,
   type PrState,
+  paneLife,
+  paneNotRunning,
+  paneProbe,
   prepareReserve,
   prepareStart,
   releaseByHand,
@@ -1286,4 +1291,155 @@ test("a hand-out that overlaps names the base's generated files with the ready p
     for (const id of [folder.id, file.id])
       expect(notesOf(w.db, id).map((note) => note.text)).toEqual(second.warnings);
   }
+});
+
+// ---- the pane states Herdr's restart recovery adds: coming back, and a shell ----
+
+const COMING_BACK: Pane = { state: "coming-back", status: null, address: "t2" };
+const SHELL: Pane = { state: "shell", status: null, address: "t2" };
+
+function terminal(over: Record<string, unknown>) {
+  return TerminalSchema.parse({ address: "t2", state: "live", labels: {}, ...over });
+}
+
+test("paneLife reads one state from what hc says of a terminal", () => {
+  const claude = { status: { app: "claude-code", state: "idle" } };
+  const shell = { pid: 77, foreground: { name: "bash", argv: ["bash"] } };
+  expect(paneLife(null)).toBe("gone");
+  expect(paneLife(terminal({ state: "finished", keep: true }))).toBe("gone");
+  expect(paneLife(terminal({ ...claude, pid: 5 }))).toBe("claude");
+  expect(paneLife(terminal({ ...claude, keep: true, pid: 5 }))).toBe("claude");
+  // Kept and live with no process: Herdr is relaunching it.
+  expect(paneLife(terminal({ keep: true, pid: null }))).toBe("coming-back");
+  expect(paneLife(terminal({ keep: true }))).toBe("coming-back");
+  // Kept, with a process that is not Claude: Herdr brought the pane back without it.
+  expect(paneLife(terminal({ keep: true, ...shell }))).toBe("shell");
+  // Not kept, not Claude: a launch on its way to Claude, or a program of the person's. Never a shell to resume.
+  expect(paneLife(terminal({ ...shell }))).toBe("claude");
+  expect(paneLife(terminal({ keep: false, ...shell }))).toBe("claude");
+  // hc's `keep` is read tolerantly: an unexpected value is no `keep`, and never an invalid terminal.
+  expect(paneLife(terminal({ keep: "yes", ...shell }))).toBe("claude");
+});
+
+test("a pane that is coming back or a shell says so, with a fix that never closes it", () => {
+  expect(paneNotRunning("claude", "t2")).toBeNull();
+  expect(paneNotRunning("gone", "t2")).toBeNull();
+  const back = paneNotRunning("coming-back", "t2");
+  expect(back?.why).toBe("t2 is coming back after a restart.");
+  expect(back?.fix).toContain("Herdr is bringing it back; wait");
+  const shell = paneNotRunning("shell", "t2");
+  expect(shell?.why).toBe("t2 is a shell: Claude is not running in it.");
+  expect(shell?.fix).toBe(`bring its conversation back: ${COMMAND} herdr resume t2`);
+  for (const words of [back, shell]) expect(JSON.stringify(words)).not.toContain("herdr stop");
+});
+
+/** hc's `get` and `ls` answers, by address. */
+function hcFake(rows: Record<string, Record<string, unknown>>): HcRunner {
+  return (args) => {
+    const answer =
+      args[0] === "ls"
+        ? { terminals: Object.keys(rows).map((address) => ({ address, state: "live" })) }
+        : rows[args.at(-1) ?? ""];
+    return answer
+      ? { exitCode: 0, stdout: JSON.stringify(answer), stderr: "" }
+      : {
+          exitCode: 3,
+          stdout: "",
+          stderr: JSON.stringify({ error: { kind: "not_found", message: "gone" } }),
+        };
+  };
+}
+
+test("the pane probe maps every life to a pane state, and a reused address to gone", () => {
+  const labels = { "kit.plan": "first" };
+  const probe = paneProbe(
+    hcFake({
+      t1: {
+        address: "t1",
+        state: "live",
+        labels,
+        status: { app: "claude-code", state: "working" },
+      },
+      t2: { address: "t2", state: "live", labels, keep: true },
+      t3: { address: "t3", state: "live", labels, keep: true, pid: 9 },
+      t4: { address: "t4", state: "finished", labels },
+      t5: { address: "t5", state: "live", labels: { "kit.plan": "other" }, keep: true },
+    }),
+    "core",
+  );
+  expect(probe("herdr:core/t1", "first")).toEqual({
+    state: "live",
+    status: "working",
+    address: "t1",
+  });
+  expect(probe("herdr:core/t2", "first")).toMatchObject({ state: "coming-back", address: "t2" });
+  expect(probe("herdr:core/t3", "first")).toMatchObject({ state: "shell", address: "t3" });
+  expect(probe("herdr:core/t4", "first")).toMatchObject({ state: "gone" });
+  expect(probe("herdr:core/t5", "first")).toMatchObject({ state: "gone" });
+  expect(probe("herdr:core/t9", "first")).toMatchObject({ state: "gone", address: "t9" });
+});
+
+test("a terminal that holds the plan's label blocks a start unless it is a shell", () => {
+  const labels = { "kit.plan": "first" };
+  const label = (row: Record<string, unknown>) =>
+    labelledProbe(hcFake({ t2: { address: "t2", state: "live", labels, ...row } }))("first");
+  expect(label({ status: { app: "claude-code", state: "idle" } })).toBe("t2");
+  expect(label({ keep: true })).toBe("t2");
+  expect(label({ keep: true, pid: 9 })).toBeNull();
+  expect(label({ state: "finished" })).toBeNull();
+});
+
+test("a plan whose child is coming back waits for Herdr, and one in a shell is resumed, never closed", () => {
+  const w = build();
+  const first = w.plan("first", ["src/one/"]);
+  const handout = w.reserve("first").lead?.handoutId ?? "";
+  ok(takeTasks(w.db, "p", first.id, CHILD, 20, { from: handout, isLive: () => false }));
+  w.change(first, {
+    agent: "herdr:core/t2",
+    worktree: join(w.repo, ".claude", "worktrees", "kit-first"),
+    branch: "wt-branch",
+  });
+  w.panes["herdr:core/t2"] = COMING_BACK;
+  const waiting = w.line("first", { process: ENDED });
+  expect(waiting.state).toBe("child-gone");
+  expect(waiting.text).toContain("coming back after a restart");
+  expect(waiting.fix).toContain("Herdr is bringing it back; wait");
+  const refused = prepareStart({ ...w.base, process: ENDED }, "first");
+  if (refused.ok) throw new Error("expected a refusal");
+  expect(refused.why).toContain("its child's session ended, but pane t2 is coming back");
+  expect(refused.fix).toContain("Herdr is bringing it back; wait");
+  expect(`${waiting.fix}${refused.fix}`).not.toContain("herdr stop");
+  expect(taskById(w.db, first.id).agent).toBe("herdr:core/t2");
+  // Claude is not what runs in the pane: the child is gone, and the start replaces the shell.
+  w.panes["herdr:core/t2"] = SHELL;
+  const gone = w.line("first", { process: ENDED });
+  expect(gone.state).toBe("child-gone");
+  expect(gone.text).toContain("pane t2 is a shell: Claude is not running in it");
+  expect(gone.fix).toContain("resume it in its own worktree");
+  const resumed = prepareStart({ ...w.base, process: ENDED }, "first");
+  if (!resumed.ok) throw new Error(resumed.why);
+  expect(resumed).toMatchObject({
+    resume: true,
+    replaces: "t2",
+    claim: { previous: "herdr:core/t2" },
+  });
+});
+
+test("a hand-out that never started: coming back it is with its child, in a shell it is relaunched", () => {
+  const w = build();
+  const first = w.plan("first", ["src/one/"]);
+  w.reserve("first");
+  w.change(first, { agent: "herdr:core/t2", worktree: "/repo/wt", branch: "wt-branch" });
+  w.panes["herdr:core/t2"] = COMING_BACK;
+  const back = w.line("first");
+  expect(back.state).toBe("with-child");
+  expect(back.text).toContain("pane t2 is coming back after a restart");
+  const refused = prepareStart(w.base, "first");
+  if (refused.ok) throw new Error("expected a refusal");
+  expect(refused.fix).toContain("Herdr is bringing it back; wait");
+  expect(refused.fix).not.toContain("herdr stop");
+  w.panes["herdr:core/t2"] = SHELL;
+  const shell = w.line("first");
+  expect(shell.state).toBe("stale");
+  expect(shell.text).toBe("its child never took the plan and Claude is not running in its pane");
 });
