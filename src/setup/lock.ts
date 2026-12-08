@@ -82,11 +82,19 @@ function procStartTime(pid: number): string | null {
   }
 }
 
+/**
+ * What `ps` is given: its search path and the plain locale its date is read in, and nothing else.
+ * The whole environment would hand a program that has no use for it every token in it.
+ */
+function psEnvironment(env: NodeJS.ProcessEnv): Record<string, string> {
+  return { ...(env.PATH === undefined ? {} : { PATH: env.PATH }), LC_ALL: "C" };
+}
+
 /** `ps -o lstart=`: the start date of the process, where there is no /proc (macOS). */
 function psStartTime(pid: number): string | null {
   try {
     const result = Bun.spawnSync(["ps", "-o", "lstart=", "-p", String(pid)], {
-      env: { ...process.env, LC_ALL: "C" },
+      env: psEnvironment(process.env),
       stdout: "pipe",
       stderr: "ignore",
     });

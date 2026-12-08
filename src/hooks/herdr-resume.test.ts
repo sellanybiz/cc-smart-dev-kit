@@ -18,16 +18,15 @@ import {
   RESUME_TURN_ENV,
   readResumeRecord,
   resumeRecordPath,
-  writeResumeRecord,
 } from "../herdr/resume";
 import { bunConfigArg, pluginFolderBeside } from "../setup/bun-config";
-import { currentHolder } from "../setup/lock";
+import { currentHolder, withLock } from "../setup/lock";
 import { hookEnv, makeRepo, writeClaudeFile } from "../testing/hooks";
 import { subprocessGuard } from "../testing/port-guard";
+import { writeResumeRecord } from "../testing/resume-record";
 import { tempDir } from "../testing/temp";
 import { GUARD_BUDGET_ENV } from "./budget";
 import {
-  childEnv,
   ENV_FILE_LINES,
   HERDR_RESUME_HOOK_TIMEOUT_MS,
   type PsRunner,
@@ -35,6 +34,7 @@ import {
   type TerminalProbe,
   terminalDevice,
   terminalProbe,
+  withoutResumeVariables,
   writeToTerminal,
 } from "./herdr-resume";
 import { handleHook } from "./run";
@@ -48,10 +48,10 @@ const SESSION = "11111111-2222-3333-4444-555555555555";
 const DEVICE = "/dev/pts/9";
 
 /** The report the hook should send for `argv`, built from the contract's own function. */
-function report(argv: string[], cwd: string, sessionPid = process.pid): string {
+function report(argv: string[], cwd: string, sessionPid = process.pid, atMs = NOW): string {
   const frame = osc7577Report({
     pid: sessionPid,
-    time: Math.floor(NOW / 1000),
+    time: Math.floor(atMs / 1000),
     argv,
     cwd,
     token: TOKEN,
@@ -77,6 +77,10 @@ interface World {
   /** What the fake terminal was sent, in order, with the resume record as it stood at each send. */
   sent: { device: string; bytes: string; agentsRecorded: string[] | null }[];
   facts: ResumeFacts;
+  /** The clock the hook reads inside the record's lock. */
+  clock: { now: number };
+  /** How many of the next sends fail, as a terminal that takes no bytes does. */
+  failures: { left: number };
   stateDir: string;
   /** Claude Code rewriting its session record (a new session id after /clear). */
   writeSession: (extra: Record<string, unknown>) => void;
@@ -125,10 +129,19 @@ function world(options: WorldOptions = {}): World {
   if (options.session !== null) writeSession(options.session ?? {});
   const sent: World["sent"] = [];
   const record = () => readResumeRecord(paths.stateDir, SOCKET, ADDRESS);
+  const clock = { now: NOW };
+  const failures = { left: 0 };
   const facts: ResumeFacts = {
     platform: options.platform ?? "linux",
     terminalOf: () => (options.terminal === undefined ? DEVICE : options.terminal),
-    send: (device, bytes) => sent.push({ device, bytes, agentsRecorded: record()?.agents ?? null }),
+    send: (device, bytes) => {
+      if (failures.left > 0) {
+        failures.left -= 1;
+        throw new Error("EAGAIN: the terminal is full");
+      }
+      sent.push({ device, bytes, agentsRecorded: record()?.agents ?? null });
+    },
+    now: () => clock.now,
   };
   const spec = herdrResumeSpec(facts);
   return {
@@ -136,6 +149,8 @@ function world(options: WorldOptions = {}): World {
     repo,
     sent,
     facts,
+    clock,
+    failures,
     stateDir: paths.stateDir,
     writeSession,
     record,
@@ -164,7 +179,6 @@ describe("when it stays silent: nothing is sent and nothing is kept", () => {
     ["no terminal id", { env: { HC_TERMINAL_ID: undefined } }],
     ["a session nobody watches (claude -p)", { env: { CLAUDE_CODE_SESSION_ATTENDED: "0" } }],
     ["Windows", { platform: "win32" as const }],
-    ["no session record", { session: null }],
     ["a session record that is not interactive", { session: { kind: "sdk-cli" } }],
     ["a session record with no kind", { session: { kind: undefined } }],
     ["a process with no terminal", { terminal: null }],
@@ -194,7 +208,18 @@ describe("SessionStart", () => {
       labels: {},
       child: null,
       agents: [],
+      reported: "plain",
     });
+  });
+
+  test("a session with no record of Claude's own yet is one line, so a live proof can see it", async () => {
+    const w = world({ session: null });
+    expect(await w.run("SessionStart", { source: "startup" })).toEqual({
+      exitCode: 0,
+      stderr: `cc-smart-dev-kit herdr-resume: Claude Code has no session record for process ${String(process.pid)} yet, so nothing is reported`,
+    });
+    expect(w.sent).toEqual([]);
+    expect(w.record()).toBeNull();
   });
 
   test("outside git, and with a broken project file, it still reports", async () => {
@@ -285,6 +310,7 @@ describe("SessionStart", () => {
         labels: { "kit.lead": "lead-1" },
         child: null,
         agents: [],
+        reported: null,
       });
 
     test("stay for the same conversation, after a restart (a new process)", async () => {
@@ -343,6 +369,32 @@ describe("a kit child", () => {
     ];
     expect(w.sent.map((one) => one.bytes)).toEqual([report(argv, "/work/app-wt-hook")]);
     expect(w.record()).toMatchObject({ cwd: "/work/app-wt-hook", child: launch });
+  });
+
+  test("its first record carries the plan and lead labels of its launch facts, with no herdr list in between", async () => {
+    const labels = { "kit.lead": "core/t1", "kit.plan": "alpha", "kit.repo": "/work/app" };
+    const w = world({ env: { [KIT_HERDR_CHILD]: encodeChildLaunch({ ...launch, labels }) } });
+    await w.run("SessionStart", { source: "startup" });
+    expect(w.record()?.labels).toEqual(labels);
+  });
+
+  test("what herdr filled in since wins over the launch facts, on a later event of the same terminal", async () => {
+    const labels = { "kit.lead": "core/t1", "kit.plan": "alpha" };
+    const w = world({ env: { [KIT_HERDR_CHILD]: encodeChildLaunch({ ...launch, labels }) } });
+    await w.run("SessionStart", { source: "startup" });
+    const first = w.record();
+    if (first === null) throw new Error("the hook made no record");
+    await writeResumeRecord(w.stateDir, {
+      ...first,
+      name: "kit-alpha",
+      labels: { ...labels, "herdr.space": "sp1" },
+    });
+    await w.run("SubagentStart", { agent_id: "a1" });
+    expect(w.record()).toMatchObject({
+      name: "kit-alpha",
+      labels: { ...labels, "herdr.space": "sp1" },
+      agents: ["a1"],
+    });
   });
 
   test("a child with no worktree in its facts reports the session's folder", async () => {
@@ -415,6 +467,129 @@ describe("background agents", () => {
     await w.run("SubagentStop");
     expect(w.sent).toHaveLength(1);
   });
+
+  test("a subagent event of another session changes nothing: only a session start changes the session", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    const kept = w.record();
+    // A background agent that outlived a /clear stops, carrying the id of the session before it.
+    const before = "00000000-1111-2222-3333-444444444444";
+    await w.run("SubagentStart", { agent_id: "a1", session_id: before });
+    await w.run("SubagentStop", { agent_id: "a1", session_id: before });
+    expect(w.sent).toHaveLength(1);
+    expect(w.record()).toEqual(kept);
+  });
+});
+
+describe("a report that did not reach hc", () => {
+  test("is sent again at the next event, while the agents still run", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    w.failures.left = 1;
+    const failed = await w.run("SubagentStart", { agent_id: "a1" });
+    expect(failed.stderr).toContain("the resume report cannot be sent (EAGAIN");
+    expect(w.record()).toMatchObject({ agents: ["a1"], reported: null });
+    expect(w.sent).toHaveLength(1);
+
+    // The second agent changes nothing hc was told before: the record says it was told nothing new.
+    expect(await w.run("SubagentStart", { agent_id: "a2" })).toEqual({});
+    expect(w.sent.at(-1)?.bytes).toBe(report(BACKGROUND_ARGV, w.repo));
+    expect(w.record()).toMatchObject({ agents: ["a1", "a2"], reported: "background" });
+  });
+
+  test("a stop that follows a failed report of the plain command sends it again", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    await w.run("SubagentStart", { agent_id: "a1" });
+    w.failures.left = 1;
+    await w.run("SubagentStop", { agent_id: "a1" });
+    expect(w.record()).toMatchObject({ agents: [], reported: null });
+    // hc still holds the background command: the next event of any kind puts it right.
+    await w.run("SubagentStop", { agent_id: "a1" });
+    expect(w.sent.at(-1)?.bytes).toBe(report(RESUME_ARGV, w.repo));
+    expect(w.record()?.reported).toBe("plain");
+  });
+
+  test("a report hc would refuse leaves reported empty, so a later event tries again", async () => {
+    const w = world({ session: { cwd: "not/absolute" } });
+    await w.run("SessionStart", { source: "startup" });
+    expect(w.record()?.reported).toBeNull();
+    w.writeSession({ cwd: w.repo });
+    await w.run("SubagentStart", { agent_id: "a1" });
+    expect(w.sent.map((one) => one.bytes)).toEqual([report(BACKGROUND_ARGV, w.repo)]);
+  });
+});
+
+describe("the report's time", () => {
+  test("is read inside the lock, after the wait for it, so hc never gets a stale one", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    const file = resumeRecordPath(w.stateDir, SOCKET, ADDRESS) ?? "";
+    let waiting: ReturnType<typeof w.run> | undefined;
+    await withLock(file.replace(/\.json$/, ".lock"), async () => {
+      // The frame's own clock is the real one here: the hook's wait for the lock is cut to what
+      // is left of its 5 s, counted from it.
+      waiting = handleHook(
+        herdrResumeSpec(w.facts),
+        JSON.stringify({
+          hook_event_name: "SubagentStart",
+          session_id: SESSION,
+          cwd: w.repo,
+          agent_id: "a1",
+        }),
+        w.env,
+        Date.now(),
+      );
+      // The hook queues behind this hold (it looks at the lock a few milliseconds in); the clock
+      // moves on while it waits, and is read again only when it is let in.
+      await Bun.sleep(300);
+      w.clock.now = NOW + 90_000;
+    });
+    await waiting;
+    expect(w.sent.at(-1)?.bytes).toBe(report(BACKGROUND_ARGV, w.repo, process.pid, NOW + 90_000));
+  });
+});
+
+describe("a change of folder (CwdChanged)", () => {
+  test("a lead that left a worktree it reported is reported again from the folder it works in", async () => {
+    const w = world();
+    const worktree = join(w.repo, ".claude", "worktrees", "w1");
+    w.writeSession({ cwd: worktree });
+    await w.run("SessionStart", { source: "startup" });
+    expect(w.record()?.cwd).toBe(worktree);
+
+    w.writeSession({ cwd: w.repo });
+    expect(await w.run("CwdChanged", { cwd: w.repo, old_cwd: worktree, new_cwd: w.repo })).toEqual(
+      {},
+    );
+    expect(w.sent.at(-1)?.bytes).toBe(report(RESUME_ARGV, w.repo));
+    expect(w.record()?.cwd).toBe(w.repo);
+    expect(w.sent).toHaveLength(2);
+  });
+
+  test("a cd inside the session's folder sends nothing: the session's own folder has not changed", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    const inner = join(w.repo, "src");
+    await w.run("CwdChanged", { cwd: inner, old_cwd: w.repo, new_cwd: inner });
+    expect(w.sent).toHaveLength(1);
+    expect(w.record()?.cwd).toBe(w.repo);
+  });
+
+  test("an event of another session is left alone", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    w.writeSession({ cwd: join(w.repo, "other") });
+    await w.run("CwdChanged", { session_id: "another-session", cwd: w.repo });
+    expect(w.sent).toHaveLength(1);
+  });
+
+  test("it never writes the env file: only a start does", async () => {
+    const file = join(tempDir("env-file"), "claude-env.sh");
+    const w = world({ env: { CLAUDE_ENV_FILE: file } });
+    await w.run("CwdChanged", { cwd: w.repo });
+    expect(existsSync(file)).toBe(false);
+  });
 });
 
 describe("what goes wrong", () => {
@@ -463,7 +638,7 @@ describe("what goes wrong", () => {
       exitCode: 0,
       stderr: `${LINE}the resume report cannot be sent (the terminal is gone)`,
     });
-    expect(w.record()?.sessionId).toBe(SESSION);
+    expect(w.record()).toMatchObject({ sessionId: SESSION, reported: null });
   });
 
   test("a token with no core socket is said, and nothing is sent", async () => {
@@ -612,8 +787,8 @@ describe("the ps probe's environment (macOS)", () => {
     [KIT_HERDR_CHILD]: "{}",
   };
 
-  test("childEnv drops the token and the resume variables, and nothing else", () => {
-    expect(childEnv({ PATH: "/usr/bin", HOME: "/home/user", ...SECRETS })).toEqual({
+  test("the environment of a program the hook starts has no token and no resume variable, and nothing else is dropped", () => {
+    expect(withoutResumeVariables({ PATH: "/usr/bin", HOME: "/home/user", ...SECRETS })).toEqual({
       PATH: "/usr/bin",
       HOME: "/home/user",
     });
@@ -695,7 +870,7 @@ const result = await resumeReport(
   { hook_event_name: event, session_id: env.TEST_SESSION, cwd: env.TEST_CWD, source: "startup", agent_id: agent },
   event,
   { env, paths: cliPaths(env), nowMs: Date.now() },
-  { platform: "linux", terminalOf: () => device, send: (_device, bytes) => appendFileSync(device, bytes) },
+  { platform: "linux", terminalOf: () => device, send: (_device, bytes) => appendFileSync(device, bytes), now: Date.now },
 );
 console.log(JSON.stringify(result));
 `;
@@ -781,7 +956,7 @@ describe("the hook's time", () => {
       .flatMap((entry) => entry.hooks)
       .filter((hook) => hook.command.includes("herdr-resume.js"))
       .map((hook) => (hook.timeout ?? 0) * 1000);
-    expect(timeouts).toHaveLength(3);
+    expect(timeouts).toHaveLength(4);
     expect(timeouts.every((one) => one === HERDR_RESUME_HOOK_TIMEOUT_MS)).toBe(true);
   });
 });

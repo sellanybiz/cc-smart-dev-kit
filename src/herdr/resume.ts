@@ -72,7 +72,9 @@ export const KIT_HERDR_CHILD = "KIT_HERDR_CHILD";
  * What a child's resume command needs that `claude --resume` does not restore: the folder it was
  * given with `--add-dir`, the launch model and effort (a child killed before its first reply has
  * no recorded model), and its worktree, which the report names as the folder to resume in.
- * The permission mode is left out: Claude restores it.
+ * Its kit labels (`KIT_LABELS`: lead, plan, task) ride along, so the hook writes them into the
+ * record at the first report: a record the first `herdr list` has not filled in yet still says
+ * whose child it is. The permission mode is left out: Claude restores it.
  */
 export interface HerdrChildLaunch {
   v: 1;
@@ -80,6 +82,7 @@ export interface HerdrChildLaunch {
   model: string;
   effort: string;
   worktree?: string;
+  labels?: Record<string, string>;
 }
 
 export function encodeChildLaunch(child: HerdrChildLaunch): string {
@@ -98,9 +101,17 @@ function childLaunchOf(value: unknown): HerdrChildLaunch | null {
   const model = stringField(fields.model);
   const effort = stringField(fields.effort);
   if (fields.v !== 1 || addDir === null || model === null || effort === null) return null;
-  if (fields.worktree === undefined) return { v: 1, addDir, model, effort };
-  const worktree = stringField(fields.worktree);
-  return worktree === null ? null : { v: 1, addDir, model, effort, worktree };
+  const worktree = fields.worktree === undefined ? undefined : stringField(fields.worktree);
+  const { labels } = fields;
+  if (worktree === null || (labels !== undefined && !isTextMap(labels))) return null;
+  return {
+    v: 1,
+    addDir,
+    model,
+    effort,
+    ...(worktree === undefined ? {} : { worktree }),
+    ...(labels === undefined ? {} : { labels }),
+  };
 }
 
 /** A child's launch facts from `KIT_HERDR_CHILD`, or null for a missing or malformed value. */
@@ -125,6 +136,11 @@ export const RESUME_NOTE =
 export const BACKGROUND_NOTE =
   "This session was resumed after a restart or power cut while its background agents were running; they stopped. Check what they finished (git, your tasks) and start again what is still needed. If nothing was left, say so in one line and wait.";
 
+/** The flags every kit child's `claude` gets, at a first start and at a resume: the one builder. */
+export function childClaudeFlags(child: HerdrChildLaunch): string[] {
+  return ["--add-dir", child.addDir, "--model", child.model, "--effort", child.effort];
+}
+
 /**
  * The command hc runs to bring a session back: bare names only (`env`, `claude`), so a plugin
  * update never breaks a saved command. A kit child also carries its launch facts and flags.
@@ -148,7 +164,7 @@ export function resumeArgv(
     "claude",
     "--resume",
     sessionId,
-    ...(child ? ["--add-dir", child.addDir, "--model", child.model, "--effort", child.effort] : []),
+    ...(child ? childClaudeFlags(child) : []),
     ...(restart
       ? ["--permission-mode", restart.permissionMode, restart.prompt]
       : background
@@ -157,7 +173,12 @@ export function resumeArgv(
   ];
 }
 
-/** One terminal's record: what `herdr` needs to resume its session when hc no longer shows it. */
+/**
+ * One terminal's record: what `herdr` needs to resume its session when hc no longer shows it.
+ * Similar to `src/herdr/launch-record.ts:LaunchRecord`; not shared yet: both are a private,
+ * hashed-key JSON file under `<stateDir>/herdr/`, but this one is changed under a lock by two
+ * writers and that one is written once (code-structure § 5).
+ */
 export interface ResumeRecord {
   sessionId: string;
   /** The folder the report names: a kit child's worktree root, else the session's folder. */
@@ -174,7 +195,15 @@ export interface ResumeRecord {
   child: HerdrChildLaunch | null;
   /** The ids of the session's running subagents. */
   agents: string[];
+  /**
+   * The command hc was last told for this session: `plain` (no agents running), `background`, or
+   * null when nothing was sent or the last send failed. The next event sends again whenever the
+   * command it wants differs, so a lost report heals at the next event.
+   */
+  reported: ReportedCommand | null;
 }
+
+export type ReportedCommand = "plain" | "background";
 
 /** A record older than this, whose terminal its core no longer lists, is pruned. */
 export const RESUME_RECORD_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -218,7 +247,7 @@ function resumeRecordOf(text: string): ResumeRecord | null {
   const cwd = stringField(fields.cwd);
   const socket = stringField(fields.socket);
   const address = stringField(fields.address);
-  const { at, pid, name, labels, child, agents } = fields;
+  const { at, pid, name, labels, child, agents, reported } = fields;
   const launch = child === null ? null : childLaunchOf(child);
   if (
     sessionId === null ||
@@ -231,10 +260,23 @@ function resumeRecordOf(text: string): ResumeRecord | null {
     !isTextMap(labels) ||
     (child !== null && launch === null) ||
     !Array.isArray(agents) ||
-    !agents.every((one) => typeof one === "string")
+    !agents.every((one) => typeof one === "string") ||
+    (reported !== null && reported !== "plain" && reported !== "background")
   )
     return null;
-  return { sessionId, cwd, at, pid, socket, address, name, labels, child: launch, agents };
+  return {
+    sessionId,
+    cwd,
+    at,
+    pid,
+    socket,
+    address,
+    name,
+    labels,
+    child: launch,
+    agents,
+    reported,
+  };
 }
 
 function recordFileOf(stateDir: string, socket: string, address: string): string {
@@ -246,11 +288,6 @@ function recordFileOf(stateDir: string, socket: string, address: string): string
 
 async function writeRecordFile(file: string, record: ResumeRecord): Promise<void> {
   await writePrivate(file, `${JSON.stringify(record)}\n`);
-}
-
-/** Writes the record, private and atomic. Throws for an address on another core and on a write that fails. */
-export async function writeResumeRecord(stateDir: string, record: ResumeRecord): Promise<void> {
-  await writeRecordFile(recordFileOf(stateDir, record.socket, record.address), record);
 }
 
 /**
@@ -271,8 +308,12 @@ function recordLockFolder(file: string): string {
 export interface RecordChange<T> {
   /** The record to keep; null leaves the file as it is. */
   record: ResumeRecord | null;
-  /** Runs while the lock is still held, after the write: the hook's report. Its answer is returned. */
-  afterWrite?: () => T;
+  /**
+   * Runs while the lock is still held, after the write: the hook's report. Its `answer` is
+   * returned; its `update` is the record to write once more, for what the run found out (the
+   * report went out, or did not).
+   */
+  afterWrite?: () => { answer: T; update?: ResumeRecord };
 }
 
 /**
@@ -296,7 +337,9 @@ export async function updateResumeRecord<T>(
     async () => {
       const { record, afterWrite } = change(readRecordFile(file));
       if (record !== null) await writeRecordFile(file, record);
-      return afterWrite?.() ?? null;
+      const after = afterWrite?.();
+      if (after?.update) await writeRecordFile(file, after.update);
+      return after?.answer ?? null;
     },
     { waitMs: options.waitMs ?? RECORD_LOCK_WAIT_MS, fallbackStaleMs: RECORD_LOCK_STALE_MS },
   );
@@ -336,11 +379,23 @@ export function listResumeRecords(stateDir: string): ResumeRecord[] {
   return recordFiles(stateDir).flatMap((file) => readRecordFile(file) ?? []);
 }
 
-export function removeResumeRecord(stateDir: string, socket: string, address: string): void {
+/**
+ * Removes one terminal's record, under its lock: a hook that is writing it finishes first. The
+ * lock's folder stays (it is empty): a run that waits for the lock creates its lock file in it,
+ * so removing the folder would fail that run.
+ */
+export async function removeResumeRecord(
+  stateDir: string,
+  socket: string,
+  address: string,
+): Promise<void> {
   const file = resumeRecordPath(stateDir, socket, address);
   if (file === null) return;
-  rmSync(file, { force: true });
-  rmSync(recordLockFolder(file), { recursive: true, force: true });
+  mkdirSync(resumeRecordsFolder(stateDir), { recursive: true, mode: 0o700 });
+  await withLock(recordLockFolder(file), () => rmSync(file, { force: true }), {
+    waitMs: RECORD_LOCK_WAIT_MS,
+    fallbackStaleMs: RECORD_LOCK_STALE_MS,
+  });
 }
 
 /**
@@ -348,16 +403,17 @@ export function removeResumeRecord(stateDir: string, socket: string, address: st
  * addresses) and that are older than `maxAgeMs`. Another core's records and a file that is not a
  * record stay.
  */
-export function pruneResumeRecords(
+export async function pruneResumeRecords(
   stateDir: string,
   socket: string,
   listed: ReadonlySet<string>,
   now: number,
   maxAgeMs: number,
-): void {
+): Promise<void> {
   const key = coreKey(socket);
   for (const record of listResumeRecords(stateDir)) {
     if (coreKey(record.socket) !== key || listed.has(record.address)) continue;
-    if (now - record.at > maxAgeMs) removeResumeRecord(stateDir, record.socket, record.address);
+    if (now - record.at > maxAgeMs)
+      await removeResumeRecord(stateDir, record.socket, record.address);
   }
 }

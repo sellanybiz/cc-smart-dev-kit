@@ -1,14 +1,17 @@
 /**
- * SessionStart, SubagentStart, SubagentStop: tells Herdr's core how to resume this Claude
- * session, and keeps the kit's resume record (`src/herdr/resume.ts` is the contract; the design
+ * SessionStart, SubagentStart, SubagentStop, CwdChanged: tells Herdr's core how to resume this
+ * Claude session, and keeps the kit's resume record (`src/herdr/resume.ts` is the contract; the design
  * is `docs/design/herdr.md` § Coming back after a restart).
  *
  * Herdr's core (hc) gives each terminal an `OSC7577_TOKEN`. A program that writes an OSC 7577
  * report to the terminal's pty tells hc the command that brings it back, and hc runs that
  * command after a restart or a power cut. This hook is that program's voice: it reports
  * `claude --resume <session id>` (`resumeArgv`), at every session start (so `/clear` and a
- * resumed start report the new id) and when the session's background agents start or end (the
- * command differs while they run).
+ * resumed start report the new id), when the session's background agents start or end (the
+ * command differs while they run) and when its folder changes (hc opens a shell when the
+ * reported folder is gone). Only a session start may change which session the record holds: a
+ * subagent or a folder change of another session than Claude's own record names is not this
+ * terminal's business (a background agent that outlives a `/clear` must not undo it).
  *
  * **It acts only for its own Claude.** The token, the terminal id and the core's socket must be
  * set, a person must see the session, and the platform must not be Windows (it has no pty for
@@ -23,7 +26,9 @@
  * (`updateResumeRecord`): Claude Code runs the hooks of one event in parallel, and a lead starts
  * its builders together, so without it a start would overwrite another's agent id and the last
  * report would not match the last record. A lock that cannot be had in time is one stderr line and
- * no report, never a wrong one.
+ * no report, never a wrong one. The record also says what hc was last told (`reported`): a report
+ * that fails to go out leaves it empty, so the next event sends again, and the report's time is
+ * taken inside the lock, just before the write, so a long wait never makes hc drop it as stale.
  *
  * **The token stays out of the environment of Claude's tools.** On SessionStart the hook appends
  * lines to `CLAUDE_ENV_FILE` that empty the token (and the variables a resume carries) for each
@@ -52,11 +57,13 @@ import {
   parseChildLaunch,
   RESUME_PROMPT_ENV,
   RESUME_TURN_ENV,
+  type ReportedCommand,
   type ResumeRecord,
   resumeArgv,
   updateResumeRecord,
 } from "../herdr/resume";
 import { LockBusyError } from "../setup/lock";
+import { shellQuote } from "../shell/quote";
 import { isAttended } from "./attended";
 import { startBudget } from "./budget";
 import { type HookInput, type HookResult, SILENT, stringField } from "./io";
@@ -92,7 +99,7 @@ const NEUTRAL_VALUES: Readonly<Record<string, string>> = {
  * `unset` would leave that tool with none of the file's variables.
  */
 export const ENV_FILE_LINES = Object.entries(NEUTRAL_VALUES)
-  .map(([name, value]) => `export ${name}='${value}'\n`)
+  .map(([name, value]) => `export ${name}=${shellQuote(value)}\n`)
   .join("");
 
 /** What the hook asks of the machine, so a test hands in fakes and never touches a terminal. */
@@ -102,6 +109,8 @@ export interface ResumeFacts {
   terminalOf: (pid: number) => string | null;
   /** The bytes to a terminal device, in one write. Throws when they cannot all be written. */
   send: (device: string, bytes: string) => void;
+  /** The time now in milliseconds: read inside the record's lock, for the record and the report. */
+  now: () => number;
 }
 
 /** The two ways to find a process's terminal: `/proc` on Linux, `ps` on macOS. */
@@ -142,13 +151,13 @@ export type PsRunner = (
  * The environment of a program the hook starts: `env` without the token and the resume variables
  * (`NEUTRAL_VALUES`), which no child of the hook has any use for.
  */
-export function childEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function withoutResumeVariables(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const kept = { ...env };
   for (const name of Object.keys(NEUTRAL_VALUES)) delete kept[name];
   return kept;
 }
 
-/** This machine's two probes: `readlink` on `/proc`, and `ps` run through `runPs` with `childEnv`. */
+/** This machine's two probes: `readlink` on `/proc`, and `ps` run through `runPs` without the token. */
 export function terminalProbe(runPs: PsRunner, env: NodeJS.ProcessEnv): TerminalProbe {
   return {
     readLink: (path) => {
@@ -162,7 +171,7 @@ export function terminalProbe(runPs: PsRunner, env: NodeJS.ProcessEnv): Terminal
       const run = runPs("ps", ["-o", "tty=", "-p", String(pid)], {
         encoding: "utf8",
         timeout: 2000,
-        env: childEnv(env),
+        env: withoutResumeVariables(env),
       });
       return run.status === 0 ? run.stdout : null;
     },
@@ -189,6 +198,7 @@ const MACHINE: ResumeFacts = {
   platform: process.platform,
   terminalOf: (pid) => terminalDevice(pid, process.platform, PROBE),
   send: writeToTerminal,
+  now: Date.now,
 };
 
 /** Adds `ENV_FILE_LINES` to the file Claude Code applies before each Bash command, once. */
@@ -227,16 +237,20 @@ interface Terminal {
   session: SessionRecord;
 }
 
-/** The report hc is sent for a record: null when it went out, else what went wrong. */
+/**
+ * The report hc is sent for a record, its time read now: null when it went out, else what went
+ * wrong. Called inside the record's lock, so the time is the send's own, never one from before a
+ * wait for the lock (hc drops a report more than 60 s off its clock).
+ */
 function sendReport(
   terminal: Terminal,
   facts: ResumeFacts,
-  report: { sessionId: string; cwd: string; nowMs: number; child: HerdrChildLaunch | null },
+  report: { sessionId: string; cwd: string; child: HerdrChildLaunch | null },
   background: boolean,
 ): string | null {
   const frame = osc7577Report({
     pid: terminal.pid,
-    time: Math.floor(report.nowMs / 1000),
+    time: Math.floor(facts.now() / 1000),
     argv: resumeArgv(report.sessionId, report.child, background),
     cwd: report.cwd,
     token: terminal.token,
@@ -253,7 +267,8 @@ function sendReport(
 /**
  * Makes the record, then the report, under the record's lock. Returns what went wrong, or null:
  * a report that hc would refuse (`osc7577Report`) still leaves the record, which `herdr resume`
- * reads.
+ * reads. The record is written first with `reported` empty, and filled in once the report has
+ * gone out: an event that finds it empty, or different from the command it wants, sends again.
  */
 async function recordAndReport(
   input: HookInput,
@@ -265,6 +280,8 @@ async function recordAndReport(
   const { env, paths, nowMs } = context;
   const { session } = terminal;
   const sessionId = stringField(input.session_id);
+  // Only a session start may change the session this terminal holds.
+  if (event !== "SessionStart" && sessionId !== session.sessionId) return null;
   const child = parseChildLaunch(env[KIT_HERDR_CHILD]);
   const cwd =
     child?.worktree ?? (session.sessionId === sessionId ? session.cwd : stringField(input.cwd));
@@ -280,10 +297,15 @@ async function recordAndReport(
         const sameSession = before?.sessionId === sessionId;
         const known = sameSession ? before.agents : [];
         const agents = agentsAfter(event, known, input);
-        // The argv differs only while agents run, so a subagent that starts or stops with others
-        // still running has nothing new for hc: the record may change, the report may not.
+        const wanted: ReportedCommand = agents.length > 0 ? "background" : "plain";
+        // The report goes out when hc may hold something else: a session start, a new session, a
+        // command that differs from what hc was last told (the agents' flip, or a send that
+        // failed), or a folder that changed.
         const report =
-          event === "SessionStart" || !sameSession || known.length > 0 !== agents.length > 0;
+          event === "SessionStart" ||
+          !sameSession ||
+          before.reported !== wanted ||
+          before.cwd !== cwd;
         if (!report && agents.length === known.length) return { record: null };
         // A new session at this address is the same terminal only when it is the same
         // conversation or the same Claude process (a /clear): an address can come back after
@@ -292,22 +314,33 @@ async function recordAndReport(
         const record: ResumeRecord = {
           sessionId,
           cwd,
-          at: nowMs,
+          at: facts.now(),
           pid: terminal.pid,
           socket: terminal.socket,
           address: terminal.address,
           name: sameTerminal ? (before?.name ?? null) : null,
-          labels: sameTerminal ? (before?.labels ?? {}) : {},
+          // The kit labels the child was launched with, then whatever `herdr` filled in since.
+          labels: { ...child?.labels, ...(sameTerminal ? before?.labels : {}) },
           child,
           agents,
+          reported: report ? null : (before?.reported ?? null),
         };
-        return report
-          ? {
-              record,
-              afterWrite: () =>
-                sendReport(terminal, facts, { sessionId, cwd, nowMs, child }, agents.length > 0),
-            }
-          : { record };
+        if (!report) return { record };
+        return {
+          record,
+          afterWrite: () => {
+            const problem = sendReport(
+              terminal,
+              facts,
+              { sessionId, cwd, child },
+              wanted === "background",
+            );
+            return {
+              answer: problem,
+              ...(problem === null ? { update: { ...record, reported: wanted } } : {}),
+            };
+          },
+        };
       },
       { waitMs: Math.max(0, budget.timeFor(LOCK_WAIT_MS)) },
     );
@@ -348,6 +381,11 @@ export async function resumeReport(
   } else {
     const pid = sessionPid(env, process.ppid);
     const session = pid === null ? null : sessionRecordOf(paths.claudeConfigDir, pid);
+    if (pid !== null && session === null) {
+      problems.push(
+        `Claude Code has no session record for process ${String(pid)} yet, so nothing is reported`,
+      );
+    }
     const device = pid !== null && session?.kind === "interactive" ? facts.terminalOf(pid) : null;
     if (pid !== null && session !== null && device !== null) {
       const problem = await recordAndReport(

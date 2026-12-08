@@ -68,7 +68,7 @@ import {
   KIT_BASE,
   KIT_FOLLOWUP,
   KIT_INDEPENDENT,
-  KIT_LABELS,
+  KIT_LABEL_NAMES,
   KIT_LEAD,
   KIT_PLAN,
   KIT_REPO,
@@ -76,6 +76,7 @@ import {
   KIT_TASK,
   newHerdrSpace,
   parseLeadId,
+  pickLabels,
   validChildName,
 } from "./labels";
 import { writeLaunchRecord } from "./launch-record";
@@ -101,6 +102,7 @@ import {
   UNKNOWN_BASE,
 } from "./plans";
 import {
+  childClaudeFlags,
   childLaunchEnv,
   type HerdrChildLaunch,
   pruneResumeRecords,
@@ -1041,9 +1043,9 @@ function lastRecord(
  * all the time (`herdr.seen`, a terminal's `where`), and a record that held them would be
  * rewritten at every `herdr list`, racing the hook that owns the rest of it.
  */
-const RECORD_LABELS = new Set<string>([...Object.values(KIT_LABELS), HERDR_SPACE, HERDR_TAB]);
+const RECORD_LABELS = new Set<string>([...KIT_LABEL_NAMES, HERDR_SPACE, HERDR_TAB]);
 function recordLabelsOf(labels: Record<string, string>): Record<string, string> {
-  return Object.fromEntries(Object.entries(labels).filter(([key]) => RECORD_LABELS.has(key)));
+  return pickLabels(labels, RECORD_LABELS);
 }
 /**
  * Keeps a child's name and labels in its resume record. The hook that writes the record makes no
@@ -1071,7 +1073,7 @@ async function rememberChild(
   } catch (error) {
     ctx.out.line(
       "warn",
-      `The resume record of ${address} could not be updated: ${error instanceof Error ? error.message : String(error)}`,
+      `The resume record of ${address} could not be updated: ${messageOf(error)}`,
     );
   }
 }
@@ -1085,7 +1087,7 @@ async function syncRecords(
   if (!socket) return;
   for (const t of rows) await rememberChild(ctx, t.address, t.name ?? null, t.labels);
   const listed = new Set(hcList(r, { all: true }).terminals.map((t) => t.address));
-  pruneResumeRecords(ctx.paths.stateDir, socket, listed, ctx.nowMs, RESUME_RECORD_MAX_AGE_MS);
+  await pruneResumeRecords(ctx.paths.stateDir, socket, listed, ctx.nowMs, RESUME_RECORD_MAX_AGE_MS);
 }
 type Launched = { ok: true; child: Terminal } | { ok: false; code: number };
 /**
@@ -1275,7 +1277,7 @@ async function resumeChild(
   );
   if (!launched.ok) return launched.code;
   const child = launched.child;
-  removeResumeRecord(ctx.paths.stateDir, record.socket, record.address);
+  await removeResumeRecord(ctx.paths.stateDir, record.socket, record.address);
   await rememberChild(ctx, child.address, name, labels);
   const task = labels[KIT_TASK];
   if (task !== undefined) {
@@ -1612,13 +1614,16 @@ async function startChild(
       continuing === null ? readBrief : `${RESUMED_BRIEF_NOTICE} ${readBrief}`,
       "lead",
     );
-    // The worktree is told to the resume hook only when the start knows where it will be.
+    // The worktree is told to the resume hook only when the start knows where it will be. The kit
+    // labels go with it: the hook's first record then says whose child this is, before any
+    // `herdr list` has run.
     const facts: HerdrChildLaunch = {
       v: 1,
       addDir: dirname(path),
       model: a.model,
       effort: a.effort,
       ...(gitRoot && inDefaultFolder(repo, worktree) ? { worktree } : {}),
+      labels: pickLabels(labels, KIT_LABEL_NAMES),
     };
     if (continuing !== null)
       launching = resumeLaunchArgv(continuing, {
@@ -1628,12 +1633,7 @@ async function startChild(
       });
     else {
       const programArgs = [
-        "--add-dir",
-        dirname(path),
-        "--model",
-        a.model,
-        "--effort",
-        a.effort,
+        ...childClaudeFlags(facts),
         "--permission-mode",
         cliModeFlag(a.mode),
         "-n",
@@ -1699,7 +1699,7 @@ async function startChild(
   if (!launched.ok) return launched.code;
   const child = launched.child;
   if (continuing !== null)
-    removeResumeRecord(ctx.paths.stateDir, continuing.socket, continuing.address);
+    await removeResumeRecord(ctx.paths.stateDir, continuing.socket, continuing.address);
   await rememberChild(ctx, child.address, terminalName, labels);
   // Only a start that records the worktree waits for it; any other looks once, to print it.
   const recording = a.task !== undefined || handout !== null;
@@ -1978,7 +1978,7 @@ export async function runHerdr(args: string[], ctx: HerdrContext): Promise<numbe
         hcRm(r, child.address);
         // Stop is final: a record left behind would let a later resume undo it.
         if (ctx.env.HC_TERMINAL_SOCKET)
-          removeResumeRecord(ctx.paths.stateDir, ctx.env.HC_TERMINAL_SOCKET, child.address);
+          await removeResumeRecord(ctx.paths.stateDir, ctx.env.HC_TERMINAL_SOCKET, child.address);
         ctx.out.line(
           "removed",
           `Stopped ${parsed.target}; its worktree stays for ${COMMAND} worktrees --clean.`,

@@ -218,6 +218,7 @@ describe("the hooks' bun shim", () => {
         "PreToolUse",
         "PostToolUse",
         "PostToolUseFailure",
+        "CwdChanged",
         "PostModelSwitch",
         "SessionStart",
         "Stop",

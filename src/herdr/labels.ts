@@ -19,6 +19,15 @@ export const KIT_LABELS = {
   independent: KIT_INDEPENDENT,
   startedBy: KIT_STARTED_BY,
 } as const;
+/** The names of the labels the kit writes (`KIT_LABELS`). */
+export const KIT_LABEL_NAMES: ReadonlySet<string> = new Set(Object.values(KIT_LABELS));
+/** The labels of `labels` whose names are in `names`. */
+export function pickLabels(
+  labels: Record<string, string>,
+  names: ReadonlySet<string>,
+): Record<string, string> {
+  return Object.fromEntries(Object.entries(labels).filter(([name]) => names.has(name)));
+}
 export function leadId(core: string, address: string): string {
   return `${core}/${address}`;
 }

@@ -15,6 +15,7 @@ import { allTasks } from "../tasks/work/queries";
 import { createTask, reservePlan, takeTasks, updateTask } from "../tasks/work/store";
 import type { ClaimProcess, Who, WorkTask } from "../tasks/work/types";
 import { overlapNotes, sharedWords } from "../testing/overlap-lines";
+import { writeResumeRecord } from "../testing/resume-record";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
 import { worktreeBranch, worktreePath } from "../worktrees/paths";
 import { briefPath } from "./brief";
@@ -31,7 +32,7 @@ import {
 import type { HcRunner } from "./hc";
 import { launchedHere, launchRecordsFolder } from "./launch-record";
 import { PLAN_POLL_MS, type PrState } from "./plans";
-import { readResumeRecord, writeResumeRecord } from "./resume";
+import { readResumeRecord } from "./resume";
 import { waiterFolder } from "./waiter";
 import { FOLLOWUP_EXCLUSION, PLAN_EXCLUSION } from "./words";
 
@@ -2882,6 +2883,7 @@ async function leftConversation(p: ReturnType<typeof planWorld>, record: boolean
       labels: { "kit.lead": "core/t1", "kit.plan": "alpha", "kit.repo": p.ctx.cwd },
       child: { v: 1, addDir: "/briefs/kit-alpha", model: "haiku", effort: "medium" },
       agents: [],
+      reported: null,
     });
   p.rows.t3 = {
     address: "t3",
@@ -2921,6 +2923,8 @@ test("start --plan on a gone child with a resume record continues that conversat
     model: "sonnet",
     effort: "high",
     addDir: dirname(brief),
+    // The new pane's first record carries the plan's labels, so the next restart finds it too.
+    labels: { "kit.lead": "core/t1", "kit.plan": "alpha", "kit.repo": p.ctx.cwd },
   });
   const prompt = tail.at(-1) ?? "";
   expect(prompt).toContain("Your conversation was resumed after its pane ended");
