@@ -192,6 +192,15 @@ usual `--model`, `--effort`, `--mode` and brief: the child
 continues in its own worktree and branch, and takes no fresh start. It is refused while that
 child's pane still lives.
 
+**After a restart or a power cut,** Herdr brings kept terminals back as the same conversations, and
+a session that was working continues by itself. Run `cc-smart-dev-kit herdr list` and read each
+child's state. `coming back`: Herdr is relaunching it, so wait and look again. `shell` (`wait`
+returns at once with "came back without Claude"), or gone with a resume record: run
+`cc-smart-dev-kit herdr resume <terminal>`, or `herdr start --plan <slug>` for a plan child. Never
+start a fresh child for one that can resume, and never `herdr stop` one that is coming back. A
+refusal names its fix: a child started before resume existed has no record, and then a fresh start
+is right. Resume needs hc 0.1.23 or newer, on Linux or macOS.
+
 `cc-smart-dev-kit herdr stop <terminal>` stops and removes an owned linked terminal. Its
 worktree remains; cleanup is a separate `cc-smart-dev-kit worktrees --clean` decision.
 After a lead restart, run `cc-smart-dev-kit herdr adopt` to recover same-repository children
