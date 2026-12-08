@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { isOlder } from "../build-info/semver";
+import type { Env } from "../hooks/run";
 export const HC_TIMEOUT_MS = 15_000;
 export const MIN_HC_VERSION = "0.1.20";
 // Defined in resume.ts, which stays free of this file's zod: a hook imports it.
@@ -19,28 +20,36 @@ export class HcError extends Error {
     super(message);
   }
 }
-export const defaultHcRunner: HcRunner = (args, opts) => {
-  try {
-    const result = Bun.spawnSync(["hc", ...args], {
-      env: process.env,
-      ...(opts?.stdin === undefined ? {} : { stdin: Buffer.from(opts.stdin) }),
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: opts?.timeoutMs ?? HC_TIMEOUT_MS,
-    });
-    return {
-      exitCode: result.exitCode,
-      stdout: result.stdout.toString(),
-      stderr: result.stderr.toString(),
-    };
-  } catch (error) {
-    throw new HcError(
-      "unknown",
-      error instanceof Error ? (error.message.split(/\r?\n/)[0] ?? "hc failed") : "hc failed",
-      "Check that hc is installed and its core is running.",
-    );
-  }
-};
+/**
+ * An hc runner whose process has this environment: how a caller points hc at another core
+ * (`HC_SOCKET`) without writing to its own `process.env`. A failed spawn (hc is not installed, or
+ * cannot run) is an HcError of kind "missing": no core answers, and none is to be started.
+ */
+export function hcRunnerWith(env: Env): HcRunner {
+  return (args, opts) => {
+    try {
+      const result = Bun.spawnSync(["hc", ...args], {
+        env,
+        ...(opts?.stdin === undefined ? {} : { stdin: Buffer.from(opts.stdin) }),
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: opts?.timeoutMs ?? HC_TIMEOUT_MS,
+      });
+      return {
+        exitCode: result.exitCode,
+        stdout: result.stdout.toString(),
+        stderr: result.stderr.toString(),
+      };
+    } catch (error) {
+      throw new HcError(
+        "missing",
+        error instanceof Error ? (error.message.split(/\r?\n/)[0] ?? "hc failed") : "hc failed",
+        "Check that hc is installed and its core is running.",
+      );
+    }
+  };
+}
+export const defaultHcRunner: HcRunner = (args, opts) => hcRunnerWith(process.env)(args, opts);
 const ForegroundSchema = z
   .object({
     argv: z.array(z.string()).optional(),
