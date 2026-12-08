@@ -3014,6 +3014,24 @@ test("herdr resume of a plan child takes the plan's own start path, claim includ
   expect(run).toContain("CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1");
   expect(p.row("alpha").agent).toBe("herdr:core/t3");
   expect(p.row("alpha").lead?.handoutId).toBe(handout);
+  // The new terminal's facts carry its name and the kit labels it has now, whatever the old facts said.
+  const facts = run.find((word) => word.startsWith("KIT_HERDR_CHILD=")) ?? "";
+  expect(JSON.parse(facts.slice("KIT_HERDR_CHILD=".length))).toMatchObject({
+    name: "kit-alpha",
+    labels: { "kit.lead": "core/t1", "kit.plan": "alpha", "kit.repo": p.ctx.cwd },
+  });
+});
+
+test("herdr resume of a plan child whose record has no name takes the plan's start, not the plain refusal", async () => {
+  const p = planWorld();
+  await leftConversation(p, true);
+  const record = readResumeRecord(p.ctx.paths.stateDir, SOCKET, "t2");
+  if (record === null) throw new Error("the fixture wrote no record");
+  await writeResumeRecord(p.ctx.paths.stateDir, { ...record, name: null });
+  expect(await runHerdr(["resume", "t2"], p.ctx)).toBe(0);
+  expect(p.lines.join("\n")).not.toContain("does not say what its terminal was called");
+  const run = p.calls.find((c) => c.args[0] === "run")?.args ?? [];
+  expect(run).toContain("--resume");
 });
 
 test("a plan resume whose conversation already runs elsewhere launches nothing and keeps the claim", async () => {

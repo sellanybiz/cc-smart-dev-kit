@@ -12,6 +12,8 @@ export interface HookInput {
   hook_event_name?: unknown;
   session_id?: unknown;
   cwd?: unknown;
+  /** CwdChanged: the folder the session moved to. */
+  new_cwd?: unknown;
   /** SessionStart: "startup", "resume", "clear" or "compact". */
   source?: unknown;
   /** SessionStart: the model this session runs on, when Claude Code names it. */

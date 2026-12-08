@@ -10,6 +10,7 @@ import { COMMAND } from "../build-info/names";
 import { cliPaths } from "../cli/paths";
 import { createOut } from "../cli/ui/out";
 import { TEST_HOST_VAR } from "../machine/host";
+import { withLock } from "../setup/lock";
 import { writeResumeRecord } from "../testing/resume-record";
 import { tempDir } from "../testing/temp";
 import { type HerdrContext, LOGIN_SHELL_SCRIPT, runHerdr } from "./command";
@@ -20,6 +21,7 @@ import {
   type ResumeRecord,
   readResumeRecord,
   resumeArgv,
+  resumeLockFolder,
   resumeRecordPath,
 } from "./resume";
 
@@ -213,6 +215,8 @@ test("a start on hc 0.1.23 keeps the child and launches it through env with its 
   expect(args[at + 2]).toBe(`${KIT_HERDR_CHILD}=${encodeChildLaunch(facts)}`);
   // The kit labels the child is launched with ride in its facts, so the hook's first record has them.
   expect(facts.labels).toEqual({ "kit.lead": "core/t1", "kit.repo": w.ctx.cwd });
+  // So does the terminal's name: a child hc stops listing is still found by it.
+  expect(facts.name).toBe("kit-one");
   // Outside a git project the worktree is not known, so it is left out.
   expect(facts.worktree).toBeUndefined();
   expect(args[args.indexOf("--add-dir") + 1]).toBe(facts.addDir);
@@ -266,7 +270,7 @@ test("an independent session is kept as before, with or without resume", async (
 });
 
 /** What a remote machine answers: its core's version and its platform, and the kit's own version check. */
-function remoteFacts(coreVersion: string | null, uname = "Linux", banner = "") {
+function remoteFacts(coreVersion: string | null, uname = "Linux", banner = "", trailer = "") {
   const answer = (stdout: string, code = 0) => ({
     code,
     stdout: Buffer.from(stdout).toString("base64"),
@@ -279,7 +283,7 @@ function remoteFacts(coreVersion: string | null, uname = "Linux", banner = "") {
         : answer(
             `${banner}${JSON.stringify({ core: { id: "far", name: "far" }, version: coreVersion })}\n`,
           );
-    if (args.includes("uname")) return answer(`${banner}${uname}\n`);
+    if (args.includes("uname")) return answer(`${banner}${uname}\n${trailer}`);
     if (args.includes("--version")) return answer(`${COMMAND} ${VERSION}`);
     return undefined;
   };
@@ -329,6 +333,27 @@ test("a remote child is kept only when the remote machine's own core resumes, re
 test("a remote login shell that prints before its command does not cost the child its --keep", async () => {
   const w = world();
   w.setRemote(remoteFacts("0.1.23", "Linux", "Welcome to the box\nlast login: today\n"));
+  expect(
+    await runHerdr([...START, "--on", "remote", "--asked", "--cwd", "/repo", "--", "work"], w.ctx),
+  ).toBe(0);
+  expect(launched(w)).toContain("--keep");
+  expect(w.text()).not.toContain("could not be read");
+});
+
+test("a remote whose platform is not one a core resumes on gets no --keep, and the start says so", async () => {
+  const w = world();
+  w.setRemote(remoteFacts("0.1.23", "FreeBSD"));
+  expect(
+    await runHerdr([...START, "--on", "remote", "--asked", "--cwd", "/repo", "--", "work"], w.ctx),
+  ).toBe(0);
+  expect(launched(w)).not.toContain("--keep");
+  expect(w.text()).toContain("The platform of remote could not be read");
+  expect(w.text()).toContain("started without --keep");
+});
+
+test("a remote login shell that prints after the platform's answer still reads it", async () => {
+  const w = world();
+  w.setRemote(remoteFacts("0.1.23", "Linux", "", "Connection to the box closed.\n"));
   expect(
     await runHerdr([...START, "--on", "remote", "--asked", "--cwd", "/repo", "--", "work"], w.ctx),
   ).toBe(0);
@@ -552,7 +577,9 @@ test("resume of a shell kills and removes it, then runs the recorded conversatio
   expect(args[args.indexOf("--name") + 1]).toBe("kit-one");
   expect(args[args.indexOf("--cwd") + 1]).toBe(record.cwd);
   expect(args).toContain("kit.lead=core/t1");
-  const [program, ...rest] = resumeArgv(record.sessionId, record.child, true);
+  // The facts it is relaunched with name the new terminal and the labels it has now.
+  const facts = { ...LAUNCH, name: "kit-one", labels: OWNED };
+  const [program, ...rest] = resumeArgv(record.sessionId, facts, true);
   expect(args.slice(args.indexOf("kit") + 1)).toEqual([program ?? "", ...rest]);
   // Its record was the old terminal's: the new one starts without one, and the hook writes it.
   expect(readResumeRecord(w.ctx.paths.stateDir, SOCKET, "t2")).toBeNull();
@@ -645,6 +672,79 @@ test("resume starts the new terminal with the labels a record keeps, not every h
   expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
   const labels = launched(w).filter((_, i) => launched(w)[i - 1] === "--label");
   expect(labels.sort()).toEqual(["herdr.space=sp1", "kit.lead=core/t1", "kit.repo=/repo"]);
+});
+
+/** The launch facts a relaunch handed its child, read back from the `hc run` call. */
+function launchFactsOf(w: World): unknown {
+  const word = launched(w).find((one) => one.startsWith(`${KIT_HERDR_CHILD}=`)) ?? "";
+  return JSON.parse(word.slice(KIT_HERDR_CHILD.length + 1));
+}
+
+test("resume relaunches with the kit labels the child has now, not the lead it was first launched under", async () => {
+  const w = world();
+  await gone(
+    w,
+    recordOf(w, {
+      name: "kit-one",
+      labels: OWNED,
+      child: {
+        ...LAUNCH,
+        name: "kit-old",
+        labels: { "kit.lead": "core/old", "kit.repo": "/repo" },
+      },
+    }),
+  );
+  w.rows.t2 = child("t2", { keep: true, pid: 7, labels: { ...OWNED, "herdr.seen": "4" } });
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
+  expect(launchFactsOf(w)).toMatchObject({ name: "kit-one", labels: OWNED });
+});
+
+test("adopt moves the child's resume record to its new lead, so its resume is not refused", async () => {
+  const w = world();
+  const old = { "kit.lead": "core/old", "kit.repo": w.ctx.cwd };
+  w.rows.t2 = child("t2", { labels: old, status: CLAUDE, pid: 9 });
+  await gone(w, recordOf(w, { name: "kit-one", labels: old }));
+  expect(await runHerdr(["adopt"], w.ctx)).toBe(0);
+  expect(readResumeRecord(w.ctx.paths.stateDir, SOCKET, "t2")).toMatchObject({
+    name: "kit-one",
+    labels: { "kit.lead": "core/t1", "kit.repo": w.ctx.cwd },
+  });
+  // hc stops listing it: the resume finds its lead in the record.
+  delete w.rows.t2;
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
+  expect(w.text()).not.toContain("not your linked child");
+});
+
+test("a record another run keeps locked stays, with a warning, and neither a relaunch nor a stop loses the rest of its work", async () => {
+  const w = world();
+  await gone(w);
+  w.rows.t3 = child("t3", { name: "kit-two", keep: true, pid: 7 });
+  await gone(w, recordOf(w, { address: "t3", name: "kit-two", labels: OWNED }));
+  const lock = (address: string) => resumeLockFolder(w.ctx.paths.stateDir, SOCKET, address);
+  await withLock(lock("t2"), () =>
+    withLock(lock("t3"), async () => {
+      const [resumed, stopped] = await Promise.all([
+        runHerdr(["resume", "t2"], w.ctx),
+        runHerdr(["stop", "t3"], w.ctx),
+      ]);
+      expect([resumed, stopped]).toEqual([0, 0]);
+    }),
+  );
+  expect(w.text()).toContain("resumed t2 as t9");
+  expect(w.text()).toContain("Stopped t3");
+  expect(w.text()).toContain("The resume record of t2 could not be removed");
+  expect(w.text()).toContain("The resume record of t3 could not be removed");
+  // The records stay: the warnings say what that means.
+  expect(readResumeRecord(w.ctx.paths.stateDir, SOCKET, "t2")).not.toBeNull();
+  expect(readResumeRecord(w.ctx.paths.stateDir, SOCKET, "t3")).not.toBeNull();
+}, 20_000);
+
+test("resume of an unlisted terminal whose record has no name is refused with a fresh start, as a plain child", async () => {
+  const w = world();
+  await gone(w, recordOf(w, { name: null, labels: OWNED }));
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(1);
+  expect(w.text()).toContain("does not say what its terminal was called");
+  expect(w.ran("run")).toHaveLength(0);
 });
 
 test("a resumed child that has not reported yet leaves the old record, so a failure keeps the conversation", async () => {
