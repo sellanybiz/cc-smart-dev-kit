@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { COMMAND } from "../build-info/names";
 import { TerminalSchema } from "./hc";
 import {
+  holdsClaudeSession,
   holdsSession,
   notRunningCounts,
   paneIs,
@@ -122,4 +123,14 @@ test("a shell on another machine is looked at there: herdr resume refuses its ad
     "Herdr on that machine brings its own terminals back; look at it with: hc attach m/t2",
   );
   expect(paneNotRunning("shell", "m/t2")?.fix).toBe(resumeFix("m/t2"));
+});
+
+test("a lead shell holds no session, even in a pane Herdr does not keep", () => {
+  const claude = { status: { app: "claude-code", state: "idle" } };
+  expect(holdsClaudeSession(terminal(claude))).toBe(true);
+  expect(holdsClaudeSession(terminal({ keep: true, pid: null }))).toBe(true);
+  expect(holdsClaudeSession(terminal({ agent: "zsh" }))).toBe(false);
+  expect(holdsClaudeSession(terminal({ keep: true, pid: 77, argv: LOGIN }))).toBe(false);
+  expect(holdsClaudeSession(terminal({ ...claude, state: "finished" }))).toBe(false);
+  expect(holdsClaudeSession(null)).toBe(false);
 });

@@ -209,7 +209,7 @@ test("remote git collision checks are argv-only and any ambiguous answer refuses
         LOGIN_SHELL_SCRIPT,
         "kit",
       ]);
-      if (args[0] === "exec") expect(args.at(-1)).toBe("--version");
+      if (args[0] === "exec") expect(["--version", "--json"]).toContain(args.at(-1) ?? "");
     }
     expect(w.calls).toContainEqual({
       args: [

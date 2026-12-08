@@ -60,9 +60,18 @@ export function paneLife(terminal: Terminal | null | undefined): PaneLife {
   return launchStep(terminal.foreground?.argv ?? terminal.argv) ? "claude" : "shell";
 }
 
-/** Whether a terminal holds a session: Claude runs in it (or is on its way), or Herdr is bringing it back. */
+/** Whether a pane life holds a session: Claude runs in it (or a launch is on its way), or Herdr is bringing it back. */
 export function holdsSession(life: PaneLife): boolean {
   return life === "claude" || life === "coming-back";
+}
+
+/**
+ * Whether a terminal holds a session that is really Claude's: Claude runs in it, or Herdr is
+ * bringing it back. Unlike `paneLife`'s "claude", a pane Herdr does not keep that runs another
+ * program (a lead's shell) is not read as a launch on its way.
+ */
+export function holdsClaudeSession(terminal: Terminal | null | undefined): boolean {
+  return isLiveClaude(terminal) || paneLife(terminal) === "coming-back";
 }
 
 /** The terminals in each pane life. */

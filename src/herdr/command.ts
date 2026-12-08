@@ -80,7 +80,7 @@ import {
 import { writeLaunchRecord } from "./launch-record";
 import { MachinesFileError, machineRule, readMachines, writeMachines } from "./machines";
 import {
-  holdsSession,
+  holdsClaudeSession,
   isLiveClaude,
   notRunningCounts,
   paneLife,
@@ -467,7 +467,7 @@ function leadEnded(r: HcRunner, leadLabel: string | undefined): boolean {
   const lead = parseLeadId(leadLabel ?? "");
   if (lead === null) return true;
   try {
-    return !holdsSession(paneLife(hcGet(r, lead.address)));
+    return !holdsClaudeSession(hcGet(r, lead.address));
   } catch (error) {
     if (terminalEnded(error)) return true;
     throw error;
@@ -1993,7 +1993,7 @@ export async function runHerdr(args: string[], ctx: HerdrContext): Promise<numbe
           if (!old || old.core !== me.core || old.address === me.address) continue;
           let live = false;
           try {
-            live = holdsSession(paneLife(hcGet(r, old.address)));
+            live = holdsClaudeSession(hcGet(r, old.address));
           } catch (error) {
             if (!terminalEnded(error)) throw error;
           }
