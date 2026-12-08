@@ -3,7 +3,7 @@
  * verbs, `herdr resume`, and `herdr stop`'s record. hc is a fake; nothing real runs.
  */
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { VERSION } from "../build-info";
 import { COMMAND } from "../build-info/names";
@@ -18,6 +18,7 @@ import {
   type ResumeRecord,
   readResumeRecord,
   resumeArgv,
+  resumeRecordPath,
   writeResumeRecord,
 } from "./resume";
 
@@ -291,6 +292,29 @@ test("herdr list shows each child's pane state and fills its record with name an
   expect(text).toMatch(/t4 \| kit-three \|.*\| shell \|/);
   const record = readResumeRecord(w.ctx.paths.stateDir, SOCKET, "t3");
   expect(record).toMatchObject({ name: "kit-two", labels: OWNED });
+});
+
+test("herdr list keeps only the labels the kit reads in a record, and does not rewrite it when only hc's own change", async () => {
+  const w = world();
+  const kept = { ...OWNED, "herdr.space": "sp1", "herdr.tab": "tb1" };
+  w.rows.t3 = child("t3", {
+    name: "kit-two",
+    keep: true,
+    labels: { ...kept, "herdr.seen": "1", where: "tab 2" },
+  });
+  await writeResumeRecord(w.ctx.paths.stateDir, recordOf(w, { address: "t3" }));
+  expect(await runHerdr(["list"], w.ctx)).toBe(0);
+  expect(readResumeRecord(w.ctx.paths.stateDir, SOCKET, "t3")?.labels).toEqual(kept);
+
+  const file = resumeRecordPath(w.ctx.paths.stateDir, SOCKET, "t3") ?? "";
+  const written = statSync(file).mtimeMs;
+  w.rows.t3 = child("t3", {
+    name: "kit-two",
+    keep: true,
+    labels: { ...kept, "herdr.seen": "2", where: "tab 3" },
+  });
+  expect(await runHerdr(["list"], w.ctx)).toBe(0);
+  expect(statSync(file).mtimeMs).toBe(written);
 });
 
 test("herdr list drops an old record of a terminal hc no longer lists, and keeps a recent one", async () => {

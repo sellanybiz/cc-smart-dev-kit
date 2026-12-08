@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { reachableFiles } from "../build-info/import-walk";
+import { LockBusyError, withLock } from "../setup/lock";
 import { tempDir } from "../testing/temp";
 import { RESUME_HC_VERSION as HC_RESUME_VERSION, MIN_HC_VERSION } from "./hc";
 import {
@@ -15,6 +16,7 @@ import {
   osc7577Report,
   parseChildLaunch,
   pruneResumeRecords,
+  RECORD_LOCK_WAIT_MS,
   RESUME_HC_VERSION,
   RESUME_NOTE,
   RESUME_RECORD_MAX_AGE_MS,
@@ -24,6 +26,7 @@ import {
   resumeArgv,
   resumeRecordPath,
   resumeSupported,
+  updateResumeRecord,
   writeResumeRecord,
 } from "./resume";
 
@@ -304,6 +307,88 @@ describe("the resume record", () => {
         .map((one) => one.sessionId)
         .sort(),
     ).toEqual(["sess-1", "sess-2", "sess-3"]);
+  });
+
+  describe("updateResumeRecord", () => {
+    const lockFolderOf = (state: string, address: string): string =>
+      (resumeRecordPath(state, SOCKET, address) ?? "").replace(/\.json$/, ".lock");
+
+    test("hands the change the record as it is, writes what it returns, then runs afterWrite", async () => {
+      const state = tempDir();
+      await writeResumeRecord(state, record());
+      const seen: (ResumeRecord | null)[] = [];
+      const answer = await updateResumeRecord(state, SOCKET, "t7", (current) => {
+        seen.push(current);
+        return {
+          record: { ...record(), agents: ["agent-1", "agent-2"] },
+          // The write is on disk before anything that must follow it, such as the hook's report.
+          afterWrite: () => readResumeRecord(state, SOCKET, "t7")?.agents.length,
+        };
+      });
+      expect(seen).toEqual([record()]);
+      expect(answer).toBe(2);
+    });
+
+    test("a change that returns no record leaves the file as it is, and a missing record is handed as null", async () => {
+      const state = tempDir();
+      const seen: (ResumeRecord | null)[] = [];
+      await updateResumeRecord(state, SOCKET, "t7", (current) => {
+        seen.push(current);
+        return { record: null };
+      });
+      expect(seen).toEqual([null]);
+      expect(readResumeRecord(state, SOCKET, "t7")).toBeNull();
+
+      await writeResumeRecord(state, record());
+      await updateResumeRecord(state, SOCKET, "t7", () => ({ record: null }));
+      expect(readResumeRecord(state, SOCKET, "t7")).toEqual(record());
+    });
+
+    test("an address on another core throws, and makes nothing", async () => {
+      const state = tempDir();
+      await expect(
+        updateResumeRecord(state, SOCKET, "core-b/t7", () => ({ record: record() })),
+      ).rejects.toThrow("is on another core");
+      expect(existsSync(join(state, "herdr"))).toBe(false);
+    });
+
+    test("waits for a live holder only as long as asked, then throws and never calls the change", async () => {
+      const state = tempDir();
+      await writeResumeRecord(state, record());
+      let called = false;
+      await withLock(lockFolderOf(state, "t7"), async () => {
+        const started = Date.now();
+        await expect(
+          updateResumeRecord(
+            state,
+            SOCKET,
+            "t7",
+            () => {
+              called = true;
+              return { record: null };
+            },
+            { waitMs: 150 },
+          ),
+        ).rejects.toBeInstanceOf(LockBusyError);
+        expect(Date.now() - started).toBeLessThan(RECORD_LOCK_WAIT_MS);
+      });
+      expect(called).toBe(false);
+    });
+
+    test("removing a record takes its lock folder with it", async () => {
+      const state = tempDir();
+      await updateResumeRecord(state, SOCKET, "t7", () => ({ record: record() }));
+      expect(existsSync(lockFolderOf(state, "t7"))).toBe(true);
+      removeResumeRecord(state, SOCKET, "t7");
+      expect(existsSync(lockFolderOf(state, "t7"))).toBe(false);
+    });
+
+    test("a lock folder is not a record, and the lock is free after the change", async () => {
+      const state = tempDir();
+      await updateResumeRecord(state, SOCKET, "t7", () => ({ record: record() }));
+      expect(listResumeRecords(state)).toEqual([record()]);
+      expect(existsSync(join(lockFolderOf(state, "t7"), "lock"))).toBe(false);
+    });
   });
 
   test("removes one record and nothing else; removing none is fine", async () => {
