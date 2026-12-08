@@ -4,6 +4,7 @@
  */
 import { describe, expect, spyOn, test } from "bun:test";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -13,11 +14,14 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { cliPaths } from "../cli/paths";
+import { HcError, type HcRunner, TerminalSchema } from "../herdr/hc";
+import { type ResumeRecord, writeResumeRecord } from "../herdr/resume";
 import { type ListedWorktree, listWorktrees } from "../hooks/git";
 import { makeRepo } from "../testing/hooks";
 import { sessionProcessIdentity } from "../testing/session-record";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
 import {
+  hcOnSocket,
   markOpened,
   OPENED_AGAIN_MINUTES,
   openedMarkerFile,
@@ -29,6 +33,7 @@ import {
   closedWithWindow,
   describeSession,
   desktopLaunch,
+  herdrHoldsTerminal,
   pickReopenTerminal,
   projectFolderName,
   type SavedSession,
@@ -370,8 +375,36 @@ describe("which sessions a restart or a closed window stopped", () => {
     const stopped = session({ endedCleanly: false, id: "stopped", lastWrite: started - 1000 });
     const open = session({ endedCleanly: false, id: "open", lastWrite: started - 1000 });
     expect(
-      sessionsToReopen([stopped, open], new Set(["open"]), started, 12).map((s) => s.id),
+      sessionsToReopen([stopped, open], new Set(["open"]), new Set(), started, 12).map((s) => s.id),
     ).toEqual(["stopped"]);
+  });
+
+  test("sessionsToReopen leaves out the ones Herdr brings back", () => {
+    const stopped = session({ endedCleanly: false, id: "stopped", lastWrite: started - 1000 });
+    const held = session({ endedCleanly: false, id: "held", lastWrite: started - 1000 });
+    expect(
+      sessionsToReopen([stopped, held], new Set(), new Set(["held"]), started, 12).map((s) => s.id),
+    ).toEqual(["stopped"]);
+  });
+
+  test("Herdr holds a live terminal that runs Claude, or one kept with no process yet", () => {
+    const terminal = (over: Record<string, unknown>) =>
+      TerminalSchema.parse({ address: "t7", state: "live", ...over });
+    expect(herdrHoldsTerminal(terminal({ status: { app: "claude-code", state: "idle" } }))).toBe(
+      true,
+    );
+    expect(
+      herdrHoldsTerminal(terminal({ foreground: { argv: ["/usr/bin/claude"], pid: 5 } })),
+    ).toBe(true);
+    expect(herdrHoldsTerminal(terminal({ keep: true, pid: null }))).toBe(true);
+    expect(herdrHoldsTerminal(terminal({ keep: true }))).toBe(true);
+    // A kept shell (the resumed program died), a terminal nobody keeps, a finished one: nothing
+    // brings those back.
+    expect(herdrHoldsTerminal(terminal({ keep: true, pid: 99, foreground: { name: "zsh" } }))).toBe(
+      false,
+    );
+    expect(herdrHoldsTerminal(terminal({ keep: false, pid: null }))).toBe(false);
+    expect(herdrHoldsTerminal(terminal({ state: "finished", keep: true, pid: null }))).toBe(false);
   });
 });
 
@@ -795,5 +828,217 @@ describe("the sessions command", () => {
       "--open reopens the stopped ones, each in a Windows Terminal window of its own.",
     );
     expect(out.join("\n")).toContain(`Opened: Fix the login bug — my-app`);
+  });
+
+  describe("sessions Herdr brings back by itself", () => {
+    const socket = "/run/user/1000/herdr-core/default.sock";
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const now = 100 * 3_600_000;
+    const startedAt = now - 3600 * 1000;
+    /** A session killed at the restart: `--open` would bring it back. */
+    const stoppedSession = (sessionId = id) => ({
+      id: sessionId,
+      tail: line({ agentName: "Fix the login bug", cwd: "/work/my-app", type: "agent-name" }),
+      writtenAt: startedAt - 1000,
+    });
+    const recordOf = (over: Partial<ResumeRecord> = {}): ResumeRecord => ({
+      address: "t7",
+      agents: [],
+      at: 1,
+      child: null,
+      cwd: "/work/my-app",
+      labels: {},
+      name: null,
+      pid: 4242,
+      sessionId: id,
+      socket,
+      ...over,
+    });
+    /** hc's answer for `get <address>` on one core: a terminal, or hc's own error. */
+    type Answer = Record<string, unknown> | { error: { kind: string; message: string } };
+    function hcWorld(answers: Record<string, Answer>) {
+      const asked: { address: string; socket: string }[] = [];
+      const hcOnSocketFake = (forSocket: string): HcRunner => {
+        return (args) => {
+          const address = args.at(-1) ?? "";
+          asked.push({ address, socket: forSocket });
+          const answer = answers[`${forSocket} ${address}`];
+          if (answer === undefined) throw new HcError("unreachable", "the core does not answer");
+          if ("error" in answer) {
+            return { exitCode: 3, stderr: JSON.stringify(answer), stdout: "" };
+          }
+          return { exitCode: 0, stderr: "", stdout: JSON.stringify(answer) };
+        };
+      };
+      return { asked, hcOnSocket: hcOnSocketFake };
+    }
+    async function run(
+      w: ReturnType<typeof world>,
+      options: { open: boolean; dryRun: boolean },
+      over: Partial<Parameters<typeof runSessions>[2]>,
+    ): Promise<string> {
+      const out: string[] = [];
+      const print = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+        out.push(args.join(" "));
+      });
+      try {
+        expect(await runSessions(w.paths, options, deps(over).deps, w.project)).toBe(0);
+        return out.join("\n");
+      } finally {
+        print.mockRestore();
+      }
+    }
+
+    test("a terminal coming back, or running Claude, is left to Herdr: listed so, not opened", async () => {
+      for (const terminal of [
+        { address: "t7", keep: true, pid: null, state: "live" },
+        { address: "t7", pid: 5, state: "live", status: { app: "claude-code", state: "idle" } },
+      ]) {
+        const w = world([stoppedSession()]);
+        await writeResumeRecord(w.paths.stateDir, recordOf());
+        const herdr = hcWorld({ [`${socket} t7`]: terminal });
+        const text = await run(
+          w,
+          { dryRun: false, open: true },
+          {
+            hcOnSocket: herdr.hcOnSocket,
+            which: (command) => (command === "xfce4-terminal" ? "/usr/bin/xfce4-terminal" : null),
+          },
+        );
+        expect(text).toContain("Herdr brings it back");
+        expect(text).not.toContain("STOPPED by the restart");
+        expect(text).toContain("Nothing to bring back");
+        expect(herdr.asked).toEqual([{ address: "t7", socket }]);
+      }
+    });
+
+    test("without --open the list says Herdr has it and does not offer --open", async () => {
+      const w = world([stoppedSession()]);
+      await writeResumeRecord(w.paths.stateDir, recordOf());
+      const herdr = hcWorld({
+        [`${socket} t7`]: { address: "t7", keep: true, pid: null, state: "live" },
+      });
+      const text = await run(w, { dryRun: false, open: false }, { hcOnSocket: herdr.hcOnSocket });
+      expect(text).toContain("Herdr brings it back");
+      expect(text).not.toContain("sessions --open");
+    });
+
+    test("a core that does not answer: the session is left to Herdr, with its words, one read per core", async () => {
+      const other = "bbbbbbbb-1111-2222-3333-444444444444";
+      const w = world([stoppedSession(), stoppedSession(other)]);
+      await writeResumeRecord(w.paths.stateDir, recordOf());
+      await writeResumeRecord(w.paths.stateDir, recordOf({ address: "t8", sessionId: other }));
+      const herdr = hcWorld({});
+      const text = await run(w, { dryRun: false, open: true }, { hcOnSocket: herdr.hcOnSocket });
+      expect(text).toContain("Herdr brings it back when its core starts");
+      expect(text).toContain("Nothing to bring back");
+      expect(herdr.asked).toHaveLength(1);
+    });
+
+    test("a finished terminal, one the core does not list, and a shell are offered as usual", async () => {
+      const cases: Answer[] = [
+        { address: "t7", pid: null, state: "finished" },
+        { error: { kind: "not_found", message: "no terminal t7" } },
+        {
+          address: "t7",
+          foreground: { argv: ["zsh"], name: "zsh", pid: 9 },
+          keep: true,
+          pid: 9,
+          state: "live",
+        },
+      ];
+      for (const answer of cases) {
+        const w = world([stoppedSession()]);
+        await writeResumeRecord(w.paths.stateDir, recordOf());
+        const herdr = hcWorld({ [`${socket} t7`]: answer });
+        const text = await run(w, { dryRun: true, open: true }, { hcOnSocket: herdr.hcOnSocket });
+        expect(text).toContain("Would open 1 session(s):");
+        expect(text).toContain("STOPPED by the restart");
+        expect(text).not.toContain("herdr resume");
+        expect(text).not.toContain("Herdr brings it back");
+      }
+    });
+
+    test("a linked child that Herdr does not bring back names herdr resume", async () => {
+      const w = world([stoppedSession()]);
+      await writeResumeRecord(
+        w.paths.stateDir,
+        recordOf({ labels: { "kit.lead": "t3", "kit.task": "12" } }),
+      );
+      const herdr = hcWorld({ [`${socket} t7`]: { address: "t7", state: "finished" } });
+      const text = await run(w, { dryRun: true, open: true }, { hcOnSocket: herdr.hcOnSocket });
+      expect(text).toContain("cc-smart-dev-kit herdr resume t7");
+      expect(text).toContain("Would open 1 session(s):");
+    });
+
+    test("no resume record: Herdr is never asked, and the session is offered as before", async () => {
+      const w = world([stoppedSession()]);
+      const herdr = hcWorld({});
+      const text = await run(w, { dryRun: true, open: true }, { hcOnSocket: herdr.hcOnSocket });
+      expect(herdr.asked).toEqual([]);
+      expect(text).toContain("Would open 1 session(s):");
+      expect(text).not.toContain("Herdr");
+    });
+
+    test("a session open now, or from another project, is not asked about", async () => {
+      const running = "cccccccc-1111-2222-3333-444444444444";
+      const w = world([stoppedSession(running)], {
+        runningSessions: [
+          { cwd: "/work/my-app", name: "it", pid: process.pid, sessionId: running },
+        ],
+      });
+      await writeResumeRecord(w.paths.stateDir, recordOf({ sessionId: running }));
+      await writeResumeRecord(
+        w.paths.stateDir,
+        recordOf({ address: "t9", sessionId: "dddddddd-1111-2222-3333-444444444444" }),
+      );
+      const herdr = hcWorld({});
+      await run(w, { dryRun: true, open: true }, { hcOnSocket: herdr.hcOnSocket });
+      expect(herdr.asked).toEqual([]);
+    });
+  });
+
+  describe("asking a core by its socket", () => {
+    test("hc runs with HC_SOCKET set to the record's socket, and the variable is put back", () => {
+      const dir = tempDir("fake-hc");
+      const socket = join(dir, "core.sock");
+      writeFileSync(socket, "");
+      const file = join(dir, "hc");
+      writeFileSync(file, "#!/bin/sh\nprintf '%s' \"$HC_SOCKET\"\n");
+      chmodSync(file, 0o755);
+      const oldPath = process.env.PATH;
+      const oldSocket = process.env.HC_SOCKET;
+      try {
+        process.env.PATH = dir;
+        delete process.env.HC_SOCKET;
+        expect(hcOnSocket(socket)(["ls"]).stdout).toBe(socket);
+        expect(process.env.HC_SOCKET).toBeUndefined();
+        process.env.HC_SOCKET = "/elsewhere.sock";
+        hcOnSocket(socket)(["ls"]);
+        expect(process.env.HC_SOCKET).toBe("/elsewhere.sock");
+      } finally {
+        if (oldPath === undefined) delete process.env.PATH;
+        else process.env.PATH = oldPath;
+        if (oldSocket === undefined) delete process.env.HC_SOCKET;
+        else process.env.HC_SOCKET = oldSocket;
+      }
+    });
+
+    test("a socket that is gone is a core that is down: hc is not run, so it starts nothing", () => {
+      const dir = tempDir("fake-hc");
+      const file = join(dir, "hc");
+      const marker = join(dir, "ran");
+      writeFileSync(file, `#!/bin/sh\ntouch ${marker}\n`);
+      chmodSync(file, 0o755);
+      const oldPath = process.env.PATH;
+      try {
+        process.env.PATH = dir;
+        expect(() => hcOnSocket(join(dir, "gone.sock"))(["ls"])).toThrow(HcError);
+        expect(existsSync(marker)).toBe(false);
+      } finally {
+        if (oldPath === undefined) delete process.env.PATH;
+        else process.env.PATH = oldPath;
+      }
+    });
   });
 });

@@ -14,6 +14,9 @@ import type { CliPaths } from "../cli/paths";
 import { createOut } from "../cli/ui/out";
 import { terminalPrompts } from "../cli/ui/prompt";
 import { currentTerminal } from "../cli/ui/terminal";
+import { defaultHcRunner, HcError, type HcRunner, hcGet } from "../herdr/hc";
+import { KIT_LEAD } from "../herdr/labels";
+import { listResumeRecords, type ResumeRecord } from "../herdr/resume";
 import { type ListedWorktree, listWorktrees, realPath } from "../hooks/git";
 import { liveSessions } from "../hooks/sessions";
 import { callClaude, findClaude } from "../machine/claude";
@@ -31,6 +34,9 @@ import {
   closedWithWindow,
   describeSession,
   desktopLaunch,
+  HERDR_HOLD_WORDS,
+  type HerdrHold,
+  herdrHoldsTerminal,
   isSessionId,
   pickReopenTerminal,
   type SavedSession,
@@ -220,9 +226,81 @@ export function markOpened(stateDir: string, id: string, now: number): void {
   }
 }
 
+/**
+ * hc, asked about the core that holds a terminal: the socket a resume record names (`HC_SOCKET`
+ * is the variable hc's client reads). A socket that is gone is a core that is down, and hc is not
+ * run: it starts a stopped core, and a read of the sessions must not.
+ */
+export function hcOnSocket(socket: string): HcRunner {
+  return (args, opts) => {
+    if (!existsSync(socket))
+      throw new HcError("unreachable", `The core at ${socket} is not running.`);
+    const before = process.env.HC_SOCKET;
+    process.env.HC_SOCKET = socket;
+    try {
+      return defaultHcRunner(args, opts);
+    } finally {
+      if (before === undefined) delete process.env.HC_SOCKET;
+      else process.env.HC_SOCKET = before;
+    }
+  };
+}
+
+/** What the Herdr resume records say of the sessions that could be opened again. */
+interface HerdrView {
+  /** The sessions Herdr brings back by itself, and why `--open` leaves them. */
+  holds: Map<string, HerdrHold>;
+  /** The newest terminal of a linked child, by session id: `herdr resume` brings it back. */
+  linked: Map<string, string>;
+}
+
+function holdOf(
+  record: ResumeRecord,
+  hcOn: (socket: string) => HcRunner,
+  downCores: Set<string>,
+): HerdrHold | null {
+  if (downCores.has(record.socket)) return "core";
+  try {
+    return herdrHoldsTerminal(hcGet(hcOn(record.socket), record.address)) ? "pane" : null;
+  } catch (error) {
+    if (!(error instanceof HcError)) throw error;
+    // A terminal the core does not list, or has finished, is no one's to bring back.
+    if (["not_found", "finished"].includes(error.kind)) return null;
+    downCores.add(record.socket);
+    return "core";
+  }
+}
+
+/**
+ * Asks each record's core about its terminal, for the records that name one of `candidates`. A
+ * core that fails to answer is asked once: its sessions come back when it starts.
+ */
+function readHerdr(
+  records: readonly ResumeRecord[],
+  candidates: ReadonlySet<string>,
+  hcOn: (socket: string) => HcRunner,
+): HerdrView {
+  const view: HerdrView = { holds: new Map(), linked: new Map() };
+  const downCores = new Set<string>();
+  const newestFirst = records
+    .filter((record) => candidates.has(record.sessionId))
+    .sort((a, b) => b.at - a.at);
+  for (const record of newestFirst) {
+    const hold = holdOf(record, hcOn, downCores);
+    // A terminal that has it beats a core that is down.
+    if (hold !== null && (hold === "pane" || !view.holds.has(record.sessionId)))
+      view.holds.set(record.sessionId, hold);
+    if (record.labels[KIT_LEAD] !== undefined && !view.linked.has(record.sessionId))
+      view.linked.set(record.sessionId, record.address);
+  }
+  return view;
+}
+
 export interface SessionsDeps {
   agents?: () => null | SessionAgentRow[];
   confirm?: (question: string) => boolean;
+  /** hc on the core behind a socket (`hcOnSocket`); tests give a fake. */
+  hcOnSocket?: (socket: string) => HcRunner;
   runClaude?: (args: string[]) => number;
   /** Runs a command and says whether it worked; the opener never reads a terminal. */
   spawnDetached: (argv: string[]) => { exited: Promise<number> };
@@ -441,14 +519,25 @@ export async function runSessions(
     }
   }
   const running = openNow();
+  const herdr = readHerdr(
+    listResumeRecords(paths.stateDir),
+    new Set(
+      sessions.map((session) => session.id).filter((sessionId) => running?.has(sessionId) !== true),
+    ),
+    deps.hcOnSocket ?? hcOnSocket,
+  );
   // A session this command opened a moment ago is left out: it is running now, or starting,
   // and opening it again starts a second copy of it.
   const toOpen =
     running === null
       ? []
-      : sessionsToReopen(sessions, running, machineStartedAt, RESTORE_HOURS).filter(
-          (session) => !openedRecently(paths.stateDir, session.id, deps.now),
-        );
+      : sessionsToReopen(
+          sessions,
+          running,
+          new Set(herdr.holds.keys()),
+          machineStartedAt,
+          RESTORE_HOURS,
+        ).filter((session) => !openedRecently(paths.stateDir, session.id, deps.now));
   const withWindow = new Set(
     running === null
       ? []
@@ -476,6 +565,8 @@ export async function runSessions(
 
   function stateOf(session: SavedSession): string {
     if (running?.has(session.id) === true) return "open now";
+    const hold = herdr.holds.get(session.id);
+    if (hold !== undefined) return HERDR_HOLD_WORDS[hold];
     if (withWindow.has(session)) return "CLOSED with its window — not resumed yet";
     if (session.lastWrite >= machineStartedAt) return "used since this machine started";
     if (stopped.has(session)) {
@@ -490,7 +581,13 @@ export async function runSessions(
   for (const session of sessions) {
     console.log(`  ${sessionLabel(session)}`);
     console.log(`      last used ${clock(session.lastWrite)} · ${stateOf(session)}`);
-    console.log(`      claude --resume ${session.id}     (run it in ${mainCheckout})\n`);
+    console.log(`      claude --resume ${session.id}     (run it in ${mainCheckout})`);
+    const child = herdr.holds.has(session.id) ? undefined : herdr.linked.get(session.id);
+    if (child !== undefined)
+      console.log(
+        `      ${deps.command} herdr resume ${child}     (its lead's child: keeps its link)`,
+      );
+    console.log("");
   }
 
   const reopenIn = pickReopenTerminal({

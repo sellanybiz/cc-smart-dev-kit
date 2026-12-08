@@ -19,6 +19,9 @@
  * machine started were closed by the shutdown (`docs/windows-setup.md` says what that costs).
  */
 
+import { basename } from "node:path";
+import type { Terminal } from "../herdr/hc";
+import { CLAUDE_CODE_APP } from "../herdr/labels";
 import { worktreesFolder } from "../worktrees/paths";
 
 /** One saved session, as far as its file tells. */
@@ -379,14 +382,46 @@ function newestCloseTogether(endedCleanly: SavedSession[]): SavedSession[] {
   return group.length >= 2 ? group : newest;
 }
 
-/** The saved sessions that were open when the machine stopped, or when a window closed. */
+/**
+ * Why `--open` leaves a session to Herdr, in the words the list shows: its terminal is coming
+ * back or running Claude (`pane`), or its core is down and brings the terminal back when it starts
+ * (`core`).
+ */
+export const HERDR_HOLD_WORDS = {
+  core: "Herdr brings it back when its core starts",
+  pane: "Herdr brings it back",
+} as const;
+
+export type HerdrHold = keyof typeof HERDR_HOLD_WORDS;
+
+/**
+ * Does Herdr have this terminal? Live and running Claude, or live, kept and with no process yet:
+ * the core is relaunching it. A finished terminal and a kept shell (what hc leaves when the
+ * resumed program died) are not held: nothing brings those back.
+ */
+export function herdrHoldsTerminal(terminal: Terminal): boolean {
+  if (terminal.state !== "live") return false;
+  const runsClaude =
+    terminal.status?.app === CLAUDE_CODE_APP ||
+    terminal.foreground?.name === "claude" ||
+    basename(terminal.foreground?.argv?.[0] ?? "") === "claude";
+  return runsClaude || (terminal.keep === true && (terminal.pid ?? null) === null);
+}
+
+/**
+ * The saved sessions that were open when the machine stopped, or when a window closed. `held`
+ * are the sessions Herdr brings back by itself: a second copy would fight the first.
+ */
 export function sessionsToReopen(
   sessions: SavedSession[],
   running: Set<string>,
+  held: ReadonlySet<string>,
   machineStartedAt: number,
   withinHours: number,
 ): SavedSession[] {
-  const notRunning = sessions.filter((session) => !running.has(session.id));
+  const notRunning = sessions.filter(
+    (session) => !running.has(session.id) && !held.has(session.id),
+  );
   const stopped = stoppedByRestart(notRunning, machineStartedAt, withinHours);
   const withWindow = closedWithWindow(notRunning, machineStartedAt);
   return [...stopped, ...withWindow];
