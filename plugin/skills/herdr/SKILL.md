@@ -189,17 +189,20 @@ cc-smart-dev-kit herdr send <terminal> "Follow-up [#n]: <finding> [files now hel
 
 A plan whose child is gone restarts with `cc-smart-dev-kit herdr start --plan <slug>`, plus the
 usual `--model`, `--effort`, `--mode` and brief: the child
-continues in its own worktree and branch, and takes no fresh start. It is refused while that
-child's pane still lives.
+continues in its own worktree and branch, and takes no fresh start. When the child's last
+conversation has a resume record naming this plan, the new child continues it, with this call's
+brief, model, effort and mode. The start is refused while that child's pane runs Claude or is
+coming back; a pane Herdr left as a shell is replaced.
 
 **After a restart or a power cut,** Herdr brings kept terminals back as the same conversations, and
 a session that was working continues by itself. Run `cc-smart-dev-kit herdr list` and read each
 child's state. `coming back`: Herdr is relaunching it, so wait and look again. `shell` (`wait`
-returns at once with "came back without Claude"), or gone with a resume record: run
-`cc-smart-dev-kit herdr resume <terminal>`, or `herdr start --plan <slug>` for a plan child. Never
-start a fresh child for one that can resume, and never `herdr stop` one that is coming back. A
-refusal names its fix: a child started before resume existed has no record, and then a fresh start
-is right. Resume needs hc 0.1.23 or newer, on Linux or macOS.
+names it as "came back without Claude" with its fix and keeps waiting for the other children), or
+gone with a resume record: run `cc-smart-dev-kit herdr resume <terminal>` in your own session, or
+`herdr start --plan <slug>` for a plan child. Never start a fresh child for one that can resume,
+and never `herdr stop` one that is coming back. A refusal names its fix: a child started before
+resume existed has no record, and then a fresh start is right. Resume needs a core at hc 0.1.23 or
+newer, on Linux or macOS.
 
 `cc-smart-dev-kit herdr stop <terminal>` stops and removes an owned linked terminal. Its
 worktree remains; cleanup is a separate `cc-smart-dev-kit worktrees --clean` decision.

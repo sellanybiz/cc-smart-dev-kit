@@ -12,9 +12,10 @@ in your own terminal after the update; the user guide is [README.md](README.md).
   the same conversation, the lead and its children alike.
   - A new hook, `herdr-resume`, tells Herdr's core how to resume each session: at every session
     start (so a `/clear` reports the new conversation), and when the session's background agents
-    start or stop. It acts only inside a Herdr terminal, for a session a person sees, off Windows.
-    It writes one private record file and one report to its own terminal; it never asks, and a
-    failure is one stderr line.
+    start or stop (a compaction keeps them). It acts only inside a Herdr terminal, for a session a
+    person sees, off Windows. It writes one private record file, under a lock so builders that start
+    together all stay in it, and one report to its own terminal; it never asks, and a failure is
+    one stderr line. It also empties the terminal's token in the commands Claude runs.
   - **A session that was working continues by itself.** One cut off mid-turn continues that turn
     (Claude Code's own interrupted-turn resume). A lead whose background agents were running takes
     one turn to check what they finished and start again what is needed. An idle session comes
@@ -23,15 +24,18 @@ in your own terminal after the update; the user guide is [README.md](README.md).
     effort and brief folder.
   - `herdr list` shows two new states: **coming back** (Herdr is restarting it: wait) and
     **shell** (the pane came back without Claude). `herdr send` and `herdr wait` say so and give
-    the fix, never `herdr stop`.
-  - New verb: `herdr resume <terminal>` brings a child's conversation back by hand, in the same
-    terminal, when the automatic resume could not. `herdr start --plan` resumes the plan's earlier
-    child conversation instead of starting a new one, and `herdr stop` removes the record, so a
+    the fix, never `herdr stop`; `wait` goes on waiting for the other children.
+  - New verb: `herdr resume <terminal>` brings a child's conversation back by hand, in a new
+    terminal (a new address, with the same name and labels), when the automatic resume could not.
+    `herdr start --plan` continues the plan's earlier child conversation instead of starting a new
+    one, with your new brief, model, effort and mode, and `herdr stop` removes the record, so a
     stopped child stays stopped.
-  - `doctor` says whether the current Herdr terminal comes back after a restart.
+  - `doctor` says whether the current Herdr terminal comes back after a restart, judged from hc
+    alone, and never starts a stopped core.
   - `sessions --open` leaves alone the sessions Herdr brings back itself. It never reopens a lead's
-    child as a plain window (that would lose its lead); it prints `herdr resume <terminal>` for it.
-- **What to run:** `hc --version`. Resume needs hc 0.1.23 or newer; below that, run `hc update`.
+    child as a plain window (that would lose its lead): that child's line prints
+    `herdr resume <terminal>`, to run in its lead's own session, in place of `claude --resume`.
+- **What to run:** `hc --version`. Resume needs a core at hc 0.1.23 or newer (its own version, not only the `hc` command's); below that, run `hc update`.
   Children started before this version are not kept: they need a new `herdr start` after a restart.
 
 ## 7.0.0
