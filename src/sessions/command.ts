@@ -16,7 +16,7 @@ import { terminalPrompts } from "../cli/ui/prompt";
 import { currentTerminal } from "../cli/ui/terminal";
 import { HcError, type HcRunner, hcGet, hcRunnerWith } from "../herdr/hc";
 import { KIT_LEAD } from "../herdr/labels";
-import { paneLife } from "../herdr/plans";
+import { paneLife } from "../herdr/pane-life";
 import { listResumeRecords, type ResumeRecord } from "../herdr/resume";
 import { type ListedWorktree, listWorktrees, realPath } from "../hooks/git";
 import { liveSessions } from "../hooks/sessions";

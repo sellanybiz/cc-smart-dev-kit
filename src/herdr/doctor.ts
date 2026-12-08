@@ -15,7 +15,7 @@ import {
   type Terminal,
 } from "./hc";
 import { KIT_INDEPENDENT, KIT_LEAD } from "./labels";
-import { paneLife } from "./plans";
+import { paneLife } from "./pane-life";
 
 /**
  * Whether this terminal, the one the session runs in, comes back after a restart: the core keeps

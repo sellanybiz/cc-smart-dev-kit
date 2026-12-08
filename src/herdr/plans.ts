@@ -62,9 +62,10 @@ import type { ClaimProcess, Who, WorkTask } from "../tasks/work/types";
 import { baseBranch } from "../worktrees/command";
 import { inDefaultFolder, worktreePath } from "../worktrees/paths";
 import { type PullRequestState, pullRequestState } from "../worktrees/scan";
-import { HcError, type HcRunner, hcGet, hcList, type Terminal } from "./hc";
-import { CLAUDE_CODE_APP, HERDR_AGENT_PREFIX, isHerdrAgent, KIT_PLAN, parseLeadId } from "./labels";
+import { HcError, type HcRunner, hcGet, hcList } from "./hc";
+import { HERDR_AGENT_PREFIX, isHerdrAgent, KIT_PLAN, parseLeadId } from "./labels";
 import { launchedHere } from "./launch-record";
+import { paneLife, WAIT_FOR_RETURN } from "./pane-life";
 import { planStartCommand } from "./start-words";
 
 /** How often `herdr plans --wait` looks again: a gh call per plan with a child, so not often. */
@@ -1197,52 +1198,6 @@ export interface PlansEnv {
   pr?: PrReader;
   /** `plans.mergeFiles`, `plans.appendOnly` and case; tests fake the committed read. */
   filesCheck?: (cwd: string) => OverlapCheck;
-}
-
-/** Whether hc shows a terminal running Claude Code: its app, or the program in the foreground. */
-export function isLiveClaude(t: Terminal | null | undefined): t is Terminal {
-  return t != null && runsClaude(t);
-}
-function runsClaude(t: Terminal): boolean {
-  return (
-    t.state === "live" &&
-    (t.status?.app === CLAUDE_CODE_APP ||
-      t.foreground?.name === "claude" ||
-      basename(t.foreground?.argv?.[0] ?? "") === "claude")
-  );
-}
-
-/**
- * Where a child's terminal stands, the one reader every verb shares: `claude` (live and running
- * Claude, or a launch on its way to it), `coming-back` (kept and live with no process: Herdr is
- * restarting it after a restart), `shell` (kept and live, but Claude is not what runs: Herdr
- * brought the pane back without it), `gone` (finished, or not listed).
- */
-export type PaneLife = "claude" | "coming-back" | "shell" | "gone";
-export function paneLife(terminal: Terminal | null | undefined): PaneLife {
-  if (terminal == null || terminal.state !== "live") return "gone";
-  if (runsClaude(terminal)) return "claude";
-  // A live pane Herdr does not keep is a launch that has not reached Claude yet.
-  if (terminal.keep !== true) return "claude";
-  return terminal.pid == null ? "coming-back" : "shell";
-}
-
-/** The fix for a child Herdr is restarting: it never says `herdr stop`. */
-export const WAIT_FOR_RETURN = `Herdr is bringing it back; wait, then look again: ${COMMAND} herdr list`;
-
-/** What a terminal that is live but not running Claude says, with its fix; null for any other life. */
-export function paneNotRunning(
-  life: PaneLife,
-  address: string,
-): { why: string; fix: string } | null {
-  if (life === "coming-back")
-    return { why: `${address} is coming back after a restart.`, fix: WAIT_FOR_RETURN };
-  if (life === "shell")
-    return {
-      why: `${address} is a shell: Claude is not running in it.`,
-      fix: `bring its conversation back: ${COMMAND} herdr resume ${address}`,
-    };
-  return null;
 }
 
 /** The core and address a plan's `agent` names (`herdr:<core>/<address>`), or null for any other agent. */

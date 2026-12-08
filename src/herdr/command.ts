@@ -73,20 +73,22 @@ import {
 import { writeLaunchRecord } from "./launch-record";
 import { MachinesFileError, machineRule, readMachines, writeMachines } from "./machines";
 import {
+  isLiveClaude,
+  type PaneLife,
+  paneLife,
+  paneNotRunning,
+  WAIT_FOR_RETURN,
+} from "./pane-life";
+import {
   confirmClaim,
   herdrAgentOf,
-  isLiveClaude,
   openPlansWorld,
-  type PaneLife,
   type PlanStart,
   type PlansEnv,
   type PlansWorld,
-  paneLife,
-  paneNotRunning,
   prepareStart,
   runPlans,
   UNKNOWN_BASE,
-  WAIT_FOR_RETURN,
 } from "./plans";
 import {
   encodeChildLaunch,
