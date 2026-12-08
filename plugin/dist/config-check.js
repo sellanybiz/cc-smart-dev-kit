@@ -5745,7 +5745,7 @@ var COMMAND = "cc-smart-dev-kit";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.0.0",
+  version: "7.1.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -7585,6 +7585,7 @@ var PLUGIN_HOOK_NAMES = [
   "verify-gate",
   "keep-going",
   "agent-usage",
+  "herdr-resume",
   "worktree-leftovers",
   "session-name",
   "task-start"
@@ -7796,7 +7797,7 @@ function parseWorkflowText(text, file) {
 }
 
 // src/entries/config-check.ts
-var FINGERPRINT = "cd557fdd80feaa20e29f56fa34ef471daca166fbe1740996ac34e86377e344f2";
+var FINGERPRINT = "0c1a4654c6b0bed8daf22c1a1e7c28d6d7f1e8b326f6ceb9a31fa31f8f7ed6d5";
 function answerOf(parse, isConfigError) {
   try {
     return { ok: true, value: parse(), fingerprint: FINGERPRINT };

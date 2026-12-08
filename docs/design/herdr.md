@@ -19,7 +19,8 @@ own pane, and the lead never relays it (4.10.1). The user workflow is
 | `waiter.ts` | The one live `herdr wait` for a lead: a lock in `<stateDir>/herdr/waiters/`, and the details a second wait reports (§ Waiting without polling). |
 | `start-words.ts` | The `herdr start --plan` line the kit suggests (`planStartCommand`), printed by `herdr plans` and the keep-going hook; it imports only the command name and the shell quoter, so a hook can carry it. |
 | `launch-record.ts` | herdr's own record of each worktree it launched a child in, so a plan's binding check trusts only a path it made (`launchedHere`). |
-| `plans.ts` | The live side of plan hand-outs: the gates only git, gh and hc can answer, the start's reservation, `herdr plans` (§ Handing out plans), and `paneLife`, the one pane state every verb reads (§ Coming back after a restart). |
+| `plans.ts` | The live side of plan hand-outs: the gates only git, gh and hc can answer, the start's reservation, `herdr plans` (§ Handing out plans). |
+| `pane-life.ts` | `paneLife`, the one pane state every verb, `doctor` and `sessions --open` read, with its words (§ Coming back after a restart). A small module of its own, so the sessions code the portal carries does not pull in `plans.ts`. |
 | `resume.ts` | The resume contract, zod-free so a hook can import it: the OSC 7577 report, the resume command, a child's launch facts and the resume record (§ Coming back after a restart). |
 | `command.ts` | All ten verbs, dialog parsing and the event-stream barrier. |
 | `doctor.ts` | Optional hc discovery and conservative diagnostics, and whether this terminal comes back after a restart. |
@@ -656,7 +657,7 @@ after 24 hours. `herdr list` prunes the records of this core's terminals that th
 lists and that are older than seven days. `herdr stop` removes the terminal's record, so a stop
 stays final. Without `HC_TERMINAL_SOCKET` (a session outside Herdr) no record is read or written.
 
-**Pane states.** `herdr` reads one state for every child terminal (`paneLife` in `plans.ts`), and
+**Pane states.** `herdr` reads one state for every child terminal (`paneLife` in `pane-life.ts`), and
 every verb says the same about it:
 
 | State | hc shows | What the kit says |

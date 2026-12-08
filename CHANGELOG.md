@@ -3,6 +3,37 @@
 What each release changed, newest first. A release's **What to run** steps are the ones to do
 in your own terminal after the update; the user guide is [README.md](README.md).
 
+## 7.1.0
+
+- **Herdr sessions come back as the same conversation after a crash, a power cut or a
+  restart.** You said: "after crash or power cut or restart i open herdr i want my all claude
+  sessions to appear and auto resume which was in working before". When Herdr's core starts
+  again, every Claude session in a kept Herdr terminal comes back in place: the same terminal,
+  the same conversation, the lead and its children alike.
+  - A new hook, `herdr-resume`, tells Herdr's core how to resume each session: at every session
+    start (so a `/clear` reports the new conversation), and when the session's background agents
+    start or stop. It acts only inside a Herdr terminal, for a session a person sees, off Windows.
+    It writes one private record file and one report to its own terminal; it never asks, and a
+    failure is one stderr line.
+  - **A session that was working continues by itself.** One cut off mid-turn continues that turn
+    (Claude Code's own interrupted-turn resume). A lead whose background agents were running takes
+    one turn to check what they finished and start again what is needed. An idle session comes
+    back idle, with nothing re-run.
+  - `herdr start` now keeps each child it starts (`--keep`), and a child comes back with its model,
+    effort and brief folder.
+  - `herdr list` shows two new states: **coming back** (Herdr is restarting it: wait) and
+    **shell** (the pane came back without Claude). `herdr send` and `herdr wait` say so and give
+    the fix, never `herdr stop`.
+  - New verb: `herdr resume <terminal>` brings a child's conversation back by hand, in the same
+    terminal, when the automatic resume could not. `herdr start --plan` resumes the plan's earlier
+    child conversation instead of starting a new one, and `herdr stop` removes the record, so a
+    stopped child stays stopped.
+  - `doctor` says whether the current Herdr terminal comes back after a restart.
+  - `sessions --open` leaves alone the sessions Herdr brings back itself. It never reopens a lead's
+    child as a plain window (that would lose its lead); it prints `herdr resume <terminal>` for it.
+- **What to run:** `hc --version`. Resume needs hc 0.1.23 or newer; below that, run `hc update`.
+  Children started before this version are not kept: they need a new `herdr start` after a restart.
+
 ## 7.0.0
 
 - **claude-mem leaves the kit.** You said: "we need to drop claude-mem support and all of it

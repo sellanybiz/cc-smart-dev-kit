@@ -7,7 +7,7 @@ var COMMAND = "cc-smart-dev-kit";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.0.0",
+  version: "7.1.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -188,6 +188,12 @@ function startDetached(platform, argv, options) {
   } catch (error) {
     options.onError(error instanceof Error ? error.message : String(error));
   }
+}
+
+// src/hooks/session-pid.ts
+function sessionPid(env, ppid) {
+  const pid = Number(env.CLAUDE_PID ?? ppid);
+  return Number.isInteger(pid) && pid > 1 ? pid : null;
 }
 
 // src/portal/session-start.ts
@@ -9743,10 +9749,6 @@ function startPortalAtSessionStart(deps) {
 // src/entries/update-check.ts
 var env = process.env;
 var paths = cliPaths(env);
-function sessionPid() {
-  const pid = Number(env.CLAUDE_PID ?? process.ppid);
-  return Number.isInteger(pid) && pid > 1 ? pid : null;
-}
 if (process.argv.includes("--background")) {
   const which = (command) => Bun.which(command, { PATH: env.PATH ?? "" });
   const run = capturingRunner(env, paths.home);
@@ -9765,7 +9767,7 @@ if (process.argv.includes("--background")) {
       paths,
       env,
       nowMs: Date.now(),
-      sessionPid: sessionPid(),
+      sessionPid: sessionPid(env, process.ppid),
       source,
       version: VERSION,
       spawnBackground: () => {

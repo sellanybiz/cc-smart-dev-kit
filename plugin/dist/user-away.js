@@ -721,7 +721,7 @@ import { dirname as dirname3, join as join7 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.0.0",
+  version: "7.1.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -738,7 +738,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "cd557fdd80feaa20e29f56fa34ef471daca166fbe1740996ac34e86377e344f2";
+var PARSER_FINGERPRINT = "0c1a4654c6b0bed8daf22c1a1e7c28d6d7f1e8b326f6ceb9a31fa31f8f7ed6d5";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -7068,6 +7068,13 @@ import { join as join9 } from "path";
 
 // src/jobs/ancestry.ts
 import { readFileSync as readFileSync7 } from "fs";
+
+// src/worktrees/machine-facts.ts
+var OUR_TOOLS = new Set(["git", "docker", "ps", "powershell", "pgrep"]);
+var SHELL_NAMES = new Set(["sh", "bash", "zsh", "dash", "fish", "ksh", "pwsh", "powershell"]);
+var LIST_PROGRAMS = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " + "Get-CimInstance Win32_Process | Where-Object ExecutablePath | " + 'ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.ExecutablePath)" }';
+
+// src/jobs/ancestry.ts
 function readProcStat(pid) {
   try {
     return readFileSync7(`/proc/${String(pid)}/stat`, "utf8");
@@ -8918,6 +8925,7 @@ var PLUGIN_HOOK_NAMES = [
   "verify-gate",
   "keep-going",
   "agent-usage",
+  "herdr-resume",
   "worktree-leftovers",
   "session-name",
   "task-start"
