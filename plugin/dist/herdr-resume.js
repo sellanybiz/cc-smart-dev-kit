@@ -142,8 +142,8 @@ function maskedLine(text, known, max, options = {}) {
 }
 
 // src/project/locate.ts
-import { existsSync as existsSync3, realpathSync as realpathSync2, statSync as statSync2 } from "fs";
-import { join as join4 } from "path";
+import { existsSync as existsSync3, realpathSync as realpathSync2, statSync as statSync3 } from "fs";
+import { join as join5 } from "path";
 
 // src/path-compare.ts
 var IGNORE_CASE = process.platform === "win32";
@@ -168,6 +168,20 @@ function gitEnv(base) {
   return env;
 }
 
+// src/setup/lock.ts
+import {
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readlinkSync,
+  statSync,
+  unlinkSync,
+  writeSync
+} from "fs";
+import { hostname } from "os";
+import { join as join3 } from "path";
+
 // src/setup/file-mode.ts
 import { chmodSync, fchmodSync } from "fs";
 function failureIsFatal(platform) {
@@ -187,41 +201,246 @@ function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
 
 // src/setup/lock.ts
 var FALLBACK_STALE_MS = 10 * 60 * 1000;
+var LOCK_FILE = "lock";
+var TAKEOVER_SUFFIX = ".takeover";
+
+class LockBusyError extends Error {
+  name = "LockBusyError";
+}
+function procStartTime(pid) {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    const start = fields[22 - 3];
+    return start && /^\d+$/.test(start) ? start : null;
+  } catch {
+    return null;
+  }
+}
+function psStartTime(pid) {
+  try {
+    const result = Bun.spawnSync(["ps", "-o", "lstart=", "-p", String(pid)], {
+      env: { ...process.env, LC_ALL: "C" },
+      stdout: "pipe",
+      stderr: "ignore"
+    });
+    const text = result.stdout.toString().trim();
+    return result.exitCode === 0 && text !== "" ? text : null;
+  } catch {
+    return null;
+  }
+}
+function processStartTime(pid, like) {
+  if (like === undefined || like.startsWith("proc:")) {
+    const proc = procStartTime(pid);
+    if (proc !== null)
+      return `proc:${proc}`;
+  }
+  if (like === undefined || like.startsWith("ps:")) {
+    const ps = psStartTime(pid);
+    if (ps !== null)
+      return `ps:${ps}`;
+  }
+  return null;
+}
+function ownPidNamespace() {
+  try {
+    return readlinkSync("/proc/self/ns/pid");
+  } catch {
+    return null;
+  }
+}
+var ownPidns;
+function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+function parseLock(text) {
+  try {
+    const parsed = JSON.parse(text);
+    if (typeof parsed.pid !== "number" || typeof parsed.time !== "number" || typeof parsed.token !== "string") {
+      return null;
+    }
+    return {
+      pid: parsed.pid,
+      startTime: typeof parsed.startTime === "string" ? parsed.startTime : null,
+      host: typeof parsed.host === "string" ? parsed.host : "",
+      pidns: typeof parsed.pidns === "string" ? parsed.pidns : null,
+      time: parsed.time,
+      token: parsed.token
+    };
+  } catch {
+    return null;
+  }
+}
+function readHeld(file) {
+  let stat;
+  try {
+    stat = statSync(file);
+  } catch (error) {
+    if (error.code === "ENOENT")
+      return null;
+    throw error;
+  }
+  let info;
+  try {
+    info = parseLock(readFileSync(file, "utf8"));
+  } catch (error) {
+    const code = error.code;
+    if (code === "ENOENT")
+      return null;
+    if (code !== "EACCES" && code !== "EPERM")
+      throw error;
+    info = null;
+  }
+  return { info, ino: stat.ino, mtimeMs: stat.mtimeMs, size: stat.size };
+}
+function sameHeld(a, b) {
+  if (a.info && b.info)
+    return a.info.token === b.info.token;
+  if (a.info || b.info)
+    return false;
+  return a.ino === b.ino && a.mtimeMs === b.mtimeMs && a.size === b.size;
+}
+function holderIsGone(holder, lastSeenMs, fallbackStaleMs, startTimeOf = processStartTime) {
+  const oldEnough = Date.now() - lastSeenMs > fallbackStaleMs;
+  if (holder === null || holder.host !== hostname())
+    return oldEnough;
+  ownPidns ??= ownPidNamespace();
+  const theirs = holder.pidns ?? null;
+  if (theirs !== null && ownPidns !== null && theirs !== ownPidns)
+    return oldEnough;
+  if (!isAlive(holder.pid))
+    return true;
+  if (holder.startTime === null)
+    return oldEnough;
+  const now = startTimeOf(holder.pid, holder.startTime);
+  if (now === null)
+    return oldEnough;
+  return now !== holder.startTime;
+}
+function isStale(held, fallbackStaleMs) {
+  return holderIsGone(held.info, held.info?.time ?? held.mtimeMs, fallbackStaleMs);
+}
+function tryCreate(file, info, mode) {
+  let fd;
+  try {
+    fd = openSync(file, "wx", mode);
+  } catch (error) {
+    if (error.code === "EEXIST")
+      return false;
+    throw error;
+  }
+  try {
+    setFileMode(fd, mode);
+    writeSync(fd, JSON.stringify(info));
+  } finally {
+    closeSync(fd);
+  }
+  return true;
+}
+var ownStartTime;
+function currentHolder() {
+  ownStartTime ??= processStartTime(process.pid);
+  ownPidns ??= ownPidNamespace();
+  return { pid: process.pid, startTime: ownStartTime, host: hostname(), pidns: ownPidns };
+}
+function newLockInfo() {
+  return { ...currentHolder(), time: Date.now(), token: crypto.randomUUID() };
+}
+function takeOverStale(file, judged, fallbackStaleMs, mode) {
+  const claim = `${file}${TAKEOVER_SUFFIX}`;
+  const me = newLockInfo();
+  if (!tryCreate(claim, me, mode)) {
+    const other = readHeld(claim);
+    if (other && isStale(other, fallbackStaleMs)) {
+      const again = readHeld(claim);
+      if (again && sameHeld(again, other))
+        unlinkSync(claim);
+    }
+    return false;
+  }
+  try {
+    const now = readHeld(file);
+    if (now && sameHeld(now, judged))
+      unlinkSync(file);
+    return true;
+  } finally {
+    if (readHeld(claim)?.info?.token === me.token)
+      unlinkSync(claim);
+  }
+}
+async function withLock(stateDir, fn, options = {}) {
+  mkdirSync(stateDir, { recursive: true });
+  const file = join3(stateDir, LOCK_FILE);
+  const mine = newLockInfo();
+  const deadline = Date.now() + (options.waitMs ?? 0);
+  const fallbackStaleMs = options.fallbackStaleMs ?? FALLBACK_STALE_MS;
+  const mode = options.mode ?? 384;
+  for (;; ) {
+    mine.time = Date.now();
+    if (tryCreate(file, mine, mode))
+      break;
+    const held = readHeld(file);
+    if (held === null)
+      continue;
+    if (isStale(held, fallbackStaleMs) && takeOverStale(file, held, fallbackStaleMs, mode)) {
+      continue;
+    }
+    if (Date.now() >= deadline) {
+      const info = held.info;
+      const where = info && info.host !== hostname() ? ` on ${info.host || "another host"}` : "";
+      const who = info ? `process ${info.pid}${where}` : "another run";
+      throw new LockBusyError(`cc-smart-dev-kit is busy: ${who} holds ${file}. Wait for it to finish, then try again.`);
+    }
+    await Bun.sleep(100);
+  }
+  try {
+    return await fn();
+  } finally {
+    if (readHeld(file)?.info?.token === mine.token)
+      unlinkSync(file);
+  }
+}
 
 // src/setup/write.ts
 import {
-  closeSync,
+  closeSync as closeSync2,
   existsSync,
   fsyncSync,
   lstatSync,
-  mkdirSync,
-  openSync,
+  mkdirSync as mkdirSync2,
+  openSync as openSync2,
   readdirSync,
-  readFileSync,
-  readlinkSync,
+  readFileSync as readFileSync2,
+  readlinkSync as readlinkSync2,
   realpathSync,
   renameSync,
-  statSync,
-  unlinkSync,
+  statSync as statSync2,
+  unlinkSync as unlinkSync2,
   writeFileSync
 } from "fs";
-import { basename, dirname, join as join3, resolve } from "path";
+import { basename, dirname, join as join4, resolve } from "path";
 function writeTemp(file, content, mode) {
   const dir = dirname(file);
-  mkdirSync(dir, { recursive: true });
-  const temp = join3(dir, `.${basename(file)}.cc-smart-dev-kit-tmp-${process.pid}-${crypto.randomUUID()}`);
+  mkdirSync2(dir, { recursive: true });
+  const temp = join4(dir, `.${basename(file)}.cc-smart-dev-kit-tmp-${process.pid}-${crypto.randomUUID()}`);
   try {
-    const fd = openSync(temp, "wx", mode);
+    const fd = openSync2(temp, "wx", mode);
     try {
       writeFileSync(fd, content);
       fsyncSync(fd);
     } finally {
-      closeSync(fd);
+      closeSync2(fd);
     }
     setFileMode(temp, mode);
   } catch (error) {
     if (existsSync(temp))
-      unlinkSync(temp);
+      unlinkSync2(temp);
     throw error;
   }
   return temp;
@@ -233,7 +452,7 @@ function atomicWrite(file, content, mode, beforeRename) {
     renameSync(temp, file);
   } catch (error) {
     if (existsSync(temp))
-      unlinkSync(temp);
+      unlinkSync2(temp);
     throw error;
   }
 }
@@ -268,7 +487,7 @@ function parseWorktreeList(porcelain) {
 import { existsSync as existsSync2 } from "fs";
 
 // src/setup/user-json.ts
-import { readFileSync as readFileSync2 } from "fs";
+import { readFileSync as readFileSync3 } from "fs";
 var BOM = "\uFEFF";
 function withoutBom(text) {
   return text.startsWith(BOM) ? text.slice(BOM.length) : text;
@@ -277,7 +496,7 @@ function parseUserJson(text) {
   return JSON.parse(withoutBom(text));
 }
 function readUserJson(file) {
-  return parseUserJson(readFileSync2(file, "utf8"));
+  return parseUserJson(readFileSync3(file, "utf8"));
 }
 
 // src/project/config-facts.ts
@@ -391,7 +610,7 @@ function checkoutRoots(parts) {
   return { commonDir, isWorktree: realpathSync2(parts.gitDir) !== commonDir, root };
 }
 function locateCheckout(cwd, options = {}) {
-  if (!existsSync3(cwd) || !statSync2(cwd).isDirectory()) {
+  if (!existsSync3(cwd) || !statSync3(cwd).isDirectory()) {
     throw new Error(`resolveProject: ${cwd} is not a folder`);
   }
   const git = gitIn(cwd, gitEnv(options.env ?? process.env), undefined, options.timeFor);
@@ -422,12 +641,12 @@ function locateCheckout(cwd, options = {}) {
 }
 function projectFileFor(checkout) {
   const { root, mainCheckout } = checkout;
-  const own = join4(root, CONFIG_PATH);
+  const own = join5(root, CONFIG_PATH);
   if (existsSync3(own))
     return own;
   if (mainCheckout === null || mainCheckout === root)
     return null;
-  const main = join4(mainCheckout, CONFIG_PATH);
+  const main = join5(mainCheckout, CONFIG_PATH);
   return existsSync3(main) ? main : null;
 }
 function ownHooksOf(checkout) {
@@ -436,10 +655,10 @@ function ownHooksOf(checkout) {
 }
 
 // src/hooks/ask-log.ts
-import { join as join5 } from "path";
+import { join as join6 } from "path";
 
 // src/hooks/jsonl-log.ts
-import { appendFileSync, mkdirSync as mkdirSync2, readFileSync as readFileSync3, statSync as statSync3 } from "fs";
+import { appendFileSync, mkdirSync as mkdirSync3, readFileSync as readFileSync4, statSync as statSync4 } from "fs";
 import { dirname as dirname2 } from "path";
 
 // src/update/state.ts
@@ -452,19 +671,19 @@ var UNREACHABLE_FAILS_AFTER_MS = UNREACHABLE_FAILS_AFTER_HOURS * 60 * 60 * 1000;
 function cutBack(file) {
   let size;
   try {
-    size = statSync3(file).size;
+    size = statSync4(file).size;
   } catch {
     return;
   }
   if (size <= LOG_MAX_BYTES)
     return;
-  const text = readFileSync3(file, "utf8");
+  const text = readFileSync4(file, "utf8");
   const keep = text.slice(text.length - LOG_MAX_BYTES / 2);
   atomicWrite(file, keep.slice(keep.indexOf(`
 `) + 1), 384);
 }
 function appendJsonLine(file, value) {
-  mkdirSync2(dirname2(file), { recursive: true, mode: 448 });
+  mkdirSync3(dirname2(file), { recursive: true, mode: 448 });
   cutBack(file);
   appendFileSync(file, `${JSON.stringify(value)}
 `, { mode: 384 });
@@ -474,7 +693,7 @@ function appendJsonLine(file, value) {
 var ASK_LOG_FILE = "guard-asks.jsonl";
 var ASK_REASON_MAX = 200;
 function askLogFile(stateDir) {
-  return join5(stateDir, ASK_LOG_FILE);
+  return join6(stateDir, ASK_LOG_FILE);
 }
 function appendAsk(file, ask) {
   appendJsonLine(file, ask);
@@ -486,13 +705,13 @@ import {
   accessSync,
   constants,
   existsSync as existsSync4,
-  mkdirSync as mkdirSync3,
+  mkdirSync as mkdirSync4,
   readdirSync as readdirSync2,
-  readFileSync as readFileSync4,
-  statSync as statSync4,
-  unlinkSync as unlinkSync2
+  readFileSync as readFileSync5,
+  statSync as statSync5,
+  unlinkSync as unlinkSync3
 } from "fs";
-import { dirname as dirname3, join as join6 } from "path";
+import { dirname as dirname3, join as join7 } from "path";
 
 // src/build-info/index.ts
 var info = {
@@ -528,8 +747,8 @@ function reinstallMessage(why) {
   return `The plugin's config checker is not usable (${why}): run \`${PLUGIN_INSTALL_COMMAND}\` to reinstall the plugin, then try again.`;
 }
 async function loadSibling() {
-  const built = join6(import.meta.dir, "config-check.js");
-  const entry = existsSync4(built) ? built : join6(import.meta.dir, "..", "entries", "config-check.ts");
+  const built = join7(import.meta.dir, "config-check.js");
+  const entry = existsSync4(built) ? built : join7(import.meta.dir, "..", "entries", "config-check.ts");
   const loaded = await import(entry);
   for (const name of ["checkProjectText", "checkWorkflowText"]) {
     if (typeof loaded[name] !== "function") {
@@ -545,7 +764,7 @@ ${kind}
 }
 function readEntry(file, key, kind) {
   try {
-    const entry = JSON.parse(readFileSync4(file, "utf8"));
+    const entry = JSON.parse(readFileSync5(file, "utf8"));
     if (entry?.format !== ENTRY_FORMAT || entry.key !== key || entry.kind !== kind)
       return null;
     const { value } = entry;
@@ -558,43 +777,43 @@ function readEntry(file, key, kind) {
 function prune(dir, nowMs) {
   const entries = [];
   for (const name of readdirSync2(dir)) {
-    const path = join6(dir, name);
+    const path = join7(dir, name);
     try {
       if (TEMP_NAME.test(name)) {
-        if (nowMs - statSync4(path).mtimeMs > CHECKED_TEMP_MAX_AGE_MS)
-          unlinkSync2(path);
+        if (nowMs - statSync5(path).mtimeMs > CHECKED_TEMP_MAX_AGE_MS)
+          unlinkSync3(path);
       } else if (name.endsWith(".json")) {
-        entries.push({ path, mtimeMs: statSync4(path).mtimeMs });
+        entries.push({ path, mtimeMs: statSync5(path).mtimeMs });
       }
     } catch {}
   }
   entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
   for (const old of entries.slice(0, Math.max(0, entries.length - (CHECKED_CACHE_LIMIT - 1)))) {
     try {
-      unlinkSync2(old.path);
+      unlinkSync3(old.path);
     } catch {}
   }
 }
 function writeEntry(dir, key, kind, value) {
   try {
     if (!existsSync4(dir)) {
-      mkdirSync3(dir, { recursive: true, mode: 448 });
+      mkdirSync4(dir, { recursive: true, mode: 448 });
       setFileMode(dir, 448);
     }
     prune(dir, Date.now());
     const entry = { format: ENTRY_FORMAT, key, kind, value };
-    atomicWrite(join6(dir, `${key}.json`), JSON.stringify(entry), 384);
+    atomicWrite(join7(dir, `${key}.json`), JSON.stringify(entry), 384);
   } catch {}
 }
 async function loadCheckedFile(file, kind, { paths }) {
   if (!existsSync4(file))
     return { ok: true, value: null, fact: "none" };
-  const bytes = readFileSync4(file);
+  const bytes = readFileSync5(file);
   const cacheable = bytes.length <= CHECKED_FILE_MAX_BYTES;
-  const dir = join6(paths.stateDir, CHECKED_DIR);
+  const dir = join7(paths.stateDir, CHECKED_DIR);
   const key = checkedKey(PARSER_FINGERPRINT, kind, bytes);
   if (cacheable) {
-    const hit = readEntry(join6(dir, `${key}.json`), key, kind);
+    const hit = readEntry(join7(dir, `${key}.json`), key, kind);
     if (hit !== null)
       return { ok: true, value: hit, fact: "cached" };
   }
@@ -784,23 +1003,22 @@ async function runHookEntry(spec) {
 import { spawnSync } from "child_process";
 import {
   appendFileSync as appendFileSync3,
-  closeSync as closeSync2,
+  closeSync as closeSync3,
   constants as constants2,
-  openSync as openSync2,
-  readFileSync as readFileSync8,
-  readlinkSync as readlinkSync2,
-  writeSync
+  openSync as openSync3,
+  readFileSync as readFileSync9,
+  readlinkSync as readlinkSync3,
+  writeSync as writeSync2
 } from "fs";
-import { join as join10 } from "path";
 
 // src/herdr/resume.ts
 import { createHash as createHash2 } from "crypto";
-import { readdirSync as readdirSync3, readFileSync as readFileSync5, rmSync } from "fs";
-import { isAbsolute, join as join8 } from "path";
+import { mkdirSync as mkdirSync6, readdirSync as readdirSync3, readFileSync as readFileSync6, rmSync } from "fs";
+import { isAbsolute, join as join9 } from "path";
 
 // src/herdr/brief.ts
-import { chmodSync as chmodSync2, mkdirSync as mkdirSync4 } from "fs";
-import { dirname as dirname4, join as join7 } from "path";
+import { chmodSync as chmodSync2, mkdirSync as mkdirSync5 } from "fs";
+import { dirname as dirname4, join as join8 } from "path";
 
 // src/mcp/task-server-name.ts
 var TASKS_SERVER_NAME = `${COMMAND}-tasks`;
@@ -817,7 +1035,7 @@ var PLAN_FILES_WORDS = `Plan task only: the repo-relative paths the plan changes
 // src/herdr/brief.ts
 async function writePrivate(file, text) {
   const folder = dirname4(file);
-  mkdirSync4(folder, { recursive: true, mode: 448 });
+  mkdirSync5(folder, { recursive: true, mode: 448 });
   chmodSync2(folder, 448);
   atomicWrite(file, text, 384);
 }
@@ -848,18 +1066,22 @@ var KIT_HERDR_CHILD = "KIT_HERDR_CHILD";
 function encodeChildLaunch(child) {
   return JSON.stringify(child);
 }
-function isText(value) {
-  return typeof value === "string" && value !== "";
+function childLaunchEnv(child) {
+  return `${KIT_HERDR_CHILD}=${encodeChildLaunch(child)}`;
 }
 function childLaunchOf(value) {
   if (typeof value !== "object" || value === null)
     return null;
-  const { v, addDir, model, effort, worktree } = value;
-  if (v !== 1 || !isText(addDir) || !isText(model) || !isText(effort))
+  const fields = value;
+  const addDir = stringField(fields.addDir);
+  const model = stringField(fields.model);
+  const effort = stringField(fields.effort);
+  if (fields.v !== 1 || addDir === null || model === null || effort === null)
     return null;
-  if (worktree === undefined)
-    return { v, addDir, model, effort };
-  return isText(worktree) ? { v, addDir, model, effort, worktree } : null;
+  if (fields.worktree === undefined)
+    return { v: 1, addDir, model, effort };
+  const worktree = stringField(fields.worktree);
+  return worktree === null ? null : { v: 1, addDir, model, effort, worktree };
 }
 function parseChildLaunch(value) {
   if (value === undefined)
@@ -874,16 +1096,17 @@ var RESUME_TURN_ENV = "CLAUDE_CODE_RESUME_INTERRUPTED_TURN";
 var RESUME_PROMPT_ENV = "CLAUDE_CODE_RESUME_PROMPT";
 var RESUME_NOTE = "Continue from where you left off. This session was resumed after a restart or power cut: commands and agents it had running stopped; check their state and start again what is still needed.";
 var BACKGROUND_NOTE = "This session was resumed after a restart or power cut while its background agents were running; they stopped. Check what they finished (git, your tasks) and start again what is still needed. If nothing was left, say so in one line and wait.";
-function resumeArgv(sessionId, child, background) {
+function resumeArgv(sessionId, child, background, restart) {
+  const noted = !background && restart === undefined;
   return [
     "env",
-    ...child ? [`${KIT_HERDR_CHILD}=${encodeChildLaunch(child)}`] : [],
-    ...background ? [] : [`${RESUME_TURN_ENV}=1`, `${RESUME_PROMPT_ENV}=${RESUME_NOTE}`],
+    ...child ? [childLaunchEnv(child)] : [],
+    ...noted ? [`${RESUME_TURN_ENV}=1`, `${RESUME_PROMPT_ENV}=${RESUME_NOTE}`] : [],
     "claude",
     "--resume",
     sessionId,
     ...child ? ["--add-dir", child.addDir, "--model", child.model, "--effort", child.effort] : [],
-    ...background ? [BACKGROUND_NOTE] : []
+    ...restart ? ["--permission-mode", restart.permissionMode, restart.prompt] : background ? [BACKGROUND_NOTE] : []
   ];
 }
 var RESUME_RECORD_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -892,12 +1115,12 @@ function coreKey(socket) {
   return createHash2("sha256").update(socket).digest("hex").slice(0, 16);
 }
 function resumeRecordsFolder(stateDir) {
-  return join8(stateDir, "herdr", "resume");
+  return join9(stateDir, "herdr", "resume");
 }
 function resumeRecordPath(stateDir, socket, address) {
   if (address.includes("/"))
     return null;
-  return join8(resumeRecordsFolder(stateDir), `${coreKey(socket)}-${address}${RECORD_SUFFIX}`);
+  return join9(resumeRecordsFolder(stateDir), `${coreKey(socket)}-${address}${RECORD_SUFFIX}`);
 }
 function isTextMap(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value) && Object.values(value).every((one) => typeof one === "string");
@@ -911,34 +1134,66 @@ function resumeRecordOf(text) {
   }
   if (typeof parsed !== "object" || parsed === null)
     return null;
-  const { sessionId, cwd, at, pid, socket, address, name, labels, child, agents } = parsed;
+  const fields = parsed;
+  const sessionId = stringField(fields.sessionId);
+  const cwd = stringField(fields.cwd);
+  const socket = stringField(fields.socket);
+  const address = stringField(fields.address);
+  const { at, pid, name, labels, child, agents } = fields;
   const launch = child === null ? null : childLaunchOf(child);
-  if (!isText(sessionId) || !isText(cwd) || typeof at !== "number" || typeof pid !== "number" || !isText(socket) || !isText(address) || name !== null && typeof name !== "string" || !isTextMap(labels) || child !== null && launch === null || !Array.isArray(agents) || !agents.every((one) => typeof one === "string"))
+  if (sessionId === null || cwd === null || typeof at !== "number" || typeof pid !== "number" || socket === null || address === null || name !== null && typeof name !== "string" || !isTextMap(labels) || child !== null && launch === null || !Array.isArray(agents) || !agents.every((one) => typeof one === "string"))
     return null;
   return { sessionId, cwd, at, pid, socket, address, name, labels, child: launch, agents };
 }
-async function writeResumeRecord(stateDir, record) {
-  const file = resumeRecordPath(stateDir, record.socket, record.address);
+function recordFileOf(stateDir, socket, address) {
+  const file = resumeRecordPath(stateDir, socket, address);
   if (file === null)
-    throw new Error(`The address ${record.address} is on another core: no resume record is kept.`);
+    throw new Error(`The address ${address} is on another core: no resume record is kept.`);
+  return file;
+}
+async function writeRecordFile(file, record) {
   await writePrivate(file, `${JSON.stringify(record)}
 `);
 }
+var RECORD_LOCK_STALE_MS = 30000;
+var RECORD_LOCK_WAIT_MS = 5000;
+function recordLockFolder(file) {
+  return `${file.slice(0, -RECORD_SUFFIX.length)}.lock`;
+}
+async function updateResumeRecord(stateDir, socket, address, change, options = {}) {
+  const file = recordFileOf(stateDir, socket, address);
+  mkdirSync6(resumeRecordsFolder(stateDir), { recursive: true, mode: 448 });
+  return await withLock(recordLockFolder(file), async () => {
+    const { record, afterWrite } = change(readRecordFile(file));
+    if (record !== null)
+      await writeRecordFile(file, record);
+    return afterWrite?.() ?? null;
+  }, { waitMs: options.waitMs ?? RECORD_LOCK_WAIT_MS, fallbackStaleMs: RECORD_LOCK_STALE_MS });
+}
 function readRecordFile(file) {
   try {
-    return resumeRecordOf(readFileSync5(file, "utf8"));
+    return resumeRecordOf(readFileSync6(file, "utf8"));
   } catch {
     return null;
   }
-}
-function readResumeRecord(stateDir, socket, address) {
-  const file = resumeRecordPath(stateDir, socket, address);
-  return file === null ? null : readRecordFile(file);
 }
 
 // src/hooks/attended.ts
 function isAttended(env) {
   return env.CLAUDE_CODE_SESSION_ATTENDED !== "0";
+}
+
+// src/hooks/budget.ts
+var GUARD_BUDGET_MS = 25000;
+var BUDGET_MARGIN_MS = 2000;
+var GUARD_BUDGET_ENV = "CC_SMART_DEV_KIT_GUARD_BUDGET_MS";
+function budgetMs(env, ceilingMs = GUARD_BUDGET_MS) {
+  const given = Number(env[GUARD_BUDGET_ENV]);
+  return Number.isFinite(given) && given > 0 ? Math.min(given, ceilingMs) : ceilingMs;
+}
+function startBudget(env, now = Date.now, ceilingMs = GUARD_BUDGET_MS, startedAtMs) {
+  const budgetAt = (startedAtMs ?? now()) + budgetMs(env, ceilingMs);
+  return { timeFor: (limitMs) => Math.min(limitMs, budgetAt - now() - BUDGET_MARGIN_MS) };
 }
 
 // src/hooks/session-pid.ts
@@ -948,12 +1203,12 @@ function sessionPid(env, ppid) {
 }
 
 // src/hooks/sessions.ts
-import { existsSync as existsSync5, readdirSync as readdirSync4, readFileSync as readFileSync7, statSync as statSync5 } from "fs";
+import { existsSync as existsSync5, readdirSync as readdirSync4, readFileSync as readFileSync8, statSync as statSync6 } from "fs";
 import { uptime } from "os";
-import { join as join9 } from "path";
+import { join as join10 } from "path";
 
 // src/jobs/ancestry.ts
-import { readFileSync as readFileSync6 } from "fs";
+import { readFileSync as readFileSync7 } from "fs";
 
 // src/worktrees/machine-facts.ts
 var OUR_TOOLS = new Set(["git", "docker", "ps", "powershell", "pgrep"]);
@@ -963,7 +1218,7 @@ var LIST_PROGRAMS = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " + "Get
 // src/jobs/ancestry.ts
 function readProcStat(pid) {
   try {
-    return readFileSync6(`/proc/${String(pid)}/stat`, "utf8");
+    return readFileSync7(`/proc/${String(pid)}/stat`, "utf8");
   } catch {
     return null;
   }
@@ -979,7 +1234,7 @@ function parseSessionRecord(json) {
   }
   if (typeof value !== "object" || value === null)
     return null;
-  const { cwd, name, pid, sessionId, procStart } = value;
+  const { cwd, name, pid, sessionId, kind, procStart } = value;
   if (typeof cwd !== "string" || typeof pid !== "number" || typeof sessionId !== "string") {
     return null;
   }
@@ -988,6 +1243,7 @@ function parseSessionRecord(json) {
     sessionId,
     cwd,
     name: typeof name === "string" ? name : sessionId.slice(0, 8),
+    ...typeof kind === "string" ? { kind } : {},
     ...typeof procStart === "string" ? { procStart } : {}
   };
 }
@@ -1010,14 +1266,14 @@ function isRunning(pid) {
 function sessionRecordOf(claudeConfigDir, pid, facts = {}) {
   if (!(facts.running ?? isRunning)(pid))
     return null;
-  const dir = join9(claudeConfigDir, "sessions");
-  const file = join9(dir, `${pid}.json`);
+  const dir = join10(claudeConfigDir, "sessions");
+  const file = join10(dir, `${pid}.json`);
   const bootedAt = Date.now() - uptime() * 1000;
   let text;
   try {
-    if (statSync5(file).mtimeMs < bootedAt)
+    if (statSync6(file).mtimeMs < bootedAt)
       return null;
-    text = readFileSync7(file, "utf8");
+    text = readFileSync8(file, "utf8");
   } catch (error) {
     if (error.code === "ENOENT")
       return null;
@@ -1036,7 +1292,16 @@ function sessionRecordOf(claudeConfigDir, pid, facts = {}) {
 }
 
 // src/hooks/herdr-resume.ts
-var ENV_FILE_LINE = `unset OSC7577_TOKEN ${RESUME_TURN_ENV} ${RESUME_PROMPT_ENV} ${KIT_HERDR_CHILD}`;
+var HERDR_RESUME_HOOK_TIMEOUT_MS = 5000;
+var LOCK_WAIT_MS = 2000;
+var NEUTRAL_VALUES = {
+  OSC7577_TOKEN: "",
+  [RESUME_TURN_ENV]: "0",
+  [RESUME_PROMPT_ENV]: "",
+  [KIT_HERDR_CHILD]: ""
+};
+var ENV_FILE_LINES = Object.entries(NEUTRAL_VALUES).map(([name, value]) => `export ${name}='${value}'
+`).join("");
 var LINUX_TERMINAL = /^\/dev\/(?:pts\/|tty)/;
 var MACOS_TERMINAL = /^tty[a-z0-9]+$/;
 function terminalDevice(pid, platform, probe) {
@@ -1047,32 +1312,42 @@ function terminalDevice(pid, platform, probe) {
   const name = probe.psTty(pid)?.trim() ?? "";
   return MACOS_TERMINAL.test(name) ? `/dev/${name}` : null;
 }
-var PROBE = {
-  readLink: (path) => {
-    try {
-      return readlinkSync2(path);
-    } catch {
-      return null;
+function childEnv(env) {
+  const kept = { ...env };
+  for (const name of Object.keys(NEUTRAL_VALUES))
+    delete kept[name];
+  return kept;
+}
+function terminalProbe(runPs, env) {
+  return {
+    readLink: (path) => {
+      try {
+        return readlinkSync3(path);
+      } catch {
+        return null;
+      }
+    },
+    psTty: (pid) => {
+      const run = runPs("ps", ["-o", "tty=", "-p", String(pid)], {
+        encoding: "utf8",
+        timeout: 2000,
+        env: childEnv(env)
+      });
+      return run.status === 0 ? run.stdout : null;
     }
-  },
-  psTty: (pid) => {
-    const run = spawnSync("ps", ["-o", "tty=", "-p", String(pid)], {
-      encoding: "utf8",
-      timeout: 2000
-    });
-    return run.status === 0 ? run.stdout : null;
-  }
-};
+  };
+}
+var PROBE = terminalProbe(spawnSync, process.env);
 function writeToTerminal(device, bytes) {
-  const fd = openSync2(device, constants2.O_WRONLY | constants2.O_NONBLOCK | constants2.O_NOCTTY);
+  const fd = openSync3(device, constants2.O_WRONLY | constants2.O_NONBLOCK | constants2.O_NOCTTY);
   try {
     const frame = Buffer.from(bytes);
-    const written = writeSync(fd, frame);
+    const written = writeSync2(fd, frame);
     if (written !== frame.length) {
       throw new Error(`the terminal took ${String(written)} of ${String(frame.length)} bytes`);
     }
   } finally {
-    closeSync2(fd);
+    closeSync3(fd);
   }
 }
 var MACHINE = {
@@ -1080,77 +1355,35 @@ var MACHINE = {
   terminalOf: (pid) => terminalDevice(pid, process.platform, PROBE),
   send: writeToTerminal
 };
-function isInteractive(claudeConfigDir, pid) {
-  try {
-    const record = JSON.parse(readFileSync8(join10(claudeConfigDir, "sessions", `${String(pid)}.json`), "utf8"));
-    return record?.kind === "interactive";
-  } catch {
-    return false;
-  }
-}
 function hideFromTools(envFile) {
   let text = "";
   try {
-    text = readFileSync8(envFile, "utf8");
+    text = readFileSync9(envFile, "utf8");
   } catch (error) {
     if (error.code !== "ENOENT")
       throw error;
   }
-  if (text.endsWith(`${ENV_FILE_LINE}
-`))
+  if (text.endsWith(ENV_FILE_LINES))
     return;
   appendFileSync3(envFile, `${text === "" || text.endsWith(`
 `) ? "" : `
-`}${ENV_FILE_LINE}
-`);
+`}${ENV_FILE_LINES}`);
 }
 function agentsAfter(event, before, input) {
   if (event === "SessionStart")
-    return [];
+    return stringField(input.source) === "compact" ? [...before] : [];
   const agent = stringField(input.agent_id);
   if (agent === null)
     return [...before];
   const others = before.filter((one) => one !== agent);
   return event === "SubagentStart" ? [...others, agent] : others;
 }
-async function recordAndReport(input, event, context, terminal, facts) {
-  const { env, paths, nowMs } = context;
-  const { session } = terminal;
-  const sessionId = stringField(input.session_id);
-  const child = parseChildLaunch(env[KIT_HERDR_CHILD]);
-  const cwd = child?.worktree ?? (session.sessionId === sessionId ? session.cwd : stringField(input.cwd));
-  if (sessionId === null || cwd === null)
-    return "the hook input names no session or no folder";
-  const before = readResumeRecord(paths.stateDir, terminal.socket, terminal.address);
-  const sameSession = before?.sessionId === sessionId;
-  const known = sameSession ? before.agents : [];
-  const agents = agentsAfter(event, known, input);
-  const report = event === "SessionStart" || !sameSession || known.length > 0 !== agents.length > 0;
-  if (!report && agents.length === known.length)
-    return null;
-  try {
-    await writeResumeRecord(paths.stateDir, {
-      sessionId,
-      cwd,
-      at: nowMs,
-      pid: terminal.pid,
-      socket: terminal.socket,
-      address: terminal.address,
-      name: before?.name ?? null,
-      labels: before?.labels ?? {},
-      child,
-      agents
-    });
-  } catch (error) {
-    return `the resume record cannot be written (${messageOf(error)}): no report is sent`;
-  }
-  if (!report)
-    return null;
+function sendReport(terminal, facts, report, background) {
   const frame = osc7577Report({
     pid: terminal.pid,
-    time: Math.floor(nowMs / 1000),
-    argv: resumeArgv(sessionId, child, agents.length > 0),
-    cwd,
+    time: Math.floor(report.nowMs / 1000),
+    argv: resumeArgv(report.sessionId, report.child, background),
+    cwd: report.cwd,
     token: terminal.token
   });
   if (frame === null)
@@ -1161,6 +1394,45 @@ async function recordAndReport(input, event, context, terminal, facts) {
     return `the resume report cannot be sent (${messageOf(error)})`;
   }
   return null;
+}
+async function recordAndReport(input, event, context, terminal, facts) {
+  const { env, paths, nowMs } = context;
+  const { session } = terminal;
+  const sessionId = stringField(input.session_id);
+  const child = parseChildLaunch(env[KIT_HERDR_CHILD]);
+  const cwd = child?.worktree ?? (session.sessionId === sessionId ? session.cwd : stringField(input.cwd));
+  if (sessionId === null || cwd === null)
+    return "the hook input names no session or no folder";
+  const budget = startBudget(env, Date.now, HERDR_RESUME_HOOK_TIMEOUT_MS, nowMs);
+  try {
+    return await updateResumeRecord(paths.stateDir, terminal.socket, terminal.address, (before) => {
+      const sameSession = before?.sessionId === sessionId;
+      const known = sameSession ? before.agents : [];
+      const agents = agentsAfter(event, known, input);
+      const report = event === "SessionStart" || !sameSession || known.length > 0 !== agents.length > 0;
+      if (!report && agents.length === known.length)
+        return { record: null };
+      const sameTerminal = sameSession || before?.pid === terminal.pid;
+      const record = {
+        sessionId,
+        cwd,
+        at: nowMs,
+        pid: terminal.pid,
+        socket: terminal.socket,
+        address: terminal.address,
+        name: sameTerminal ? before?.name ?? null : null,
+        labels: sameTerminal ? before?.labels ?? {} : {},
+        child,
+        agents
+      };
+      return report ? {
+        record,
+        afterWrite: () => sendReport(terminal, facts, { sessionId, cwd, nowMs, child }, agents.length > 0)
+      } : { record };
+    }, { waitMs: Math.max(0, budget.timeFor(LOCK_WAIT_MS)) });
+  } catch (error) {
+    return error instanceof LockBusyError ? "the resume record is held by another run for too long: no report is sent" : `the resume record cannot be written (${messageOf(error)}): no report is sent`;
+  }
 }
 async function resumeReport(input, event, context, facts = MACHINE) {
   const { env, paths } = context;
@@ -1182,7 +1454,7 @@ async function resumeReport(input, event, context, facts = MACHINE) {
   } else {
     const pid = sessionPid(env, process.ppid);
     const session = pid === null ? null : sessionRecordOf(paths.claudeConfigDir, pid);
-    const device = pid !== null && session !== null && isInteractive(paths.claudeConfigDir, pid) ? facts.terminalOf(pid) : null;
+    const device = pid !== null && session?.kind === "interactive" ? facts.terminalOf(pid) : null;
     if (pid !== null && session !== null && device !== null) {
       const problem = await recordAndReport(input, event, context, { token, address, socket, pid, device, session }, facts);
       if (problem !== null)

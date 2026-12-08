@@ -792,8 +792,11 @@ function parseLeadId(value) {
   return parts.length === 2 && parts[0] && parts[1] ? { core: parts[0], address: parts[1] } : null;
 }
 var HERDR_AGENT_PREFIX = "herdr:";
+function herdrAgentOf(agent) {
+  return agent.startsWith(HERDR_AGENT_PREFIX) ? parseLeadId(agent.slice(HERDR_AGENT_PREFIX.length)) : null;
+}
 function isHerdrAgent(value) {
-  return value.startsWith(HERDR_AGENT_PREFIX) && parseLeadId(value.slice(HERDR_AGENT_PREFIX.length)) !== null;
+  return herdrAgentOf(value) !== null;
 }
 
 // src/shell/quote.ts
@@ -8672,7 +8675,7 @@ function parseSessionRecord(json) {
   }
   if (typeof value !== "object" || value === null)
     return null;
-  const { cwd, name, pid, sessionId, procStart } = value;
+  const { cwd, name, pid, sessionId, kind, procStart } = value;
   if (typeof cwd !== "string" || typeof pid !== "number" || typeof sessionId !== "string") {
     return null;
   }
@@ -8681,6 +8684,7 @@ function parseSessionRecord(json) {
     sessionId,
     cwd,
     name: typeof name === "string" ? name : sessionId.slice(0, 8),
+    ...typeof kind === "string" ? { kind } : {},
     ...typeof procStart === "string" ? { procStart } : {}
   };
 }

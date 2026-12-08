@@ -56,8 +56,8 @@ timeout; a lock it cannot have is one stderr line and no report. It acts only in
 that holds the token, in an attended session, off Windows. It never prints to stdout, never waits
 for the terminal, and a failure is one stderr line with exit 0. The token comes from the environment
 only, is hashed in the hook's own process, and is never written to a file or a log. It then appends
-plain `export NAME=''` lines that empty the token and the resume variables to `CLAUDE_ENV_FILE`
-(never an `unset`: the PowerShell tool gets the file's variables only when every line is a plain
+plain `export NAME='value'` lines that empty the token and the resume variables (`0` for
+`CLAUDE_CODE_RESUME_INTERRUPTED_TURN`) to `CLAUDE_ENV_FILE` (never an `unset`: the PowerShell tool gets the file's variables only when every line is a plain
 assignment), so a command Claude runs has no token to report with. That is all it stops: Claude's
 own process still holds the token. A compaction keeps the record's list of running agents. The
 design: `docs/design/herdr.md` § Coming back after a restart.
