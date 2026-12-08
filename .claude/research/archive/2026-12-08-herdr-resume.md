@@ -1,6 +1,6 @@
 # Research: Herdr sessions resume as the same conversation (2026-12-08)
 
-The plan: `.claude/plans/2026-12-08-herdr-resume.md`. Each claim says how it was checked.
+The plan: `.claude/plans/archive/2026-12-08-herdr-resume.md`. Each claim says how it was checked.
 
 ## hc's OSC 7577 resume report
 
