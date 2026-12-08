@@ -10,7 +10,7 @@ own pane, and the lead never relays it (4.10.1). The user workflow is
 
 | File under `src/herdr/` | Job |
 |---|---|
-| `hc.ts` | The argv-only runner, tolerant JSON shapes, errors and minimum hc version. |
+| `hc.ts` | The argv-only runner, tolerant JSON shapes, errors, the minimum hc version (0.1.20) and the one that resumes (`RESUME_HC_VERSION`, 0.1.23). |
 | `words.ts` | Shared verbs, flags, the accepted permission modes (a list, not a ranking) and parser. |
 | `labels.ts` | Label names, core/address identities, child names, report escaping and agent prefix. |
 | `machines.ts` | The remote approval rules, validated reads and managed writes. |
@@ -19,9 +19,10 @@ own pane, and the lead never relays it (4.10.1). The user workflow is
 | `waiter.ts` | The one live `herdr wait` for a lead: a lock in `<stateDir>/herdr/waiters/`, and the details a second wait reports (§ Waiting without polling). |
 | `start-words.ts` | The `herdr start --plan` line the kit suggests (`planStartCommand`), printed by `herdr plans` and the keep-going hook; it imports only the command name and the shell quoter, so a hook can carry it. |
 | `launch-record.ts` | herdr's own record of each worktree it launched a child in, so a plan's binding check trusts only a path it made (`launchedHere`). |
-| `plans.ts` | The live side of plan hand-outs: the gates only git, gh and hc can answer, the start's reservation, and `herdr plans` (§ Handing out plans). |
-| `command.ts` | All nine verbs, dialog parsing and the event-stream barrier. |
-| `doctor.ts` | Optional hc discovery and conservative diagnostics. |
+| `plans.ts` | The live side of plan hand-outs: the gates only git, gh and hc can answer, the start's reservation, `herdr plans` (§ Handing out plans), and `paneLife`, the one pane state every verb reads (§ Coming back after a restart). |
+| `resume.ts` | The resume contract, zod-free so a hook can import it: the OSC 7577 report, the resume command, a child's launch facts and the resume record (§ Coming back after a restart). |
+| `command.ts` | All ten verbs, dialog parsing and the event-stream barrier. |
+| `doctor.ts` | Optional hc discovery and conservative diagnostics, and whether this terminal comes back after a restart. |
 
 `src/entries/cli.ts` wires the command; `src/cli/help.ts` shares its grammar.
 No hook judges a Herdr line since 6.0.0 (the launch judge in `job-route` is gone,
@@ -54,7 +55,7 @@ sees it as its own space in Herdr. Neither kind has a kit-imposed session-count 
 
 Starts print the kind, address, name, worktree and live/blocked count. `list` shows owned
 children; `list --all` includes other kit sessions and independent sessions. `stop` kills
-and removes only an owned linked terminal, leaving its worktree. `adopt` takes only
+and removes only an owned linked terminal and its resume record, leaving its worktree. `adopt` takes only
 same-repository, same-core linked children whose previous lead no longer runs a live Claude.
 A live terminal with only a shell counts as gone; a blocked Claude still owns its children.
 A foreground `claude` program also counts as live before its first status arrives.
@@ -80,7 +81,8 @@ as new spaces in Herdr, in their own machine's block. A linked child, local or r
 labels: hc records its lead as its parent, even across machines, so it nests under the lead in
 the Agents panel and opens as a child pane. (4.3.1 gave remote linked children their own space;
 the live run showed they nest without it, and the owner wants them under the lead.)
-After a core crash, `--keep` leaves a shell in the pane; it does not restart Claude.
+A kept terminal comes back after a restart, and a linked child is kept too when its core can resume
+it (§ Coming back after a restart). Without a resume report, `--keep` leaves only a shell.
 
 After launch, start polls `hc get` for a Claude status or terminal exit for up to 20 seconds.
 A finite poll budget derived from that window and the interval also bounds a stationary clock.
@@ -274,6 +276,9 @@ hand-out id is the same, the brief skips the reset, and an `in_progress` plan is
 path only. A hand-out its child
 never took, with the pane gone, relaunches the same way; with no worktree recorded, `herdr plans`
 releases it.
+
+When the plan's last agent terminal left a resume record, the new child continues that conversation
+instead of a new one (§ Coming back after a restart).
 
 Two starts must not launch into one worktree. Before a resume or a relaunch launches, the start
 claims the plan's `agent` with a `pending:<clock>` marker by compare-and-set (`swapPlanAgent`): a
@@ -577,6 +582,151 @@ printed, with the same mode and timeout. It never consumes an unreported later s
 that exact next command. A lost event stream is a failure with unknown child outcome,
 not a successful completion. Remote news also prints the report retrieval hints.
 
+## Coming back after a restart
+
+A power cut, a reboot or a stopped Herdr core ends every program in every terminal. Herdr's core
+(`hc`) can bring a terminal back **in place**, with the same address, name, labels and parent, when
+the program told it how (a resume report) and the terminal is kept (`hc keep`, or `--keep` at the
+start). The kit supplies the two missing parts: it tells the core how to resume each Claude
+session, and it handles the states the core can leave behind. Its live proof so far:
+`.claude/research/archive/2026-12-08-herdr-resume.md`.
+
+**The report.** hc gives each terminal a random `OSC7577_TOKEN`. A program that writes an OSC 7577
+report to the terminal tells the core the command that brings it back. The `herdr-resume` hook
+(`src/hooks/herdr-resume.ts`; `docs/design/hooks.md` § The plugin's hooks) writes that report at
+every session start, so a `/clear` or a resumed start reports the new id, and when the session's
+background agents start or end. The frame is
+`ESC ] 7577 ; pid=<n>:time=<s>:argv=<base64,…>:cwd=<base64>:mac=<hex> ESC \`
+(`osc7577Report` in `src/herdr/resume.ts`, the one home of the contract). The `mac` is a SHA-256 of
+the body and the token, made in the hook's own process: the token never reaches a command line, a
+log or a file. A hook has no controlling terminal, so the frame goes in one non-blocking `write()`
+to Claude's own terminal device, found from `CLAUDE_PID` (`/proc/<pid>/fd/0` on Linux, `ps` on macOS).
+
+The hook acts only for its own Claude. The token, the terminal id and the core's socket
+(`HC_TERMINAL_SOCKET`) must be set, a person must see the session (not `claude -p`), the platform
+must not be Windows, and `CLAUDE_PID` must hold an interactive session record with a terminal. At a
+session start it also appends an `unset` of the token and of the resume variables to
+`CLAUDE_ENV_FILE`, so a command Claude runs, such as a nested `claude`, cannot report for the
+terminal. It writes the record below first, then the report: a record that cannot be written sends
+no report.
+
+**What it reports.** `claude --resume <session id>` through `env`, with bare names only (`env`,
+`claude`), so a plugin update never breaks a saved command. A kit child also carries the launch
+facts that `--resume` does not restore: the command adds `--add-dir <its brief folder> --model
+<model> --effort <effort>`, and a `KIT_HERDR_CHILD` variable (JSON: those three values and, when the
+start knows it, the worktree). The report's folder is the child's worktree root, else the session
+record's folder, else the hook input's `cwd`. So a gone worktree stops hc's resume, instead of
+resuming in the lead's checkout.
+
+**Which sessions continue.** Every session Herdr brings back is the same conversation. Only one
+that was **working** continues by itself, the lead too:
+
+- **Cut off mid-turn:** the command sets `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1` and
+  `CLAUDE_CODE_RESUME_PROMPT`, Claude Code's own variables, and the session sends that note as its
+  next turn: continue, check what the restart stopped, start again what is still needed. Cut-off
+  tool calls are dropped, so a tool call that waited for a permission is asked again. A turn the
+  person stopped, or one that had finished, does not continue.
+- **Idle:** it comes back idle, with no prompt and nothing re-run.
+- **Idle while its background agents ran** (a lead during a build): a finished turn does not
+  continue, and Claude Code starts no turn from its note about lost background work. So while the
+  hook counts running subagents (their ids, from SubagentStart and SubagentStop), the command has
+  no resume variables and carries a different note as its prompt: check what the agents finished
+  (git, the tasks) and start again what is needed, or say so in one line and wait. The session
+  always takes that one turn. A SubagentStop that never came leaves a stale id: the price is one
+  harmless check turn, and the next session start empties the list.
+- **How old:** by default there is no age bound (six hours for a turn that ended on an API error).
+  A person who wants one sets `CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS` in their login
+  environment, which hc's recovery uses.
+
+**Kept terminals.** `herdr start` adds `--keep` to every child whose core can resume: locally, hc
+0.1.23 or newer and not Windows; with `--on`, the machine's own `hc --version`, read in the same
+login shell as its `claude` and kit checks (an hc it cannot find or read means no `--keep`). The
+child's command becomes `env KIT_HERDR_CHILD=<json> claude …`, with the same flags as before;
+`loginShellArgv` still `exec`s at every step, so `claude` stays the terminal's first process.
+Independent sessions were kept already. hc 0.1.20 stays the minimum for every verb. Resume needs
+0.1.23 on the core that runs the session, and `doctor` says `hc update` below it.
+
+**The resume record.** `<stateDir>/herdr/resume/<core key>-<address>.json`, private (mode 600,
+written atomically), one for each terminal: the session id, the folder, the time, Claude's pid, the
+core's socket, the launch facts and the running subagents' ids. The core key is a short hash of the
+socket, so two cores on one machine never mix. The hook makes no hc call, so it cannot know the
+terminal's name and labels: `herdr list` and `herdr resume` copy them from hc into the record.
+`herdr resume` and `sessions` need the record because hc drops a finished terminal from its list
+after 24 hours. `herdr list` prunes the records of this core's terminals that the core no longer
+lists and that are older than seven days. `herdr stop` removes the terminal's record, so a stop
+stays final. Without `HC_TERMINAL_SOCKET` (a session outside Herdr) no record is read or written.
+
+**Pane states.** `herdr` reads one state for every child terminal (`paneLife` in `plans.ts`), and
+every verb says the same about it:
+
+| State | hc shows | What the kit says |
+|---|---|---|
+| `claude` | Live, and Claude (or a launch on its way to it) | Normal. |
+| `coming back` | Live, kept, **no process** yet: the core is relaunching it | "Herdr is bringing it back; wait", then `herdr list`. Never `herdr stop`. |
+| `shell` | Live, kept, and a process that is not Claude: the core brought the pane back without Claude | `herdr resume <terminal>`. Never `herdr stop`. |
+| `gone` | Finished, or not listed | `herdr resume` when a record exists, else `herdr start`. |
+
+`list` shows the state in its state column and counts "coming back" and "without Claude" beside the
+live sessions. `send` to a child that is coming back or in a shell is refused with that fix. `wait`
+returns **at once** when a child is a shell, with `<terminal>: came back without Claude: herdr resume
+<terminal>`, since a shell never settles; a child that is coming back is waited for. `start --plan`
+refuses while a pane is coming back, and replaces a shell. The follow-up child's gate refuses a
+second start while the first is coming back or a shell, with the same fix. `doctor` counts the
+three states apart.
+
+**`herdr resume <terminal>`** brings a child back as its conversation, in a new terminal, when the
+core left a shell or no longer lists it. It works on this machine's core only. Every refusal comes
+before anything is touched, each with its fix:
+
+- the terminal is on another machine (that machine's hc brings its own terminals back; `hc attach`
+  shows it);
+- the core no longer lists it and there is no record, or the record does not say whose child it was;
+- it is not this lead's child;
+- it is running ("nothing to resume"), or coming back ("wait");
+- it has no record ("it started before this version, or never reached Claude"): the fix is
+  `herdr start`, or `herdr start --plan <slug>` for a plan child;
+- its recorded folder is gone (the refusal names it);
+- its session already runs in another terminal (`cc-smart-dev-kit sessions` finds it).
+
+A plan child takes the `start --plan` path below, so its claim and its labelled-terminal check
+apply. Any other child: the kit kills and removes a shell (a finished terminal is only removed),
+then runs `hc run --bg --keep --outlive-parent` with the same name, the record's folder and the
+record's `kit.*` labels, and the record's resume command through the login shell. The launch check
+is the one `herdr start` uses (one helper), without the start-only worktree advice. The kit then
+rebinds the task's `agent` to the new address and prints `resumed <old> as <new>`. A failed launch
+keeps the record, and the retry works without the old terminal.
+
+**`herdr start --plan <slug>`** on a plan whose child is gone, or came back as a shell, resumes the
+conversation of the plan's last agent terminal when that terminal has a record and its session is
+not running. The brief is already in that conversation, so no new brief goes in. The start refuses a
+record whose folder is gone or whose session runs elsewhere, with the fix. With no record it starts
+fresh as before (the resume brief of § Handing out plans) and says why in a `warn` line.
+
+**`cc-smart-dev-kit sessions --open`** leaves a session to Herdr when its record's core lists the
+terminal as coming back or running that session, and when that core cannot be reached ("Herdr
+brings it back when its core starts"); it never starts a stopped core to ask. A linked child is
+never reopened as a plain window, since that would lose its link to its lead: its line prints
+`herdr resume <terminal>` instead. A session with no record (a machine with no Herdr) is offered
+as before.
+
+**Limits.**
+
+- **Windows:** no `--keep` and no report. Resume is for Linux and macOS.
+- **A lead started with `cc-smart-dev-kit launch --profile` or `--gateway`** comes back as a plain
+  `claude --resume`: the person's settings decide its model path. A lead's command has no
+  `--model` or `--effort`, so a lead killed before its first reply comes back on the default model.
+- **tmux, or an editor started from a Herdr pane,** runs a Claude whose terminal is not the pane's:
+  hc ignores its report, and the kit's record may point at it.
+- **A child started before this version** has no `--keep` and no record: it is `gone`, and
+  `herdr resume` refuses with the fresh-start fix. After a `/clear` under the hook it may get a
+  record of the lead's form (no `--add-dir`, no note).
+- **hc's own limits:** a kept program killed by a signal other than TERM or HUP (an out-of-memory
+  kill) loses its record and comes back as a shell, as does one lost within ten seconds of a resume
+  or one whose folder is gone. A report outside hc's 60-second clock window is ignored; the next
+  session start reports again. A pane made before hc 0.1.23, or on a core that runs as root, has no
+  token, so the hook does nothing and `doctor` warns.
+- **The age bound** above is hc's recovery environment, not a kit setting.
+
 ## Command boundaries
 
 The command holds ownership, identity, names, task locality, remote version, brief privacy,
@@ -613,7 +763,26 @@ These are policy checks, not a sandbox; keep that limit explicit.
 | A follow-up child is live under a lead that ended | The start is refused; `herdr adopt` takes the child over. |
 | `ship` arrives at a blocked child | The lead tells the person, notes "send ship to <terminal>" and sends it when the child is free. |
 | Two plan hand-outs share a file | Both start (6.7.0). The second `start --plan` prints one `warn` line naming the other plan and the shared files, and both plans get an `Overlap:` note; the plan that merges second catches up (`plugin/skills/build/SKILL.md` § 6). |
-| A plan child's pane closes | `child-gone`: `start --plan <slug>` resumes it in its recorded worktree. |
+| A plan child's pane closes | `child-gone`: `start --plan <slug>` resumes it in its recorded worktree, as its own conversation when a resume record exists, else as a new one with the resume brief and a `warn` line. |
+| Power cut, reboot or core stop | Each kept terminal comes back at the core's next start, in place, as `claude --resume <id>`. Linux's clean shutdown stops the core first, so terminals park and come back at the next start (owed live). |
+| A session was working when the machine went down | It continues by itself, lead and child alike (Claude Code's own mid-turn resume with the kit's note). |
+| A session was idle | It comes back idle: no prompt, nothing re-run. |
+| A lead was idle while its background builders ran | One turn on the kit's note: check what the agents finished and start again what is needed. |
+| The person had stopped the turn (Esc) | Claude Code does not continue it; no prompt. |
+| A child ran `/clear` | The hook reported the new id at that session start: the post-clear conversation comes back. |
+| A `claude -p` or script in a Bash tool | It has no token (`CLAUDE_ENV_FILE` unsets it) and `-p` is unattended: no report, no record. |
+| Herdr is bringing a child back (live, no process) | Pane state `coming back`: `send` and `resume` refuse with "wait", `start --plan` refuses, nothing says `herdr stop`. |
+| A child's Claude is killed (an out-of-memory kill), or dies within 10 s of a resume | hc leaves a shell: pane state `shell`; `wait` returns at once; `herdr resume` or `start --plan` brings it back. |
+| `herdr resume` on a running child, an unknown one, or one with no record | Refused with its fix; nothing is touched. |
+| `herdr resume` and the recorded folder is gone, or the session runs in another terminal | Refused: it names the folder, or says to stop the other one. |
+| `herdr resume` and the launch fails | The record and the task binding stay; the retry works without the old terminal. |
+| `herdr stop` | Final: the terminal and its resume record go. |
+| A child started before the hook, or on hc below 0.1.23 or on Windows | No `--keep` and no record (every verb still works): `gone`, and `herdr resume` refuses with the fresh-start fix. |
+| A pane made before hc 0.1.23, or on a root core | No token: the hook does nothing and `doctor` warns. |
+| A lead's pane is not kept | `doctor` says `hc keep <address>`; after a loss the person starts a lead and runs `herdr adopt`. |
+| The lead comes back in its own terminal | Same address and core, so the same lead id: its children stay linked and need no adopt. |
+| Two hc cores on one machine | Records are keyed by the socket's hash; the prune reads only its own. |
+| `sessions --open` on a session Herdr brings back | It is left to Herdr (named in the list); a linked child prints `herdr resume <terminal>` and is never opened as a plain window. |
 | A session from before 5.2.0 | It ignores reservations: its take and start do not check them and its drop does not release. Restart it before plans are handed out. |
 | New hc fields | Tolerant schemas keep them; unknown dialog kinds stay pane-only. |
 | Independent session blocks unseen | Its own Herdr space is visible and Herdr marks it as needing you (proved live, local and remote). |
@@ -652,6 +821,33 @@ not live UI behavior.
 - With app and core closed, whether `hc server status --json` starts a core. Until it is
   shown never to start one, doctor keeps core not checked.
 - The follow-up flow (5.4.0): the lead acts at once, the first yes files the issue and starts the child on `origin/<base>`, a second finding is sent to it, and at the ship point `ship` makes it open one pull request that carries both with `Fixes` lines from `issue fixed`; after a merge the same child switches to a new branch at the next finding. The orphan gate, the cherry-pick path and the closed-pull-request path have fake-runner tests only.
+
+**Resume after a restart** (2026-12-08, Claude Code 2.1.339, hc 0.1.23).
+
+- *Proved live,* by hand in hc terminals, on a small model: a session killed with `kill -9` while
+  its request was in flight, then resumed as `env CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1
+  CLAUDE_CODE_RESUME_PROMPT=<note> claude --resume <id>`, sent the note as its next turn with no one
+  typing and carried on. A session that had answered and sat idle came back idle, with no new message.
+  A session killed before its first reply came back on the default model, not its launch model
+  (no reply had recorded one), which is why a child's command passes `--model` and `--effort`.
+  The docs name SDK mode for these variables; this is the proof for an interactive session.
+- *Read from the source, not run:* the OSC 7577 frame and hc's recovery rules (spec revision 0.6;
+  herdr-core v0.1.23: the report's limits, who may report, recovery at the next core start, a
+  shell for a loss within ten seconds). Neither Claude Code nor Herdr's own Claude integration
+  sends the report today.
+- *Fake-runner and unit tests only:* the report's bytes against the spec's test vector, the hook
+  with fake pid, record, terminal and environment, the pane states in each verb, every branch of
+  `herdr resume`, `start --plan` with and without a record, `--keep` by hc version and platform,
+  and `sessions --open`.
+- *Still owed live, with the person:* a linked child mid-turn, a lead idle with background builders
+  and an idle child, then `hc server stop` and start: the working two continue, the idle one waits;
+  `/clear` in a child, then stop and start: the post-clear conversation returns; the lead's own pane
+  returns as Claude; `claude -p hi` in a child's Bash tool, then stop and start: the child's own
+  conversation returns, and `echo ${OSC7577_TOKEN:-none}` in a Bash tool prints `none`;
+  `CLAUDE_PID` and `CLAUDE_ENV_FILE` in a SubagentStart or SubagentStop hook; the hook input's `cwd`
+  and the session record's `cwd` for a `-w` child; `kill -9` a child's Claude, then `herdr resume`;
+  `herdr resume` on a child older than the update; a real reboot and the macOS paths.
+  `docs/claude-code-contract.md` carries the Claude Code rows among them.
 
 The done-child send result above is established; #273 still calls for its end-to-end
 confirmation with the owner. The broader plan also owes integration checks for adoption
