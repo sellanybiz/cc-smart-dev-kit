@@ -5,7 +5,7 @@
  * Pure and free of zod: the `herdr-resume` hook imports it, so it must stay light.
  */
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { isOlder } from "../build-info/semver";
 import { messageOf } from "../error-message";
@@ -307,14 +307,13 @@ export const RECORD_LOCK_STALE_MS = 30_000;
 export const RECORD_LOCK_WAIT_MS = 5_000;
 
 /**
- * The folder that holds a core's lock on its records: one for the core, beside the files, never
- * named like a record. A lock folder per record would stay behind for every terminal ever made:
- * removing it is not safe, since a run that waits for the lock makes the folder once, before it
- * starts to wait, and fails if it is gone when the lock is freed. A hold lasts milliseconds, so
- * the terminals of one core queue behind each other without noticing.
+ * The folder that holds one record's lock: beside the file, never named like a record. It is per
+ * record, so the hooks of different terminals never wait for each other. Only
+ * `pruneResumeRecords` removes it (a run that waits makes the folder once, before it waits, and
+ * fails if it is gone when the lock is freed).
  */
-export function resumeLockFolder(stateDir: string, socket: string): string {
-  return join(resumeRecordsFolder(stateDir), `${coreKey(socket)}.lock`);
+export function resumeLockFolder(stateDir: string, socket: string, address: string): string {
+  return join(resumeRecordsFolder(stateDir), `${coreKey(socket)}-${address}.lock`);
 }
 
 /** What a change to a record decides: the record to write, and what to do once it is written. */
@@ -339,7 +338,7 @@ export class RecordNoteError extends Error {
 
 /**
  * Reads one terminal's record, lets `change` decide, writes what it returns and runs its
- * `afterWrite`, all under the core's lock on its records. The hooks of one session run in parallel
+ * `afterWrite`, all under a lock on that record. The hooks of one session run in parallel
  * and the commands run beside them, so a read, change and write without it loses a change: with
  * it they go one after the other, and the last report matches the last record. Waits at most
  * `options.waitMs` and then throws `LockBusyError`; a lock whose holder died is taken over. When
@@ -355,7 +354,7 @@ export async function updateResumeRecord<T>(
   const file = recordFileOf(stateDir, socket, address);
   mkdirSync(resumeRecordsFolder(stateDir), { recursive: true, mode: 0o700 });
   return await withLock(
-    resumeLockFolder(stateDir, socket),
+    resumeLockFolder(stateDir, socket, address),
     async () => {
       const { record, afterWrite } = change(readRecordFile(file));
       if (record !== null) await writeRecordFile(file, record);
@@ -423,7 +422,10 @@ export function readResumeRecordNamed(
   return named.sort((a, b) => b.at - a.at)[0] ?? null;
 }
 
-/** Removes one terminal's record, under the core's lock: a hook that is writing it finishes first. */
+/**
+ * Removes one terminal's record, under its lock: a hook that is writing it finishes first. The
+ * lock's folder stays: a hook of a dying Claude may still be queued for it.
+ */
 export async function removeResumeRecord(
   stateDir: string,
   socket: string,
@@ -432,17 +434,31 @@ export async function removeResumeRecord(
   const file = resumeRecordPath(stateDir, socket, address);
   if (file === null) return;
   mkdirSync(resumeRecordsFolder(stateDir), { recursive: true, mode: 0o700 });
-  await withLock(resumeLockFolder(stateDir, socket), () => rmSync(file, { force: true }), {
+  await withLock(resumeLockFolder(stateDir, socket, address), () => rmSync(file, { force: true }), {
     waitMs: RECORD_LOCK_WAIT_MS,
     fallbackStaleMs: RECORD_LOCK_STALE_MS,
   });
 }
 
+function removeLockFolder(folder: string): void {
+  try {
+    rmdirSync(folder);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTEMPTY") throw error; // none made, or a run took it again
+  }
+}
+
 /**
  * Removes the records of this core's terminals that the core no longer lists (`listed`: their
  * addresses) and that are older than `maxAgeMs`. Another core's records and a file that is not a
- * record stay. The core's lock is one for all of them: a prune that finds it kept stops there, and
- * the next one takes the rest.
+ * record stay. A prune that finds a record's lock kept stops there (waiting for each would cost
+ * the lock's whole wait apiece), and the next one takes the rest.
+ *
+ * It also removes the record's empty lock folder, once the record is gone: a terminal the core no
+ * longer lists runs no Claude, so no new hook needs the lock. A hook that was already waiting
+ * when the terminal ended may fail on the missing folder: one stderr line and no report, for a
+ * terminal that is gone.
  */
 export async function pruneResumeRecords(
   stateDir: string,
@@ -461,5 +477,6 @@ export async function pruneResumeRecords(
       if (error instanceof LockBusyError) return;
       throw error;
     }
+    removeLockFolder(resumeLockFolder(stateDir, record.socket, record.address));
   }
 }

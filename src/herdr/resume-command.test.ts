@@ -717,13 +717,16 @@ test("a record another run keeps locked stays, with a warning, and neither a rel
   await gone(w);
   w.rows.t3 = child("t3", { name: "kit-two", keep: true, pid: 7 });
   await gone(w, recordOf(w, { address: "t3", name: "kit-two", labels: OWNED }));
-  await withLock(resumeLockFolder(w.ctx.paths.stateDir, SOCKET), async () => {
-    const [resumed, stopped] = await Promise.all([
-      runHerdr(["resume", "t2"], w.ctx),
-      runHerdr(["stop", "t3"], w.ctx),
-    ]);
-    expect([resumed, stopped]).toEqual([0, 0]);
-  });
+  const lock = (address: string) => resumeLockFolder(w.ctx.paths.stateDir, SOCKET, address);
+  await withLock(lock("t2"), () =>
+    withLock(lock("t3"), async () => {
+      const [resumed, stopped] = await Promise.all([
+        runHerdr(["resume", "t2"], w.ctx),
+        runHerdr(["stop", "t3"], w.ctx),
+      ]);
+      expect([resumed, stopped]).toEqual([0, 0]);
+    }),
+  );
   expect(w.text()).toContain("resumed t2 as t9");
   expect(w.text()).toContain("Stopped t3");
   expect(w.text()).toContain("The resume record of t2 could not be removed");

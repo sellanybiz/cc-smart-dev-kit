@@ -411,7 +411,7 @@ describe("the resume record", () => {
   });
 
   describe("updateResumeRecord", () => {
-    const lockFolderOf = (state: string): string => resumeLockFolder(state, SOCKET);
+    const lockFolderOf = (state: string): string => resumeLockFolder(state, SOCKET, "t7");
 
     test("hands the change the record as it is, writes what it returns, then runs afterWrite", async () => {
       const state = tempDir();
@@ -475,7 +475,7 @@ describe("the resume record", () => {
       expect(called).toBe(false);
     });
 
-    test("removing a record waits for the run that holds the core's lock", async () => {
+    test("removing a record waits for the run that holds its lock, and keeps the lock's folder", async () => {
       const state = tempDir();
       await writeResumeRecord(state, record());
       let removed: Promise<void> = Promise.resolve();
@@ -486,6 +486,7 @@ describe("the resume record", () => {
       });
       await removed;
       expect(readResumeRecord(state, SOCKET, "t7")).toBeNull();
+      expect(existsSync(lockFolderOf(state))).toBe(true);
     });
 
     test("afterWrite's update is written once more under the same lock, and its answer is returned", async () => {
@@ -539,29 +540,40 @@ describe("the resume record", () => {
     await failed.catch((error: unknown) => expect(error).not.toBeInstanceOf(RecordNoteError));
   });
 
-  test("the records of one core share one lock folder, which removing and pruning never multiply", async () => {
+  test("a lock folder is made per record, removing a record keeps it, and only a prune takes it with the record", async () => {
     const state = tempDir();
     const now = 100 * RESUME_RECORD_MAX_AGE_MS;
-    for (const address of ["t1", "t2", "t3", "t4"])
+    const locks = () =>
+      readdirSync(join(state, "herdr", "resume"))
+        .filter((name) => name.endsWith(".lock"))
+        .sort();
+    const lockOf = (address: string) => `${coreKey(SOCKET)}-${address}.lock`;
+    for (const address of ["t1", "t2", "t3"])
       await writeResumeRecord(state, record({ address, at: 1 }));
+    expect(locks()).toEqual([lockOf("t1"), lockOf("t2"), lockOf("t3")]);
+    // A stop's or a relaunch's removal leaves the folder: a dying Claude's hook may still queue for it.
     await removeResumeRecord(state, SOCKET, "t1");
-    await pruneResumeRecords(state, SOCKET, new Set(), now, RESUME_RECORD_MAX_AGE_MS);
-    expect(listResumeRecords(state)).toEqual([]);
-    expect(
-      readdirSync(join(state, "herdr", "resume")).filter((name) => name.endsWith(".lock")),
-    ).toEqual([`${coreKey(SOCKET)}.lock`]);
+    expect(locks()).toHaveLength(3);
+    // A record whose lock folder was never made (written by hand) is pruned all the same.
+    writeFileSync(
+      resumeRecordPath(state, SOCKET, "t4") ?? "",
+      JSON.stringify(record({ address: "t4", at: 1 })),
+    );
+    await pruneResumeRecords(state, SOCKET, new Set(["t3"]), now, RESUME_RECORD_MAX_AGE_MS);
+    expect(listResumeRecords(state).map((one) => one.address)).toEqual(["t3"]);
+    expect(locks()).toEqual([lockOf("t3")]);
   });
 
-  test("a prune that finds the core's lock kept stops there and leaves every record", async () => {
+  test("a prune that finds a record's lock kept stops there, and the next one takes the rest", async () => {
     const state = tempDir();
     const now = 100 * RESUME_RECORD_MAX_AGE_MS;
     await writeResumeRecord(state, record({ address: "t1", at: 1 }));
     await writeResumeRecord(state, record({ address: "t2", at: 1 }));
-    await withLock(resumeLockFolder(state, SOCKET), async () => {
+    await withLock(resumeLockFolder(state, SOCKET, "t1"), async () => {
       const prune = pruneResumeRecords(state, SOCKET, new Set(), now, RESUME_RECORD_MAX_AGE_MS);
       await expect(prune).resolves.toBeUndefined();
+      expect(readResumeRecord(state, SOCKET, "t1")).not.toBeNull();
     });
-    expect(listResumeRecords(state)).toHaveLength(2);
     await pruneResumeRecords(state, SOCKET, new Set(), now, RESUME_RECORD_MAX_AGE_MS);
     expect(listResumeRecords(state)).toEqual([]);
   }, 20_000);

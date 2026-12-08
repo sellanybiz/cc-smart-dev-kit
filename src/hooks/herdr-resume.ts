@@ -294,6 +294,7 @@ async function recordAndReport(
   const folders = [
     child?.worktree,
     session.sessionId === sessionId ? session.cwd : null,
+    stringField(input.new_cwd),
     stringField(input.cwd),
   ];
   const cwd = folders.find((folder): folder is string => !!folder && existsSync(folder));
