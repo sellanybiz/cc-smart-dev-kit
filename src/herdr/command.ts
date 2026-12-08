@@ -189,17 +189,32 @@ function unseen(fact: WaitFact, seen: Seen): boolean {
   return state !== old.state || (state !== "end" && fact.turn !== old.turn);
 }
 /**
- * What a `lost` or `restarted` event settles, once its terminal was read again (the event's data
- * is then that terminal). A kept terminal that Herdr is bringing back, or that came back running
- * Claude, settles nothing; one that came back as a shell is news (`shell`). A terminal that cannot
- * be read, or that Herdr does not keep, is finished when it was lost, and says nothing when it
- * restarted.
+ * The events that follow a kept child through a recovery: its loss, the restart, and (once hc
+ * reads what runs in it) each change of its foreground. The wait reads the terminal again at each.
+ */
+const RECOVERY_EVENTS = ["lost", "restarted", "foreground"];
+/**
+ * What a recovery event settles, once its terminal was read again (the event's data is then that
+ * terminal). A kept terminal that Herdr is bringing back, or that came back running Claude,
+ * settles nothing; one that came back as a shell is news (`shell`). A terminal that cannot be
+ * read, or that Herdr does not keep, is finished when it was lost, and says nothing otherwise.
  */
 function recoveryState(type: unknown, data: unknown): "finished" | "shell" | "" {
   const terminal = TerminalSchema.safeParse(data);
   if (!terminal.success || terminal.data.state !== "live" || terminal.data.keep !== true)
     return type === "lost" ? "finished" : "";
   return paneLife(terminal.data) === "shell" ? "shell" : "";
+}
+/** Whether this terminal is a kept one that Herdr is still bringing back: not yet Claude, not yet a shell it left. */
+function comingBack(data: unknown): boolean {
+  const terminal = TerminalSchema.safeParse(data);
+  return (
+    terminal.success &&
+    terminal.data.state === "live" &&
+    terminal.data.keep === true &&
+    !isLiveClaude(terminal.data) &&
+    paneLife(terminal.data) !== "shell"
+  );
 }
 export function waitFacts(value: unknown, seen: Seen = {}): WaitFact[] {
   const rows = snapshot(value);
@@ -222,7 +237,7 @@ export function waitFacts(value: unknown, seen: Seen = {}): WaitFact[] {
   if (
     v?.method !== "event" ||
     !p ||
-    !["status", "finished", "lost", "restarted", "removed"].includes(String(p.type)) ||
+    !["status", "finished", "removed", ...RECOVERY_EVENTS].includes(String(p.type)) ||
     typeof p.terminal !== "string"
   )
     return [];
@@ -230,7 +245,7 @@ export function waitFacts(value: unknown, seen: Seen = {}): WaitFact[] {
   const fact = {
     terminal: p.terminal,
     state:
-      p.type === "lost" || p.type === "restarted"
+      typeof p.type === "string" && RECOVERY_EVENTS.includes(p.type)
         ? recoveryState(p.type, d)
         : ["finished", "removed"].includes(String(p.type))
           ? "finished"
@@ -243,6 +258,7 @@ export function waitFacts(value: unknown, seen: Seen = {}): WaitFact[] {
 export class WaitBarrier {
   news: WaitFact[] = [];
   private initial: Set<string> | null = null;
+  private recovering = new Set<string>();
   addresses: string[] | null = null;
   constructor(
     private mode: "any" | "all",
@@ -282,15 +298,26 @@ export class WaitBarrier {
           }),
         );
       else for (const addr of this.initial) if (!live.has(addr)) this.initial.delete(addr);
+      this.recovering = new Set(
+        rows.flatMap((row) => {
+          const t = object(row);
+          return typeof t?.address === "string" && comingBack(row) ? [t.address] : [];
+        }),
+      );
     }
     const v = object(value),
       p = object(v?.params),
       d = object(p?.data);
     if (typeof p?.terminal === "string") {
       const labels = object(d?.labels) ?? d;
+      const recovery = RECOVERY_EVENTS.includes(String(p.type));
+      if (recovery) {
+        if (comingBack(d)) this.recovering.add(p.terminal);
+        else this.recovering.delete(p.terminal);
+      }
       if (
         ["removed", "finished"].includes(String(p.type)) ||
-        ((p.type === "lost" || p.type === "restarted") && recoveryState(p.type, d) !== "") ||
+        (recovery && recoveryState(p.type, d) !== "") ||
         (p.type === "labels" && this.lead && labels?.[KIT_LEAD] !== this.lead)
       )
         this.initial?.delete(p.terminal);
@@ -308,6 +335,10 @@ export class WaitBarrier {
   }
   pending(): string[] {
     return [...(this.initial ?? [])].filter((t) => !this.news.some((n) => n.terminal === t));
+  }
+  /** Whether Herdr is still bringing this kept child back: its next foreground change is read, to see a shell it left. */
+  recovers(address: string): boolean {
+    return this.recovering.has(address);
   }
 }
 export interface WaitResult {
@@ -373,11 +404,14 @@ export async function followEvents(
           }
           const p = object(object(value)?.params),
             d = object(p?.data);
-          const recovery = p?.type === "lost" || p?.type === "restarted";
+          const status = p?.type === "status";
           if (
             typeof p?.terminal === "string" &&
-            (recovery ||
-              (p.type === "status" && typeof d?.turn !== "number" && typeof p.turn !== "number"))
+            // hc sends a foreground event on every change; only a child still coming back is read.
+            ((typeof p.type === "string" &&
+              RECOVERY_EVENTS.includes(p.type) &&
+              (p.type !== "foreground" || barrier.recovers(p.terminal))) ||
+              (status && typeof d?.turn !== "number" && typeof p.turn !== "number"))
           ) {
             try {
               const terminal = hcGet(defaultHcRunner, p.terminal);
@@ -385,7 +419,7 @@ export async function followEvents(
             } catch (error) {
               if (!terminalEnded(error)) throw error;
               // A terminal that is gone leaves a lost event as it was: finished.
-              if (!recovery)
+              if (status)
                 value = {
                   method: "event",
                   params: { ...p, data: { state: "finished", status: { state: "finished" } } },

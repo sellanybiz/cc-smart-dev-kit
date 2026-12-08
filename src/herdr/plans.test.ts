@@ -1324,7 +1324,14 @@ test("the pane probe maps every life to a pane state, and a reused address to go
         status: { app: "claude-code", state: "working" },
       },
       t2: { address: "t2", state: "live", labels, keep: true },
-      t3: { address: "t3", state: "live", labels, keep: true, pid: 9 },
+      t3: {
+        address: "t3",
+        state: "live",
+        labels,
+        keep: true,
+        pid: 9,
+        foreground: { argv: ["zsh", "-l"] },
+      },
       t4: { address: "t4", state: "finished", labels },
       t5: { address: "t5", state: "live", labels: { "kit.plan": "other" }, keep: true },
     }),
@@ -1348,7 +1355,9 @@ test("a terminal that holds the plan's label blocks a start unless it is a shell
     labelledProbe(hcFake({ t2: { address: "t2", state: "live", labels, ...row } }))("first");
   expect(label({ status: { app: "claude-code", state: "idle" } })).toBe("t2");
   expect(label({ keep: true })).toBe("t2");
-  expect(label({ keep: true, pid: 9 })).toBeNull();
+  // A kept pane with a process whose foreground hc has not read yet may be resuming Claude.
+  expect(label({ keep: true, pid: 9, argv: ["zsh"] })).toBe("t2");
+  expect(label({ keep: true, pid: 9, foreground: { argv: ["zsh", "-l"] } })).toBeNull();
   // A kept pane whose login shell is still running the command that execs Claude is no shell.
   expect(
     label({

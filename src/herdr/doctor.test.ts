@@ -100,7 +100,7 @@ const REPORTS =
   "Herdr: this terminal comes back after a restart: its Claude session reports to its core.";
 
 /** A socket file that exists (a core that runs) and a state folder with this terminal's record. */
-async function paneWorld(recordPid: number | null) {
+async function paneWorld(recordPid: number | null, reported: "plain" | null = "plain") {
   const stateDir = tempDir();
   const socket = join(tempDir(), "core.sock");
   writeFileSync(socket, "");
@@ -116,7 +116,7 @@ async function paneWorld(recordPid: number | null) {
       labels: {},
       child: null,
       agents: [],
-      reported: null,
+      reported,
     });
   return { stateDir, env: { ...IN_PANE, HC_TERMINAL_SOCKET: socket } };
 }
@@ -148,14 +148,32 @@ test("doctor under Claude proves the terminal's token by its record, and warns w
     ok: true,
     text: REPORTS,
   });
-  // A pane with no token: the hook never wrote a record, whatever hc says.
+  // No record: the session started before this version's hooks (the likely cause), or the pane has no token.
   const silent = await paneWorld(null);
-  const noToken = herdrChecks(kept, silent.env, proof(silent.stateDir))[1];
-  expect(noToken).toMatchObject({ warn: true, fix: "open a new Herdr pane and run Claude there" });
-  expect(noToken?.text).toContain("has not reported to its core");
+  const unreported = herdrChecks(kept, silent.env, proof(silent.stateDir))[1];
+  expect(unreported).toMatchObject({
+    warn: true,
+    fix: "restart Claude in this pane (a session started before this version runs the old hooks); if it persists, open a new Herdr pane",
+  });
+  expect(unreported?.text).toContain("has not reported to Herdr yet");
+  expect(unreported?.text).not.toContain("token");
   // A record of another Claude process is an earlier session's, not this one's.
   const earlier = await paneWorld(999);
   expect(herdrChecks(kept, earlier.env, proof(earlier.stateDir))[1]).toMatchObject({ warn: true });
+});
+
+test("doctor does not say a session reports when its record's last report never went out", async () => {
+  const kept = resumeRunner("0.1.23", { keep: true });
+  const world = await paneWorld(21, null);
+  const check = herdrChecks(kept, world.env, () => ({
+    stateDir: world.stateDir,
+    ancestors: [20, 21, 22],
+    underClaude: true,
+  }))[1];
+  expect(check).toMatchObject({ warn: true });
+  expect(check?.text).toContain("did not reach Herdr yet");
+  expect(check?.text).not.toBe(REPORTS);
+  expect(check?.fix).toContain("sent again at the next session event");
 });
 
 test("doctor says what Windows lacks, not a promise", () => {
@@ -276,7 +294,11 @@ test("doctor counts a child coming back or in a shell apart from the running one
                       ? { pid: 4, status: { app: "claude-code", state: "idle" } }
                       : args.at(-1) === "b"
                         ? {}
-                        : { pid: 5, argv: ["/usr/bin/zsh", "-l"] }),
+                        : {
+                            pid: 5,
+                            argv: ["/usr/bin/zsh", "-l"],
+                            foreground: { argv: ["/usr/bin/zsh", "-l"] },
+                          }),
                   },
           ),
   });

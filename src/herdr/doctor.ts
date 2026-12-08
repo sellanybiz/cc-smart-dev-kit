@@ -126,7 +126,12 @@ function resumeCheck(
   const proof = readProof?.();
   const record =
     socket && proof ? readResumeRecord(proof.stateDir, socket, terminal.address) : null;
-  if (record !== null && proof?.ancestors.includes(record.pid))
+  if (record !== null && proof?.ancestors.includes(record.pid)) {
+    if (record.reported === null)
+      return warn(
+        "Herdr: this terminal is kept, and this Claude session wrote its record, but its report did not reach Herdr yet, so it may come back as a shell after a restart.",
+        "the report is sent again at the next session event (a /clear, a compaction, a background agent starting or stopping), or when Claude restarts in this pane; the hook's error line is in Claude Code's debug log",
+      );
     return {
       read: true,
       check: {
@@ -134,10 +139,11 @@ function resumeCheck(
         text: "Herdr: this terminal comes back after a restart: its Claude session reports to its core.",
       },
     };
+  }
   if (proof?.underClaude)
     return warn(
-      "Herdr: this terminal is kept, but this Claude session has not reported to its core (the pane has no token: it was made before hc 0.1.23, or its core runs as root), so it comes back as a shell after a restart.",
-      "open a new Herdr pane and run Claude there",
+      "Herdr: this terminal is kept, but this Claude session has not reported to Herdr yet, so it comes back as a shell after a restart.",
+      "restart Claude in this pane (a session started before this version runs the old hooks); if it persists, open a new Herdr pane",
     );
   return {
     read: true,

@@ -78,9 +78,31 @@ test("a shell Herdr left behind, or a program of the person's, is a shell", () =
   expect(at(["vim", "notes.md"])).toBe("shell");
   // A program that runs a command string is no shell of ours.
   expect(at(["python3", "-c", "print(1)"])).toBe("shell");
-  // Nothing read yet from a recovered terminal: its own command is the shell.
-  expect(paneLife(terminal({ keep: true, pid: 77, argv: LOGIN }))).toBe("shell");
-  expect(paneLife(terminal({ keep: true, pid: 77 }))).toBe("shell");
+});
+
+test("a kept pane with a process and no foreground read yet is coming back, unless its command is a launch", () => {
+  // hc clears the foreground at a loss and sets the terminal's command to its plain shell on
+  // every recovery: at its `restarted` event this is all there is, and it may be resuming Claude.
+  expect(
+    paneLife(
+      terminal({ keep: true, pid: 7, argv: ["/usr/bin/zsh"], foreground: null, status: null }),
+    ),
+  ).toBe("coming-back");
+  expect(paneLife(terminal({ keep: true, pid: 77, argv: LOGIN }))).toBe("coming-back");
+  expect(paneLife(terminal({ keep: true, pid: 77 }))).toBe("coming-back");
+  // The same pane once hc has read a plain shell as its foreground: Herdr left it a shell.
+  expect(
+    paneLife(
+      terminal({
+        keep: true,
+        pid: 7,
+        argv: ["/usr/bin/zsh"],
+        foreground: { argv: ["/usr/bin/zsh"] },
+      }),
+    ),
+  ).toBe("shell");
+  // A pane Herdr does not keep never reads coming-back from this.
+  expect(paneLife(terminal({ keep: false, pid: 7, argv: ["/usr/bin/zsh"] }))).toBe("claude");
 });
 
 test("only Claude, or a pane Herdr is bringing back, holds a session", () => {
@@ -94,8 +116,8 @@ test("the lives are counted and worded in one place", () => {
   const rows = [
     terminal({ address: "a", status: { app: "claude-code", state: "idle" } }),
     terminal({ address: "b", keep: true }),
-    terminal({ address: "c", keep: true, pid: 3, argv: LOGIN }),
-    terminal({ address: "d", keep: true, pid: 4, argv: LOGIN }),
+    terminal({ address: "c", keep: true, pid: 3, argv: LOGIN, foreground: { argv: LOGIN } }),
+    terminal({ address: "d", keep: true, pid: 4, argv: LOGIN, foreground: { argv: LOGIN } }),
   ];
   const found = paneLives(rows);
   expect(found.claude.map((t) => t.address)).toEqual(["a"]);
@@ -134,7 +156,11 @@ test("a lead shell holds no session, even in a pane Herdr does not keep", () => 
   expect(holdsClaudeSession(terminal(claude))).toBe(true);
   expect(holdsClaudeSession(terminal({ keep: true, pid: null }))).toBe(true);
   expect(holdsClaudeSession(terminal({ agent: "zsh" }))).toBe(false);
-  expect(holdsClaudeSession(terminal({ keep: true, pid: 77, argv: LOGIN }))).toBe(false);
+  expect(
+    holdsClaudeSession(terminal({ keep: true, pid: 77, argv: LOGIN, foreground: { argv: LOGIN } })),
+  ).toBe(false);
+  // Before hc has read the foreground of a recovered pane it may be resuming Claude.
+  expect(holdsClaudeSession(terminal({ keep: true, pid: 77, argv: LOGIN }))).toBe(true);
   expect(holdsClaudeSession(terminal({ ...claude, state: "finished" }))).toBe(false);
   expect(holdsClaudeSession(null)).toBe(false);
 });
