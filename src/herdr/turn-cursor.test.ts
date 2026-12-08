@@ -131,3 +131,62 @@ test("encoded addresses and missing turns round trip", () => {
   }
   expect(parseHerdrArgs(["wait", "--seen", "%ZZ:?:done"])).toHaveProperty("error");
 });
+
+/** hc's `lost` or `restarted` event, as `followEvents` hands it on: its data is the terminal read again. */
+const recovery = (
+  type: "lost" | "restarted",
+  address: string,
+  terminal: Record<string, unknown>,
+) => ({
+  method: "event",
+  params: { type, terminal: address, data: { address, state: "live", labels: {}, ...terminal } },
+});
+const COMING_BACK = { keep: true };
+const CLAUDE_AGAIN = { keep: true, pid: 7, status: { app: "claude-code", state: "working" } };
+const SHELL_LEFT = { keep: true, pid: 7, foreground: { argv: ["zsh", "-l"] } };
+
+test("a kept child's loss is not news: Herdr brings it back, and it stays in the barrier", () => {
+  const all = new WaitBarrier("all");
+  all.consume({ terminals: [child("t1", "working", 1), child("t2", "working", 1)] });
+  expect(all.consume(recovery("lost", "t1", COMING_BACK))).toBe(false);
+  expect(all.news).toEqual([]);
+  expect(all.pending()).toEqual(["t1", "t2"]);
+  // It comes back running Claude: still nothing to say, still waited for.
+  expect(all.consume(recovery("restarted", "t1", CLAUDE_AGAIN))).toBe(false);
+  expect(all.news).toEqual([]);
+  expect(all.pending()).toEqual(["t1", "t2"]);
+  const any = new WaitBarrier("any");
+  any.consume({ terminals: [child("t1", "working", 1)] });
+  expect(any.consume(recovery("lost", "t1", COMING_BACK))).toBe(false);
+});
+
+test("a kept child that comes back as a shell is news with the shell words, and leaves the barrier", () => {
+  const all = new WaitBarrier("all");
+  all.consume({ terminals: [child("t1", "working", 1), child("t2", "working", 1)] });
+  expect(all.consume(recovery("lost", "t1", COMING_BACK))).toBe(false);
+  expect(all.consume(recovery("restarted", "t1", SHELL_LEFT))).toBe(false);
+  expect(all.news).toEqual([{ terminal: "t1", state: "shell", status_ms: null, turn: null }]);
+  expect(all.pending()).toEqual(["t2"]);
+  expect(
+    all.consume({
+      method: "event",
+      params: { terminal: "t2", type: "status", data: { state: "done", turn: 2 } },
+    }),
+  ).toBe(true);
+  const any = new WaitBarrier("any");
+  any.consume({ terminals: [child("t1", "working", 1)] });
+  expect(any.consume(recovery("restarted", "t1", SHELL_LEFT))).toBe(true);
+});
+
+test("a lost child that Herdr does not keep, or that is gone, is finished as before", () => {
+  const all = new WaitBarrier("all");
+  all.consume({ terminals: [child("t1", "working", 1)] });
+  expect(all.consume(recovery("lost", "t1", { keep: false, pid: 7 }))).toBe(true);
+  expect(all.news).toEqual([{ terminal: "t1", state: "finished", status_ms: null, turn: null }]);
+  // A restart of a terminal that cannot be read says nothing.
+  const restarted = new WaitBarrier("any");
+  restarted.consume({ terminals: [child("t1", "working", 1)] });
+  expect(
+    restarted.consume({ method: "event", params: { type: "restarted", terminal: "t1", data: {} } }),
+  ).toBe(false);
+});

@@ -52,6 +52,7 @@ import {
   MIN_HC_VERSION,
   parseCoreStatus,
   type Terminal,
+  TerminalSchema,
   terminalEnded,
 } from "./hc";
 import { checkedIdentity, type Identity } from "./identity";
@@ -109,6 +110,7 @@ import {
   RESUME_RECORD_MAX_AGE_MS,
   type ResumeRecord,
   readResumeRecord,
+  readResumeRecordNamed,
   removeResumeRecord,
   resumeArgv,
   resumeSupported,
@@ -186,6 +188,19 @@ function unseen(fact: WaitFact, seen: Seen): boolean {
   const state = fact.state === "finished" ? "end" : fact.state;
   return state !== old.state || (state !== "end" && fact.turn !== old.turn);
 }
+/**
+ * What a `lost` or `restarted` event settles, once its terminal was read again (the event's data
+ * is then that terminal). A kept terminal that Herdr is bringing back, or that came back running
+ * Claude, settles nothing; one that came back as a shell is news (`shell`). A terminal that cannot
+ * be read, or that Herdr does not keep, is finished when it was lost, and says nothing when it
+ * restarted.
+ */
+function recoveryState(type: unknown, data: unknown): "finished" | "shell" | "" {
+  const terminal = TerminalSchema.safeParse(data);
+  if (!terminal.success || terminal.data.state !== "live" || terminal.data.keep !== true)
+    return type === "lost" ? "finished" : "";
+  return paneLife(terminal.data) === "shell" ? "shell" : "";
+}
 export function waitFacts(value: unknown, seen: Seen = {}): WaitFact[] {
   const rows = snapshot(value);
   if (rows)
@@ -207,20 +222,23 @@ export function waitFacts(value: unknown, seen: Seen = {}): WaitFact[] {
   if (
     v?.method !== "event" ||
     !p ||
-    !["status", "finished", "lost", "removed"].includes(String(p.type)) ||
+    !["status", "finished", "lost", "restarted", "removed"].includes(String(p.type)) ||
     typeof p.terminal !== "string"
   )
     return [];
   const st = object(d?.status);
   const fact = {
     terminal: p.terminal,
-    state: ["finished", "lost", "removed"].includes(String(p.type))
-      ? "finished"
-      : String(st?.state ?? d?.state ?? ""),
+    state:
+      p.type === "lost" || p.type === "restarted"
+        ? recoveryState(p.type, d)
+        : ["finished", "removed"].includes(String(p.type))
+          ? "finished"
+          : String(st?.state ?? d?.state ?? ""),
     status_ms: typeof d?.status_ms === "number" ? d.status_ms : null,
     turn: typeof d?.turn === "number" ? d.turn : typeof p.turn === "number" ? p.turn : null,
   };
-  return settled(fact.state) && unseen(fact, seen) ? [fact] : [];
+  return (settled(fact.state) || fact.state === "shell") && unseen(fact, seen) ? [fact] : [];
 }
 export class WaitBarrier {
   news: WaitFact[] = [];
@@ -271,7 +289,8 @@ export class WaitBarrier {
     if (typeof p?.terminal === "string") {
       const labels = object(d?.labels) ?? d;
       if (
-        ["removed", "finished", "lost"].includes(String(p.type)) ||
+        ["removed", "finished"].includes(String(p.type)) ||
+        ((p.type === "lost" || p.type === "restarted") && recoveryState(p.type, d) !== "") ||
         (p.type === "labels" && this.lead && labels?.[KIT_LEAD] !== this.lead)
       )
         this.initial?.delete(p.terminal);
@@ -354,21 +373,23 @@ export async function followEvents(
           }
           const p = object(object(value)?.params),
             d = object(p?.data);
+          const recovery = p?.type === "lost" || p?.type === "restarted";
           if (
-            p?.type === "status" &&
-            typeof p.terminal === "string" &&
-            typeof d?.turn !== "number" &&
-            typeof p.turn !== "number"
+            typeof p?.terminal === "string" &&
+            (recovery ||
+              (p.type === "status" && typeof d?.turn !== "number" && typeof p.turn !== "number"))
           ) {
             try {
               const terminal = hcGet(defaultHcRunner, p.terminal);
               value = { method: "event", params: { ...p, data: terminal } };
             } catch (error) {
               if (!terminalEnded(error)) throw error;
-              value = {
-                method: "event",
-                params: { ...p, data: { state: "finished", status: { state: "finished" } } },
-              };
+              // A terminal that is gone leaves a lost event as it was: finished.
+              if (!recovery)
+                value = {
+                  method: "event",
+                  params: { ...p, data: { state: "finished", status: { state: "finished" } } },
+                };
             }
           }
           if (barrier.consume(value)) complete = true;
@@ -937,6 +958,11 @@ function restoreAfterFailedStart(
     }
   };
 }
+/** Why a start with `--task` refuses a task of another project or machine. */
+const TASK_STAYS_HERE =
+  "A task cannot cross projects or machines. Put its text in the brief instead.";
+/** The fix of a refusal that has no way back to the old conversation. */
+const START_AGAIN = `start it again with ${COMMAND} herdr start`;
 /** What a failed resume says to do: its record stays, and a retry needs no old terminal. */
 const RETRY_RESUME =
   "Resolve the screen error above, then try again: the resume record is kept, and the retry works without the old terminal.";
@@ -969,16 +995,39 @@ function runArgs(o: {
 /** `uname -s` of a machine that can resume, as Node names its platform: any other answer cannot. */
 const UNAME_PLATFORMS: Record<string, NodeJS.Platform> = { Linux: "linux", Darwin: "darwin" };
 /**
+ * The last non-empty line of a remote answer that `read` accepts. A login shell may print before
+ * its command runs (a banner, an rc file's echo), so the answer is the last line that reads, as
+ * the kit's version check reads the last version in its output.
+ */
+function lastLineRead<T>(text: string, read: (line: string) => T | null): T | null {
+  for (const line of text.split(/\r?\n/).reverse()) {
+    const found = line.trim() === "" ? null : read(line.trim());
+    if (found !== null) return found;
+  }
+  return null;
+}
+/**
  * Whether the core on `machine` resumes a kept child, from that machine's own facts: the version
  * its core reports (`hc server status`, read by its login shell) and its platform (`uname -s`).
- * An hc or a uname the login shell cannot run is no refusal: the child gets no `--keep`.
+ * An hc or a uname the login shell cannot run, or an answer with nothing to read in it, is no
+ * refusal: the child gets no `--keep`, and the start says so.
  */
-function remoteResumable(r: HcRunner, machine: string): boolean {
+function remoteResumable(ctx: HerdrContext, r: HcRunner, machine: string): boolean {
+  const unread = (what: string, command: string): false => {
+    ctx.out.line(
+      "warn",
+      `The ${what} of ${machine} could not be read, so its child is started without --keep and does not come back after a restart.`,
+      { fix: `run it on ${machine} and look at its answer: ${command}` },
+    );
+    return false;
+  };
   const status = remoteResult(r, machine, loginShellArgv("hc", "server", "status", "--json"));
-  const core = status.code === 0 ? parseCoreStatus(status.stdout) : null;
-  if (core === null) return false;
+  const core = status.code === 0 ? lastLineRead(status.stdout, parseCoreStatus) : null;
+  if (core === null) return unread("Herdr core", "hc server status --json");
   const uname = remoteResult(r, machine, loginShellArgv("uname", "-s"));
-  const platform = uname.code === 0 ? UNAME_PLATFORMS[uname.stdout.trim()] : undefined;
+  const named = uname.code === 0 ? lastLineRead(uname.stdout, (line) => line) : null;
+  if (named === null) return unread("platform", "uname -s");
+  const platform = UNAME_PLATFORMS[named];
   return platform !== undefined && resumeSupported(platform, core.version);
 }
 /**
@@ -1089,7 +1138,8 @@ async function syncRecords(
   const listed = new Set(hcList(r, { all: true }).terminals.map((t) => t.address));
   await pruneResumeRecords(ctx.paths.stateDir, socket, listed, ctx.nowMs, RESUME_RECORD_MAX_AGE_MS);
 }
-type Launched = { ok: true; child: Terminal } | { ok: false; code: number };
+/** `reported`: Claude Code reported before the check ended, so the child runs Claude. */
+type Launched = { ok: true; child: Terminal; reported: boolean } | { ok: false; code: number };
 /**
  * `hc run`, then watches the child until Claude Code reports, the poll's deadline passes or the
  * terminal ends. The one launch check of a start and a resume. `exited` says what a launch that
@@ -1122,7 +1172,8 @@ async function launchChild(
       }
       state = { address: child.address, state: "finished", status: null, labels: {} };
     }
-    if (state.status?.app === CLAUDE_CODE_APP && state.state !== "finished") break;
+    if (state.status?.app === CLAUDE_CODE_APP && state.state !== "finished")
+      return { ok: true, child, reported: true };
     if (state.state === "finished" || ctx.now() >= deadline || poll === LAUNCH_POLL_LIMIT - 1) {
       if (state.state === "finished") run.launched = false;
       try {
@@ -1157,7 +1208,7 @@ async function launchChild(
     }
     await ctx.sleep(Math.min(LAUNCH_POLL_MS, Math.max(0, deadline - ctx.now())));
   }
-  return { ok: true, child };
+  return { ok: true, child, reported: false };
 }
 function refuseRemoteResume(ctx: HerdrContext, address: string): number {
   return refuse(
@@ -1165,6 +1216,38 @@ function refuseRemoteResume(ctx: HerdrContext, address: string): number {
     `${address} is on another machine: ${COMMAND} herdr resume works on this machine's core only.`,
     resumeFix(address),
   );
+}
+/** What a resumed launch that ended before it reported means: its record stays for the retry. */
+function resumedChildExited(ctx: HerdrContext, gone: Terminal): number {
+  return refuse(ctx, `The resumed child ${gone.address} exited during launch.`, RETRY_RESUME);
+}
+/**
+ * Removes the record a relaunch continued from, once the new child runs Claude. A child that has
+ * not reported yet may still fail, and then the old record is the way back to the conversation.
+ */
+async function dropOldRecord(
+  ctx: HerdrContext,
+  old: ResumeRecord,
+  launched: { child: Terminal; reported: boolean },
+): Promise<void> {
+  if (launched.reported) {
+    await removeResumeRecord(ctx.paths.stateDir, old.socket, old.address);
+    return;
+  }
+  ctx.out.line(
+    "warn",
+    `The resume record of ${old.address} stays: ${launched.child.address} has not reported yet, and if it fails the conversation can still be resumed.`,
+  );
+}
+
+/** The task store's operations in this herdr context: the one place a verb opens them. */
+function taskOpsOf(ctx: HerdrContext) {
+  return createTaskOps({
+    stateDir: ctx.paths.stateDir,
+    env: ctx.env,
+    cwd: () => ctx.cwd,
+    now: () => ctx.nowMs,
+  });
 }
 /**
  * `herdr resume <terminal>`: brings a child's conversation back in a new terminal, when Herdr
@@ -1185,11 +1268,14 @@ async function resumeChild(
   } catch (error) {
     if (!terminalEnded(error)) throw error;
   }
-  // `target` may be a name: the record is kept under the address hc resolves it to.
-  const address = listed?.address ?? target;
-  if (address.includes("/")) return refuseRemoteResume(ctx, address);
   const socket = ctx.env.HC_TERMINAL_SOCKET;
-  const record = socket ? readResumeRecord(ctx.paths.stateDir, socket, address) : null;
+  // `target` may be a name. While hc lists the terminal it resolves the name; once it does not,
+  // only the records know it, and they are kept under the terminal's address.
+  const named =
+    listed === null && socket ? readResumeRecordNamed(ctx.paths.stateDir, socket, target) : null;
+  const address = listed?.address ?? named?.address ?? target;
+  if (address.includes("/")) return refuseRemoteResume(ctx, address);
+  const record = named ?? (socket ? readResumeRecord(ctx.paths.stateDir, socket, address) : null);
   if (listed === null && record === null)
     return refuse(
       ctx,
@@ -1203,9 +1289,7 @@ async function resumeChild(
       labels[KIT_LEAD] === undefined && listed === null
         ? `${address} is not listed, and its record does not say whose child it was.`
         : NOT_YOUR_CHILD,
-      labels[KIT_LEAD] === undefined && listed === null
-        ? `start it again with ${COMMAND} herdr start`
-        : undefined,
+      labels[KIT_LEAD] === undefined && listed === null ? START_AGAIN : undefined,
     );
   const life = paneLife(listed);
   if (life === "claude")
@@ -1222,9 +1306,7 @@ async function resumeChild(
     return refuse(
       ctx,
       `${address} has no resume record: it started before ${COMMAND} kept one, or it never reached Claude.`,
-      slug === undefined
-        ? `start it again with ${COMMAND} herdr start`
-        : `start its plan again: ${planStartCommand(slug)}`,
+      slug === undefined ? START_AGAIN : `start its plan again: ${planStartCommand(slug)}`,
     );
   const blocked = resumeRefusal(ctx, record);
   if (blocked !== null) return refuse(ctx, blocked.why, blocked.fix);
@@ -1233,7 +1315,7 @@ async function resumeChild(
     return refuse(
       ctx,
       `The record of ${address} does not say what its terminal was called.`,
-      `start it again with ${COMMAND} herdr start`,
+      START_AGAIN,
     );
   // A plan child resumes through the plan's own start: one path, with its claim and its checks.
   if (slug !== undefined) {
@@ -1270,23 +1352,23 @@ async function resumeChild(
     clearPane(r, address, life === "shell");
   }
   const run: StartState = { giveBack: null, close: null, launched: false };
-  const args = runArgs({ keep: true, independent: false, name, cwd: record.cwd, labels });
+  // hc's own labels (`herdr.seen`, `where`) belong to the old terminal: the new one gets its own.
+  const args = runArgs({
+    keep: true,
+    independent: false,
+    name,
+    cwd: record.cwd,
+    labels: recordLabelsOf(labels),
+  });
   args.push("--", ...resumeLaunchArgv(record));
-  const launched = await launchChild(ctx, r, run, args, (gone) =>
-    refuse(ctx, `The resumed child ${gone.address} exited during launch.`, RETRY_RESUME),
-  );
+  const launched = await launchChild(ctx, r, run, args, (gone) => resumedChildExited(ctx, gone));
   if (!launched.ok) return launched.code;
   const child = launched.child;
-  await removeResumeRecord(ctx.paths.stateDir, record.socket, record.address);
+  await dropOldRecord(ctx, record, launched);
   await rememberChild(ctx, child.address, name, labels);
   const task = labels[KIT_TASK];
   if (task !== undefined) {
-    const ops = createTaskOps({
-      stateDir: ctx.paths.stateDir,
-      env: ctx.env,
-      cwd: () => ctx.cwd,
-      now: () => ctx.nowMs,
-    });
+    const ops = taskOpsOf(ctx);
     try {
       const answer = ops.call("update", { task, agent: herdrAgent(me.core, child.address) });
       if (!answer.ok)
@@ -1321,19 +1403,12 @@ async function startChild(
     return refuse(ctx, "This model and effort need the person's approval (--asked).");
   if (a.on && !a.cwd) return refuse(ctx, "A remote start needs --cwd on that machine.");
   const cwd = a.on ? (a.cwd ?? ctx.cwd) : resolve(ctx.cwd, a.cwd ?? ".");
-  if (a.task && a.on)
-    return refuse(
-      ctx,
-      "A task cannot cross projects or machines. Put its text in the brief instead.",
-    );
+  if (a.task && a.on) return refuse(ctx, TASK_STAYS_HERE);
   const project = taskContext(a.on ? ctx.cwd : cwd, ctx.env),
     caller = taskContext(ctx.cwd, ctx.env);
   if (!project.ok) return refuse(ctx, project.why);
   if (a.task && (a.on || !caller.ok || project.project !== caller.project))
-    return refuse(
-      ctx,
-      "A task cannot cross projects or machines. Put its text in the brief instead.",
-    );
+    return refuse(ctx, TASK_STAYS_HERE);
   // A start that binds its child to a task writes that task after the launch: a project file the
   // task tools refuse to write with stops it here, before anything launches.
   if ((a.task || a.plan) && caller.ok) {
@@ -1341,13 +1416,12 @@ async function startChild(
     if (gate !== null) return refuse(ctx, gate.why, gate.fix);
   }
   if (a.task) {
-    if (!existsSync(workDbFile(ctx.paths)))
-      return refuse(ctx, `Task ${a.task} must exist and be open in this project before launch.`);
+    const notOpen = `Task ${a.task} must exist and be open in this project before launch.`;
+    if (!existsSync(workDbFile(ctx.paths))) return refuse(ctx, notOpen);
     const db = openWorkDb(workDbFile(ctx.paths), { mode: "hook" });
     try {
       const task = getTask(db, project.project, a.task);
-      if (!task || !isOpen(task))
-        return refuse(ctx, `Task ${a.task} must exist and be open in this project before launch.`);
+      if (!task || !isOpen(task)) return refuse(ctx, notOpen);
     } finally {
       db.close();
     }
@@ -1427,7 +1501,7 @@ async function startChild(
         `The remote kit is older than ${VERSION}.`,
         `Update ${COMMAND} on that machine.`,
       );
-    resumable = remoteResumable(r, a.on);
+    resumable = remoteResumable(ctx, r, a.on);
   }
   const core = me?.core ?? coreId(r);
   const all = terminals(r, {}, true);
@@ -1669,8 +1743,7 @@ async function startChild(
   }
   if (handout?.replaces) clearPane(r, handout.replaces, true);
   const launched = await launchChild(ctx, r, run, args, (gone) => {
-    if (continuing !== null)
-      return refuse(ctx, `The resumed child ${gone.address} exited during launch.`, RETRY_RESUME);
+    if (continuing !== null) return resumedChildExited(ctx, gone);
     if (!gitRoot)
       return refuse(
         ctx,
@@ -1698,8 +1771,7 @@ async function startChild(
   });
   if (!launched.ok) return launched.code;
   const child = launched.child;
-  if (continuing !== null)
-    await removeResumeRecord(ctx.paths.stateDir, continuing.socket, continuing.address);
+  if (continuing !== null) await dropOldRecord(ctx, continuing, launched);
   await rememberChild(ctx, child.address, terminalName, labels);
   // Only a start that records the worktree waits for it; any other looks once, to print it.
   const recording = a.task !== undefined || handout !== null;
@@ -1724,12 +1796,7 @@ async function startChild(
       ...(base ? { base } : {}),
     });
   if (recording) {
-    const ops = createTaskOps({
-      stateDir: ctx.paths.stateDir,
-      env: ctx.env,
-      cwd: () => ctx.cwd,
-      now: () => ctx.nowMs,
-    });
+    const ops = taskOpsOf(ctx);
     try {
       // A plan's branch and worktree are written once: a resume or a relaunch binds the new pane
       // only, and a plan that already records them keeps them.
@@ -1815,6 +1882,10 @@ async function report(text: string, ctx: HerdrContext, r: HcRunner): Promise<num
   ctx.out.line("warn", `The lead cannot receive a report. Saved it at ${file}`);
   return 0;
 }
+/** What `wait` says of a child Herdr brought back as a shell, before it starts or while it runs. */
+function cameBackWithoutClaude(address: string): string {
+  return `${address}: came back without Claude; ${resumeFix(address)}`;
+}
 /** What the second `herdr wait` of a lead says: the first one is live, so this one did not start. */
 function anotherWaitWords(running: WaiterDetails | null): string {
   const who = running
@@ -1824,13 +1895,14 @@ function anotherWaitWords(running: WaiterDetails | null): string {
 }
 /**
  * The lines a timed-out wait prints for the children still lacking news, split by what each does
- * now: a working or idle child settles by itself, and a blocked one waits for the person, who
- * answers it in its pane.
+ * now: a working or idle child settles by itself, a blocked one waits for the person, who
+ * answers it in its pane, and one Herdr is bringing back or left as a shell says so in its own words.
  */
 function pendingLines(r: HcRunner, pending: readonly string[]): string[] {
   const working: string[] = [];
   const blocked: string[] = [];
   const gone: string[] = [];
+  const notRunning: string[] = [];
   for (const address of pending) {
     let child: Terminal;
     try {
@@ -1840,12 +1912,15 @@ function pendingLines(r: HcRunner, pending: readonly string[]): string[] {
       gone.push(address);
       continue;
     }
+    const stalled = child.state === "live" ? paneNotRunning(paneLife(child), address) : null;
     if (child.state !== "live") gone.push(address);
+    else if (stalled !== null) notRunning.push(`${stalled.why.replace(/\.$/, "")}; ${stalled.fix}`);
     else if (!child.status || child.status.state === "blocked") blocked.push(address);
     else working.push(`${address} (${child.status.state})`);
   }
   const lines = [
     working.length ? `Not settled yet; still working: ${working.join(", ")}` : "",
+    ...notRunning.map((words) => `Not settled yet; ${words}`),
     blocked.length
       ? `Not settled yet; blocked, waiting for the person (hc attach <terminal> to answer): ${blocked.join(", ")}`
       : "",
@@ -2050,8 +2125,7 @@ export async function runHerdr(args: string[], ctx: HerdrContext): Promise<numbe
         // A child Herdr brought back without Claude never settles: it is news to act on, now, but
         // it holds nothing up: the wait goes on for the children that can settle.
         const shells = before.filter((t) => paneLife(t) === "shell");
-        for (const t of shells)
-          ctx.out.say(`${t.address}: came back without Claude; ${resumeFix(t.address)}`);
+        for (const t of shells) ctx.out.say(cameBackWithoutClaude(t.address));
         // A follow-up child never settles either, so `--all` must not wait for it.
         const skip = new Set([
           ...shells.map((t) => t.address),
@@ -2097,7 +2171,9 @@ export async function runHerdr(args: string[], ctx: HerdrContext): Promise<numbe
         else if ("news" in news && Array.isArray(news.news)) {
           for (const fact of news.news) {
             ctx.out.say(
-              `${fact.terminal}: ${fact.state}; status_ms=${fact.status_ms ?? "unknown"}`,
+              fact.state === "shell"
+                ? cameBackWithoutClaude(fact.terminal)
+                : `${fact.terminal}: ${fact.state}; status_ms=${fact.status_ms ?? "unknown"}`,
             );
             if (fact.terminal.includes("/"))
               remoteReportHint(ctx, fact.terminal.split("/")[0] ?? "");

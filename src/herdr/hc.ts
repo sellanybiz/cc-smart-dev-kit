@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { z } from "zod";
 import type { Env } from "../hooks/run";
 import { hcVersionAtLeast } from "./resume";
@@ -160,26 +161,35 @@ export function invoke(
     result.exitCode,
   );
 }
-function json<S extends z.ZodType>(runner: HcRunner, args: string[], schema: S): z.output<S> {
-  const text = invoke(runner, args);
+/** `text` read as JSON through `schema`: the parsed value, or which step failed. */
+function readJson<S extends z.ZodType>(
+  text: string,
+  schema: S,
+):
+  | { ok: true; data: z.output<S> }
+  | { ok: false; invalid: "json" }
+  | { ok: false; invalid: "shape"; why: string } {
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
-    throw new HcError(
-      "invalid_response",
-      "hc returned invalid JSON.",
-      "Check the installed hc version.",
-    );
+    return { ok: false, invalid: "json" };
   }
   const parsed = schema.safeParse(value);
-  if (!parsed.success)
-    throw new HcError(
-      "invalid_response",
-      `hc returned an unexpected shape: ${parsed.error.message}`,
-      "Check the installed hc version.",
-    );
-  return parsed.data;
+  return parsed.success
+    ? { ok: true, data: parsed.data }
+    : { ok: false, invalid: "shape", why: parsed.error.message };
+}
+function json<S extends z.ZodType>(runner: HcRunner, args: string[], schema: S): z.output<S> {
+  const read = readJson(invoke(runner, args), schema);
+  if (read.ok) return read.data;
+  throw new HcError(
+    "invalid_response",
+    read.invalid === "json"
+      ? "hc returned invalid JSON."
+      : `hc returned an unexpected shape: ${read.why}`,
+    "Check the installed hc version.",
+  );
 }
 export function hcVersion(runner: HcRunner): string {
   const text = invoke(runner, ["--version"]).trim();
@@ -195,23 +205,26 @@ export interface CoreStatus {
   id: string;
   version: string;
 }
-export function coreStatus(runner: HcRunner): CoreStatus {
-  const status = json(runner, ["server", "status", "--json"], ServerStatusSchema);
+function coreStatusOf(status: z.output<typeof ServerStatusSchema>): CoreStatus {
   return { id: status.core.id, version: status.version };
+}
+export function coreStatus(runner: HcRunner): CoreStatus {
+  return coreStatusOf(json(runner, ["server", "status", "--json"], ServerStatusSchema));
 }
 /** `hc server status --json` as text (read on another machine), or null when it is no status. */
 export function parseCoreStatus(text: string): CoreStatus | null {
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    return null; // not JSON: nothing was read
-  }
-  const status = ServerStatusSchema.safeParse(value);
-  return status.success ? { id: status.data.core.id, version: status.data.version } : null;
+  const read = readJson(text, ServerStatusSchema);
+  return read.ok ? coreStatusOf(read.data) : null;
 }
 export function coreId(runner: HcRunner): string {
   return coreStatus(runner).id;
+}
+/**
+ * Whether the core behind a socket is stopped: its socket file is gone. A command to a stopped
+ * core starts it, so whatever only reads (`doctor`, `sessions`) must not run hc then.
+ */
+export function coreStopped(socket: string): boolean {
+  return !existsSync(socket);
 }
 /** Whether a failed hc call says its terminal is finished or no longer listed. */
 export function terminalEnded(error: unknown): boolean {

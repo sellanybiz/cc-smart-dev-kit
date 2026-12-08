@@ -165,6 +165,44 @@ test("buffered status news is drained and enrich disappearance reports finished"
     else process.env.PATH = old;
   }
 });
+test("a kept child's lost event is read again: nothing while Herdr brings it back, news as a shell", async () => {
+  const dir = tempDir(),
+    file = join(dir, "hc"),
+    old = process.env.PATH;
+  const snapshot = JSON.stringify({
+    terminals: [{ address: "t1", state: "live", status: { state: "working" }, turn: 1 }],
+  });
+  const lost = JSON.stringify({
+    method: "event",
+    params: { terminal: "t1", type: "lost", data: {} },
+  });
+  const hcAnswering = (terminal: Record<string, unknown>) => {
+    const read = JSON.stringify({
+      address: "t1",
+      state: "live",
+      labels: {},
+      keep: true,
+      ...terminal,
+    });
+    return `#!/bin/sh\nif [ "$1" = get ]; then printf '%s' '${read}'; exit 0; fi\nprintf '%s\\n' '${snapshot}' '${lost}'\n`;
+  };
+  try {
+    process.env.PATH = dir;
+    // Kept and without a process: Herdr is bringing it back, so the lost event is no news.
+    writeFileSync(file, hcAnswering({}));
+    chmodSync(file, 0o755);
+    expect(await followEvents({}, 1000)).toBe("ended");
+    // Kept, with a shell where Claude was: news, with the shell's own state.
+    writeFileSync(file, hcAnswering({ pid: 7, foreground: { argv: ["zsh", "-l"] } }));
+    expect(await followEvents({}, 1000)).toMatchObject({
+      news: [{ terminal: "t1", state: "shell" }],
+      pending: [],
+    });
+  } finally {
+    if (old === undefined) delete process.env.PATH;
+    else process.env.PATH = old;
+  }
+});
 test("10 process list shares bounded ancestry walk and 11 since parses", () => {
   expect(
     processAncestors(30, "darwin", () => [

@@ -15,6 +15,7 @@ import { createOut } from "../cli/ui/out";
 import { terminalPrompts } from "../cli/ui/prompt";
 import { currentTerminal } from "../cli/ui/terminal";
 import {
+  coreStopped,
   HcError,
   type HcRunner,
   hcGet,
@@ -240,7 +241,7 @@ export function markOpened(stateDir: string, id: string, now: number): void {
  */
 export function hcOnSocket(socket: string): HcRunner {
   return (args, opts) => {
-    if (!existsSync(socket))
+    if (coreStopped(socket))
       throw new HcError("unreachable", `The core at ${socket} is not running.`);
     return hcRunnerWith({ ...process.env, HC_SOCKET: socket })(args, opts);
   };

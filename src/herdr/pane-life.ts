@@ -5,6 +5,7 @@
  */
 import { basename } from "node:path";
 import { COMMAND } from "../build-info/names";
+import { runsCommandString } from "../shell/command";
 import type { Terminal } from "./hc";
 import { CLAUDE_CODE_APP } from "./labels";
 
@@ -29,11 +30,6 @@ function runsClaude(t: Terminal): boolean {
  */
 export type PaneLife = "claude" | "coming-back" | "shell" | "gone";
 
-/** The shells a launch runs its command through, and hc's recovery with them (`sh -c`, `zsh -lic`). */
-const LAUNCH_SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
-/** A shell flag cluster that ends in the command-string flag: `-c`, `-ic`, `-lic`. */
-const COMMAND_STRING_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
-
 /**
  * Whether this command line is a step of a launch on its way to Claude, not a shell at a prompt:
  * a shell given a command string (the login-shell launch of a start, and of `herdr resume`; hc's
@@ -43,9 +39,7 @@ const COMMAND_STRING_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
 function launchStep(argv: readonly string[] | undefined): boolean {
   const program = basename(argv?.[0] ?? "");
   if (program === "env" || argv?.includes("__resume")) return true;
-  return (
-    LAUNCH_SHELLS.has(program) && (argv?.slice(1).some((a) => COMMAND_STRING_FLAG.test(a)) ?? false)
-  );
+  return runsCommandString(program, argv?.slice(1) ?? []);
 }
 
 export function paneLife(terminal: Terminal | null | undefined): PaneLife {

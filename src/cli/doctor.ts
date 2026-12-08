@@ -19,7 +19,7 @@ import { messageOf } from "../gateway/config";
 import { gatewayChecks } from "../gateway/doctor";
 import { loopbackFetch } from "../gateway/health";
 import type { RouterServiceKind, Runner } from "../gateway/service";
-import { herdrChecks } from "../herdr/doctor";
+import { herdrChecks, resumeProofOf } from "../herdr/doctor";
 import type { HcRunner } from "../herdr/hc";
 import { CHECKED_DIR, checkedCacheProblem } from "../hooks/checked-config";
 import { heavyJobChecks } from "../jobs/doctor";
@@ -1334,7 +1334,7 @@ function doctorGroups(
     },
     {
       group: "herdr",
-      run: async () => (herdr ? herdrChecks(herdr) : []),
+      run: async () => (herdr ? herdrChecks(herdr, env, () => resumeProofOf(paths)) : []),
     },
     {
       group: "live",

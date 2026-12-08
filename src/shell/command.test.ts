@@ -16,6 +16,7 @@ import {
   programsOf,
   readingsOf,
   redirectionTargets,
+  runsCommandString,
   shellSegments,
   shellSteps,
   shortFlags,
@@ -1368,5 +1369,19 @@ describe("invocationsOf — the filled words of each command (IX3)", () => {
     expect(open?.filled).toContain("repos/o/r/$K/x");
     const [plain] = gh("bash <<EOF\ngh api 'repos/o/r/x'\nEOF");
     expect(plain?.filled).toEqual([]);
+  });
+});
+
+describe("runsCommandString: a shell given a command string", () => {
+  test("a shell with -c in any option group runs a command, one with only login flags waits at a prompt", () => {
+    expect(runsCommandString("sh", ["-c", "exec claude"])).toBe(true);
+    expect(runsCommandString("zsh", ["-lic", "exec claude", "zsh"])).toBe(true);
+    expect(runsCommandString("mksh", ["-c", "exec claude"])).toBe(true);
+    expect(runsCommandString("bash", ["-O", "extglob", "-c", "x"])).toBe(true);
+    expect(runsCommandString("zsh", ["-l"])).toBe(false);
+    expect(runsCommandString("bash", ["--login", "-i"])).toBe(false);
+    expect(runsCommandString("zsh", ["-lic"])).toBe(false);
+    // Not a shell: its -c is its own.
+    expect(runsCommandString("python3", ["-c", "print(1)"])).toBe(false);
   });
 });

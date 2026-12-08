@@ -380,6 +380,22 @@ export function listResumeRecords(stateDir: string): ResumeRecord[] {
 }
 
 /**
+ * The newest record of this core's terminal called `name`, for a terminal the core no longer
+ * lists: the person gives its name, and a record is kept by address.
+ */
+export function readResumeRecordNamed(
+  stateDir: string,
+  socket: string,
+  name: string,
+): ResumeRecord | null {
+  const key = coreKey(socket);
+  const named = listResumeRecords(stateDir).filter(
+    (record) => record.name === name && coreKey(record.socket) === key,
+  );
+  return named.sort((a, b) => b.at - a.at)[0] ?? null;
+}
+
+/**
  * Removes one terminal's record, under its lock: a hook that is writing it finishes first. The
  * lock's folder stays (it is empty): a run that waits for the lock creates its lock file in it,
  * so removing the folder would fail that run.
