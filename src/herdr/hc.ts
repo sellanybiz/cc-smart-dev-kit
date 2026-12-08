@@ -58,6 +58,8 @@ export const TerminalSchema = z
     labels: z.record(z.string(), z.string()).default({}),
     parent: z.string().nullable().optional(),
     pid: z.number().nullable().optional(),
+    /** Whether the core brings the terminal back after a restart (`--keep`, `hc keep`). */
+    keep: z.boolean().optional().catch(undefined),
     state: z.enum(["live", "finished"]),
     status: z
       .object({
