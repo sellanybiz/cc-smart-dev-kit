@@ -61,11 +61,14 @@ export function holdsSession(life: PaneLife): boolean {
 
 /**
  * Whether a terminal holds a session that is really Claude's: Claude runs in it, or Herdr is
- * bringing it back. Unlike `paneLife`'s "claude", a pane Herdr does not keep that runs another
- * program (a lead's shell) is not read as a launch on its way.
+ * bringing it back (a kept pane with no process yet, or still in its launch step, such as hc's
+ * own `<shell> -lic '… __resume …'`). Unlike `paneLife`'s "claude", a pane Herdr does not keep
+ * that runs another program (a lead's shell) is not read as a launch on its way: only a kept
+ * pane's launch is known to end in Claude.
  */
 export function holdsClaudeSession(terminal: Terminal | null | undefined): boolean {
-  return isLiveClaude(terminal) || paneLife(terminal) === "coming-back";
+  if (isLiveClaude(terminal)) return true;
+  return terminal?.keep === true && holdsSession(paneLife(terminal));
 }
 
 /** The terminals in each pane life. */

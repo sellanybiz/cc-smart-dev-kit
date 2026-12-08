@@ -24,7 +24,7 @@ import {
   terminalEnded,
 } from "../herdr/hc";
 import { KIT_INDEPENDENT, KIT_LEAD } from "../herdr/labels";
-import { holdsClaudeSession, holdsSession, paneLife } from "../herdr/pane-life";
+import { holdsClaudeSession } from "../herdr/pane-life";
 import { listResumeRecords, type ResumeRecord } from "../herdr/resume";
 import { type ListedWorktree, listWorktrees, realPath } from "../hooks/git";
 import { liveSessions, sessionRecordOf } from "../hooks/sessions";
@@ -279,10 +279,9 @@ function runsOtherSession(
 }
 
 /**
- * Whether Herdr brings this record's session back. A kept terminal in a state that holds a
- * session (`holdsSession`: running Claude, a launch on its way, or coming back) is `pane`; so is
- * a terminal Herdr does not keep while Claude runs in it (`holdsClaudeSession`): without `keep`
- * Herdr brings nothing back, and a shell prompt or an exited Claude there holds nothing. A core
+ * Whether Herdr brings this record's session back. A terminal that holds a Claude session
+ * (`holdsClaudeSession`: Claude runs in it, or it is kept and on its way back) is `pane`; without
+ * `keep` Herdr brings nothing back, so a shell prompt or an exited Claude there holds nothing. A core
  * that is down or does not answer is `core`, and so is a core whose socket is there while hc
  * cannot run here: a core may run and bring the session back, and a second copy beside it would
  * fight the first. A terminal the core does not list, a finished one, a shell and one that runs
@@ -299,9 +298,7 @@ function holdOf(
   try {
     const terminal = hcGet(hcOn(record.socket), record.address);
     Object.assign(answered, terminal.labels);
-    const holds =
-      terminal.keep === true ? holdsSession(paneLife(terminal)) : holdsClaudeSession(terminal);
-    if (!holds) return null;
+    if (!holdsClaudeSession(terminal)) return null;
     return runsOtherSession(record, terminal, claudeConfigDir) ? null : "pane";
   } catch (error) {
     if (!(error instanceof HcError)) throw error;

@@ -138,3 +138,25 @@ test("a lead shell holds no session, even in a pane Herdr does not keep", () => 
   expect(holdsClaudeSession(terminal({ ...claude, state: "finished" }))).toBe(false);
   expect(holdsClaudeSession(null)).toBe(false);
 });
+
+test("a kept pane in Herdr's own recovery step holds its session, so no lead takes its children meanwhile", () => {
+  const recovery = [
+    "/usr/bin/zsh",
+    "-lic",
+    'exec "$1" __resume "$2" --first',
+    "zsh",
+    "/hc",
+    "/s/r.json",
+  ];
+  expect(
+    holdsClaudeSession(
+      terminal({ keep: true, pid: 77, argv: LOGIN, foreground: { name: "zsh", argv: recovery } }),
+    ),
+  ).toBe(true);
+  // The same command line in a pane Herdr does not keep is no known way back to Claude.
+  expect(
+    holdsClaudeSession(
+      terminal({ pid: 77, argv: LOGIN, foreground: { name: "zsh", argv: recovery } }),
+    ),
+  ).toBe(false);
+});
