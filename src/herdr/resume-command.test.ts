@@ -33,6 +33,7 @@ const LAUNCH = {
 };
 
 type Row = Record<string, unknown>;
+const SHELL_READ = { argv: ["/usr/bin/zsh", "-l"] };
 
 function world(version = "0.1.23") {
   const dir = tempDir();
@@ -184,7 +185,9 @@ function recordOf(w: World, over: Partial<ResumeRecord> = {}): ResumeRecord {
 const OWNED = { "kit.lead": "core/t1", "kit.repo": "/repo" };
 
 function child(address: string, over: Row = {}): Row {
-  return { address, name: "kit-one", state: "live", labels: OWNED, ...over };
+  // A kept terminal with a process has had its foreground read by hc: a plain shell unless the row says otherwise.
+  const read = typeof over.pid === "number" ? { foreground: SHELL_READ } : {};
+  return { address, name: "kit-one", state: "live", labels: OWNED, ...read, ...over };
 }
 
 // ---- start: --keep and the env launch ----

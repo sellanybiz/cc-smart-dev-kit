@@ -24,9 +24,10 @@ function runsClaude(t: Terminal): boolean {
 
 /**
  * Where a child's terminal stands, the one reader every verb shares: `claude` (live and running
- * Claude, or a launch on its way to it), `coming-back` (kept and live with no process: Herdr is
- * restarting it after a restart), `shell` (kept and live, but Claude is not what runs: Herdr
- * brought the pane back without it), `gone` (finished, or not listed).
+ * Claude, or a launch on its way to it), `coming-back` (kept and live with no process, or with one
+ * whose foreground hc has not read yet: Herdr is restarting it after a restart), `shell` (kept
+ * and live, but Claude is not what runs: Herdr brought the pane back without it), `gone`
+ * (finished, or not listed).
  */
 export type PaneLife = "claude" | "coming-back" | "shell" | "gone";
 
@@ -49,9 +50,12 @@ export function paneLife(terminal: Terminal | null | undefined): PaneLife {
   if (terminal.keep !== true) return "claude";
   if (terminal.pid == null) return "coming-back";
   // A kept pane with a process: the launch's own shell still on its way to Claude, or a shell
-  // Herdr left behind. The foreground command line tells them apart; before hc has read it
-  // (twice a second), the terminal's own command is all there is.
-  return launchStep(terminal.foreground?.argv ?? terminal.argv) ? "claude" : "shell";
+  // Herdr left behind. The foreground command line tells them apart. Until hc has read it (it
+  // clears it at a loss and reads it again twice a second), only the terminal's own command is
+  // left, and after a recovery that is Herdr's plain shell whatever it runs: so a launch step
+  // there is a launch, and anything else is a recovery whose foreground is not read yet.
+  if (terminal.foreground == null) return launchStep(terminal.argv) ? "claude" : "coming-back";
+  return launchStep(terminal.foreground.argv ?? terminal.argv) ? "claude" : "shell";
 }
 
 /** Whether a pane life holds a session: Claude runs in it (or a launch is on its way), or Herdr is bringing it back. */

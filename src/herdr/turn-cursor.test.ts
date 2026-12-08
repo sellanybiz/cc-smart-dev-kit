@@ -190,3 +190,80 @@ test("a lost child that Herdr does not keep, or that is gone, is finished as bef
     restarted.consume({ method: "event", params: { type: "restarted", terminal: "t1", data: {} } }),
   ).toBe(false);
 });
+
+/** What hc has for a kept child at its `restarted` event: a process, its core's plain shell as the command, no foreground read yet, no status. */
+const JUST_RESTARTED = {
+  keep: true,
+  pid: 7,
+  argv: ["/usr/bin/zsh"],
+  foreground: null,
+  status: null,
+};
+const foreground = (address: string, terminal: Record<string, unknown>) => ({
+  method: "event",
+  params: {
+    type: "foreground",
+    terminal: address,
+    data: { address, state: "live", labels: {}, ...terminal },
+  },
+});
+
+test("a kept child at hc's restarted event, before its foreground is read, stays in the barrier; a plain shell read after it is news", () => {
+  const all = new WaitBarrier("all");
+  all.consume({ terminals: [child("t1", "working", 1), child("t2", "working", 1)] });
+  expect(all.consume(recovery("lost", "t1", COMING_BACK))).toBe(false);
+  expect(all.consume(recovery("restarted", "t1", JUST_RESTARTED))).toBe(false);
+  expect(all.news).toEqual([]);
+  expect(all.pending()).toEqual(["t1", "t2"]);
+  // hc then reads the foreground: its own recovery step, still nothing to say.
+  const step = {
+    argv: ["/usr/bin/zsh", "-lic", 'exec "$1" __resume "$2"', "zsh", "/hc", "/r.json"],
+  };
+  expect(all.consume(foreground("t1", { ...JUST_RESTARTED, foreground: step }))).toBe(false);
+  expect(all.news).toEqual([]);
+  expect(all.recovers("t1")).toBe(true);
+  // A plain shell where Claude was: news, and the child leaves the barrier.
+  expect(
+    all.consume(
+      foreground("t1", { ...JUST_RESTARTED, foreground: { argv: ["/usr/bin/zsh", "-li"] } }),
+    ),
+  ).toBe(false);
+  expect(all.news).toEqual([{ terminal: "t1", state: "shell", status_ms: null, turn: null }]);
+  expect(all.pending()).toEqual(["t2"]);
+  expect(all.recovers("t1")).toBe(false);
+});
+
+test("a recovery that reaches Claude stops being followed, and a foreground event of any other child is inert", () => {
+  const all = new WaitBarrier("all");
+  all.consume({ terminals: [child("t1", "working", 1), child("t2", "working", 1)] });
+  all.consume(recovery("restarted", "t1", JUST_RESTARTED));
+  expect(all.recovers("t1")).toBe(true);
+  expect(all.recovers("t2")).toBe(false);
+  expect(
+    all.consume(
+      foreground("t1", { ...CLAUDE_AGAIN, foreground: { name: "claude", argv: ["claude"] } }),
+    ),
+  ).toBe(false);
+  expect(all.recovers("t1")).toBe(false);
+  expect(all.pending()).toEqual(["t1", "t2"]);
+  // hc's raw event for a child nobody re-read (its data is the foreground, not the terminal) says nothing.
+  expect(
+    all.consume({
+      method: "event",
+      params: { type: "foreground", terminal: "t2", data: { pid: 9, argv: ["zsh"] } },
+    }),
+  ).toBe(false);
+  expect(all.news).toEqual([]);
+});
+
+test("a kept child already coming back when the wait starts is followed from the first look", () => {
+  const all = new WaitBarrier("all");
+  all.consume({
+    terminals: [
+      { address: "t1", state: "live", labels: {}, ...JUST_RESTARTED },
+      child("t2", "working", 1),
+    ],
+  });
+  expect(all.recovers("t1")).toBe(true);
+  expect(all.recovers("t2")).toBe(false);
+});

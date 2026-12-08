@@ -2991,6 +2991,7 @@ test("start --plan on a plan child left as a shell removes the shell, then resum
     state: "live",
     keep: true,
     pid: 7,
+    foreground: { argv: ["/usr/bin/zsh", "-l"] },
     labels: { "kit.lead": "core/t1", "kit.plan": "alpha" },
   };
   expect(await runHerdr([...planLaunch, "--plan", "alpha", "--", "work"], p.ctx)).toBe(0);
