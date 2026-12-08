@@ -58,6 +58,18 @@ export function paneLife(terminal: Terminal | null | undefined): PaneLife {
   return launchStep(terminal.foreground.argv ?? terminal.argv) ? "claude" : "shell";
 }
 
+/**
+ * Whether Herdr left a kept pane at a shell prompt: `paneLife` says `shell` and the shell is the
+ * root process in front (the foreground is the terminal's own process: hc's own at-prompt test).
+ * `paneLife` calls any foreground that is not a launch step a shell, so a program that a login
+ * shell's rc file runs while Herdr recovers a child (a banner, a key agent) reads as one there.
+ * That is a word to print for the other verbs, but `herdr wait` acts on it (the child is news and
+ * leaves what it waits for), so it asks for the shell itself.
+ */
+export function leftShell(terminal: Terminal | null | undefined): boolean {
+  return paneLife(terminal) === "shell" && terminal?.foreground?.pid === terminal?.pid;
+}
+
 /** Whether a pane life holds a session: Claude runs in it (or a launch is on its way), or Herdr is bringing it back. */
 export function holdsSession(life: PaneLife): boolean {
   return life === "claude" || life === "coming-back";

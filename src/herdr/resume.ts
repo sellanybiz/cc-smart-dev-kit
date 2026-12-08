@@ -309,8 +309,7 @@ export const RECORD_LOCK_WAIT_MS = 5_000;
 /**
  * The folder that holds one record's lock: beside the file, never named like a record. It is per
  * record, so the hooks of different terminals never wait for each other. Only
- * `pruneResumeRecords` removes it (a run that waits makes the folder once, before it waits, and
- * fails if it is gone when the lock is freed).
+ * `pruneResumeRecords` removes it, and a run that waits makes it again if that happens (`withLock`).
  */
 export function resumeLockFolder(stateDir: string, socket: string, address: string): string {
   return join(resumeRecordsFolder(stateDir), `${coreKey(socket)}-${address}.lock`);
@@ -485,9 +484,8 @@ function removeOrphanLockFolders(
  *
  * It then removes the lock folders of this core that have no record and whose terminal is not
  * listed (the ones just emptied, and those a stop or a relaunch left). A terminal the core no
- * longer lists runs no Claude, so no new hook needs the lock. A hook that was already waiting
- * when the terminal ended may fail on the missing folder: one stderr line and no report, for a
- * terminal that is gone.
+ * longer lists runs no Claude, so no new hook needs the lock. A run that was already waiting
+ * for a folder the sweep removes makes it again and takes the lock (`withLock`).
  */
 export async function pruneResumeRecords(
   stateDir: string,

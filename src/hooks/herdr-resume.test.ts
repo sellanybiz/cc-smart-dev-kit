@@ -661,6 +661,40 @@ describe("a change of folder (CwdChanged)", () => {
         `cc-smart-dev-kit herdr-resume: no folder to report exists (${worktree}): nothing is reported`,
       );
     });
+
+    test("a session start with none that exists still records the session, and reports nothing", async () => {
+      const gone = join(tempDir("gone-folder"), "removed");
+      const w = world({ session: { cwd: gone } });
+      const result = await w.run("SessionStart", { cwd: gone, source: "startup" });
+      expect(w.sent).toEqual([]);
+      expect(result.stderr).toBe(
+        `cc-smart-dev-kit herdr-resume: no folder to report exists (${gone}): nothing is reported`,
+      );
+      expect(w.record()).toMatchObject({
+        sessionId: SESSION,
+        cwd: gone,
+        agents: [],
+        reported: null,
+      });
+    });
+
+    test("a subagent that starts then is still kept in the record, so the next report names it", async () => {
+      const { w, worktree } = await leftBehind();
+      const gone = join(w.repo, "gone");
+      const result = await w.run("SubagentStart", { agent_id: "a1", cwd: gone });
+      expect(w.sent).toHaveLength(1);
+      expect(result.stderr).toBe(
+        `cc-smart-dev-kit herdr-resume: no folder to report exists (${worktree}): nothing is reported`,
+      );
+      // The agent list moved, and the report hc holds stays what it was told.
+      expect(w.record()).toMatchObject({ agents: ["a1"], cwd: worktree, reported: "plain" });
+      // A folder that exists again: the report goes out with both agents counted, not the plain one.
+      await w.run("SubagentStart", { agent_id: "a2" });
+      expect(w.sent.at(-1)?.bytes).toBe(report(BACKGROUND_ARGV, w.repo));
+      await w.run("SubagentStop", { agent_id: "a2" });
+      expect(w.sent).toHaveLength(2);
+      expect(w.record()).toMatchObject({ agents: ["a1"], reported: "background" });
+    });
   });
 
   test("an event of another session is left alone", async () => {

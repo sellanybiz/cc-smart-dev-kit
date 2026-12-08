@@ -187,8 +187,8 @@ function recordOf(w: World, over: Partial<ResumeRecord> = {}): ResumeRecord {
 const OWNED = { "kit.lead": "core/t1", "kit.repo": "/repo" };
 
 function child(address: string, over: Row = {}): Row {
-  // A kept terminal with a process has had its foreground read by hc: a plain shell unless the row says otherwise.
-  const read = typeof over.pid === "number" ? { foreground: SHELL_READ } : {};
+  // A kept terminal with a process has had its foreground read by hc: its own plain shell unless the row says otherwise.
+  const read = typeof over.pid === "number" ? { foreground: { ...SHELL_READ, pid: over.pid } } : {};
   return { address, name: "kit-one", state: "live", labels: OWNED, ...read, ...over };
 }
 
@@ -340,15 +340,26 @@ test("a remote login shell that prints before its command does not cost the chil
   expect(w.text()).not.toContain("could not be read");
 });
 
-test("a remote whose platform is not one a core resumes on gets no --keep, and the start says so", async () => {
+test("a remote whose platform is read but is not one a core resumes on gets no --keep, and the start names that system", async () => {
   const w = world();
   w.setRemote(remoteFacts("0.1.23", "FreeBSD"));
   expect(
     await runHerdr([...START, "--on", "remote", "--asked", "--cwd", "/repo", "--", "work"], w.ctx),
   ).toBe(0);
   expect(launched(w)).not.toContain("--keep");
-  expect(w.text()).toContain("The platform of remote could not be read");
+  expect(w.text()).toContain("remote runs FreeBSD, where Herdr does not bring a child back");
   expect(w.text()).toContain("started without --keep");
+  expect(w.text()).not.toContain("could not be read");
+});
+
+test("a remote whose platform answer is only noise could not be read, and the start says so", async () => {
+  const w = world();
+  w.setRemote(remoteFacts("0.1.23", "Connection to the box closed"));
+  expect(
+    await runHerdr([...START, "--on", "remote", "--asked", "--cwd", "/repo", "--", "work"], w.ctx),
+  ).toBe(0);
+  expect(launched(w)).not.toContain("--keep");
+  expect(w.text()).toContain("The platform of remote could not be read");
 });
 
 test("a remote login shell that prints after the platform's answer still reads it", async () => {
@@ -436,6 +447,21 @@ test("wait reports a child that came back without Claude, and returns at once wh
     `t3: came back without Claude; bring its conversation back: ${COMMAND} herdr resume t3`,
   );
   expect(w.text()).toContain("Nothing left to wait for");
+});
+
+test("wait does not call a kept child a shell while a program its login rc file runs is in front", async () => {
+  const w = world();
+  w.rows.t3 = child("t3", { keep: true, pid: 7, foreground: { argv: ["fastfetch"], pid: 12 } });
+  let waited: { skip?: ReadonlySet<string> } | undefined;
+  w.ctx.events = (_labels, _timeout, options) => {
+    waited = options;
+    return Promise.resolve("timeout");
+  };
+  expect(await runHerdr(["wait"], w.ctx)).toBe(0);
+  expect(w.text()).not.toContain("came back without Claude");
+  // The event stream was opened, and nothing is left out of it: it is waited for.
+  expect(waited).toBeDefined();
+  expect(waited?.skip).toBeUndefined();
 });
 
 test("wait reports each shell child, then keeps waiting on the children that can settle", async () => {
