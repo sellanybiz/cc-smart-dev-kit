@@ -561,8 +561,43 @@ describe("the resume record", () => {
     );
     await pruneResumeRecords(state, SOCKET, new Set(["t3"]), now, RESUME_RECORD_MAX_AGE_MS);
     expect(listResumeRecords(state).map((one) => one.address)).toEqual(["t3"]);
-    // t1's record went by a stop's removal, so its folder is not the prune's to find; t2 and t4 went with theirs.
-    expect(locks()).toEqual([lockOf("t1"), lockOf("t3")]);
+    // t1's record went by a stop's removal and its folder stayed: the prune takes it too.
+    expect(locks()).toEqual([lockOf("t3")]);
+  });
+
+  test("a prune takes the lock folder a stop left, and keeps those of a listed terminal, a kept record and another core", async () => {
+    const state = tempDir();
+    const now = 100 * RESUME_RECORD_MAX_AGE_MS;
+    const folder = join(state, "herdr", "resume");
+    const locks = () =>
+      readdirSync(folder)
+        .filter((name) => name.endsWith(".lock"))
+        .sort();
+    const lockOf = (address: string, socket = SOCKET) => `${coreKey(socket)}-${address}.lock`;
+    await writeResumeRecord(state, record({ address: "stopped", at: 1 }));
+    await removeResumeRecord(state, SOCKET, "stopped");
+    await writeResumeRecord(state, record({ address: "listed", at: 1 }));
+    await removeResumeRecord(state, SOCKET, "listed");
+    await writeResumeRecord(state, record({ address: "fresh", at: now }));
+    await writeResumeRecord(state, record({ socket: "/other.sock", address: "stopped", at: 1 }));
+    await removeResumeRecord(state, "/other.sock", "stopped");
+    expect(locks()).toHaveLength(4);
+    await pruneResumeRecords(state, SOCKET, new Set(["listed"]), now, RESUME_RECORD_MAX_AGE_MS);
+    expect(locks()).toEqual(
+      [lockOf("fresh"), lockOf("listed"), lockOf("stopped", "/other.sock")].sort(),
+    );
+    expect(readResumeRecord(state, SOCKET, "fresh")).not.toBeNull();
+  });
+
+  test("a prune leaves a lock folder whose lock is held", async () => {
+    const state = tempDir();
+    const now = 100 * RESUME_RECORD_MAX_AGE_MS;
+    await writeResumeRecord(state, record({ address: "t1", at: 1 }));
+    await removeResumeRecord(state, SOCKET, "t1");
+    await withLock(resumeLockFolder(state, SOCKET, "t1"), async () => {
+      await pruneResumeRecords(state, SOCKET, new Set(), now, RESUME_RECORD_MAX_AGE_MS);
+      expect(existsSync(resumeLockFolder(state, SOCKET, "t1"))).toBe(true);
+    });
   });
 
   test("a prune that finds a record's lock kept stops there, and the next one takes the rest", async () => {

@@ -5,7 +5,7 @@
  * Pure and free of zod: the `herdr-resume` hook imports it, so it must stay light.
  */
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { isOlder } from "../build-info/semver";
 import { messageOf } from "../error-message";
@@ -445,17 +445,46 @@ function removeLockFolder(folder: string): void {
     rmdirSync(folder);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "ENOENT" && code !== "ENOTEMPTY") throw error; // none made, or a run took it again
+    if (code !== "ENOENT" && code !== "ENOTEMPTY") throw error; // none made, or a run holds it
+  }
+}
+
+/**
+ * Removes the lock folders of this core that have no record and whose terminal the core does not
+ * list: what a `herdr stop` or a relaunch leaves, since they keep the folder. A folder with a lock
+ * held in it is not empty, and stays.
+ */
+function removeOrphanLockFolders(
+  stateDir: string,
+  socket: string,
+  listed: ReadonlySet<string>,
+): void {
+  const folder = resumeRecordsFolder(stateDir);
+  const prefix = `${coreKey(socket)}-`;
+  const suffix = ".lock";
+  let names: string[];
+  try {
+    names = readdirSync(folder);
+  } catch {
+    return; // no folder: nothing was ever kept
+  }
+  for (const name of names) {
+    if (!name.startsWith(prefix) || !name.endsWith(suffix)) continue;
+    const address = name.slice(prefix.length, name.length - suffix.length);
+    if (listed.has(address) || existsSync(join(folder, `${prefix}${address}${RECORD_SUFFIX}`)))
+      continue;
+    removeLockFolder(join(folder, name));
   }
 }
 
 /**
  * Removes the records of this core's terminals that the core no longer lists (`listed`: their
  * addresses) and that are older than `maxAgeMs`. Another core's records and a file that is not a
- * record stay. A prune that finds a record's lock kept stops there (waiting for each would cost
- * the lock's whole wait apiece), and the next one takes the rest.
+ * record stay. A prune that finds a record's lock kept stops removing records there (waiting for
+ * each would cost the lock's whole wait apiece), and the next one takes the rest.
  *
- * It also removes the record's empty lock folder, once the record is gone: a terminal the core no
+ * It then removes the lock folders of this core that have no record and whose terminal is not
+ * listed (the ones just emptied, and those a stop or a relaunch left). A terminal the core no
  * longer lists runs no Claude, so no new hook needs the lock. A hook that was already waiting
  * when the terminal ended may fail on the missing folder: one stderr line and no report, for a
  * terminal that is gone.
@@ -474,9 +503,9 @@ export async function pruneResumeRecords(
     try {
       await removeResumeRecord(stateDir, record.socket, record.address);
     } catch (error) {
-      if (error instanceof LockBusyError) return;
+      if (error instanceof LockBusyError) break;
       throw error;
     }
-    removeLockFolder(resumeLockFolder(stateDir, record.socket, record.address));
   }
+  removeOrphanLockFolders(stateDir, socket, listed);
 }
