@@ -53,6 +53,7 @@ import {
 import { isAttended } from "./attended";
 import { type HookInput, type HookResult, SILENT, stringField } from "./io";
 import type { HookEnvContext } from "./run";
+import { sessionPid } from "./session-pid";
 import { type SessionRecord, sessionRecordOf } from "./sessions";
 
 /** The variables a command Claude runs must not inherit: the report's token and a resume's own. */
@@ -130,14 +131,6 @@ const MACHINE: ResumeFacts = {
   terminalOf: (pid) => terminalDevice(pid, process.platform, PROBE),
   send: writeToTerminal,
 };
-
-/** The Claude session's process: Claude Code sets `CLAUDE_PID` for its hooks; else the parent. */
-// Similar to src/entries/update-check.ts:sessionPid; not shared yet: that one is a private
-// function of an entry with a top-level await, which no module can import (code-structure § 5).
-function sessionPid(env: HookEnvContext["env"]): number | null {
-  const pid = Number(env.CLAUDE_PID ?? process.ppid);
-  return Number.isInteger(pid) && pid > 1 ? pid : null;
-}
 
 /**
  * Whether Claude Code wrote this session's record as an interactive one. The record's reader
@@ -276,7 +269,7 @@ export async function resumeReport(
   if (!socket) {
     problems.push("Herdr gave this terminal a token but no core socket (HC_TERMINAL_SOCKET)");
   } else {
-    const pid = sessionPid(env);
+    const pid = sessionPid(env, process.ppid);
     const session = pid === null ? null : sessionRecordOf(paths.claudeConfigDir, pid);
     const device =
       pid !== null && session !== null && isInteractive(paths.claudeConfigDir, pid)

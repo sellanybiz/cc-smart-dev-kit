@@ -39,6 +39,9 @@ const SESSION_PREFIXES: readonly string[] = [
   // suite may have set them. A test that wants one of these sets it itself.
   "CC_SMART_DEV_KIT_",
   "CLAUDE_",
+  // Herdr's own: a suite run in a Herdr terminal must not hand its token and ids to a hook test.
+  "HC_",
+  "OSC7577_",
   "SSH_",
   "WARP_",
 ];
