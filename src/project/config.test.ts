@@ -172,6 +172,7 @@ const HOOK_NAME_FIRST_ACCEPTED_IN: Record<string, string> = {
   "deploy-guard": "5.3.0",
   // Never listable before 6.0.0: it was an `alwaysOn` guard whose name the parse refused.
   "session-escape-guard": "6.0.0",
+  "herdr-resume": "7.1.0",
 };
 
 /** Every key of a schema, by dotted path. A record's keys are a person's, so they show as `*`. */
@@ -274,6 +275,13 @@ describe("the ownHooks names, against the floor", () => {
     expect(uniqueSorted(ownHooks)).toEqual(
       uniqueSorted([...PLUGIN_HOOK_NAMES, ...RETIRED_HOOK_NAMES, ...UNSWITCHABLE_HOOK_NAMES]),
     );
+  });
+
+  test("herdr-resume is a name a project may list, so the project's own copy can replace it", () => {
+    expect(ccSmartDevKitConfigSchema.parse({ ownHooks: ["herdr-resume"] }).ownHooks).toEqual([
+      "herdr-resume",
+    ]);
+    expect(PLUGIN_HOOK_NAMES).toContain("herdr-resume");
   });
 
   test("a name of the 0.5.2 plugin asks for no more than 0.5.2", () => {

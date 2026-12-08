@@ -6,6 +6,7 @@ paths:
   - "src/entries/builder-finish.ts"
   - "src/entries/config-check.ts"
   - "src/entries/fable-session.ts"
+  - "src/entries/herdr-resume.ts"
   - "src/entries/job-route.ts"
   - "src/entries/keep-going.ts"
   - "src/entries/playwright-output.ts"
