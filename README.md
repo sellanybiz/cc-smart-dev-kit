@@ -586,8 +586,8 @@ sessions to Herdr.
 
 It needs hc **0.1.23** or newer on the core that runs the session (every other verb still needs
 only 0.1.20), Linux or macOS, and a pane opened by that hc. `cc-smart-dev-kit doctor` says whether
-this terminal comes back after a restart, and the fix when it does not (`hc keep <terminal>`, or
-open a new pane). A lead started with `launch --profile` or `--gateway` comes back as a plain
+this terminal comes back after a restart, and the fix when it does not (`hc keep <terminal>`,
+restarting Claude in the pane, or a new pane). A lead started with `launch --profile` or `--gateway` comes back as a plain
 `claude --resume`. The design, the limits and what is still owed a live run:
 [Herdr](docs/design/herdr.md) § Coming back after a restart.
 
@@ -955,10 +955,12 @@ restart: it must be kept, and its core must be hc 0.1.23 or newer (not on Window
 report). It reads both from hc, and skips the read when the core's socket file is gone, so it does not
 start a stopped core. It names the fix (`hc keep <terminal>`, with `hc update` first on an older core)
 when it does not. hc cannot say whether the terminal has its token, so doctor reads the resume hook's
-record for this terminal: a record whose Claude process is one of doctor's own ancestors proves the
-session reports to its core. Under a Claude session with no such record it warns and says to open a
-new Herdr pane; outside Claude it says only what it checked (kept, and its core can resume), never a
-promise. Its child count names the ones Herdr is bringing back or left without Claude. When it read
+record for this terminal: a record whose Claude process is one of doctor's own ancestors, and whose
+report went out, proves the session reports to its core (a record whose report did not go out gets
+its own warning: it is sent again at the next session event). Under a Claude session with no such
+record it warns that the session has not reported yet and says to restart Claude in the pane first (a
+session started before the update runs the old hooks), then to open a new Herdr pane if the warning
+stays; outside Claude it says only what it checked (kept, and its core can resume), never a promise. Its child count names the ones Herdr is bringing back or left without Claude. When it read
 this terminal's core, its last line says `Herdr: this terminal's core answered; its kit children were
 not counted`; it says `Herdr: core not checked` only for a core it did not read. A no-start core-status
 read has not been proved, so real doctor does not yet enumerate live or blocked children.
