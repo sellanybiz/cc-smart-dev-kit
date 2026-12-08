@@ -7797,7 +7797,7 @@ function parseWorkflowText(text, file) {
 }
 
 // src/entries/config-check.ts
-var FINGERPRINT = "b165c4ba38b71cdb959b93ba45ec799d115dc3598fa995f85414aabad8c0c358";
+var FINGERPRINT = "241c1f71744a8c81e1e918530c1a7046cea53657648dc4a2545d39e600beecb4";
 function answerOf(parse, isConfigError) {
   try {
     return { ok: true, value: parse(), fingerprint: FINGERPRINT };

@@ -756,7 +756,16 @@ async function withLock(stateDir, fn, options = {}) {
   const mode = options.mode ?? 384;
   for (;; ) {
     mine.time = Date.now();
-    if (tryCreate(file, mine, mode))
+    let created;
+    try {
+      created = tryCreate(file, mine, mode);
+    } catch (error) {
+      if (error.code !== "ENOENT" || Date.now() > deadline)
+        throw error;
+      mkdirSync2(stateDir, { recursive: true });
+      continue;
+    }
+    if (created)
       break;
     const held = readHeld(file);
     if (held === null)

@@ -386,7 +386,16 @@ async function withLock(stateDir, fn, options = {}) {
   const mode = options.mode ?? 384;
   for (;; ) {
     mine.time = Date.now();
-    if (tryCreate(file, mine, mode))
+    let created;
+    try {
+      created = tryCreate(file, mine, mode);
+    } catch (error) {
+      if (error.code !== "ENOENT" || Date.now() > deadline)
+        throw error;
+      mkdirSync(stateDir, { recursive: true });
+      continue;
+    }
+    if (created)
       break;
     const held = readHeld(file);
     if (held === null)
@@ -735,7 +744,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "b165c4ba38b71cdb959b93ba45ec799d115dc3598fa995f85414aabad8c0c358";
+var PARSER_FINGERPRINT = "241c1f71744a8c81e1e918530c1a7046cea53657648dc4a2545d39e600beecb4";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -1008,6 +1017,7 @@ import {
   appendFileSync as appendFileSync3,
   closeSync as closeSync3,
   constants as constants2,
+  existsSync as existsSync7,
   openSync as openSync3,
   readFileSync as readFileSync9,
   readlinkSync as readlinkSync3,
@@ -1016,7 +1026,7 @@ import {
 
 // src/herdr/resume.ts
 import { createHash as createHash2 } from "crypto";
-import { mkdirSync as mkdirSync6, readdirSync as readdirSync3, readFileSync as readFileSync6, rmSync } from "fs";
+import { existsSync as existsSync5, mkdirSync as mkdirSync6, readdirSync as readdirSync3, readFileSync as readFileSync6, rmdirSync, rmSync } from "fs";
 import { isAbsolute, join as join9 } from "path";
 
 // src/herdr/brief.ts
@@ -1082,8 +1092,9 @@ function childLaunchOf(value) {
   if (fields.v !== 1 || addDir === null || model === null || effort === null)
     return null;
   const worktree = fields.worktree === undefined ? undefined : stringField(fields.worktree);
+  const name = fields.name === undefined ? undefined : stringField(fields.name);
   const { labels } = fields;
-  if (worktree === null || labels !== undefined && !isTextMap(labels))
+  if (worktree === null || name === null || labels !== undefined && !isTextMap(labels))
     return null;
   return {
     v: 1,
@@ -1091,6 +1102,7 @@ function childLaunchOf(value) {
     model,
     effort,
     ...worktree === undefined ? {} : { worktree },
+    ...name === undefined ? {} : { name },
     ...labels === undefined ? {} : { labels }
   };
 }
@@ -1183,19 +1195,28 @@ async function writeRecordFile(file, record) {
 }
 var RECORD_LOCK_STALE_MS = 30000;
 var RECORD_LOCK_WAIT_MS = 5000;
-function recordLockFolder(file) {
-  return `${file.slice(0, -RECORD_SUFFIX.length)}.lock`;
+function resumeLockFolder(stateDir, socket, address) {
+  return join9(resumeRecordsFolder(stateDir), `${coreKey(socket)}-${address}.lock`);
+}
+
+class RecordNoteError extends Error {
+  name = "RecordNoteError";
 }
 async function updateResumeRecord(stateDir, socket, address, change, options = {}) {
   const file = recordFileOf(stateDir, socket, address);
   mkdirSync6(resumeRecordsFolder(stateDir), { recursive: true, mode: 448 });
-  return await withLock(recordLockFolder(file), async () => {
+  return await withLock(resumeLockFolder(stateDir, socket, address), async () => {
     const { record, afterWrite } = change(readRecordFile(file));
     if (record !== null)
       await writeRecordFile(file, record);
     const after = afterWrite?.();
-    if (after?.update)
-      await writeRecordFile(file, after.update);
+    if (after?.update) {
+      try {
+        await writeRecordFile(file, after.update);
+      } catch (error) {
+        throw new RecordNoteError(messageOf(error), { cause: error });
+      }
+    }
     return after?.answer ?? null;
   }, { waitMs: options.waitMs ?? RECORD_LOCK_WAIT_MS, fallbackStaleMs: RECORD_LOCK_STALE_MS });
 }
@@ -1237,7 +1258,7 @@ function sessionPid(env, ppid) {
 }
 
 // src/hooks/sessions.ts
-import { existsSync as existsSync5, readdirSync as readdirSync4, readFileSync as readFileSync8, statSync as statSync6 } from "fs";
+import { existsSync as existsSync6, readdirSync as readdirSync4, readFileSync as readFileSync8, statSync as statSync6 } from "fs";
 import { uptime } from "os";
 import { join as join10 } from "path";
 
@@ -1430,6 +1451,9 @@ function sendReport(terminal, facts, report, background) {
   }
   return null;
 }
+function noFolderToReport(named) {
+  return `no folder to report exists (${named}): nothing is reported`;
+}
 async function recordAndReport(input, event, context, terminal, facts) {
   const { env, paths, nowMs } = context;
   const { session } = terminal;
@@ -1437,34 +1461,43 @@ async function recordAndReport(input, event, context, terminal, facts) {
   if (event !== "SessionStart" && sessionId !== session.sessionId)
     return null;
   const child = parseChildLaunch(env[KIT_HERDR_CHILD]);
-  const cwd = child?.worktree ?? (session.sessionId === sessionId ? session.cwd : stringField(input.cwd));
-  if (sessionId === null || cwd === null)
-    return "the hook input names no session or no folder";
+  if (sessionId === null)
+    return "the hook input names no session";
+  const named = [
+    child?.worktree,
+    session.sessionId === sessionId ? session.cwd : null,
+    stringField(input.new_cwd),
+    stringField(input.cwd)
+  ].filter((folder) => !!folder);
+  const [first] = named;
+  if (first === undefined)
+    return noFolderToReport("none named");
+  const cwd = named.find((folder) => existsSync7(folder));
   const budget = startBudget(env, Date.now, HERDR_RESUME_HOOK_TIMEOUT_MS, nowMs);
   try {
-    return await updateResumeRecord(paths.stateDir, terminal.socket, terminal.address, (before) => {
+    const answer = await updateResumeRecord(paths.stateDir, terminal.socket, terminal.address, (before) => {
       const sameSession = before?.sessionId === sessionId;
       const known = sameSession ? before.agents : [];
       const agents = agentsAfter(event, known, input);
       const wanted = agents.length > 0 ? "background" : "plain";
-      const report = event === "SessionStart" || !sameSession || before.reported !== wanted || before.cwd !== cwd;
-      if (!report && agents.length === known.length)
+      const report = cwd !== undefined && (event === "SessionStart" || !sameSession || before.reported !== wanted || before.cwd !== cwd);
+      if (!report && event !== "SessionStart" && sameSession && agents.length === known.length)
         return { record: null };
       const sameTerminal = sameSession || before?.pid === terminal.pid;
       const record = {
         sessionId,
-        cwd,
+        cwd: cwd ?? (sameSession ? before.cwd : first),
         at: facts.now(),
         pid: terminal.pid,
         socket: terminal.socket,
         address: terminal.address,
-        name: sameTerminal ? before?.name ?? null : null,
+        name: (sameTerminal ? before?.name : null) ?? child?.name ?? null,
         labels: { ...child?.labels, ...sameTerminal ? before?.labels : {} },
         child,
         agents,
-        reported: report ? null : before?.reported ?? null
+        reported: report || !sameSession ? null : before.reported
       };
-      if (!report)
+      if (!report || cwd === undefined)
         return { record };
       return {
         record,
@@ -1477,8 +1510,13 @@ async function recordAndReport(input, event, context, terminal, facts) {
         }
       };
     }, { waitMs: Math.max(0, budget.timeFor(LOCK_WAIT_MS)) });
+    return answer ?? (cwd === undefined ? noFolderToReport(first) : null);
   } catch (error) {
-    return error instanceof LockBusyError ? "the resume record is held by another run for too long: no report is sent" : `the resume record cannot be written (${messageOf(error)}): no report is sent`;
+    if (error instanceof LockBusyError)
+      return "the resume record is held by another run for too long: no report is sent";
+    if (error instanceof RecordNoteError)
+      return `the report went out, but the record could not note it (${error.message}): the next event sends it again`;
+    return `the resume record cannot be written (${messageOf(error)}): no report is sent`;
   }
 }
 async function resumeReport(input, event, context, facts = MACHINE) {
