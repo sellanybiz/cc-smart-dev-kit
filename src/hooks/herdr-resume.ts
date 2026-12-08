@@ -9,7 +9,9 @@
  * `claude --resume <session id>` (`resumeArgv`), at every session start (so `/clear` and a
  * resumed start report the new id), when the session's background agents start or end (the
  * command differs while they run) and when its folder changes (hc opens a shell when the
- * reported folder is gone). Only a session start may change which session the record holds: a
+ * reported folder is gone, so a folder that is gone is never reported: the event's own folder
+ * stands in, and with none that exists nothing is sent). Only a session start may change which
+ * session the record holds: a
  * subagent or a folder change of another session than Claude's own record names is not this
  * terminal's business (a background agent that outlives a `/clear` must not undo it).
  *
@@ -44,6 +46,7 @@ import {
   appendFileSync,
   closeSync,
   constants,
+  existsSync,
   openSync,
   readFileSync,
   readlinkSync,
@@ -57,6 +60,7 @@ import {
   parseChildLaunch,
   RESUME_PROMPT_ENV,
   RESUME_TURN_ENV,
+  RecordNoteError,
   type ReportedCommand,
   type ResumeRecord,
   resumeArgv,
@@ -283,9 +287,19 @@ async function recordAndReport(
   // Only a session start may change the session this terminal holds.
   if (event !== "SessionStart" && sessionId !== session.sessionId) return null;
   const child = parseChildLaunch(env[KIT_HERDR_CHILD]);
-  const cwd =
-    child?.worktree ?? (session.sessionId === sessionId ? session.cwd : stringField(input.cwd));
-  if (sessionId === null || cwd === null) return "the hook input names no session or no folder";
+  if (sessionId === null) return "the hook input names no session";
+  // hc opens a shell when the reported folder is gone, so one that no longer exists is never
+  // reported: the next folder the event or Claude's own record names stands in, and with none
+  // that exists there is nothing to send.
+  const folders = [
+    child?.worktree,
+    session.sessionId === sessionId ? session.cwd : null,
+    stringField(input.new_cwd),
+    stringField(input.cwd),
+  ];
+  const cwd = folders.find((folder): folder is string => !!folder && existsSync(folder));
+  if (cwd === undefined)
+    return `no folder to report exists (${folders.find(Boolean) ?? "none named"}): nothing is reported`;
 
   const budget = startBudget(env, Date.now, HERDR_RESUME_HOOK_TIMEOUT_MS, nowMs);
   try {
@@ -318,8 +332,8 @@ async function recordAndReport(
           pid: terminal.pid,
           socket: terminal.socket,
           address: terminal.address,
-          name: sameTerminal ? (before?.name ?? null) : null,
-          // The kit labels the child was launched with, then whatever `herdr` filled in since.
+          // What the child was launched with, then whatever `herdr` filled in since.
+          name: (sameTerminal ? before?.name : null) ?? child?.name ?? null,
           labels: { ...child?.labels, ...(sameTerminal ? before?.labels : {}) },
           child,
           agents,
@@ -345,9 +359,11 @@ async function recordAndReport(
       { waitMs: Math.max(0, budget.timeFor(LOCK_WAIT_MS)) },
     );
   } catch (error) {
-    return error instanceof LockBusyError
-      ? "the resume record is held by another run for too long: no report is sent"
-      : `the resume record cannot be written (${messageOf(error)}): no report is sent`;
+    if (error instanceof LockBusyError)
+      return "the resume record is held by another run for too long: no report is sent";
+    if (error instanceof RecordNoteError)
+      return `the report went out, but the record could not note it (${error.message}): the next event sends it again`;
+    return `the resume record cannot be written (${messageOf(error)}): no report is sent`;
   }
 }
 

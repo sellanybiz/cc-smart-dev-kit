@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { reachableFiles } from "../build-info/import-walk";
 import { LockBusyError, withLock } from "../setup/lock";
@@ -24,10 +32,12 @@ import {
   RESUME_HC_VERSION,
   RESUME_NOTE,
   RESUME_RECORD_MAX_AGE_MS,
+  RecordNoteError,
   type ResumeRecord,
   readResumeRecord,
   removeResumeRecord,
   resumeArgv,
+  resumeLockFolder,
   resumeRecordPath,
   resumeSupported,
   updateResumeRecord,
@@ -116,6 +126,13 @@ describe("the child's launch facts", () => {
     expect(childLaunchEnv(CHILD)).toBe(`${KIT_HERDR_CHILD}=${encodeChildLaunch(CHILD)}`);
   });
 
+  test("the terminal's name rides along, and a name that is not text is no child", () => {
+    const named = { ...CHILD, name: "kit-one" };
+    expect(parseChildLaunch(encodeChildLaunch(named))).toEqual(named);
+    expect(parseChildLaunch('{"v":1,"addDir":"/a","model":"m","effort":"e","name":3}')).toBeNull();
+    expect(parseChildLaunch('{"v":1,"addDir":"/a","model":"m","effort":"e","name":""}')).toBeNull();
+  });
+
   test("the kit labels ride along as a map of text, and a map that is not one is no child", () => {
     const labeled = { ...CHILD, labels: { "kit.lead": "core/t1", "kit.plan": "alpha" } };
     expect(parseChildLaunch(encodeChildLaunch(labeled))).toEqual(labeled);
@@ -127,7 +144,7 @@ describe("the child's launch facts", () => {
     ).toBeNull();
   });
 
-  test("a report that carries a full set of kit labels stays inside hc's limits", () => {
+  test("a report that carries a name and a full set of kit labels stays inside hc's limits", () => {
     const labels = {
       "kit.lead": "core-with-a-long-name/t123",
       "kit.repo": `/home/user/${"projects/".repeat(10)}app`,
@@ -136,7 +153,8 @@ describe("the child's launch facts", () => {
       "kit.base": "origin/some/long/branch-name",
     };
     for (const background of [true, false]) {
-      const argv = resumeArgv("abc", { ...CHILD, labels }, background);
+      const name = "kit-a-child-name-of-a-fairly-long-length-for-a-test";
+      const argv = resumeArgv("abc", { ...CHILD, name, labels }, background);
       expect(argv.length).toBeLessThanOrEqual(64);
       expect(osc7577Report({ ...BASE, argv, cwd: "/work/app" })).not.toBeNull();
     }
@@ -393,8 +411,7 @@ describe("the resume record", () => {
   });
 
   describe("updateResumeRecord", () => {
-    const lockFolderOf = (state: string, address: string): string =>
-      (resumeRecordPath(state, SOCKET, address) ?? "").replace(/\.json$/, ".lock");
+    const lockFolderOf = (state: string): string => resumeLockFolder(state, SOCKET);
 
     test("hands the change the record as it is, writes what it returns, then runs afterWrite", async () => {
       const state = tempDir();
@@ -439,7 +456,7 @@ describe("the resume record", () => {
       const state = tempDir();
       await writeResumeRecord(state, record());
       let called = false;
-      await withLock(lockFolderOf(state, "t7"), async () => {
+      await withLock(lockFolderOf(state), async () => {
         const started = Date.now();
         await expect(
           updateResumeRecord(
@@ -458,18 +475,17 @@ describe("the resume record", () => {
       expect(called).toBe(false);
     });
 
-    test("removing a record waits for the run that holds its lock, and keeps the lock's folder", async () => {
+    test("removing a record waits for the run that holds the core's lock", async () => {
       const state = tempDir();
       await writeResumeRecord(state, record());
       let removed: Promise<void> = Promise.resolve();
-      await withLock(lockFolderOf(state, "t7"), async () => {
+      await withLock(lockFolderOf(state), async () => {
         removed = removeResumeRecord(state, SOCKET, "t7");
         // A remove that ignored the lock would have deleted the file by now.
         expect(readResumeRecord(state, SOCKET, "t7")).toEqual(record());
       });
       await removed;
       expect(readResumeRecord(state, SOCKET, "t7")).toBeNull();
-      expect(existsSync(lockFolderOf(state, "t7"))).toBe(true);
     });
 
     test("afterWrite's update is written once more under the same lock, and its answer is returned", async () => {
@@ -478,7 +494,7 @@ describe("the resume record", () => {
         record: record({ reported: null }),
         afterWrite: () => {
           expect(readResumeRecord(state, SOCKET, "t7")?.reported).toBeNull();
-          expect(existsSync(join(lockFolderOf(state, "t7"), "lock"))).toBe(true);
+          expect(existsSync(join(lockFolderOf(state), "lock"))).toBe(true);
           return { answer: "sent", update: record({ reported: "background" }) };
         },
       }));
@@ -498,9 +514,57 @@ describe("the resume record", () => {
       const state = tempDir();
       await updateResumeRecord(state, SOCKET, "t7", () => ({ record: record() }));
       expect(listResumeRecords(state)).toEqual([record()]);
-      expect(existsSync(join(lockFolderOf(state, "t7"), "lock"))).toBe(false);
+      expect(existsSync(join(lockFolderOf(state), "lock"))).toBe(false);
     });
   });
+
+  test("a second write that fails after afterWrite ran throws RecordNoteError, with the first write kept", async () => {
+    const state = tempDir();
+    const file = resumeRecordPath(state, SOCKET, "t7") ?? "";
+    const attempt = updateResumeRecord(state, SOCKET, "t7", () => ({
+      record: record({ reported: null }),
+      afterWrite: () => {
+        // A folder where the record's file goes: the next atomic write cannot replace it.
+        rmSync(file);
+        mkdirSync(join(file, "in-the-way"), { recursive: true });
+        return { answer: "sent", update: record({ reported: "plain" }) };
+      },
+    }));
+    await expect(attempt).rejects.toBeInstanceOf(RecordNoteError);
+    // A change that fails by itself is no note's failure.
+    const failed = updateResumeRecord(state, SOCKET, "t8", () => {
+      throw new Error("the change itself failed");
+    });
+    await expect(failed).rejects.toThrow("the change itself failed");
+    await failed.catch((error: unknown) => expect(error).not.toBeInstanceOf(RecordNoteError));
+  });
+
+  test("the records of one core share one lock folder, which removing and pruning never multiply", async () => {
+    const state = tempDir();
+    const now = 100 * RESUME_RECORD_MAX_AGE_MS;
+    for (const address of ["t1", "t2", "t3", "t4"])
+      await writeResumeRecord(state, record({ address, at: 1 }));
+    await removeResumeRecord(state, SOCKET, "t1");
+    await pruneResumeRecords(state, SOCKET, new Set(), now, RESUME_RECORD_MAX_AGE_MS);
+    expect(listResumeRecords(state)).toEqual([]);
+    expect(
+      readdirSync(join(state, "herdr", "resume")).filter((name) => name.endsWith(".lock")),
+    ).toEqual([`${coreKey(SOCKET)}.lock`]);
+  });
+
+  test("a prune that finds the core's lock kept stops there and leaves every record", async () => {
+    const state = tempDir();
+    const now = 100 * RESUME_RECORD_MAX_AGE_MS;
+    await writeResumeRecord(state, record({ address: "t1", at: 1 }));
+    await writeResumeRecord(state, record({ address: "t2", at: 1 }));
+    await withLock(resumeLockFolder(state, SOCKET), async () => {
+      const prune = pruneResumeRecords(state, SOCKET, new Set(), now, RESUME_RECORD_MAX_AGE_MS);
+      await expect(prune).resolves.toBeUndefined();
+    });
+    expect(listResumeRecords(state)).toHaveLength(2);
+    await pruneResumeRecords(state, SOCKET, new Set(), now, RESUME_RECORD_MAX_AGE_MS);
+    expect(listResumeRecords(state)).toEqual([]);
+  }, 20_000);
 
   test("removes one record and nothing else; removing none is fine", async () => {
     const state = tempDir();

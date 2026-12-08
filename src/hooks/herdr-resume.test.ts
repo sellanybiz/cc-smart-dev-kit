@@ -4,7 +4,7 @@
  * record and the env file are real files in temp folders: no test touches a terminal.
  */
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPaths } from "../cli/paths";
 import {
@@ -17,6 +17,7 @@ import {
   RESUME_PROMPT_ENV,
   RESUME_TURN_ENV,
   readResumeRecord,
+  resumeLockFolder,
   resumeRecordPath,
 } from "../herdr/resume";
 import { bunConfigArg, pluginFolderBeside } from "../setup/bun-config";
@@ -294,6 +295,7 @@ describe("SessionStart", () => {
 
     const other = world({ session: { sessionId: "another-session" } });
     const inner = join(other.repo, "src");
+    mkdirSync(inner);
     await other.run("SessionStart", { cwd: inner });
     expect(other.record()?.cwd).toBe(inner);
   });
@@ -341,15 +343,19 @@ describe("SessionStart", () => {
 });
 
 describe("a kit child", () => {
-  const launch: HerdrChildLaunch = {
-    v: 1,
-    addDir: "/work/lead",
-    model: "opus",
-    effort: "high",
-    worktree: "/work/app-wt-hook",
-  };
+  /** The facts of a child whose worktree exists: a folder that is gone is never reported. */
+  function launchFacts(): HerdrChildLaunch & { worktree: string } {
+    return {
+      v: 1,
+      addDir: "/work/lead",
+      model: "opus",
+      effort: "high",
+      worktree: tempDir("herdr-worktree"),
+    };
+  }
 
   test("reports the kit form, in its worktree, and records the launch facts", async () => {
+    const launch = launchFacts();
     const w = world({ env: { [KIT_HERDR_CHILD]: encodeChildLaunch(launch) } });
     await w.run("SessionStart", { source: "startup" });
     const argv = [
@@ -367,21 +373,36 @@ describe("a kit child", () => {
       "--effort",
       "high",
     ];
-    expect(w.sent.map((one) => one.bytes)).toEqual([report(argv, "/work/app-wt-hook")]);
-    expect(w.record()).toMatchObject({ cwd: "/work/app-wt-hook", child: launch });
+    expect(w.sent.map((one) => one.bytes)).toEqual([report(argv, launch.worktree)]);
+    expect(w.record()).toMatchObject({ cwd: launch.worktree, child: launch });
   });
 
   test("its first record carries the plan and lead labels of its launch facts, with no herdr list in between", async () => {
     const labels = { "kit.lead": "core/t1", "kit.plan": "alpha", "kit.repo": "/work/app" };
-    const w = world({ env: { [KIT_HERDR_CHILD]: encodeChildLaunch({ ...launch, labels }) } });
+    const w = world({
+      env: { [KIT_HERDR_CHILD]: encodeChildLaunch({ ...launchFacts(), labels }) },
+    });
     await w.run("SessionStart", { source: "startup" });
     expect(w.record()?.labels).toEqual(labels);
   });
 
+  test("its first record carries the terminal's name from its launch facts, with no herdr list in between", async () => {
+    const w = world({
+      env: { [KIT_HERDR_CHILD]: encodeChildLaunch({ ...launchFacts(), name: "kit-alpha" }) },
+    });
+    await w.run("SessionStart", { source: "startup" });
+    expect(w.record()?.name).toBe("kit-alpha");
+  });
+
   test("what herdr filled in since wins over the launch facts, on a later event of the same terminal", async () => {
     const labels = { "kit.lead": "core/t1", "kit.plan": "alpha" };
-    const w = world({ env: { [KIT_HERDR_CHILD]: encodeChildLaunch({ ...launch, labels }) } });
+    const w = world({
+      env: {
+        [KIT_HERDR_CHILD]: encodeChildLaunch({ ...launchFacts(), name: "kit-from-facts", labels }),
+      },
+    });
     await w.run("SessionStart", { source: "startup" });
+    expect(w.record()?.name).toBe("kit-from-facts");
     const first = w.record();
     if (first === null) throw new Error("the hook made no record");
     await writeResumeRecord(w.stateDir, {
@@ -398,7 +419,7 @@ describe("a kit child", () => {
   });
 
   test("a child with no worktree in its facts reports the session's folder", async () => {
-    const { worktree: _worktree, ...bare } = launch;
+    const { worktree: _worktree, ...bare } = launchFacts();
     const w = world({ env: { [KIT_HERDR_CHILD]: encodeChildLaunch(bare) } });
     await w.run("SessionStart", { source: "startup" });
     expect(w.record()).toMatchObject({ cwd: w.repo, child: bare });
@@ -511,12 +532,36 @@ describe("a report that did not reach hc", () => {
   });
 
   test("a report hc would refuse leaves reported empty, so a later event tries again", async () => {
-    const w = world({ session: { cwd: "not/absolute" } });
+    // hc refuses a value with a control character; a folder can be named with one.
+    const w = world();
+    const odd = join(w.repo, "odd\u0001folder");
+    mkdirSync(odd);
+    w.writeSession({ cwd: odd });
     await w.run("SessionStart", { source: "startup" });
     expect(w.record()?.reported).toBeNull();
+    expect(w.sent).toEqual([]);
     w.writeSession({ cwd: w.repo });
     await w.run("SubagentStart", { agent_id: "a1" });
     expect(w.sent.map((one) => one.bytes)).toEqual([report(BACKGROUND_ARGV, w.repo)]);
+  });
+
+  test("a second write that fails after the report went out says so, and the next event sends again", async () => {
+    const w = world();
+    const file = resumeRecordPath(w.stateDir, SOCKET, ADDRESS) ?? "";
+    const send = w.facts.send;
+    w.facts.send = (device, bytes) => {
+      send(device, bytes);
+      // The report is out; a folder now stands where the record's file goes.
+      rmSync(file);
+      mkdirSync(join(file, "in-the-way"), { recursive: true });
+    };
+    const result = await w.run("SessionStart", { source: "startup" });
+    expect(w.sent).toHaveLength(1);
+    expect(result.stderr).toStartWith(
+      "cc-smart-dev-kit herdr-resume: the report went out, but the record could not note it (",
+    );
+    expect(result.stderr).toEndWith("): the next event sends it again");
+    expect(result.stderr).not.toContain("no report is sent");
   });
 });
 
@@ -524,9 +569,8 @@ describe("the report's time", () => {
   test("is read inside the lock, after the wait for it, so hc never gets a stale one", async () => {
     const w = world();
     await w.run("SessionStart", { source: "startup" });
-    const file = resumeRecordPath(w.stateDir, SOCKET, ADDRESS) ?? "";
     let waiting: ReturnType<typeof w.run> | undefined;
-    await withLock(file.replace(/\.json$/, ".lock"), async () => {
+    await withLock(resumeLockFolder(w.stateDir, SOCKET), async () => {
       // The frame's own clock is the real one here: the hook's wait for the lock is cut to what
       // is left of its 5 s, counted from it.
       waiting = handleHook(
@@ -554,6 +598,7 @@ describe("a change of folder (CwdChanged)", () => {
   test("a lead that left a worktree it reported is reported again from the folder it works in", async () => {
     const w = world();
     const worktree = join(w.repo, ".claude", "worktrees", "w1");
+    mkdirSync(worktree, { recursive: true });
     w.writeSession({ cwd: worktree });
     await w.run("SessionStart", { source: "startup" });
     expect(w.record()?.cwd).toBe(worktree);
@@ -574,6 +619,48 @@ describe("a change of folder (CwdChanged)", () => {
     await w.run("CwdChanged", { cwd: inner, old_cwd: w.repo, new_cwd: inner });
     expect(w.sent).toHaveLength(1);
     expect(w.record()?.cwd).toBe(w.repo);
+  });
+
+  describe("a folder that is gone is never reported", () => {
+    /** A lead that reported from a worktree, which was then removed with Claude's record still naming it. */
+    async function leftBehind() {
+      const w = world();
+      const worktree = join(w.repo, ".claude", "worktrees", "w1");
+      mkdirSync(worktree, { recursive: true });
+      w.writeSession({ cwd: worktree });
+      await w.run("SessionStart", { source: "startup" });
+      rmSync(worktree, { recursive: true });
+      return { w, worktree };
+    }
+
+    test("the folder the event names is reported in its place", async () => {
+      const { w } = await leftBehind();
+      await w.run("SubagentStart", { agent_id: "a1" });
+      expect(w.sent.at(-1)?.bytes).toBe(report(BACKGROUND_ARGV, w.repo));
+      expect(w.record()?.cwd).toBe(w.repo);
+    });
+
+    test("and so is the folder a CwdChanged moved to", async () => {
+      const { w, worktree } = await leftBehind();
+      const inner = join(w.repo, "src");
+      mkdirSync(inner);
+      await w.run("CwdChanged", { cwd: worktree, old_cwd: worktree, new_cwd: inner });
+      expect(w.sent.at(-1)?.bytes).toBe(report(RESUME_ARGV, inner));
+      expect(w.record()?.cwd).toBe(inner);
+    });
+
+    test("with none that exists nothing is sent, the record stays, and one line says so", async () => {
+      const { w, worktree } = await leftBehind();
+      const kept = w.record();
+      const gone = join(w.repo, "gone");
+      const result = await w.run("CwdChanged", { cwd: gone, new_cwd: gone });
+      expect(w.sent).toHaveLength(1);
+      expect(w.record()).toEqual(kept);
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr).toBe(
+        `cc-smart-dev-kit herdr-resume: no folder to report exists (${worktree}): nothing is reported`,
+      );
+    });
   });
 
   test("an event of another session is left alone", async () => {
@@ -609,15 +696,18 @@ describe("what goes wrong", () => {
   });
 
   test("a report hc would refuse leaves the record and says so", async () => {
-    // A folder that is not absolute: hc refuses the report.
-    const w = world({ session: { cwd: "not/absolute" } });
+    // A folder named with a control character: hc refuses the report.
+    const w = world();
+    const odd = join(w.repo, "odd\u0001folder");
+    mkdirSync(odd);
+    w.writeSession({ cwd: odd });
     const result = await w.run("SessionStart", { source: "startup" });
     expect(result).toEqual({
       exitCode: 0,
       stderr: `${LINE}hc would refuse the resume report, so none is sent`,
     });
     expect(w.sent).toEqual([]);
-    expect(w.record()?.cwd).toBe("not/absolute");
+    expect(w.record()?.cwd).toBe(odd);
   });
 
   test("a terminal that takes no bytes is one stderr line, and the record stays", async () => {
@@ -814,15 +904,8 @@ describe("the ps probe's environment (macOS)", () => {
 describe("the record's lock", () => {
   const LINE = "cc-smart-dev-kit herdr-resume: ";
 
-  /** The folder that holds the lock of the world's record: beside the record's file. */
-  function lockFolder(w: World): string {
-    const file = resumeRecordPath(w.stateDir, SOCKET, ADDRESS);
-    if (file === null) throw new Error("the test's address is on this core");
-    return file.replace(/\.json$/, ".lock");
-  }
-
   function hold(w: World, holder: { pid: number; startTime: string | null }): void {
-    const folder = lockFolder(w);
+    const folder = resumeLockFolder(w.stateDir, SOCKET);
     mkdirSync(folder, { recursive: true });
     writeFileSync(
       join(folder, "lock"),
