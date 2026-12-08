@@ -84,9 +84,9 @@ evidence: `docs/claude-code-contract.md`. Detailed behavior: `docs/design/hooks.
 - `subagent-background` blocks only for background work found in the agent's own tool
   results, never an id from its brief or a file. A failed read never blocks its stop.
 - `agent-usage` only appends its record; failures are stderr lines, never blocks.
-- `herdr-resume` writes its resume record before its terminal report. A record it cannot
-  write sends no report, and a report hc would refuse is not sent; each is a stderr line,
-  never a block.
+- `herdr-resume` writes its resume record before its terminal report, both under the record's
+  lock. A record it cannot write sends no report, a lock it cannot have in time sends none, and
+  a report hc would refuse is not sent; each is a stderr line, never a block.
 - The frame's masked ask log (`ask-log.ts`) records any answer that asks the person. Failed
   logging never changes the answer.
 - Hooks may start a detached cleanup, never wait for it or remove work themselves. The
