@@ -177,10 +177,13 @@ function procStartTime(pid) {
     return null;
   }
 }
+function psEnvironment(env) {
+  return { ...env.PATH === undefined ? {} : { PATH: env.PATH }, LC_ALL: "C" };
+}
 function psStartTime(pid) {
   try {
     const result = Bun.spawnSync(["ps", "-o", "lstart=", "-p", String(pid)], {
-      env: { ...process.env, LC_ALL: "C" },
+      env: psEnvironment(process.env),
       stdout: "pipe",
       stderr: "ignore"
     });

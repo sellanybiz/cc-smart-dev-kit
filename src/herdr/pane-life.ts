@@ -10,7 +10,7 @@ import type { Terminal } from "./hc";
 import { CLAUDE_CODE_APP } from "./labels";
 
 /** Whether hc shows a terminal running Claude Code: its app, or the program in the foreground. */
-export function isLiveClaude(t: Terminal | null | undefined): t is Terminal {
+export function isLiveClaude(t: Terminal | null | undefined): boolean {
   return t != null && runsClaude(t);
 }
 function runsClaude(t: Terminal): boolean {

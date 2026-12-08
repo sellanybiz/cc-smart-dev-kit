@@ -1864,7 +1864,7 @@ async function report(text: string, ctx: HerdrContext, r: HcRunner): Promise<num
       }
     }
   }
-  if (isLiveClaude(destination) && acceptsSend(destination.status?.state)) {
+  if (destination != null && isLiveClaude(destination) && acceptsSend(destination.status?.state)) {
     try {
       send(r, destination.address, escapeReport(text, me.leadId));
       ctx.out.line("ok", "Report sent to the lead.");

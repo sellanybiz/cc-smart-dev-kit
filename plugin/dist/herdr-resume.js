@@ -217,10 +217,13 @@ function procStartTime(pid) {
     return null;
   }
 }
+function psEnvironment(env) {
+  return { ...env.PATH === undefined ? {} : { PATH: env.PATH }, LC_ALL: "C" };
+}
 function psStartTime(pid) {
   try {
     const result = Bun.spawnSync(["ps", "-o", "lstart=", "-p", String(pid)], {
-      env: { ...process.env, LC_ALL: "C" },
+      env: psEnvironment(process.env),
       stdout: "pipe",
       stderr: "ignore"
     });
@@ -732,7 +735,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "0c1a4654c6b0bed8daf22c1a1e7c28d6d7f1e8b326f6ceb9a31fa31f8f7ed6d5";
+var PARSER_FINGERPRINT = "b165c4ba38b71cdb959b93ba45ec799d115dc3598fa995f85414aabad8c0c358";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -1078,10 +1081,18 @@ function childLaunchOf(value) {
   const effort = stringField(fields.effort);
   if (fields.v !== 1 || addDir === null || model === null || effort === null)
     return null;
-  if (fields.worktree === undefined)
-    return { v: 1, addDir, model, effort };
-  const worktree = stringField(fields.worktree);
-  return worktree === null ? null : { v: 1, addDir, model, effort, worktree };
+  const worktree = fields.worktree === undefined ? undefined : stringField(fields.worktree);
+  const { labels } = fields;
+  if (worktree === null || labels !== undefined && !isTextMap(labels))
+    return null;
+  return {
+    v: 1,
+    addDir,
+    model,
+    effort,
+    ...worktree === undefined ? {} : { worktree },
+    ...labels === undefined ? {} : { labels }
+  };
 }
 function parseChildLaunch(value) {
   if (value === undefined)
@@ -1096,6 +1107,9 @@ var RESUME_TURN_ENV = "CLAUDE_CODE_RESUME_INTERRUPTED_TURN";
 var RESUME_PROMPT_ENV = "CLAUDE_CODE_RESUME_PROMPT";
 var RESUME_NOTE = "Continue from where you left off. This session was resumed after a restart or power cut: commands and agents it had running stopped; check their state and start again what is still needed.";
 var BACKGROUND_NOTE = "This session was resumed after a restart or power cut while its background agents were running; they stopped. Check what they finished (git, your tasks) and start again what is still needed. If nothing was left, say so in one line and wait.";
+function childClaudeFlags(child) {
+  return ["--add-dir", child.addDir, "--model", child.model, "--effort", child.effort];
+}
 function resumeArgv(sessionId, child, background, restart) {
   const noted = !background && restart === undefined;
   return [
@@ -1105,7 +1119,7 @@ function resumeArgv(sessionId, child, background, restart) {
     "claude",
     "--resume",
     sessionId,
-    ...child ? ["--add-dir", child.addDir, "--model", child.model, "--effort", child.effort] : [],
+    ...child ? childClaudeFlags(child) : [],
     ...restart ? ["--permission-mode", restart.permissionMode, restart.prompt] : background ? [BACKGROUND_NOTE] : []
   ];
 }
@@ -1139,11 +1153,23 @@ function resumeRecordOf(text) {
   const cwd = stringField(fields.cwd);
   const socket = stringField(fields.socket);
   const address = stringField(fields.address);
-  const { at, pid, name, labels, child, agents } = fields;
+  const { at, pid, name, labels, child, agents, reported } = fields;
   const launch = child === null ? null : childLaunchOf(child);
-  if (sessionId === null || cwd === null || typeof at !== "number" || typeof pid !== "number" || socket === null || address === null || name !== null && typeof name !== "string" || !isTextMap(labels) || child !== null && launch === null || !Array.isArray(agents) || !agents.every((one) => typeof one === "string"))
+  if (sessionId === null || cwd === null || typeof at !== "number" || typeof pid !== "number" || socket === null || address === null || name !== null && typeof name !== "string" || !isTextMap(labels) || child !== null && launch === null || !Array.isArray(agents) || !agents.every((one) => typeof one === "string") || reported !== null && reported !== "plain" && reported !== "background")
     return null;
-  return { sessionId, cwd, at, pid, socket, address, name, labels, child: launch, agents };
+  return {
+    sessionId,
+    cwd,
+    at,
+    pid,
+    socket,
+    address,
+    name,
+    labels,
+    child: launch,
+    agents,
+    reported
+  };
 }
 function recordFileOf(stateDir, socket, address) {
   const file = resumeRecordPath(stateDir, socket, address);
@@ -1167,7 +1193,10 @@ async function updateResumeRecord(stateDir, socket, address, change, options = {
     const { record, afterWrite } = change(readRecordFile(file));
     if (record !== null)
       await writeRecordFile(file, record);
-    return afterWrite?.() ?? null;
+    const after = afterWrite?.();
+    if (after?.update)
+      await writeRecordFile(file, after.update);
+    return after?.answer ?? null;
   }, { waitMs: options.waitMs ?? RECORD_LOCK_WAIT_MS, fallbackStaleMs: RECORD_LOCK_STALE_MS });
 }
 function readRecordFile(file) {
@@ -1176,6 +1205,11 @@ function readRecordFile(file) {
   } catch {
     return null;
   }
+}
+
+// src/shell/quote.ts
+function shellQuote(value) {
+  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 // src/hooks/attended.ts
@@ -1300,7 +1334,7 @@ var NEUTRAL_VALUES = {
   [RESUME_PROMPT_ENV]: "",
   [KIT_HERDR_CHILD]: ""
 };
-var ENV_FILE_LINES = Object.entries(NEUTRAL_VALUES).map(([name, value]) => `export ${name}='${value}'
+var ENV_FILE_LINES = Object.entries(NEUTRAL_VALUES).map(([name, value]) => `export ${name}=${shellQuote(value)}
 `).join("");
 var LINUX_TERMINAL = /^\/dev\/(?:pts\/|tty)/;
 var MACOS_TERMINAL = /^tty[a-z0-9]+$/;
@@ -1312,7 +1346,7 @@ function terminalDevice(pid, platform, probe) {
   const name = probe.psTty(pid)?.trim() ?? "";
   return MACOS_TERMINAL.test(name) ? `/dev/${name}` : null;
 }
-function childEnv(env) {
+function withoutResumeVariables(env) {
   const kept = { ...env };
   for (const name of Object.keys(NEUTRAL_VALUES))
     delete kept[name];
@@ -1331,7 +1365,7 @@ function terminalProbe(runPs, env) {
       const run = runPs("ps", ["-o", "tty=", "-p", String(pid)], {
         encoding: "utf8",
         timeout: 2000,
-        env: childEnv(env)
+        env: withoutResumeVariables(env)
       });
       return run.status === 0 ? run.stdout : null;
     }
@@ -1353,7 +1387,8 @@ function writeToTerminal(device, bytes) {
 var MACHINE = {
   platform: process.platform,
   terminalOf: (pid) => terminalDevice(pid, process.platform, PROBE),
-  send: writeToTerminal
+  send: writeToTerminal,
+  now: Date.now
 };
 function hideFromTools(envFile) {
   let text = "";
@@ -1381,7 +1416,7 @@ function agentsAfter(event, before, input) {
 function sendReport(terminal, facts, report, background) {
   const frame = osc7577Report({
     pid: terminal.pid,
-    time: Math.floor(report.nowMs / 1000),
+    time: Math.floor(facts.now() / 1000),
     argv: resumeArgv(report.sessionId, report.child, background),
     cwd: report.cwd,
     token: terminal.token
@@ -1399,6 +1434,8 @@ async function recordAndReport(input, event, context, terminal, facts) {
   const { env, paths, nowMs } = context;
   const { session } = terminal;
   const sessionId = stringField(input.session_id);
+  if (event !== "SessionStart" && sessionId !== session.sessionId)
+    return null;
   const child = parseChildLaunch(env[KIT_HERDR_CHILD]);
   const cwd = child?.worktree ?? (session.sessionId === sessionId ? session.cwd : stringField(input.cwd));
   if (sessionId === null || cwd === null)
@@ -1409,26 +1446,36 @@ async function recordAndReport(input, event, context, terminal, facts) {
       const sameSession = before?.sessionId === sessionId;
       const known = sameSession ? before.agents : [];
       const agents = agentsAfter(event, known, input);
-      const report = event === "SessionStart" || !sameSession || known.length > 0 !== agents.length > 0;
+      const wanted = agents.length > 0 ? "background" : "plain";
+      const report = event === "SessionStart" || !sameSession || before.reported !== wanted || before.cwd !== cwd;
       if (!report && agents.length === known.length)
         return { record: null };
       const sameTerminal = sameSession || before?.pid === terminal.pid;
       const record = {
         sessionId,
         cwd,
-        at: nowMs,
+        at: facts.now(),
         pid: terminal.pid,
         socket: terminal.socket,
         address: terminal.address,
         name: sameTerminal ? before?.name ?? null : null,
-        labels: sameTerminal ? before?.labels ?? {} : {},
+        labels: { ...child?.labels, ...sameTerminal ? before?.labels : {} },
         child,
-        agents
+        agents,
+        reported: report ? null : before?.reported ?? null
       };
-      return report ? {
+      if (!report)
+        return { record };
+      return {
         record,
-        afterWrite: () => sendReport(terminal, facts, { sessionId, cwd, nowMs, child }, agents.length > 0)
-      } : { record };
+        afterWrite: () => {
+          const problem = sendReport(terminal, facts, { sessionId, cwd, child }, wanted === "background");
+          return {
+            answer: problem,
+            ...problem === null ? { update: { ...record, reported: wanted } } : {}
+          };
+        }
+      };
     }, { waitMs: Math.max(0, budget.timeFor(LOCK_WAIT_MS)) });
   } catch (error) {
     return error instanceof LockBusyError ? "the resume record is held by another run for too long: no report is sent" : `the resume record cannot be written (${messageOf(error)}): no report is sent`;
@@ -1454,6 +1501,9 @@ async function resumeReport(input, event, context, facts = MACHINE) {
   } else {
     const pid = sessionPid(env, process.ppid);
     const session = pid === null ? null : sessionRecordOf(paths.claudeConfigDir, pid);
+    if (pid !== null && session === null) {
+      problems.push(`Claude Code has no session record for process ${String(pid)} yet, so nothing is reported`);
+    }
     const device = pid !== null && session?.kind === "interactive" ? facts.terminalOf(pid) : null;
     if (pid !== null && session !== null && device !== null) {
       const problem = await recordAndReport(input, event, context, { token, address, socket, pid, device, session }, facts);
@@ -1468,7 +1518,7 @@ async function resumeReport(input, event, context, facts = MACHINE) {
 function herdrResumeSpec(facts) {
   return {
     name: "herdr-resume",
-    events: ["SessionStart", "SubagentStart", "SubagentStop"],
+    events: ["SessionStart", "SubagentStart", "SubagentStop", "CwdChanged"],
     onConfigProblem: (_message, input, event, _checkout, context) => resumeReport(input, event, context, facts),
     outsideGit: (input, event, _why, context) => resumeReport(input, event, context, facts),
     run: ({ input, event, ...context }) => resumeReport(input, event, context, facts)

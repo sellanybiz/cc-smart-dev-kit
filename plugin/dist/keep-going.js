@@ -519,7 +519,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "0c1a4654c6b0bed8daf22c1a1e7c28d6d7f1e8b326f6ceb9a31fa31f8f7ed6d5";
+var PARSER_FINGERPRINT = "b165c4ba38b71cdb959b93ba45ec799d115dc3598fa995f85414aabad8c0c358";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -787,6 +787,25 @@ async function runHookEntry(spec) {
 }
 
 // src/herdr/labels.ts
+var KIT_LEAD = "kit.lead";
+var KIT_REPO = "kit.repo";
+var KIT_TASK = "kit.task";
+var KIT_PLAN = "kit.plan";
+var KIT_FOLLOWUP = "kit.followup";
+var KIT_BASE = "kit.base";
+var KIT_INDEPENDENT = "kit.independent";
+var KIT_STARTED_BY = "kit.started-by";
+var KIT_LABELS = {
+  lead: KIT_LEAD,
+  repo: KIT_REPO,
+  task: KIT_TASK,
+  plan: KIT_PLAN,
+  followup: KIT_FOLLOWUP,
+  base: KIT_BASE,
+  independent: KIT_INDEPENDENT,
+  startedBy: KIT_STARTED_BY
+};
+var KIT_LABEL_NAMES = new Set(Object.values(KIT_LABELS));
 function parseLeadId(value) {
   const parts = value.split("/");
   return parts.length === 2 && parts[0] && parts[1] ? { core: parts[0], address: parts[1] } : null;
