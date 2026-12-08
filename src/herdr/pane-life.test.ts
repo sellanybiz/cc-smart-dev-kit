@@ -1,15 +1,26 @@
 import { expect, test } from "bun:test";
 import { COMMAND } from "../build-info/names";
 import { TerminalSchema } from "./hc";
-import { paneLife, paneNotRunning } from "./pane-life";
+import {
+  holdsSession,
+  notRunningCounts,
+  paneIs,
+  paneLife,
+  paneLives,
+  paneNotRunning,
+  paneStateWord,
+  resumeFix,
+} from "./pane-life";
 
 function terminal(over: Record<string, unknown>) {
   return TerminalSchema.parse({ address: "t2", state: "live", labels: {}, ...over });
 }
 
+const LOGIN = ["/usr/bin/zsh", "-l"];
+
 test("paneLife reads one state from what hc says of a terminal", () => {
   const claude = { status: { app: "claude-code", state: "idle" } };
-  const shell = { pid: 77, foreground: { name: "bash", argv: ["bash"] } };
+  const shell = { pid: 77, argv: LOGIN, foreground: { name: "zsh", argv: LOGIN } };
   expect(paneLife(null)).toBe("gone");
   expect(paneLife(terminal({ state: "finished", keep: true }))).toBe("gone");
   expect(paneLife(terminal({ ...claude, pid: 5 }))).toBe("claude");
@@ -17,13 +28,81 @@ test("paneLife reads one state from what hc says of a terminal", () => {
   // Kept and live with no process: Herdr is relaunching it.
   expect(paneLife(terminal({ keep: true, pid: null }))).toBe("coming-back");
   expect(paneLife(terminal({ keep: true }))).toBe("coming-back");
-  // Kept, with a process that is not Claude: Herdr brought the pane back without it.
+  // Kept, with a shell at its prompt: Herdr brought the pane back without Claude.
   expect(paneLife(terminal({ keep: true, ...shell }))).toBe("shell");
   // Not kept, not Claude: a launch on its way to Claude, or a program of the person's. Never a shell to resume.
   expect(paneLife(terminal({ ...shell }))).toBe("claude");
   expect(paneLife(terminal({ keep: false, ...shell }))).toBe("claude");
   // hc's `keep` is read tolerantly: an unexpected value is no `keep`, and never an invalid terminal.
   expect(paneLife(terminal({ keep: "yes", ...shell }))).toBe("claude");
+});
+
+test("a kept pane whose shell is still launching Claude is not a shell", () => {
+  const launching = (foreground: Record<string, unknown> | null, argv: string[] = LOGIN) =>
+    paneLife(terminal({ keep: true, pid: 77, argv, foreground }));
+  // A fresh --keep start, and `herdr resume`: the login shell runs the command, then execs env, then Claude.
+  const start = ["sh", "-c", 'case "$SHELL" in …', "kit", "env", "KIT_HERDR_CHILD={}", "claude"];
+  expect(launching({ name: "sh", argv: start }, start)).toBe("claude");
+  expect(
+    launching({ name: "zsh", argv: ["/usr/bin/zsh", "-lic", 'exec "$0" "$@"', "env", "claude"] }),
+  ).toBe("claude");
+  expect(
+    launching({ name: "env", argv: ["env", "KIT_HERDR_CHILD={}", "claude", "--resume"] }),
+  ).toBe("claude");
+  // hc's own recovery of a session with a saved resume command: `<shell> -lic '… __resume …'`.
+  expect(
+    launching({
+      name: "zsh",
+      argv: ["/usr/bin/zsh", "-lic", 'exec "$1" __resume "$2" --first', "zsh", "/hc", "/s/r.json"],
+    }),
+  ).toBe("claude");
+  expect(
+    launching({ name: "herdr-core", argv: ["/opt/herdr-core", "__resume", "/s/r.json"] }),
+  ).toBe("claude");
+  // Before hc has read the foreground, the terminal's own command line is what there is.
+  expect(launching(null, start)).toBe("claude");
+});
+
+test("a shell Herdr left behind, or a program of the person's, is a shell", () => {
+  const at = (argv: string[], foreground: Record<string, unknown> | null = null) =>
+    paneLife(terminal({ keep: true, pid: 77, argv: LOGIN, foreground: foreground ?? { argv } }));
+  expect(at(LOGIN)).toBe("shell");
+  // hc's fallback shell after a resume command that ended: `exec zsh -li`.
+  expect(at(["/usr/bin/zsh", "-li"])).toBe("shell");
+  expect(at(["bash"])).toBe("shell");
+  expect(at(["vim", "notes.md"])).toBe("shell");
+  // A program that runs a command string is no shell of ours.
+  expect(at(["python3", "-c", "print(1)"])).toBe("shell");
+  // Nothing read yet from a recovered terminal: its own command is the shell.
+  expect(paneLife(terminal({ keep: true, pid: 77, argv: LOGIN }))).toBe("shell");
+  expect(paneLife(terminal({ keep: true, pid: 77 }))).toBe("shell");
+});
+
+test("only Claude, or a pane Herdr is bringing back, holds a session", () => {
+  expect(holdsSession("claude")).toBe(true);
+  expect(holdsSession("coming-back")).toBe(true);
+  expect(holdsSession("shell")).toBe(false);
+  expect(holdsSession("gone")).toBe(false);
+});
+
+test("the lives are counted and worded in one place", () => {
+  const rows = [
+    terminal({ address: "a", status: { app: "claude-code", state: "idle" } }),
+    terminal({ address: "b", keep: true }),
+    terminal({ address: "c", keep: true, pid: 3, argv: LOGIN }),
+    terminal({ address: "d", keep: true, pid: 4, argv: LOGIN }),
+  ];
+  const found = paneLives(rows);
+  expect(found.claude.map((t) => t.address)).toEqual(["a"]);
+  expect(found["coming-back"].map((t) => t.address)).toEqual(["b"]);
+  expect(found.shell.map((t) => t.address)).toEqual(["c", "d"]);
+  expect(notRunningCounts(found)).toEqual(["1 coming back", "2 without Claude"]);
+  expect(notRunningCounts(paneLives(rows.slice(0, 1)))).toEqual([]);
+  expect(paneStateWord("coming-back")).toBe("coming back");
+  expect(paneStateWord("shell")).toBe("shell");
+  expect(paneStateWord("claude")).toBeNull();
+  expect(paneIs("shell")).toBe("is a shell: Claude is not running in it");
+  expect(paneIs("live")).toBeNull();
 });
 
 test("a pane that is coming back or a shell says so, with a fix that never closes it", () => {
@@ -36,4 +115,11 @@ test("a pane that is coming back or a shell says so, with a fix that never close
   expect(shell?.why).toBe("t2 is a shell: Claude is not running in it.");
   expect(shell?.fix).toBe(`bring its conversation back: ${COMMAND} herdr resume t2`);
   for (const words of [back, shell]) expect(JSON.stringify(words)).not.toContain("herdr stop");
+});
+
+test("a shell on another machine is looked at there: herdr resume refuses its address", () => {
+  expect(resumeFix("m/t2")).toBe(
+    "Herdr on that machine brings its own terminals back; look at it with: hc attach m/t2",
+  );
+  expect(paneNotRunning("shell", "m/t2")?.fix).toBe(resumeFix("m/t2"));
 });

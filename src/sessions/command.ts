@@ -14,7 +14,7 @@ import type { CliPaths } from "../cli/paths";
 import { createOut } from "../cli/ui/out";
 import { terminalPrompts } from "../cli/ui/prompt";
 import { currentTerminal } from "../cli/ui/terminal";
-import { HcError, type HcRunner, hcGet, hcRunnerWith } from "../herdr/hc";
+import { HcError, type HcRunner, hcGet, hcRunnerWith, terminalEnded } from "../herdr/hc";
 import { KIT_LEAD } from "../herdr/labels";
 import { paneLife } from "../herdr/pane-life";
 import { listResumeRecords, type ResumeRecord } from "../herdr/resume";
@@ -264,7 +264,7 @@ function holdOf(
     return life === "claude" || life === "coming-back" ? "pane" : null;
   } catch (error) {
     if (!(error instanceof HcError)) throw error;
-    if (["not_found", "finished", "missing"].includes(error.kind)) return null;
+    if (terminalEnded(error) || error.kind === "missing") return null;
     downCores.add(record.socket);
     return "core";
   }

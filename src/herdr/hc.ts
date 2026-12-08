@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { isOlder } from "../build-info/semver";
 import type { Env } from "../hooks/run";
+import { hcVersionAtLeast } from "./resume";
 export const HC_TIMEOUT_MS = 15_000;
 export const MIN_HC_VERSION = "0.1.20";
 // Defined in resume.ts, which stays free of this file's zod: a hook imports it.
@@ -188,11 +188,34 @@ export function hcVersion(runner: HcRunner): string {
   return match[1];
 }
 export function hcNewEnough(version: string): boolean {
-  if (!/^\d+\.\d+\.\d+$/.test(version)) return false;
-  return !isOlder(version, MIN_HC_VERSION);
+  return hcVersionAtLeast(version, MIN_HC_VERSION);
+}
+/** The core's own id and version: the `hc` command line need not be the same version as the core it asks. */
+export interface CoreStatus {
+  id: string;
+  version: string;
+}
+export function coreStatus(runner: HcRunner): CoreStatus {
+  const status = json(runner, ["server", "status", "--json"], ServerStatusSchema);
+  return { id: status.core.id, version: status.version };
+}
+/** `hc server status --json` as text (read on another machine), or null when it is no status. */
+export function parseCoreStatus(text: string): CoreStatus | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null; // not JSON: nothing was read
+  }
+  const status = ServerStatusSchema.safeParse(value);
+  return status.success ? { id: status.data.core.id, version: status.data.version } : null;
 }
 export function coreId(runner: HcRunner): string {
-  return json(runner, ["server", "status", "--json"], ServerStatusSchema).core.id;
+  return coreStatus(runner).id;
+}
+/** Whether a failed hc call says its terminal is finished or no longer listed. */
+export function terminalEnded(error: unknown): boolean {
+  return error instanceof HcError && ["finished", "not_found"].includes(error.kind);
 }
 export function hcGet(runner: HcRunner, target: string): Terminal {
   return json(runner, ["get", "--json", "--", target], TerminalSchema);

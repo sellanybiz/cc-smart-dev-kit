@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import {
+  childNameOf,
   childTerminalName,
   childWorktreeName,
   escapeReport,
   herdrAgent,
+  herdrAgentOf,
   isHerdrAgent,
   leadId,
   newHerdrSpace,
@@ -18,7 +20,13 @@ test("identities and names", () => {
   expect(herdrAgent("core", "t7")).toBe("herdr:core/t7");
   expect(isHerdrAgent("herdr:core/t7")).toBe(true);
   expect(isHerdrAgent("herdr:")).toBe(false);
+  // The one parse of an agent: isHerdrAgent is it, asked yes or no.
+  expect(herdrAgentOf("herdr:core/t7")).toEqual({ core: "core", address: "t7" });
+  for (const s of ["herdr:", "herdr:core", "core/t7", "claude:abc", ""])
+    expect(herdrAgentOf(s)).toBeNull();
   expect(childTerminalName(7)).toBe("kit-7");
+  expect(childNameOf(childTerminalName("one"))).toBe("one");
+  expect(childNameOf("other")).toBeNull();
   expect(childWorktreeName(7)).toBe("kit-7");
   for (const s of ["A", "", "a".repeat(33), "a/b"]) expect(validChildName(s)).toBe(false);
   expect(validChildName("a_1-2")).toBe(true);

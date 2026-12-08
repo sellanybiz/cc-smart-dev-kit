@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tempDir } from "../testing/temp";
 import {
   coreId,
+  coreStatus,
   defaultHcRunner,
   HcError,
   type HcRunner,
@@ -19,6 +20,8 @@ import {
   hcRunnerWith,
   hcSend,
   hcVersion,
+  parseCoreStatus,
+  terminalEnded,
 } from "./hc";
 
 const terminal = {
@@ -42,6 +45,18 @@ test("tolerant shapes and version", () => {
   ).toBe("working");
   expect(() => hcList(runner({ terminals: [terminal] }))).toThrow(HcError);
   expect(coreId(runner({ core: { id: "core", name: "local" }, version: "0.1.20" }))).toBe("core");
+  expect(coreStatus(runner({ core: { id: "core", name: "local" }, version: "0.1.23" }))).toEqual({
+    id: "core",
+    version: "0.1.23",
+  });
+  const status = JSON.stringify({ core: { id: "c2", name: "far" }, version: "0.1.22" });
+  expect(parseCoreStatus(status)).toEqual({ id: "c2", version: "0.1.22" });
+  for (const bad of ["", "not json", "[]", '{"version":"0.1.22"}'])
+    expect(parseCoreStatus(bad)).toBeNull();
+  expect(terminalEnded(new HcError("finished", "x"))).toBe(true);
+  expect(terminalEnded(new HcError("not_found", "x"))).toBe(true);
+  expect(terminalEnded(new HcError("unreachable", "x"))).toBe(false);
+  expect(terminalEnded(new Error("finished"))).toBe(false);
   expect(hcVersion(() => ({ exitCode: 0, stdout: "hc 0.1.20\n", stderr: "" }))).toBe("0.1.20");
   for (const v of ["0.1.20", "0.1.21", "0.2.0", "1.0.0"]) expect(hcNewEnough(v)).toBe(true);
   for (const v of ["0.1.19", "bad", "0.1.20-beta"]) expect(hcNewEnough(v)).toBe(false);
