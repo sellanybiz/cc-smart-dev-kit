@@ -16,6 +16,7 @@ import {
   hcRead,
   hcRm,
   hcRun,
+  hcRunnerWith,
   hcSend,
   hcVersion,
 } from "./hc";
@@ -137,5 +138,38 @@ test("default runner uses fake hc on PATH and timeout", () => {
     else process.env.PATH = path;
     if (oldLog === undefined) delete process.env.HC_TEST_LOG;
     else process.env.HC_TEST_LOG = oldLog;
+  }
+});
+test("a runner with its own environment gives hc that environment, and this process keeps its own", () => {
+  const dir = tempDir(),
+    file = join(dir, "hc");
+  writeFileSync(file, '#!/bin/sh\nprintf "%s" "$HC_SOCKET"\n');
+  chmodSync(file, 0o755);
+  const path = process.env.PATH,
+    socket = process.env.HC_SOCKET;
+  try {
+    process.env.PATH = dir;
+    delete process.env.HC_SOCKET;
+    expect(hcRunnerWith({ ...process.env, HC_SOCKET: "/core/a.sock" })(["ls"]).stdout).toBe(
+      "/core/a.sock",
+    );
+    expect(process.env.HC_SOCKET).toBeUndefined();
+    expect(defaultHcRunner(["ls"]).stdout).toBe("");
+  } finally {
+    if (path === undefined) delete process.env.PATH;
+    else process.env.PATH = path;
+    if (socket === undefined) delete process.env.HC_SOCKET;
+    else process.env.HC_SOCKET = socket;
+  }
+});
+test("hc that cannot be started is an HcError of kind missing", () => {
+  const dir = tempDir(),
+    path = process.env.PATH;
+  try {
+    process.env.PATH = dir;
+    expect(() => defaultHcRunner(["ls"])).toThrow(expect.objectContaining({ kind: "missing" }));
+  } finally {
+    if (path === undefined) delete process.env.PATH;
+    else process.env.PATH = path;
   }
 });

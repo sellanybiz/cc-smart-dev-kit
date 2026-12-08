@@ -14,8 +14,9 @@ import type { CliPaths } from "../cli/paths";
 import { createOut } from "../cli/ui/out";
 import { terminalPrompts } from "../cli/ui/prompt";
 import { currentTerminal } from "../cli/ui/terminal";
-import { defaultHcRunner, HcError, type HcRunner, hcGet } from "../herdr/hc";
+import { HcError, type HcRunner, hcGet, hcRunnerWith } from "../herdr/hc";
 import { KIT_LEAD } from "../herdr/labels";
+import { paneLife } from "../herdr/plans";
 import { listResumeRecords, type ResumeRecord } from "../herdr/resume";
 import { type ListedWorktree, listWorktrees, realPath } from "../hooks/git";
 import { liveSessions } from "../hooks/sessions";
@@ -36,7 +37,6 @@ import {
   desktopLaunch,
   HERDR_HOLD_WORDS,
   type HerdrHold,
-  herdrHoldsTerminal,
   isSessionId,
   pickReopenTerminal,
   type SavedSession,
@@ -235,14 +235,7 @@ export function hcOnSocket(socket: string): HcRunner {
   return (args, opts) => {
     if (!existsSync(socket))
       throw new HcError("unreachable", `The core at ${socket} is not running.`);
-    const before = process.env.HC_SOCKET;
-    process.env.HC_SOCKET = socket;
-    try {
-      return defaultHcRunner(args, opts);
-    } finally {
-      if (before === undefined) delete process.env.HC_SOCKET;
-      else process.env.HC_SOCKET = before;
-    }
+    return hcRunnerWith({ ...process.env, HC_SOCKET: socket })(args, opts);
   };
 }
 
@@ -254,6 +247,12 @@ interface HerdrView {
   linked: Map<string, string>;
 }
 
+/**
+ * Whether Herdr brings this record's session back. Its terminal running Claude, or coming back
+ * (`paneLife`), is `pane`; a core that is down or does not answer is `core`. A terminal the core
+ * does not list, a finished one and a shell are no one's to bring back, and so is any session
+ * when hc cannot run at all: there is no Herdr to do it.
+ */
 function holdOf(
   record: ResumeRecord,
   hcOn: (socket: string) => HcRunner,
@@ -261,11 +260,11 @@ function holdOf(
 ): HerdrHold | null {
   if (downCores.has(record.socket)) return "core";
   try {
-    return herdrHoldsTerminal(hcGet(hcOn(record.socket), record.address)) ? "pane" : null;
+    const life = paneLife(hcGet(hcOn(record.socket), record.address));
+    return life === "claude" || life === "coming-back" ? "pane" : null;
   } catch (error) {
     if (!(error instanceof HcError)) throw error;
-    // A terminal the core does not list, or has finished, is no one's to bring back.
-    if (["not_found", "finished"].includes(error.kind)) return null;
+    if (["not_found", "finished", "missing"].includes(error.kind)) return null;
     downCores.add(record.socket);
     return "core";
   }
@@ -528,7 +527,7 @@ export async function runSessions(
   );
   // A session this command opened a moment ago is left out: it is running now, or starting,
   // and opening it again starts a second copy of it.
-  const toOpen =
+  const stoppedToOpen =
     running === null
       ? []
       : sessionsToReopen(
@@ -538,6 +537,9 @@ export async function runSessions(
           machineStartedAt,
           RESTORE_HOURS,
         ).filter((session) => !openedRecently(paths.stateDir, session.id, deps.now));
+  // A lead's child comes back with `herdr resume`, which keeps its link; a plain window loses it.
+  const toOpen = stoppedToOpen.filter((session) => !herdr.linked.has(session.id));
+  const toResume = stoppedToOpen.filter((session) => herdr.linked.has(session.id));
   const withWindow = new Set(
     running === null
       ? []
@@ -602,6 +604,11 @@ export async function runSessions(
     console.log("No supported terminal is installed here — use the commands above.\n");
   }
 
+  for (const session of toResume)
+    console.log(
+      `Not opened as a plain window — it is a lead's child: ${sessionLabel(session)}\n  Bring it back with ${deps.command} herdr resume ${herdr.linked.get(session.id)}\n`,
+    );
+
   if (!options.open) {
     if (toOpen.length > 0) {
       console.log(
@@ -617,9 +624,10 @@ export async function runSessions(
     return 0;
   }
   if (toOpen.length === 0) {
-    console.log(
-      "Nothing to bring back: no session was open when the machine last went down or when a window closed, or each one is open again.",
-    );
+    if (toResume.length === 0)
+      console.log(
+        "Nothing to bring back: no session was open when the machine last went down or when a window closed, or each one is open again.",
+      );
     return 0;
   }
   if (reopenIn === "nowhere" || options.dryRun) {
