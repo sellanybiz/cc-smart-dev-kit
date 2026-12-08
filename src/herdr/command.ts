@@ -996,9 +996,9 @@ function resumeLaunchArgv(record: ResumeRecord): string[] {
   );
   return loginShellArgv(program, ...rest);
 }
-/** Removes a terminal Herdr left behind: a shell is killed first, a finished one only removed. */
-function clearPane(r: HcRunner, address: string): void {
-  for (const step of [hcKill, hcRm]) {
+/** Removes a terminal Herdr left behind: a shell (`running`) is killed first, a finished one only removed. */
+function clearPane(r: HcRunner, address: string, running: boolean): void {
+  for (const step of running ? [hcKill, hcRm] : [hcRm]) {
     try {
       step(r, address);
     } catch (error) {
@@ -1228,6 +1228,7 @@ async function resumeChild(
         effort,
         mode: "default",
         plan: slug,
+        ...(name.startsWith("kit-") ? { name: name.slice("kit-".length) } : {}),
         independent: false,
         asked: true,
         brief: "",
@@ -1241,7 +1242,7 @@ async function resumeChild(
   if (listed !== null) {
     // The terminal goes next: its name and labels stay in the record, so a retry needs no terminal.
     await rememberChild(ctx, target, name, labels);
-    clearPane(r, target);
+    clearPane(r, target, life === "shell");
   }
   const run: StartState = { giveBack: null, close: null, launched: false };
   const args = runArgs({ keep: true, independent: false, name, cwd: record.cwd, labels });
@@ -1632,7 +1633,7 @@ async function startChild(
     const kept = confirmClaim(planWorld, slug, handout.claim);
     if (!kept.ok) return refuse(ctx, kept.why, kept.fix);
   }
-  if (handout?.replaces) clearPane(r, handout.replaces);
+  if (handout?.replaces) clearPane(r, handout.replaces, true);
   const launched = await launchChild(ctx, r, run, args, (gone) => {
     if (continuing !== null)
       return refuse(ctx, `The resumed child ${gone.address} exited during launch.`, RETRY_RESUME);

@@ -31,6 +31,7 @@ import {
 import type { HcRunner } from "./hc";
 import { launchedHere, launchRecordsFolder } from "./launch-record";
 import { PLAN_POLL_MS, type PrState } from "./plans";
+import { readResumeRecord, writeResumeRecord } from "./resume";
 import { waiterFolder } from "./waiter";
 import { FOLLOWUP_EXCLUSION, PLAN_EXCLUSION } from "./words";
 
@@ -2858,4 +2859,128 @@ test("a wait that times out says which children still work and which wait for th
     "· Not settled yet; gone since the wait began: t6",
     `${COMMAND} herdr wait --all --seen t7:1:done`,
   ]);
+});
+
+// ---- a plan child that Herdr left behind: its conversation comes back ----
+
+const SOCKET = "/run/hc/core.sock";
+
+/** The plan's dead child `t2`, with the resume record its Claude left (or none), and a launch that makes `t3`. */
+async function leftConversation(p: ReturnType<typeof planWorld>, record: boolean) {
+  const { handout } = await deadChild(p);
+  p.ctx.env.HC_TERMINAL_SOCKET = SOCKET;
+  const worktree = join(p.ctx.cwd, ".claude", "worktrees", "kit-alpha");
+  if (record)
+    await writeResumeRecord(p.ctx.paths.stateDir, {
+      sessionId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      cwd: worktree,
+      at: 100,
+      pid: 4242,
+      socket: SOCKET,
+      address: "t2",
+      name: "kit-alpha",
+      labels: { "kit.lead": "core/t1", "kit.plan": "alpha", "kit.repo": p.ctx.cwd },
+      child: { v: 1, addDir: "/briefs/kit-alpha", model: "sonnet", effort: "high" },
+      agents: [],
+    });
+  p.rows.t3 = {
+    address: "t3",
+    name: "kit-alpha",
+    state: "live",
+    labels: { "kit.lead": "core/t1", "kit.plan": "alpha" },
+    status: { app: "claude-code", state: "idle" },
+  };
+  p.setResponse((args) =>
+    args[0] === "run"
+      ? { address: "t3", state: "live", first_message: "sent", labels: {} }
+      : undefined,
+  );
+  return { handout, worktree };
+}
+
+test("start --plan on a gone child with a resume record continues that conversation, in the plan's claim", async () => {
+  const p = planWorld();
+  const { handout, worktree } = await leftConversation(p, true);
+  expect(await runHerdr([...planLaunch, "--plan", "alpha", "--", "work"], p.ctx)).toBe(0);
+  const run = p.calls.find((c) => c.args[0] === "run")?.args ?? [];
+  expect(run).toContain("--keep");
+  expect(run).not.toContain("-w");
+  expect(run[run.indexOf("--cwd") + 1]).toBe(worktree);
+  const tail = run.slice(run.indexOf("kit") + 1);
+  expect(tail.slice(0, 3)).toEqual([
+    "env",
+    expect.stringMatching(/^KIT_HERDR_CHILD=/),
+    "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1",
+  ]);
+  expect(tail).toContain("--resume");
+  expect(tail[tail.indexOf("--resume") + 1]).toBe("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+  expect(p.lines.join("\n")).not.toContain("new conversation");
+  expect(p.row("alpha").agent).toBe("herdr:core/t3");
+  expect(p.row("alpha").lead?.handoutId).toBe(handout);
+  expect(readResumeRecord(p.ctx.paths.stateDir, SOCKET, "t2")).toBeNull();
+});
+
+test("start --plan with no resume record starts fresh as before and says why", async () => {
+  const p = planWorld();
+  await leftConversation(p, false);
+  expect(await runHerdr([...planLaunch, "--plan", "alpha", "--", "work"], p.ctx)).toBe(0);
+  const run = p.calls.find((c) => c.args[0] === "run")?.args ?? [];
+  expect(run).toContain("-w");
+  expect(run).not.toContain("--resume");
+  expect(p.lines.join("\n")).toContain(
+    "starts a new conversation: its last child left no resume record",
+  );
+  expect(readFileSync(briefPath(p.ctx.paths.stateDir, "core", "kit-alpha"), "utf8")).toContain(
+    "This is a resume",
+  );
+});
+
+test("start --plan on a plan child left as a shell removes the shell, then resumes its conversation", async () => {
+  const p = planWorld();
+  await leftConversation(p, true);
+  p.rows.t2 = {
+    address: "t2",
+    name: "kit-alpha",
+    state: "live",
+    keep: true,
+    pid: 7,
+    labels: { "kit.lead": "core/t1", "kit.plan": "alpha" },
+  };
+  expect(await runHerdr([...planLaunch, "--plan", "alpha", "--", "work"], p.ctx)).toBe(0);
+  expect(
+    p.calls.map((c) => c.args[0]).filter((v) => ["kill", "rm", "run"].includes(v ?? "")),
+  ).toEqual(["kill", "rm", "run"]);
+  expect(p.row("alpha").agent).toBe("herdr:core/t3");
+});
+
+test("herdr resume of a plan child takes the plan's own start path, claim included", async () => {
+  const p = planWorld();
+  const { handout } = await leftConversation(p, true);
+  expect(await runHerdr(["resume", "t2"], p.ctx)).toBe(0);
+  const run = p.calls.find((c) => c.args[0] === "run")?.args ?? [];
+  expect(run).toContain("--resume");
+  expect(run).not.toContain("-w");
+  expect(p.row("alpha").agent).toBe("herdr:core/t3");
+  expect(p.row("alpha").lead?.handoutId).toBe(handout);
+});
+
+test("a plan resume whose conversation already runs elsewhere launches nothing and keeps the claim", async () => {
+  const p = planWorld();
+  await leftConversation(p, true);
+  const folder = join(p.ctx.paths.claudeConfigDir, "sessions");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(
+    join(folder, `${process.pid}.json`),
+    JSON.stringify({
+      pid: process.pid,
+      sessionId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      cwd: p.ctx.cwd,
+      name: "x",
+    }),
+  );
+  const before = p.row("alpha").agent;
+  expect(await runHerdr([...planLaunch, "--plan", "alpha", "--", "work"], p.ctx)).toBe(1);
+  expect(p.lines.join("\n")).toContain("already runs in another terminal");
+  p.noRun();
+  expect(p.row("alpha").agent).toBe(before);
 });
