@@ -2,10 +2,10 @@ import { expect, test } from "bun:test";
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TEST_HOST_VAR } from "../machine/host";
+import { writeResumeRecord } from "../testing/resume-record";
 import { tempDir } from "../testing/temp";
 import { herdrChecks } from "./doctor";
 import { defaultHcRunner, type HcRunner } from "./hc";
-import { writeResumeRecord } from "./resume";
 
 test("doctor counts children and warns about a blocked independent session", () => {
   const r: HcRunner = (args) => ({
@@ -116,6 +116,7 @@ async function paneWorld(recordPid: number | null) {
       labels: {},
       child: null,
       agents: [],
+      reported: null,
     });
   return { stateDir, env: { ...IN_PANE, HC_TERMINAL_SOCKET: socket } };
 }

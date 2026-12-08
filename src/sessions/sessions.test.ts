@@ -929,8 +929,39 @@ describe("the sessions command", () => {
             status: { app: "claude-code", state: "idle" },
           },
         },
-        // claude: a live terminal Herdr does not keep is a launch on its way to Claude.
-        { held: true, terminal: { address: "t7", keep: false, pid: 5, state: "live" } },
+        // A live terminal Herdr does not keep holds the session only while Claude runs in it.
+        {
+          held: true,
+          terminal: {
+            address: "t7",
+            foreground: { argv: ["claude"], name: "claude", pid: 9 },
+            keep: false,
+            pid: 5,
+            state: "live",
+          },
+        },
+        { held: false, terminal: { address: "t7", keep: false, pid: 5, state: "live" } },
+        {
+          held: false,
+          terminal: {
+            address: "t7",
+            foreground: { argv: ["zsh"], name: "zsh", pid: 5 },
+            keep: false,
+            pid: 5,
+            state: "live",
+          },
+        },
+        // A kept terminal still on its way back to Claude (hc's own recovery command) is held.
+        {
+          held: true,
+          terminal: {
+            address: "t7",
+            foreground: { argv: ["zsh", "-lic", "herdr-core __resume t7"], name: "zsh", pid: 5 },
+            keep: true,
+            pid: 5,
+            state: "live",
+          },
+        },
         // coming-back: kept, live and with no process yet.
         { held: true, terminal: { address: "t7", keep: true, pid: null, state: "live" } },
         // shell: kept and live, but Claude is not what runs.
@@ -1104,7 +1135,7 @@ describe("the sessions command", () => {
       expect(out.join("\n")).not.toContain("Nothing to bring back");
     });
 
-    test("a lead's child is known from its launch facts or from hc's labels, before any label reached the record; an independent session is not one", async () => {
+    test("a lead's child is known by the lead label, the record's or hc's; launch facts alone and an independent session are not one", async () => {
       const launch = { addDir: "/work/briefs", effort: "high", model: "sonnet", v: 1 } as const;
       const cases: {
         name: string;
@@ -1113,10 +1144,17 @@ describe("the sessions command", () => {
         linked: boolean;
       }[] = [
         {
+          // An independent session has launch facts too, and `herdr resume` refuses a record with no lead.
+          answer: { address: "t7", state: "finished" },
+          linked: false,
+          name: "the record's launch facts alone",
+          record: { child: launch },
+        },
+        {
           answer: { address: "t7", state: "finished" },
           linked: true,
-          name: "the record's launch facts",
-          record: { child: launch },
+          name: "the record's lead label",
+          record: { child: launch, labels: { "kit.lead": "t3" } },
         },
         {
           answer: { address: "t7", labels: { "kit.lead": "t3" }, state: "finished" },
@@ -1210,45 +1248,52 @@ describe("the sessions command", () => {
       ).toContain("Herdr brings it back");
     });
 
-    test("a record older than a week holds nothing for a core that does not answer; a live terminal still holds", async () => {
+    test("a core that does not answer holds the session by when the session last ran, not by how old its record is", async () => {
+      // A lead's record is written only when its session starts or its agents change: it can be
+      // weeks old while the session wrote an hour before the core went down.
       const bigNow = 30 * 24 * 3_600_000;
-      const written = bigNow - 3600 * 1000 - 1000;
-      const stale = bigNow - RESUME_RECORD_MAX_AGE_MS - 1;
-      const edge = bigNow - RESUME_RECORD_MAX_AGE_MS;
       const files = [
         {
           id,
           tail: line({ agentName: "Fix the login bug", cwd: "/work/my-app", type: "agent-name" }),
-          writtenAt: written,
+          writtenAt: bigNow - 3600 * 1000 - 1000,
         },
       ];
-      const cases: { at: number; answers: Record<string, Answer>; held: boolean }[] = [
-        { answers: {}, at: edge, held: true },
-        { answers: {}, at: stale, held: false },
+      const w = world(files);
+      await writeResumeRecord(
+        w.paths.stateDir,
+        recordOf({ at: bigNow - 2 * RESUME_RECORD_MAX_AGE_MS }),
+      );
+      const text = await run(
+        w,
+        { dryRun: true, open: true },
+        { hcOnSocket: hcWorld({}).hcOnSocket, now: bigNow },
+      );
+      expect(text).toContain("Herdr brings it back when its core starts");
+      expect(text).not.toContain("Would open");
+    });
+
+    test("a session Herdr holds prints no resume command: a copy made while its core is down would be the second one", async () => {
+      const held = [
+        { labels: {}, answers: {} },
         {
-          answers: {
-            [`${socket} t7`]: {
-              address: "t7",
-              pid: 5,
-              state: "live",
-              status: { app: "claude-code", state: "idle" },
-            },
-          },
-          at: stale,
-          held: true,
+          labels: {},
+          answers: { [`${socket} t7`]: { address: "t7", keep: true, pid: null, state: "live" } },
         },
+        // A lead's child as well: its link is kept by Herdr's own return.
+        { labels: { "kit.lead": "t3" }, answers: {} },
       ];
-      for (const { answers, at, held } of cases) {
-        const w = world(files);
-        await writeResumeRecord(w.paths.stateDir, recordOf({ at }));
-        const herdr = hcWorld(answers);
+      for (const { answers, labels } of held) {
+        const w = world([stoppedSession()]);
+        await writeResumeRecord(w.paths.stateDir, recordOf({ labels }));
         const text = await run(
           w,
-          { dryRun: true, open: true },
-          { hcOnSocket: herdr.hcOnSocket, now: bigNow },
+          { dryRun: false, open: false },
+          { hcOnSocket: hcWorld(answers).hcOnSocket },
         );
-        expect(text.includes("Herdr brings it back"), String(at)).toBe(held);
-        expect(text.includes("Would open 1 session(s):"), String(at)).toBe(!held);
+        expect(text).toContain("Herdr brings it back");
+        expect(text).not.toContain("claude --resume");
+        expect(text).not.toContain("herdr resume");
       }
     });
 
