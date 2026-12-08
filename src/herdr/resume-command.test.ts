@@ -9,6 +9,7 @@ import { VERSION } from "../build-info";
 import { COMMAND } from "../build-info/names";
 import { cliPaths } from "../cli/paths";
 import { createOut } from "../cli/ui/out";
+import { TEST_HOST_VAR } from "../machine/host";
 import { tempDir } from "../testing/temp";
 import { type HerdrContext, LOGIN_SHELL_SCRIPT, runHerdr } from "./command";
 import type { HcRunner } from "./hc";
@@ -41,13 +42,14 @@ function world(version = "0.1.23") {
     t1: { address: "t1", name: "lead", state: "live", labels: {}, status: CLAUDE },
   };
   let hcVersion = version;
+  let coreVersion = version;
   let remote: (args: string[]) => unknown = () => undefined;
   const runner: HcRunner = (args) => {
     calls.push(args);
     const ok = (data: unknown) => ({ exitCode: 0, stdout: JSON.stringify(data), stderr: "" });
     if (args[0] === "--version") return { exitCode: 0, stdout: `hc ${hcVersion}`, stderr: "" };
     if (args[0] === "server")
-      return ok({ core: { id: "core", name: "local" }, version: hcVersion });
+      return ok({ core: { id: "core", name: "local" }, version: coreVersion });
     if (args[0] === "ls") {
       const wanted = args.filter((_, i) => args[i - 1] === "--label").map((l) => l.split("="));
       return ok({
@@ -59,7 +61,8 @@ function world(version = "0.1.23") {
       });
     }
     if (args[0] === "get") {
-      const row = rows[args.at(-1) ?? ""];
+      const target = args.at(-1) ?? "";
+      const row = rows[target] ?? Object.values(rows).find((one) => one.name === target);
       return row
         ? ok(row)
         : {
@@ -132,6 +135,9 @@ function world(version = "0.1.23") {
     ran: (verb: string) => calls.filter((c) => c[0] === verb),
     setVersion: (v: string) => {
       hcVersion = v;
+    },
+    setCoreVersion: (v: string) => {
+      coreVersion = v;
     },
     setRemote: (answer: typeof remote) => {
       remote = answer;
@@ -226,11 +232,25 @@ test("an hc below the minimum still refuses every verb", async () => {
 
 test("Windows starts a child with no --keep and no env, whatever hc says", async () => {
   const w = world();
-  w.ctx.platform = "win32";
+  w.ctx.env[TEST_HOST_VAR] = JSON.stringify({ platform: "win32" });
   expect(await runHerdr([...START, "--", "work"], w.ctx)).toBe(0);
   const args = launched(w);
   expect(args).not.toContain("--keep");
   expect(args.join(" ")).not.toContain(KIT_HERDR_CHILD);
+});
+
+test("the core's own version decides whether a child is kept, not the hc command line's", async () => {
+  // An hc 0.1.23 command line asking a core that is still 0.1.22 (a core started before an update).
+  const old = world("0.1.23");
+  old.setCoreVersion("0.1.22");
+  expect(await runHerdr([...START, "--", "work"], old.ctx)).toBe(0);
+  expect(launched(old)).not.toContain("--keep");
+  expect(launched(old).join(" ")).not.toContain(KIT_HERDR_CHILD);
+  // And the other way: a new core under an older command line is kept.
+  const fresh = world("0.1.22");
+  fresh.setCoreVersion("0.1.23");
+  expect(await runHerdr([...START, "--", "work"], fresh.ctx)).toBe(0);
+  expect(launched(fresh)).toContain("--keep");
 });
 
 test("an independent session is kept as before, with or without resume", async () => {
@@ -239,19 +259,34 @@ test("an independent session is kept as before, with or without resume", async (
   expect(launched(w)).toContain("--keep");
 });
 
-test("a remote child is kept only when the remote hc is new enough, read in the same checks", async () => {
-  for (const [version, kept] of [
-    ["0.1.23", true],
-    ["0.1.22", false],
+/** What a remote machine answers: its core's version and its platform, and the kit's own version check. */
+function remoteFacts(coreVersion: string | null, uname = "Linux") {
+  const answer = (stdout: string, code = 0) => ({
+    code,
+    stdout: Buffer.from(stdout).toString("base64"),
+    stderr: "",
+  });
+  return (args: string[]) => {
+    if (args.includes("server"))
+      return coreVersion === null
+        ? answer("", 127)
+        : answer(JSON.stringify({ core: { id: "far", name: "far" }, version: coreVersion }));
+    if (args.includes("uname")) return answer(`${uname}\n`);
+    if (args.includes("--version")) return answer(`${COMMAND} ${VERSION}`);
+    return undefined;
+  };
+}
+
+test("a remote child is kept only when the remote machine's own core resumes, read in the same checks", async () => {
+  for (const [version, uname, kept] of [
+    ["0.1.23", "Linux", true],
+    ["0.1.23", "Darwin", true],
+    ["0.1.22", "Linux", false],
+    // The remote's platform counts, not this machine's.
+    ["0.1.23", "MINGW64_NT", false],
   ] as const) {
     const w = world();
-    w.setRemote((args) =>
-      args.includes("hc") && args.includes("--version")
-        ? { code: 0, stdout: Buffer.from(`hc ${version}`).toString("base64"), stderr: "" }
-        : args.includes("--version")
-          ? { code: 0, stdout: Buffer.from(`${COMMAND} ${VERSION}`).toString("base64"), stderr: "" }
-          : undefined,
-    );
+    w.setRemote(remoteFacts(version, uname));
     const code = await runHerdr(
       [...START, "--on", "remote", "--asked", "--cwd", "/repo", "--", "work"],
       w.ctx,
@@ -261,19 +296,23 @@ test("a remote child is kept only when the remote hc is new enough, read in the 
     expect(args.includes("--keep")).toBe(kept);
     expect(args.join(" ").includes(KIT_HERDR_CHILD)).toBe(kept);
   }
-  // A remote with no hc answer is no refusal: the child just gets no --keep.
-  const w = world();
-  w.setRemote((args) =>
-    args.includes("hc")
-      ? { code: 127, stdout: "", stderr: "" }
-      : args.includes("--version")
-        ? { code: 0, stdout: Buffer.from(`${COMMAND} ${VERSION}`).toString("base64"), stderr: "" }
-        : undefined,
-  );
+  // The remote's core version counts, not the local command line's or core's.
+  const w = world("0.1.23");
+  w.setRemote(remoteFacts("0.1.22"));
   expect(
     await runHerdr([...START, "--on", "remote", "--asked", "--cwd", "/repo", "--", "work"], w.ctx),
   ).toBe(0);
   expect(launched(w)).not.toContain("--keep");
+  // A remote with no hc answer is no refusal: the child just gets no --keep.
+  const silent = world();
+  silent.setRemote(remoteFacts(null));
+  expect(
+    await runHerdr(
+      [...START, "--on", "remote", "--asked", "--cwd", "/repo", "--", "work"],
+      silent.ctx,
+    ),
+  ).toBe(0);
+  expect(launched(silent)).not.toContain("--keep");
 });
 
 // ---- the pane states in list, send, wait, the follow-up gate ----
@@ -342,12 +381,40 @@ test("send to a child that is coming back or in a shell is refused, with a fix t
   expect(w.ran("send")).toHaveLength(0);
 });
 
-test("wait reports a child that came back without Claude as news, at once", async () => {
+test("wait reports a child that came back without Claude, and returns at once when nothing else can settle", async () => {
   const w = world();
   w.rows.t3 = child("t3", { keep: true, pid: 7 });
   w.ctx.events = () => Promise.reject(new Error("no stream is opened"));
   expect(await runHerdr(["wait"], w.ctx)).toBe(0);
-  expect(w.text()).toContain(`t3: came back without Claude: ${COMMAND} herdr resume t3`);
+  expect(w.text()).toContain(
+    `t3: came back without Claude; bring its conversation back: ${COMMAND} herdr resume t3`,
+  );
+  expect(w.text()).toContain("Nothing left to wait for");
+});
+
+test("wait reports each shell child, then keeps waiting on the children that can settle", async () => {
+  for (const mode of ["--any", "--all"]) {
+    const w = world();
+    w.rows.t3 = child("t3", { keep: true, pid: 7 });
+    w.rows.t4 = child("t4", { name: "kit-two", status: { app: "claude-code", state: "working" } });
+    // A remote shell child: `herdr resume` refuses its address, so the fix is Herdr's own there.
+    w.rows["far/t5"] = child("far/t5", { name: "kit-far", keep: true, pid: 8 });
+    let waited: { skip?: ReadonlySet<string> } | undefined;
+    w.ctx.events = (_labels, _timeout, options) => {
+      waited = options;
+      return Promise.resolve("timeout");
+    };
+    expect(await runHerdr(["wait", mode], w.ctx)).toBe(0);
+    expect(w.text()).toContain(`t3: came back without Claude; bring its conversation back`);
+    expect(w.text()).toContain(
+      "far/t5: came back without Claude; Herdr on that machine brings its own terminals back; look at it with: hc attach far/t5",
+    );
+    expect(w.text()).not.toContain("herdr resume far/t5");
+    // The wait on t4 went ahead, with the shells left out of what it waits for.
+    expect(waited?.skip?.has("t3")).toBe(true);
+    expect(waited?.skip?.has("far/t5")).toBe(true);
+    expect(waited?.skip?.has("t4")).toBe(false);
+  }
 });
 
 test("a follow-up child that is coming back or in a shell blocks a new one with its own fix", async () => {
@@ -476,6 +543,19 @@ test("resume with no record says the child started before this version, and how 
   expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(1);
   expect(w.text()).toContain(`${COMMAND} herdr start --plan alpha`);
   for (const verb of ["kill", "rm", "run"]) expect(w.ran(verb)).toHaveLength(0);
+});
+
+test("resume by a terminal's name finds the record kept under its address", async () => {
+  const w = world();
+  const record = await gone(w);
+  w.rows.t2 = child("t2", { keep: true, pid: 7 });
+  expect(await runHerdr(["resume", "kit-one"], w.ctx)).toBe(0);
+  expect(w.text()).not.toContain("no resume record");
+  // The shell at t2 was cleared by its address, and its record moved on with the resume.
+  expect(w.ran("kill")[0]?.at(-1)).toBe("t2");
+  expect(launched(w)).toContain(record.sessionId);
+  expect(readResumeRecord(w.ctx.paths.stateDir, SOCKET, "t2")).toBeNull();
+  expect(w.text()).toContain("resumed t2 as t9");
 });
 
 test("resume of an unlisted terminal with no record is refused", async () => {

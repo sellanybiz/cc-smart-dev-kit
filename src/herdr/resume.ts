@@ -15,10 +15,14 @@ import { writePrivate } from "./brief";
 /** The first hc core that resumes a program from an OSC 7577 report. `hc.ts` re-exports it. */
 export const RESUME_HC_VERSION = "0.1.23";
 
+/** Whether `version` is a plain `x.y.z` that is `minimum` or newer: the one version gate for hc. */
+export function hcVersionAtLeast(version: string, minimum: string): boolean {
+  return /^\d+\.\d+\.\d+$/.test(version) && !isOlder(version, minimum);
+}
+
 /** Resume needs hc's report, which Windows has no pty for, and a core at `RESUME_HC_VERSION` or newer. */
-export function resumeSupported(platform: NodeJS.Platform, hcVersion: string): boolean {
-  if (platform === "win32" || !/^\d+\.\d+\.\d+$/.test(hcVersion)) return false;
-  return !isOlder(hcVersion, RESUME_HC_VERSION);
+export function resumeSupported(platform: NodeJS.Platform, coreVersion: string): boolean {
+  return platform !== "win32" && hcVersionAtLeast(coreVersion, RESUME_HC_VERSION);
 }
 
 /** What hc reads: at most this many bytes of one report, and this many argv elements. */
@@ -82,6 +86,11 @@ export function encodeChildLaunch(child: HerdrChildLaunch): string {
   return JSON.stringify(child);
 }
 
+/** The `env` word that hands a child's launch facts to the hook: the one place it is built. */
+export function childLaunchEnv(child: HerdrChildLaunch): string {
+  return `${KIT_HERDR_CHILD}=${encodeChildLaunch(child)}`;
+}
+
 function childLaunchOf(value: unknown): HerdrChildLaunch | null {
   if (typeof value !== "object" || value === null) return null;
   const fields = value as Record<string, unknown>;
@@ -121,22 +130,30 @@ export const BACKGROUND_NOTE =
  * update never breaks a saved command. A kit child also carries its launch facts and flags.
  * Without background agents a session cut off mid-turn continues with `RESUME_NOTE` and an idle
  * one comes back idle; with them it takes one turn on `BACKGROUND_NOTE`, since a finished turn
- * with agents running would not continue by itself.
+ * with agents running would not continue by itself. A lead's start that continues the plan's
+ * conversation gives `restart` instead: this call's permission mode, and its own first message
+ * (the lead's current brief) in place of both notes.
  */
 export function resumeArgv(
   sessionId: string,
   child: HerdrChildLaunch | null,
   background: boolean,
+  restart?: { permissionMode: string; prompt: string },
 ): string[] {
+  const noted = !background && restart === undefined;
   return [
     "env",
-    ...(child ? [`${KIT_HERDR_CHILD}=${encodeChildLaunch(child)}`] : []),
-    ...(background ? [] : [`${RESUME_TURN_ENV}=1`, `${RESUME_PROMPT_ENV}=${RESUME_NOTE}`]),
+    ...(child ? [childLaunchEnv(child)] : []),
+    ...(noted ? [`${RESUME_TURN_ENV}=1`, `${RESUME_PROMPT_ENV}=${RESUME_NOTE}`] : []),
     "claude",
     "--resume",
     sessionId,
     ...(child ? ["--add-dir", child.addDir, "--model", child.model, "--effort", child.effort] : []),
-    ...(background ? [BACKGROUND_NOTE] : []),
+    ...(restart
+      ? ["--permission-mode", restart.permissionMode, restart.prompt]
+      : background
+        ? [BACKGROUND_NOTE]
+        : []),
   ];
 }
 

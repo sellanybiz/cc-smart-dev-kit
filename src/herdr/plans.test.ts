@@ -1349,6 +1349,15 @@ test("a terminal that holds the plan's label blocks a start unless it is a shell
   expect(label({ status: { app: "claude-code", state: "idle" } })).toBe("t2");
   expect(label({ keep: true })).toBe("t2");
   expect(label({ keep: true, pid: 9 })).toBeNull();
+  // A kept pane whose login shell is still running the command that execs Claude is no shell.
+  expect(
+    label({
+      keep: true,
+      pid: 9,
+      argv: ["/usr/bin/zsh", "-l"],
+      foreground: { argv: ["/usr/bin/zsh", "-lic", 'exec "$0" "$@"', "env", "claude"] },
+    }),
+  ).toBe("t2");
   expect(label({ state: "finished" })).toBeNull();
 });
 
@@ -1366,6 +1375,8 @@ test("a plan whose child is coming back waits for Herdr, and one in a shell is r
   const waiting = w.line("first", { process: ENDED });
   expect(waiting.state).toBe("child-gone");
   expect(waiting.text).toContain("coming back after a restart");
+  // The pane's words once, not the same phrase twice.
+  expect(waiting.text.match(/coming back after a restart/g)).toHaveLength(1);
   expect(waiting.fix).toContain("Herdr is bringing it back; wait");
   const refused = prepareStart({ ...w.base, process: ENDED }, "first");
   if (refused.ok) throw new Error("expected a refusal");

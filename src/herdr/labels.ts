@@ -30,11 +30,14 @@ export const HERDR_AGENT_PREFIX = "herdr:";
 export function herdrAgent(core: string, address: string): string {
   return HERDR_AGENT_PREFIX + leadId(core, address);
 }
+/** The core and address a task's `agent` names (`herdr:<core>/<address>`), or null for any other agent. */
+export function herdrAgentOf(agent: string): { core: string; address: string } | null {
+  return agent.startsWith(HERDR_AGENT_PREFIX)
+    ? parseLeadId(agent.slice(HERDR_AGENT_PREFIX.length))
+    : null;
+}
 export function isHerdrAgent(value: string): boolean {
-  return (
-    value.startsWith(HERDR_AGENT_PREFIX) &&
-    parseLeadId(value.slice(HERDR_AGENT_PREFIX.length)) !== null
-  );
+  return herdrAgentOf(value) !== null;
 }
 export const REPORT_TAG = "kit-report";
 export function escapeReport(text: string, from = "child"): string {
@@ -53,8 +56,15 @@ export const CHILD_NAME_PATTERN = /^[a-z0-9_-]{1,32}$/;
 export function validChildName(name: string): boolean {
   return CHILD_NAME_PATTERN.test(name);
 }
+const CHILD_TERMINAL_PREFIX = "kit-";
 export function childTerminalName(n: number | string): string {
-  return `kit-${n}`;
+  return `${CHILD_TERMINAL_PREFIX}${n}`;
+}
+/** The child name a terminal name was made from (`childTerminalName` undone), or null for any other terminal. */
+export function childNameOf(terminalName: string): string | null {
+  return terminalName.startsWith(CHILD_TERMINAL_PREFIX)
+    ? terminalName.slice(CHILD_TERMINAL_PREFIX.length)
+    : null;
 }
 export function childWorktreeName(n: number | string): string {
   return childTerminalName(n);

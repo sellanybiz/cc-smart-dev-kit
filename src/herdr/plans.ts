@@ -62,10 +62,10 @@ import type { ClaimProcess, Who, WorkTask } from "../tasks/work/types";
 import { baseBranch } from "../worktrees/command";
 import { inDefaultFolder, worktreePath } from "../worktrees/paths";
 import { type PullRequestState, pullRequestState } from "../worktrees/scan";
-import { HcError, type HcRunner, hcGet, hcList } from "./hc";
-import { HERDR_AGENT_PREFIX, isHerdrAgent, KIT_PLAN, parseLeadId } from "./labels";
+import { type HcRunner, hcGet, hcList, terminalEnded } from "./hc";
+import { herdrAgentOf, KIT_PLAN } from "./labels";
 import { launchedHere } from "./launch-record";
-import { paneLife, WAIT_FOR_RETURN } from "./pane-life";
+import { holdsSession, paneIs, paneLife, WAIT_FOR_RETURN } from "./pane-life";
 import { planStartCommand } from "./start-words";
 
 /** How often `herdr plans --wait` looks again: a gh call per plan with a child, so not often. */
@@ -320,8 +320,8 @@ function paneWords(pane: Pane | null): string {
   if (pane.state === "live" && pane.address === null) return "a child is starting";
   if (pane.state === "live")
     return `pane ${pane.address} live${pane.status ? `, ${pane.status}` : ""}`;
-  if (pane.state === "coming-back") return `pane ${pane.address} is coming back after a restart`;
-  if (pane.state === "shell") return `pane ${pane.address} is a shell: Claude is not running in it`;
+  const notRunning = paneIs(pane.state);
+  if (notRunning !== null) return `pane ${pane.address} ${notRunning}`;
   if (pane.state === "gone") return `pane ${pane.address ?? ""} gone`.replace("  ", " ");
   return `pane ${pane.address ?? ""} cannot be read from this core`.replace("  ", " ");
 }
@@ -578,7 +578,7 @@ export function judgePlans(input: PlansWorld, only?: string, start?: string): Ju
             lineOf(
               base,
               "child-gone",
-              `its child is coming back after a restart (${paneWords(pane)})${driftText}`,
+              `its child's session is not running (${paneWords(pane)})${driftText}`,
               WAIT_FOR_RETURN,
               { pr, pane, drift },
             ),
@@ -1200,11 +1200,6 @@ export interface PlansEnv {
   filesCheck?: (cwd: string) => OverlapCheck;
 }
 
-/** The core and address a plan's `agent` names (`herdr:<core>/<address>`), or null for any other agent. */
-export function herdrAgentOf(agent: string): { core: string; address: string } | null {
-  return isHerdrAgent(agent) ? parseLeadId(agent.slice(HERDR_AGENT_PREFIX.length)) : null;
-}
-
 /** The pane a plan's `agent` names (`herdr:<core>/<address>`), read through hc. */
 export function paneProbe(r: HcRunner, core: string): PaneProbe {
   return (agent, slug) => {
@@ -1226,8 +1221,7 @@ export function paneProbe(r: HcRunner, core: string): PaneProbe {
             address: named.address,
           };
     } catch (error) {
-      if (error instanceof HcError && ["finished", "not_found"].includes(error.kind))
-        return { state: "gone", status: null, address: named.address };
+      if (terminalEnded(error)) return { state: "gone", status: null, address: named.address };
       throw error;
     }
   };
@@ -1243,12 +1237,10 @@ export function labelledProbe(r: HcRunner): (slug: string) => string | null {
     for (const listed of hcList(r, { labels: { [KIT_PLAN]: slug } }).terminals) {
       try {
         const terminal = hcGet(r, listed.address);
-        const life = paneLife(terminal);
-        if ((life === "claude" || life === "coming-back") && terminal.labels[KIT_PLAN] === slug)
+        if (holdsSession(paneLife(terminal)) && terminal.labels[KIT_PLAN] === slug)
           return terminal.address;
       } catch (error) {
-        if (!(error instanceof HcError) || !["finished", "not_found"].includes(error.kind))
-          throw error;
+        if (!terminalEnded(error)) throw error;
       }
     }
     return null;

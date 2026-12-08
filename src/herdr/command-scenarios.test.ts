@@ -209,7 +209,7 @@ test("remote git collision checks are argv-only and any ambiguous answer refuses
         LOGIN_SHELL_SCRIPT,
         "kit",
       ]);
-      if (args[0] === "exec") expect(args.at(-1)).toBe("--version");
+      if (args[0] === "exec") expect(["--version", "--json"]).toContain(args.at(-1) ?? "");
     }
     expect(w.calls).toContainEqual({
       args: [
@@ -2880,7 +2880,7 @@ async function leftConversation(p: ReturnType<typeof planWorld>, record: boolean
       address: "t2",
       name: "kit-alpha",
       labels: { "kit.lead": "core/t1", "kit.plan": "alpha", "kit.repo": p.ctx.cwd },
-      child: { v: 1, addDir: "/briefs/kit-alpha", model: "sonnet", effort: "high" },
+      child: { v: 1, addDir: "/briefs/kit-alpha", model: "haiku", effort: "medium" },
       agents: [],
     });
   p.rows.t3 = {
@@ -2907,17 +2907,50 @@ test("start --plan on a gone child with a resume record continues that conversat
   expect(run).not.toContain("-w");
   expect(run[run.indexOf("--cwd") + 1]).toBe(worktree);
   const tail = run.slice(run.indexOf("kit") + 1);
-  expect(tail.slice(0, 3)).toEqual([
-    "env",
-    expect.stringMatching(/^KIT_HERDR_CHILD=/),
-    "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1",
-  ]);
-  expect(tail).toContain("--resume");
+  // This call's brief, model, effort and mode, not the dead child's (haiku, medium): a child that
+  // died idle comes back with its work, and no note to continue a turn it was not in.
+  const brief = briefPath(p.ctx.paths.stateDir, "core", "kit-alpha");
+  expect(tail.slice(0, 3)).toEqual(["env", expect.stringMatching(/^KIT_HERDR_CHILD=/), "claude"]);
+  expect(tail.some((word) => word.startsWith("CLAUDE_CODE_RESUME"))).toBe(false);
   expect(tail[tail.indexOf("--resume") + 1]).toBe("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+  expect(tail[tail.indexOf("--model") + 1]).toBe("sonnet");
+  expect(tail[tail.indexOf("--effort") + 1]).toBe("high");
+  expect(tail[tail.indexOf("--permission-mode") + 1]).toBe("manual");
+  expect(tail[tail.indexOf("--add-dir") + 1]).toBe(dirname(brief));
+  expect(JSON.parse((tail[1] ?? "").slice("KIT_HERDR_CHILD=".length))).toMatchObject({
+    model: "sonnet",
+    effort: "high",
+    addDir: dirname(brief),
+  });
+  const prompt = tail.at(-1) ?? "";
+  expect(prompt).toContain("Your conversation was resumed after its pane ended");
+  expect(prompt).toContain("your lead's current one");
+  expect(prompt).toContain(`Read your brief at ${brief} and do it.`);
+  expect(readFileSync(brief, "utf8")).toContain("work");
   expect(p.lines.join("\n")).not.toContain("new conversation");
   expect(p.row("alpha").agent).toBe("herdr:core/t3");
   expect(p.row("alpha").lead?.handoutId).toBe(handout);
   expect(readResumeRecord(p.ctx.paths.stateDir, SOCKET, "t2")).toBeNull();
+});
+
+test("start --plan never continues a record whose labels name another plan, or none", async () => {
+  for (const labels of [
+    { "kit.lead": "core/t1", "kit.plan": "beta", "kit.repo": "/r" },
+    { "kit.lead": "core/t1" },
+    {},
+  ]) {
+    const p = planWorld();
+    await leftConversation(p, true);
+    // A reused address: the record at t2 holds another conversation.
+    const record = readResumeRecord(p.ctx.paths.stateDir, SOCKET, "t2");
+    if (record === null) throw new Error("the fixture wrote no record");
+    await writeResumeRecord(p.ctx.paths.stateDir, { ...record, labels });
+    expect(await runHerdr([...planLaunch, "--plan", "alpha", "--", "work"], p.ctx)).toBe(0);
+    const run = p.calls.find((c) => c.args[0] === "run")?.args ?? [];
+    expect(run).toContain("-w");
+    expect(run).not.toContain("--resume");
+    expect(p.lines.join("\n")).toContain("starts a new conversation");
+  }
 });
 
 test("start --plan with no resume record starts fresh as before and says why", async () => {
@@ -2960,6 +2993,10 @@ test("herdr resume of a plan child takes the plan's own start path, claim includ
   const run = p.calls.find((c) => c.args[0] === "run")?.args ?? [];
   expect(run).toContain("--resume");
   expect(run).not.toContain("-w");
+  // `herdr resume` has no brief of its own: the conversation comes back as it was, with the
+  // record's facts and the note that continues a cut-off turn.
+  expect(run[run.indexOf("--model") + 1]).toBe("haiku");
+  expect(run).toContain("CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1");
   expect(p.row("alpha").agent).toBe("herdr:core/t3");
   expect(p.row("alpha").lead?.handoutId).toBe(handout);
 });

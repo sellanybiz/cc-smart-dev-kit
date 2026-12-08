@@ -28,28 +28,114 @@ function runsClaude(t: Terminal): boolean {
  * brought the pane back without it), `gone` (finished, or not listed).
  */
 export type PaneLife = "claude" | "coming-back" | "shell" | "gone";
+
+/** The shells a launch runs its command through, and hc's recovery with them (`sh -c`, `zsh -lic`). */
+const LAUNCH_SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
+/** A shell flag cluster that ends in the command-string flag: `-c`, `-ic`, `-lic`. */
+const COMMAND_STRING_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
+
+/**
+ * Whether this command line is a step of a launch on its way to Claude, not a shell at a prompt:
+ * a shell given a command string (the login-shell launch of a start, and of `herdr resume`; hc's
+ * own recovery, `<shell> -lic '… __resume …'`), the `env` that execs Claude, or hc's resume
+ * helper. A shell left behind runs with only login and interactive flags (`zsh -l`, `zsh -li`).
+ */
+function launchStep(argv: readonly string[] | undefined): boolean {
+  const program = basename(argv?.[0] ?? "");
+  if (program === "env" || argv?.includes("__resume")) return true;
+  return (
+    LAUNCH_SHELLS.has(program) && (argv?.slice(1).some((a) => COMMAND_STRING_FLAG.test(a)) ?? false)
+  );
+}
+
 export function paneLife(terminal: Terminal | null | undefined): PaneLife {
   if (terminal == null || terminal.state !== "live") return "gone";
   if (runsClaude(terminal)) return "claude";
   // A live pane Herdr does not keep is a launch that has not reached Claude yet.
   if (terminal.keep !== true) return "claude";
-  return terminal.pid == null ? "coming-back" : "shell";
+  if (terminal.pid == null) return "coming-back";
+  // A kept pane with a process: the launch's own shell still on its way to Claude, or a shell
+  // Herdr left behind. The foreground command line tells them apart; before hc has read it
+  // (twice a second), the terminal's own command is all there is.
+  return launchStep(terminal.foreground?.argv ?? terminal.argv) ? "claude" : "shell";
+}
+
+/** Whether a pane life holds a session: Claude runs in it (or a launch is on its way), or Herdr is bringing it back. */
+export function holdsSession(life: PaneLife): boolean {
+  return life === "claude" || life === "coming-back";
+}
+
+/**
+ * Whether a terminal holds a session that is really Claude's: Claude runs in it, or Herdr is
+ * bringing it back. Unlike `paneLife`'s "claude", a pane Herdr does not keep that runs another
+ * program (a lead's shell) is not read as a launch on its way.
+ */
+export function holdsClaudeSession(terminal: Terminal | null | undefined): boolean {
+  return isLiveClaude(terminal) || paneLife(terminal) === "coming-back";
+}
+
+/** The terminals in each pane life. */
+export function paneLives(rows: readonly Terminal[]): Record<PaneLife, Terminal[]> {
+  const found: Record<PaneLife, Terminal[]> = {
+    claude: [],
+    "coming-back": [],
+    shell: [],
+    gone: [],
+  };
+  for (const t of rows) found[paneLife(t)].push(t);
+  return found;
+}
+
+/** The words of each life that is live but not running Claude: one set, whoever prints them. */
+const NOT_RUNNING = {
+  "coming-back": {
+    is: "is coming back after a restart",
+    state: "coming back",
+    counted: "coming back",
+  },
+  shell: {
+    is: "is a shell: Claude is not running in it",
+    state: "shell",
+    counted: "without Claude",
+  },
+} as const;
+
+/** The predicate that follows a terminal's name (`is a shell: …`), or null for a life that runs or is gone. */
+export function paneIs(life: string): string | null {
+  return life === "coming-back" || life === "shell" ? NOT_RUNNING[life].is : null;
+}
+
+/** The state column of `herdr list` for a life that is not running Claude, or null. */
+export function paneStateWord(life: PaneLife): string | null {
+  return life === "coming-back" || life === "shell" ? NOT_RUNNING[life].state : null;
+}
+
+/** `["1 coming back", "2 without Claude"]`: the lives that are not running Claude, counted, empty ones left out. */
+export function notRunningCounts(found: Record<PaneLife, readonly unknown[]>): string[] {
+  return (["coming-back", "shell"] as const).flatMap((life) =>
+    found[life].length ? [`${found[life].length} ${NOT_RUNNING[life].counted}`] : [],
+  );
 }
 
 /** The fix for a child Herdr is restarting: it never says `herdr stop`. */
 export const WAIT_FOR_RETURN = `Herdr is bringing it back; wait, then look again: ${COMMAND} herdr list`;
+
+/** `herdr resume` works on this machine's core only: a terminal of another core is Herdr's own there. */
+export function resumeFix(address: string): string {
+  return address.includes("/")
+    ? `Herdr on that machine brings its own terminals back; look at it with: hc attach ${address}`
+    : `bring its conversation back: ${COMMAND} herdr resume ${address}`;
+}
 
 /** What a terminal that is live but not running Claude says, with its fix; null for any other life. */
 export function paneNotRunning(
   life: PaneLife,
   address: string,
 ): { why: string; fix: string } | null {
-  if (life === "coming-back")
-    return { why: `${address} is coming back after a restart.`, fix: WAIT_FOR_RETURN };
-  if (life === "shell")
-    return {
-      why: `${address} is a shell: Claude is not running in it.`,
-      fix: `bring its conversation back: ${COMMAND} herdr resume ${address}`,
-    };
-  return null;
+  const is = paneIs(life);
+  if (is === null) return null;
+  return {
+    why: `${address} ${is}.`,
+    fix: life === "coming-back" ? WAIT_FOR_RETURN : resumeFix(address),
+  };
 }

@@ -14,7 +14,14 @@ import type { CliPaths } from "../cli/paths";
 import { createOut } from "../cli/ui/out";
 import { terminalPrompts } from "../cli/ui/prompt";
 import { currentTerminal } from "../cli/ui/terminal";
-import { HcError, type HcRunner, hcGet, hcRunnerWith, type Terminal } from "../herdr/hc";
+import {
+  HcError,
+  type HcRunner,
+  hcGet,
+  hcRunnerWith,
+  type Terminal,
+  terminalEnded,
+} from "../herdr/hc";
 import { KIT_INDEPENDENT, KIT_LEAD } from "../herdr/labels";
 import { paneLife } from "../herdr/pane-life";
 import { listResumeRecords, RESUME_RECORD_MAX_AGE_MS, type ResumeRecord } from "../herdr/resume";
@@ -294,12 +301,8 @@ function holdOf(
       return runsOtherSession(record, terminal, claudeConfigDir) ? null : "pane";
     return life === "coming-back" ? "pane" : null;
   } catch (error) {
-    if (error instanceof HcError && error.kind === "missing") {
-      downCores.add(record.socket);
-      return "core";
-    }
     if (!(error instanceof HcError)) throw error;
-    if (["not_found", "finished", "missing"].includes(error.kind)) return null;
+    if (terminalEnded(error)) return null;
     downCores.add(record.socket);
     return "core";
   }

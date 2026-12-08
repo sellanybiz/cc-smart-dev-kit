@@ -8,9 +8,11 @@ import { tempDir } from "../testing/temp";
 import { RESUME_HC_VERSION as HC_RESUME_VERSION, MIN_HC_VERSION } from "./hc";
 import {
   BACKGROUND_NOTE,
+  childLaunchEnv,
   coreKey,
   encodeChildLaunch,
   type HerdrChildLaunch,
+  hcVersionAtLeast,
   KIT_HERDR_CHILD,
   listResumeRecords,
   osc7577Report,
@@ -109,6 +111,10 @@ describe("the child's launch facts", () => {
     expect(parseChildLaunch(encodeChildLaunch(bare))).toEqual(bare);
   });
 
+  test("the env word that carries them is built in one place", () => {
+    expect(childLaunchEnv(CHILD)).toBe(`${KIT_HERDR_CHILD}=${encodeChildLaunch(CHILD)}`);
+  });
+
   test("a missing or malformed value is no child", () => {
     for (const bad of [
       undefined,
@@ -181,6 +187,30 @@ describe("resumeArgv", () => {
     ]);
   });
 
+  test("a start that continues a plan's conversation: this call's facts and mode, its own prompt, no notes", () => {
+    const restart = { permissionMode: "acceptEdits", prompt: "Read your brief at /b and do it." };
+    const argv = resumeArgv("abc", CHILD, false, restart);
+    expect(argv).toEqual([
+      "env",
+      childLaunchEnv(CHILD),
+      "claude",
+      "--resume",
+      "abc",
+      "--add-dir",
+      "/work/app",
+      "--model",
+      "sonnet",
+      "--effort",
+      "high",
+      "--permission-mode",
+      "acceptEdits",
+      "Read your brief at /b and do it.",
+    ]);
+    expect(argv.some((word) => word.startsWith("CLAUDE_CODE_RESUME"))).toBe(false);
+    expect(argv).not.toContain(BACKGROUND_NOTE);
+    expect(osc7577Report({ ...BASE, argv, cwd: "/work/app" })).not.toBeNull();
+  });
+
   test("the notes are one line each, with no control character", () => {
     for (const note of [RESUME_NOTE, BACKGROUND_NOTE]) {
       expect(note).not.toMatch(/\p{Cc}/u);
@@ -193,6 +223,16 @@ describe("resumeArgv", () => {
       expect(
         osc7577Report({ ...BASE, argv: resumeArgv("abc", CHILD, background), cwd: "/work/app" }),
       ).not.toBeNull();
+  });
+});
+
+describe("hcVersionAtLeast", () => {
+  test("a plain x.y.z at or above the minimum, and nothing else", () => {
+    expect(hcVersionAtLeast("0.1.23", "0.1.23")).toBe(true);
+    expect(hcVersionAtLeast("0.2.0", "0.1.23")).toBe(true);
+    expect(hcVersionAtLeast("0.1.22", "0.1.23")).toBe(false);
+    for (const bad of ["", "unknown", "0.1.23-beta", "v0.1.23", "0.1"])
+      expect(hcVersionAtLeast(bad, "0.1.20")).toBe(false);
   });
 });
 
