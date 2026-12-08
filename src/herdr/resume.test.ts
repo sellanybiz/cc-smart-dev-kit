@@ -561,7 +561,8 @@ describe("the resume record", () => {
     );
     await pruneResumeRecords(state, SOCKET, new Set(["t3"]), now, RESUME_RECORD_MAX_AGE_MS);
     expect(listResumeRecords(state).map((one) => one.address)).toEqual(["t3"]);
-    expect(locks()).toEqual([lockOf("t3")]);
+    // t1's record went by a stop's removal, so its folder is not the prune's to find; t2 and t4 went with theirs.
+    expect(locks()).toEqual([lockOf("t1"), lockOf("t3")]);
   });
 
   test("a prune that finds a record's lock kept stops there, and the next one takes the rest", async () => {
