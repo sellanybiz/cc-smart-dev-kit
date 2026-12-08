@@ -14,12 +14,12 @@ import type { CliPaths } from "../cli/paths";
 import { createOut } from "../cli/ui/out";
 import { terminalPrompts } from "../cli/ui/prompt";
 import { currentTerminal } from "../cli/ui/terminal";
-import { HcError, type HcRunner, hcGet, hcRunnerWith } from "../herdr/hc";
-import { KIT_LEAD } from "../herdr/labels";
+import { HcError, type HcRunner, hcGet, hcRunnerWith, type Terminal } from "../herdr/hc";
+import { KIT_INDEPENDENT, KIT_LEAD } from "../herdr/labels";
 import { paneLife } from "../herdr/pane-life";
-import { listResumeRecords, type ResumeRecord } from "../herdr/resume";
+import { listResumeRecords, RESUME_RECORD_MAX_AGE_MS, type ResumeRecord } from "../herdr/resume";
 import { type ListedWorktree, listWorktrees, realPath } from "../hooks/git";
-import { liveSessions } from "../hooks/sessions";
+import { liveSessions, sessionRecordOf } from "../hooks/sessions";
 import { callClaude, findClaude } from "../machine/claude";
 import { locateCheckout } from "../project/resolve";
 import { atomicWrite } from "../setup/write";
@@ -248,21 +248,56 @@ interface HerdrView {
 }
 
 /**
- * Whether Herdr brings this record's session back. Its terminal running Claude, or coming back
- * (`paneLife`), is `pane`; a core that is down or does not answer is `core`. A terminal the core
- * does not list, a finished one and a shell are no one's to bring back, and so is any session
- * when hc cannot run at all: there is no Herdr to do it.
+ * Whether the Claude process of a terminal that runs Claude runs another session than the one
+ * the record names. Claude Code's own record of that process (`<config>/sessions/<pid>.json`)
+ * says which session it runs. A process with no record there, one whose record cannot be read,
+ * and a terminal hc gives no process for (a launch on its way) are no proof of another session.
+ */
+function runsOtherSession(
+  record: ResumeRecord,
+  terminal: Terminal,
+  claudeConfigDir: string,
+): boolean {
+  const pids = new Set([terminal.foreground?.pid, terminal.pid].filter((pid) => pid != null));
+  for (const pid of pids) {
+    try {
+      const running = sessionRecordOf(claudeConfigDir, pid);
+      if (running !== null) return running.sessionId !== record.sessionId;
+    } catch {
+      // A record that cannot be read says nothing: Herdr keeps the session.
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether Herdr brings this record's session back. Its terminal running Claude (the session the
+ * record names), or coming back (`paneLife`), is `pane`. A core that is down or does not answer
+ * is `core`, and so is a core whose socket is there while hc cannot run here: a core may run and
+ * bring the session back, and a second copy beside it would fight the first. A terminal the core
+ * does not list, a finished one, a shell and one that runs another session are no one's to bring
+ * back. `answered` takes the labels hc gives for the terminal.
  */
 function holdOf(
   record: ResumeRecord,
   hcOn: (socket: string) => HcRunner,
   downCores: Set<string>,
+  claudeConfigDir: string,
+  answered: Record<string, string>,
 ): HerdrHold | null {
   if (downCores.has(record.socket)) return "core";
   try {
-    const life = paneLife(hcGet(hcOn(record.socket), record.address));
-    return life === "claude" || life === "coming-back" ? "pane" : null;
+    const terminal = hcGet(hcOn(record.socket), record.address);
+    Object.assign(answered, terminal.labels);
+    const life = paneLife(terminal);
+    if (life === "claude")
+      return runsOtherSession(record, terminal, claudeConfigDir) ? null : "pane";
+    return life === "coming-back" ? "pane" : null;
   } catch (error) {
+    if (error instanceof HcError && error.kind === "missing") {
+      downCores.add(record.socket);
+      return "core";
+    }
     if (!(error instanceof HcError)) throw error;
     if (["not_found", "finished", "missing"].includes(error.kind)) return null;
     downCores.add(record.socket);
@@ -271,13 +306,27 @@ function holdOf(
 }
 
 /**
+ * Whether a record is a lead's child (`herdr start`, never an independent session). hc's labels
+ * for the terminal and the record's own say whose it is; a record the hook wrote before any label
+ * reached it carries the launch facts that only a child's start sets.
+ */
+function isLinkedChild(record: ResumeRecord, answered: Record<string, string>): boolean {
+  const labels = { ...record.labels, ...answered };
+  if (labels[KIT_INDEPENDENT] !== undefined) return false;
+  return labels[KIT_LEAD] !== undefined || record.child !== null;
+}
+
+/**
  * Asks each record's core about its terminal, for the records that name one of `candidates`. A
- * core that fails to answer is asked once: its sessions come back when it starts.
+ * core that fails to answer is asked once: its sessions come back when it starts, unless its
+ * record is older than `RESUME_RECORD_MAX_AGE_MS`: a core that has not come back for that long
+ * is no promise.
  */
 function readHerdr(
   records: readonly ResumeRecord[],
   candidates: ReadonlySet<string>,
   hcOn: (socket: string) => HcRunner,
+  facts: { claudeConfigDir: string; now: number },
 ): HerdrView {
   const view: HerdrView = { holds: new Map(), linked: new Map() };
   const downCores = new Set<string>();
@@ -285,11 +334,14 @@ function readHerdr(
     .filter((record) => candidates.has(record.sessionId))
     .sort((a, b) => b.at - a.at);
   for (const record of newestFirst) {
-    const hold = holdOf(record, hcOn, downCores);
+    const answered: Record<string, string> = {};
+    const asked = holdOf(record, hcOn, downCores, facts.claudeConfigDir, answered);
+    const stale = facts.now - record.at > RESUME_RECORD_MAX_AGE_MS;
+    const hold = asked === "core" && stale ? null : asked;
     // A terminal that has it beats a core that is down.
     if (hold !== null && (hold === "pane" || !view.holds.has(record.sessionId)))
       view.holds.set(record.sessionId, hold);
-    if (record.labels[KIT_LEAD] !== undefined && !view.linked.has(record.sessionId))
+    if (isLinkedChild(record, answered) && !view.linked.has(record.sessionId))
       view.linked.set(record.sessionId, record.address);
   }
   return view;
@@ -524,6 +576,7 @@ export async function runSessions(
       sessions.map((session) => session.id).filter((sessionId) => running?.has(sessionId) !== true),
     ),
     deps.hcOnSocket ?? hcOnSocket,
+    { claudeConfigDir: paths.claudeConfigDir, now: deps.now },
   );
   // A session this command opened a moment ago is left out: it is running now, or starting,
   // and opening it again starts a second copy of it.
@@ -583,12 +636,14 @@ export async function runSessions(
   for (const session of sessions) {
     console.log(`  ${sessionLabel(session)}`);
     console.log(`      last used ${clock(session.lastWrite)} · ${stateOf(session)}`);
-    console.log(`      claude --resume ${session.id}     (run it in ${mainCheckout})`);
+    // A lead's child keeps its link only through `herdr resume`, which its own lead runs; a plain
+    // `claude --resume` loses it. Said here once, for the list and for `--open`.
     const child = herdr.holds.has(session.id) ? undefined : herdr.linked.get(session.id);
-    if (child !== undefined)
-      console.log(
-        `      ${deps.command} herdr resume ${child}     (its lead's child: keeps its link)`,
-      );
+    console.log(
+      child === undefined
+        ? `      claude --resume ${session.id}     (run it in ${mainCheckout})`
+        : `      ${deps.command} herdr resume ${child}     (a lead's child: run it in its lead's own session, where it keeps its link; anywhere else it is refused. --open leaves it alone)`,
+    );
     console.log("");
   }
 
@@ -603,11 +658,6 @@ export async function runSessions(
   } else {
     console.log("No supported terminal is installed here — use the commands above.\n");
   }
-
-  for (const session of toResume)
-    console.log(
-      `Not opened as a plain window — it is a lead's child: ${sessionLabel(session)}\n  Bring it back with ${deps.command} herdr resume ${herdr.linked.get(session.id)}\n`,
-    );
 
   if (!options.open) {
     if (toOpen.length > 0) {

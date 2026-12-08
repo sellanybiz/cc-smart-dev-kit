@@ -393,7 +393,9 @@ export type HerdrHold = keyof typeof HERDR_HOLD_WORDS;
 
 /**
  * The saved sessions that were open when the machine stopped, or when a window closed. `held`
- * are the sessions Herdr brings back by itself: a second copy would fight the first.
+ * are the sessions Herdr brings back by itself: a second copy would fight the first. They are
+ * left out after the close groups are found, not before: a held session closed in the same
+ * moment as a plain one is still what tells that the plain one closed with a window.
  */
 export function sessionsToReopen(
   sessions: SavedSession[],
@@ -402,10 +404,8 @@ export function sessionsToReopen(
   machineStartedAt: number,
   withinHours: number,
 ): SavedSession[] {
-  const notRunning = sessions.filter(
-    (session) => !running.has(session.id) && !held.has(session.id),
-  );
+  const notRunning = sessions.filter((session) => !running.has(session.id));
   const stopped = stoppedByRestart(notRunning, machineStartedAt, withinHours);
   const withWindow = closedWithWindow(notRunning, machineStartedAt);
-  return [...stopped, ...withWindow];
+  return [...stopped, ...withWindow].filter((session) => !held.has(session.id));
 }

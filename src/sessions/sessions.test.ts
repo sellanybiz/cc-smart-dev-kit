@@ -15,7 +15,7 @@ import {
 import { dirname, join } from "node:path";
 import { cliPaths } from "../cli/paths";
 import { HcError, type HcRunner } from "../herdr/hc";
-import { type ResumeRecord, writeResumeRecord } from "../herdr/resume";
+import { RESUME_RECORD_MAX_AGE_MS, type ResumeRecord, writeResumeRecord } from "../herdr/resume";
 import { type ListedWorktree, listWorktrees } from "../hooks/git";
 import { makeRepo } from "../testing/hooks";
 import { sessionProcessIdentity } from "../testing/session-record";
@@ -384,6 +384,30 @@ describe("which sessions a restart or a closed window stopped", () => {
     expect(
       sessionsToReopen([stopped, held], new Set(), new Set(["held"]), started, 12).map((s) => s.id),
     ).toEqual(["stopped"]);
+  });
+
+  test("a session Herdr holds still counts in its close group: the plain one closed with it is offered", () => {
+    const held = new Set(["held"]);
+    // Two sessions of one window, closed since the machine started.
+    const window = [
+      session({ id: "held", lastWrite: started + 10_000 }),
+      session({ id: "plain", lastWrite: started + 12_000 }),
+    ];
+    expect(sessionsToReopen(window, new Set(), held, started, 12).map((s) => s.id)).toEqual([
+      "plain",
+    ]);
+    // Two sessions the shutdown closed together, before the machine started.
+    const shutdown = [
+      session({ id: "held", lastWrite: started - 5000 }),
+      session({ id: "plain", lastWrite: started - 4800 }),
+    ];
+    expect(sessionsToReopen(shutdown, new Set(), held, started, 12).map((s) => s.id)).toEqual([
+      "plain",
+    ]);
+    // A session running now is no member of a group: the lone plain one stays closed.
+    expect(
+      sessionsToReopen(shutdown, new Set(["held"]), new Set(), started, 12).map((s) => s.id),
+    ).toEqual([]);
   });
 });
 
@@ -932,21 +956,25 @@ describe("the sessions command", () => {
       }
     });
 
-    test("hc that is not installed is no Herdr: the session is offered, not held", async () => {
+    test("hc missing while the core's socket is there: a core may run and bring it back, so it is held", async () => {
+      // `hcOnSocket` throws "missing" only after it found the socket file (a gone socket is a down core).
       const w = world([stoppedSession()]);
       await writeResumeRecord(w.paths.stateDir, recordOf());
+      let asked = 0;
       const text = await run(
         w,
         { dryRun: true, open: true },
         {
           hcOnSocket: () => () => {
+            asked++;
             throw new HcError("missing", "spawn hc ENOENT");
           },
         },
       );
-      expect(text).toContain("Would open 1 session(s):");
-      expect(text).toContain("STOPPED by the restart");
-      expect(text).not.toContain("Herdr brings it back");
+      expect(text).toContain("Herdr brings it back when its core starts");
+      expect(text).toContain("Nothing to bring back");
+      expect(text).not.toContain("Would open");
+      expect(asked).toBe(1);
     });
 
     test("a core that answers unavailable, or a socket that is gone, is a down core: held", async () => {
@@ -1017,7 +1045,7 @@ describe("the sessions command", () => {
       }
     });
 
-    test("a linked child is not opened as a plain window: --open names herdr resume instead", async () => {
+    test("a lead's child is not opened as a plain window: the list says once how to bring it back, in the list and with --open", async () => {
       const other = "bbbbbbbb-1111-2222-3333-444444444444";
       const w = world([stoppedSession(), stoppedSession(other)]);
       await writeResumeRecord(
@@ -1027,33 +1055,30 @@ describe("the sessions command", () => {
       const herdr = hcWorld({ [`${socket} t7`]: { address: "t7", state: "finished" } });
       const which = (command: string) =>
         command === "xfce4-terminal" ? "/usr/bin/xfce4-terminal" : null;
-      const dry = await run(
-        w,
+      for (const options of [
         { dryRun: true, open: true },
-        { hcOnSocket: herdr.hcOnSocket, which },
-      );
-      expect(dry).toContain("cc-smart-dev-kit herdr resume t7");
-      // Only the session that is no lead's child would open.
-      expect(dry).toContain("Would open 1 session(s):");
-      const real = deps({ hcOnSocket: herdr.hcOnSocket, which });
-      const out: string[] = [];
-      const print = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
-        out.push(args.join(" "));
-      });
-      try {
-        expect(
-          await runSessions(w.paths, { dryRun: false, open: true }, real.deps, w.project),
-        ).toBe(0);
-      } finally {
-        print.mockRestore();
+        { dryRun: false, open: false },
+      ]) {
+        const text = await run(w, options, { hcOnSocket: herdr.hcOnSocket, which });
+        expect(text.split("cc-smart-dev-kit herdr resume t7")).toHaveLength(2);
+        expect(text).toContain("run it in its lead's own session");
+        expect(text).toContain("anywhere else it is refused");
+        expect(text).not.toContain("Not opened as a plain window");
+        expect(text).not.toContain("Bring it back with");
+        // A plain `claude --resume` would lose the link: only the other session gets that line.
+        expect(text).not.toContain(`claude --resume ${id}`);
+        expect(text).toContain(`claude --resume ${other}`);
       }
+      const real = deps({ hcOnSocket: herdr.hcOnSocket, which });
+      expect(await runSessions(w.paths, { dryRun: false, open: true }, real.deps, w.project)).toBe(
+        0,
+      );
       expect(real.opened).toHaveLength(1);
       expect(real.opened.join(" ")).toContain(other);
       expect(real.opened.join(" ")).not.toContain(id);
-      expect(out.join("\n")).toContain("Bring it back with cc-smart-dev-kit herdr resume t7");
     });
 
-    test("a linked child alone: --open opens nothing and still says how to bring it back", async () => {
+    test("a linked child alone: --open opens nothing and does not claim there was nothing to bring back", async () => {
       const w = world([stoppedSession()]);
       await writeResumeRecord(w.paths.stateDir, recordOf({ labels: { "kit.lead": "t3" } }));
       const herdr = hcWorld({ [`${socket} t7`]: { address: "t7", state: "finished" } });
@@ -1073,8 +1098,176 @@ describe("the sessions command", () => {
         print.mockRestore();
       }
       expect(real.opened).toEqual([]);
-      expect(out.join("\n")).toContain("Bring it back with cc-smart-dev-kit herdr resume t7");
+      expect(out.join("\n")).toContain("cc-smart-dev-kit herdr resume t7");
       expect(out.join("\n")).not.toContain("Nothing to bring back");
+    });
+
+    test("a lead's child is known from its launch facts or from hc's labels, before any label reached the record; an independent session is not one", async () => {
+      const launch = { addDir: "/work/briefs", effort: "high", model: "sonnet", v: 1 } as const;
+      const cases: {
+        name: string;
+        record: Partial<ResumeRecord>;
+        answer: Answer;
+        linked: boolean;
+      }[] = [
+        {
+          answer: { address: "t7", state: "finished" },
+          linked: true,
+          name: "the record's launch facts",
+          record: { child: launch },
+        },
+        {
+          answer: { address: "t7", labels: { "kit.lead": "t3" }, state: "finished" },
+          linked: true,
+          name: "hc's own labels",
+          record: {},
+        },
+        {
+          answer: { address: "t7", state: "finished" },
+          linked: false,
+          name: "an independent session by the record's labels",
+          record: { child: launch, labels: { "kit.independent": "1" } },
+        },
+        {
+          answer: { address: "t7", labels: { "kit.independent": "1" }, state: "finished" },
+          linked: false,
+          name: "an independent session by hc's labels",
+          record: { child: launch },
+        },
+      ];
+      for (const { answer, linked, name, record } of cases) {
+        const w = world([stoppedSession()]);
+        await writeResumeRecord(w.paths.stateDir, recordOf(record));
+        const herdr = hcWorld({ [`${socket} t7`]: answer });
+        const text = await run(w, { dryRun: true, open: true }, { hcOnSocket: herdr.hcOnSocket });
+        expect(text.includes("cc-smart-dev-kit herdr resume t7"), name).toBe(linked);
+        expect(text.includes("Would open 1 session(s):"), name).toBe(!linked);
+      }
+    });
+
+    test("a terminal that runs another session than the record's is no hold; one with no readable or no process record is", async () => {
+      const other = "eeeeeeee-1111-2222-3333-444444444444";
+      const claude = { app: "claude-code", state: "idle" };
+      const withOtherSession = (pid: number) => ({
+        runningSessions: [{ cwd: "/work/my-app", name: "other", pid, sessionId: other }],
+      });
+      // hc's terminal pid is Claude's own.
+      const byPid = world([stoppedSession()], withOtherSession(process.pid));
+      await writeResumeRecord(byPid.paths.stateDir, recordOf());
+      const asBefore = hcWorld({
+        [`${socket} t7`]: { address: "t7", pid: process.pid, state: "live", status: claude },
+      });
+      const text = await run(
+        byPid,
+        { dryRun: true, open: true },
+        { hcOnSocket: asBefore.hcOnSocket },
+      );
+      expect(text).toContain("Would open 1 session(s):");
+      expect(text).not.toContain("Herdr brings it back");
+      // hc's terminal pid is a shell, and Claude is the foreground process.
+      const byForeground = world([stoppedSession()], withOtherSession(process.pid));
+      await writeResumeRecord(byForeground.paths.stateDir, recordOf());
+      const viaShell = hcWorld({
+        [`${socket} t7`]: {
+          address: "t7",
+          foreground: { argv: ["claude"], name: "claude", pid: process.pid },
+          pid: 1,
+          state: "live",
+        },
+      });
+      expect(
+        await run(byForeground, { dryRun: true, open: true }, { hcOnSocket: viaShell.hcOnSocket }),
+      ).toContain("Would open 1 session(s):");
+      // No process record for the terminal's pid, and no pid at all: nothing says it is another.
+      for (const terminal of [
+        { address: "t7", pid: 2_000_000_000, state: "live", status: claude },
+        { address: "t7", state: "live", status: claude },
+      ]) {
+        const w = world([stoppedSession()]);
+        await writeResumeRecord(w.paths.stateDir, recordOf());
+        const herdr = hcWorld({ [`${socket} t7`]: terminal });
+        expect(
+          await run(w, { dryRun: true, open: true }, { hcOnSocket: herdr.hcOnSocket }),
+          JSON.stringify(terminal),
+        ).toContain("Herdr brings it back");
+      }
+      // A record of the terminal's process that cannot be read is no proof either.
+      const unreadable = world([stoppedSession()]);
+      mkdirSync(join(unreadable.paths.claudeConfigDir, "sessions"), { recursive: true });
+      writeFileSync(join(unreadable.paths.claudeConfigDir, "sessions", `${process.pid}.json`), "{");
+      await writeResumeRecord(unreadable.paths.stateDir, recordOf());
+      const unreadableHc = hcWorld({
+        [`${socket} t7`]: { address: "t7", pid: process.pid, state: "live", status: claude },
+      });
+      expect(
+        await run(
+          unreadable,
+          { dryRun: false, open: false },
+          { hcOnSocket: unreadableHc.hcOnSocket },
+        ),
+      ).toContain("Herdr brings it back");
+    });
+
+    test("a record older than a week holds nothing for a core that does not answer; a live terminal still holds", async () => {
+      const bigNow = 30 * 24 * 3_600_000;
+      const written = bigNow - 3600 * 1000 - 1000;
+      const stale = bigNow - RESUME_RECORD_MAX_AGE_MS - 1;
+      const edge = bigNow - RESUME_RECORD_MAX_AGE_MS;
+      const files = [
+        {
+          id,
+          tail: line({ agentName: "Fix the login bug", cwd: "/work/my-app", type: "agent-name" }),
+          writtenAt: written,
+        },
+      ];
+      const cases: { at: number; answers: Record<string, Answer>; held: boolean }[] = [
+        { answers: {}, at: edge, held: true },
+        { answers: {}, at: stale, held: false },
+        {
+          answers: {
+            [`${socket} t7`]: {
+              address: "t7",
+              pid: 5,
+              state: "live",
+              status: { app: "claude-code", state: "idle" },
+            },
+          },
+          at: stale,
+          held: true,
+        },
+      ];
+      for (const { answers, at, held } of cases) {
+        const w = world(files);
+        await writeResumeRecord(w.paths.stateDir, recordOf({ at }));
+        const herdr = hcWorld(answers);
+        const text = await run(
+          w,
+          { dryRun: true, open: true },
+          { hcOnSocket: herdr.hcOnSocket, now: bigNow },
+        );
+        expect(text.includes("Herdr brings it back"), String(at)).toBe(held);
+        expect(text.includes("Would open 1 session(s):"), String(at)).toBe(!held);
+      }
+    });
+
+    test("a session Herdr holds does not hide the plain one closed with it: --open offers the plain one", async () => {
+      const plain = "bbbbbbbb-1111-2222-3333-444444444444";
+      const closed = (sessionId: string, writtenAt: number) => ({
+        id: sessionId,
+        tail:
+          line({ agentName: "Fix the login bug", cwd: "/work/my-app", type: "agent-name" }) +
+          line({ type: "cost-state" }),
+        writtenAt,
+      });
+      // Both closed with one window since the machine started.
+      const w = world([closed(id, startedAt + 10_000), closed(plain, startedAt + 12_000)]);
+      await writeResumeRecord(w.paths.stateDir, recordOf());
+      const herdr = hcWorld({
+        [`${socket} t7`]: { address: "t7", keep: true, pid: null, state: "live" },
+      });
+      const text = await run(w, { dryRun: true, open: true }, { hcOnSocket: herdr.hcOnSocket });
+      expect(text).toContain("Would open 1 session(s):");
+      expect(text).toContain("Herdr brings it back");
     });
 
     test("no resume record: Herdr is never asked, and the session is offered as before", async () => {
