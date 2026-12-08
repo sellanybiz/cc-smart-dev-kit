@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { processAncestors } from "../jobs/ancestry";
 import { withLock } from "../setup/lock";
 import { tempDir } from "../testing/temp";
 import { reportPath, writeBrief, writePrivate } from "./brief";
 import { followEvents, WaitBarrier, waitFacts } from "./command";
 import { herdrChecks } from "./doctor";
 import type { HcRunner } from "./hc";
-import { processAncestors } from "./identity";
 import { parseHerdrArgs } from "./words";
 
 test("2/6 snapshots, since and all barrier", () => {

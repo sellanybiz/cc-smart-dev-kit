@@ -1,0 +1,348 @@
+import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { reachableFiles } from "../build-info/import-walk";
+import { tempDir } from "../testing/temp";
+import { RESUME_HC_VERSION as HC_RESUME_VERSION, MIN_HC_VERSION } from "./hc";
+import {
+  BACKGROUND_NOTE,
+  coreKey,
+  encodeChildLaunch,
+  type HerdrChildLaunch,
+  KIT_HERDR_CHILD,
+  listResumeRecords,
+  osc7577Report,
+  parseChildLaunch,
+  pruneResumeRecords,
+  RESUME_HC_VERSION,
+  RESUME_NOTE,
+  RESUME_RECORD_MAX_AGE_MS,
+  type ResumeRecord,
+  readResumeRecord,
+  removeResumeRecord,
+  resumeArgv,
+  resumeRecordPath,
+  resumeSupported,
+  writeResumeRecord,
+} from "./resume";
+
+const TOKEN = "dummy-token-replace-me";
+const SPEC_PATH = "/home/user/.local/state/nvim/sessions/8f2c1d.vim";
+// The spec's own example (OSC 7577, "Valid reports"): the bytes a terminal must accept.
+const SPEC_FRAME =
+  "\x1b]7577;pid=74877:time=1795543200:argv=bnZpbQ==,LVM=,L2hvbWUvdXNlci8ubG9jYWwvc3RhdGUvbnZpbS9zZXNzaW9ucy84ZjJjMWQudmlt:mac=9dbb99bfb856749a87563839d7ce9062818d78cf25909db93f309e0cd3b1909b\x1b\\";
+
+const BASE = { pid: 4242, time: 1_795_543_200, token: TOKEN };
+
+describe("osc7577Report", () => {
+  test("gives the spec's example byte for byte", () => {
+    expect(osc7577Report({ ...BASE, pid: 74877, argv: ["nvim", "-S", SPEC_PATH] })).toBe(
+      SPEC_FRAME,
+    );
+  });
+
+  test("adds the folder as one base64 field before the mac, which covers it", () => {
+    const frame = osc7577Report({ ...BASE, argv: ["claude", "--resume", "id"], cwd: "/work/app" });
+    const body = `pid=4242:time=1795543200:argv=${["claude", "--resume", "id"].map((v) => Buffer.from(v).toString("base64")).join(",")}:cwd=${Buffer.from("/work/app").toString("base64")}`;
+    const mac = createHash("sha256").update(`${body}:${TOKEN}`).digest("hex");
+    expect(frame).toBe(`\x1b]7577;${body}:mac=${mac}\x1b\\`);
+  });
+
+  test("encodes each element on its own, so a space or a non-ASCII letter survives", () => {
+    const frame = osc7577Report({ ...BASE, argv: ["a b", "é"], cwd: "/tmp" });
+    expect(frame).toContain(
+      `argv=${Buffer.from("a b").toString("base64")},${Buffer.from("é").toString("base64")}:`,
+    );
+  });
+
+  test("the mac changes with the token", () => {
+    const a = osc7577Report({ ...BASE, argv: ["x"], cwd: "/a" });
+    const b = osc7577Report({ ...BASE, token: "other", argv: ["x"], cwd: "/a" });
+    expect(a).not.toBe(b);
+  });
+
+  test("refuses what hc would refuse", () => {
+    const ok = { ...BASE, argv: ["claude"], cwd: "/a" };
+    expect(osc7577Report(ok)).not.toBeNull();
+    expect(osc7577Report({ ...ok, argv: [] })).toBeNull();
+    expect(osc7577Report({ ...ok, argv: Array.from({ length: 65 }, () => "x") })).toBeNull();
+    expect(osc7577Report({ ...ok, argv: Array.from({ length: 64 }, () => "x") })).not.toBeNull();
+    expect(osc7577Report({ ...ok, cwd: "relative/dir" })).toBeNull();
+    for (const bad of ["a\nb", "a\u0000b", "a\u001bb", "a\u007fb", "a\u0085b", "a\u009fb"]) {
+      expect(osc7577Report({ ...ok, argv: ["claude", bad] })).toBeNull();
+      expect(osc7577Report({ ...ok, cwd: `/${bad}` })).toBeNull();
+    }
+    expect(osc7577Report({ ...ok, argv: ["claude", "é "] })).not.toBeNull();
+  });
+
+  test("refuses a frame past 8192 bytes, and keeps one at the limit", () => {
+    const frameOf = (size: number) =>
+      osc7577Report({ ...BASE, argv: ["x".repeat(size)], cwd: "/a" });
+    expect(frameOf(1000)).not.toBeNull();
+    expect(frameOf(7000)).toBeNull();
+    let fits = 1000;
+    while (frameOf(fits + 1) !== null) fits += 1;
+    expect(Buffer.byteLength(frameOf(fits) ?? "")).toBeLessThanOrEqual(8192);
+    expect(frameOf(fits + 1)).toBeNull();
+  });
+});
+
+const CHILD: HerdrChildLaunch = {
+  v: 1,
+  addDir: "/work/app",
+  model: "sonnet",
+  effort: "high",
+  worktree: "/work/app/.claude/worktrees/t1",
+};
+
+describe("the child's launch facts", () => {
+  test("round-trip through the variable's compact JSON", () => {
+    expect(encodeChildLaunch(CHILD)).toBe(
+      '{"v":1,"addDir":"/work/app","model":"sonnet","effort":"high","worktree":"/work/app/.claude/worktrees/t1"}',
+    );
+    expect(parseChildLaunch(encodeChildLaunch(CHILD))).toEqual(CHILD);
+    const { worktree: _worktree, ...bare } = CHILD;
+    expect(parseChildLaunch(encodeChildLaunch(bare))).toEqual(bare);
+  });
+
+  test("a missing or malformed value is no child", () => {
+    for (const bad of [
+      undefined,
+      "",
+      "not json",
+      "null",
+      "[]",
+      '"x"',
+      '{"v":2,"addDir":"/a","model":"m","effort":"e"}',
+      '{"addDir":"/a","model":"m","effort":"e"}',
+      '{"v":1,"model":"m","effort":"e"}',
+      '{"v":1,"addDir":"/a","effort":"e"}',
+      '{"v":1,"addDir":"/a","model":"m"}',
+      '{"v":1,"addDir":"/a","model":"","effort":"e"}',
+      '{"v":1,"addDir":"/a","model":"m","effort":"e","worktree":3}',
+    ])
+      expect(parseChildLaunch(bad)).toBeNull();
+  });
+});
+
+describe("resumeArgv", () => {
+  test("a lead that was idle: the resume variables, no prompt, no flags", () => {
+    expect(resumeArgv("abc", null, false)).toEqual([
+      "env",
+      "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1",
+      `CLAUDE_CODE_RESUME_PROMPT=${RESUME_NOTE}`,
+      "claude",
+      "--resume",
+      "abc",
+    ]);
+  });
+
+  test("a kit child: its facts first, then the flags a resume does not restore", () => {
+    expect(resumeArgv("abc", CHILD, false)).toEqual([
+      "env",
+      `${KIT_HERDR_CHILD}=${encodeChildLaunch(CHILD)}`,
+      "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1",
+      `CLAUDE_CODE_RESUME_PROMPT=${RESUME_NOTE}`,
+      "claude",
+      "--resume",
+      "abc",
+      "--add-dir",
+      "/work/app",
+      "--model",
+      "sonnet",
+      "--effort",
+      "high",
+    ]);
+  });
+
+  test("with background agents: no resume variables, the note is the last element", () => {
+    expect(resumeArgv("abc", null, true)).toEqual([
+      "env",
+      "claude",
+      "--resume",
+      "abc",
+      BACKGROUND_NOTE,
+    ]);
+    const child = resumeArgv("abc", CHILD, true);
+    expect(child.at(-1)).toBe(BACKGROUND_NOTE);
+    expect(child.slice(0, 2)).toEqual(["env", `${KIT_HERDR_CHILD}=${encodeChildLaunch(CHILD)}`]);
+    expect(child.some((word) => word.startsWith("CLAUDE_CODE_RESUME"))).toBe(false);
+    expect(child.slice(-7, -1)).toEqual([
+      "--add-dir",
+      "/work/app",
+      "--model",
+      "sonnet",
+      "--effort",
+      "high",
+    ]);
+  });
+
+  test("the notes are one line each, with no control character", () => {
+    for (const note of [RESUME_NOTE, BACKGROUND_NOTE]) {
+      expect(note).not.toMatch(/\p{Cc}/u);
+      expect(note.trim()).toBe(note);
+    }
+  });
+
+  test("an argv that hc would take", () => {
+    for (const background of [false, true])
+      expect(
+        osc7577Report({ ...BASE, argv: resumeArgv("abc", CHILD, background), cwd: "/work/app" }),
+      ).not.toBeNull();
+  });
+});
+
+describe("resumeSupported", () => {
+  test("needs a core at the resume version, and not Windows", () => {
+    expect(resumeSupported("linux", "0.1.23")).toBe(true);
+    expect(resumeSupported("darwin", "0.1.24")).toBe(true);
+    expect(resumeSupported("linux", "0.2.0")).toBe(true);
+    expect(resumeSupported("linux", "0.1.22")).toBe(false);
+    expect(resumeSupported("linux", "0.1.9")).toBe(false);
+    expect(resumeSupported("win32", "0.1.23")).toBe(false);
+    expect(resumeSupported("linux", "unknown")).toBe(false);
+    expect(resumeSupported("linux", "")).toBe(false);
+  });
+
+  test("hc.ts names the same version, beside the verbs' minimum", () => {
+    expect(RESUME_HC_VERSION).toBe("0.1.23");
+    expect(HC_RESUME_VERSION).toBe(RESUME_HC_VERSION);
+    expect(MIN_HC_VERSION).toBe("0.1.20");
+  });
+});
+
+describe("the resume record", () => {
+  const SOCKET = "/run/user/1000/hc/core-a.sock";
+  const record = (over: Partial<ResumeRecord> = {}): ResumeRecord => ({
+    sessionId: "sess-1",
+    cwd: "/work/app",
+    at: 1_000_000,
+    pid: 4242,
+    socket: SOCKET,
+    address: "t7",
+    name: "child-a",
+    labels: { "kit.lead": "lead-1" },
+    child: CHILD,
+    agents: ["agent-1"],
+    ...over,
+  });
+
+  test("lives at <state>/herdr/resume/<coreKey>-<address>.json; an address with a slash has none", () => {
+    const state = tempDir();
+    expect(coreKey(SOCKET)).toMatch(/^[0-9a-f]{16}$/);
+    expect(coreKey(SOCKET)).toBe(createHash("sha256").update(SOCKET).digest("hex").slice(0, 16));
+    expect(coreKey(SOCKET)).not.toBe(coreKey("/other.sock"));
+    expect(resumeRecordPath(state, SOCKET, "t7")).toBe(
+      join(state, "herdr", "resume", `${coreKey(SOCKET)}-t7.json`),
+    );
+    expect(resumeRecordPath(state, SOCKET, "core-b/t7")).toBeNull();
+  });
+
+  test("writes private, reads back whole, and a rewrite replaces it", async () => {
+    const state = tempDir();
+    await writeResumeRecord(state, record());
+    const file = resumeRecordPath(state, SOCKET, "t7") ?? "";
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(statSync(join(state, "herdr", "resume")).mode & 0o777).toBe(0o700);
+    expect(readResumeRecord(state, SOCKET, "t7")).toEqual(record());
+    await writeResumeRecord(state, record({ agents: [], child: null, name: null }));
+    expect(readResumeRecord(state, SOCKET, "t7")).toEqual(
+      record({ agents: [], child: null, name: null }),
+    );
+    expect(readdirSync(join(state, "herdr", "resume"))).toHaveLength(1);
+  });
+
+  test("a record for an address on another core is refused loudly", async () => {
+    const state = tempDir();
+    await expect(writeResumeRecord(state, record({ address: "core-b/t7" }))).rejects.toThrow(
+      "another core",
+    );
+    expect(existsSync(join(state, "herdr", "resume"))).toBe(false);
+  });
+
+  test("a missing, foreign or malformed file reads as none", async () => {
+    const state = tempDir();
+    expect(readResumeRecord(state, SOCKET, "t7")).toBeNull();
+    expect(readResumeRecord(state, SOCKET, "core-b/t7")).toBeNull();
+    await writeResumeRecord(state, record());
+    const file = resumeRecordPath(state, SOCKET, "t7") ?? "";
+    const valid = record();
+    for (const text of [
+      "",
+      "not json",
+      "null",
+      "[]",
+      JSON.stringify({ ...valid, sessionId: "" }),
+      JSON.stringify({ ...valid, at: "now" }),
+      JSON.stringify({ ...valid, name: 3 }),
+      JSON.stringify({ ...valid, labels: { a: 1 } }),
+      JSON.stringify({ ...valid, labels: ["a"] }),
+      JSON.stringify({ ...valid, child: { v: 1 } }),
+      JSON.stringify({ ...valid, agents: [1] }),
+      JSON.stringify({ ...valid, agents: "a" }),
+      JSON.stringify({ ...valid, agents: undefined }),
+    ]) {
+      writeFileSync(file, text);
+      expect(readResumeRecord(state, SOCKET, "t7")).toBeNull();
+    }
+  });
+
+  test("lists every record of every core, and skips a file that is no record", async () => {
+    const state = tempDir();
+    expect(listResumeRecords(state)).toEqual([]);
+    await writeResumeRecord(state, record());
+    await writeResumeRecord(state, record({ address: "t8", sessionId: "sess-2" }));
+    await writeResumeRecord(
+      state,
+      record({ socket: "/other.sock", address: "t7", sessionId: "sess-3" }),
+    );
+    writeFileSync(join(state, "herdr", "resume", "stray.json"), "nope");
+    writeFileSync(join(state, "herdr", "resume", "note.txt"), "nope");
+    expect(
+      listResumeRecords(state)
+        .map((one) => one.sessionId)
+        .sort(),
+    ).toEqual(["sess-1", "sess-2", "sess-3"]);
+  });
+
+  test("removes one record and nothing else; removing none is fine", async () => {
+    const state = tempDir();
+    await writeResumeRecord(state, record());
+    await writeResumeRecord(state, record({ address: "t8" }));
+    removeResumeRecord(state, SOCKET, "t7");
+    removeResumeRecord(state, SOCKET, "t7");
+    removeResumeRecord(state, SOCKET, "core-b/t7");
+    expect(readResumeRecord(state, SOCKET, "t7")).toBeNull();
+    expect(readResumeRecord(state, SOCKET, "t8")).not.toBeNull();
+  });
+
+  test("prunes only this core's unlisted records that are older than the limit", async () => {
+    const state = tempDir();
+    const now = 100 * RESUME_RECORD_MAX_AGE_MS;
+    const old = now - RESUME_RECORD_MAX_AGE_MS - 1;
+    const fresh = now - RESUME_RECORD_MAX_AGE_MS;
+    await writeResumeRecord(state, record({ address: "old-gone", at: old }));
+    await writeResumeRecord(state, record({ address: "old-listed", at: old }));
+    await writeResumeRecord(state, record({ address: "fresh-gone", at: fresh }));
+    await writeResumeRecord(state, record({ socket: "/other.sock", address: "old-gone", at: old }));
+    writeFileSync(join(state, "herdr", "resume", "stray.json"), "nope");
+    pruneResumeRecords(state, SOCKET, new Set(["old-listed"]), now, RESUME_RECORD_MAX_AGE_MS);
+    expect(readResumeRecord(state, SOCKET, "old-gone")).toBeNull();
+    expect(readResumeRecord(state, SOCKET, "old-listed")).not.toBeNull();
+    expect(readResumeRecord(state, SOCKET, "fresh-gone")).not.toBeNull();
+    expect(readResumeRecord(state, "/other.sock", "old-gone")).not.toBeNull();
+    expect(existsSync(join(state, "herdr", "resume", "stray.json"))).toBe(true);
+  });
+
+  test("the age limit is seven days", () => {
+    expect(RESUME_RECORD_MAX_AGE_MS).toBe(604_800_000);
+  });
+});
+
+test("a hook can import resume.ts: nothing it reaches loads zod", () => {
+  const withZod = [...reachableFiles(join(import.meta.dir, "resume.ts"))].filter((file) =>
+    /from "zod"/.test(readFileSync(file, "utf8")),
+  );
+  expect(withZod).toEqual([]);
+});

@@ -1,6 +1,5 @@
 import type { Env } from "../hooks/run";
-import { ancestorPids, ancestorsBy, readProcStat } from "../jobs/ancestry";
-import { type RunningProgram, runningPrograms } from "../worktrees/machine-facts";
+import { processAncestors } from "../jobs/ancestry";
 import { coreId, type HcRunner, hcGet } from "./hc";
 import { leadId } from "./labels";
 export interface Identity {
@@ -11,17 +10,6 @@ export interface Identity {
 export interface IdentityFacts {
   pid: number;
   ancestors: (pid: number) => number[];
-}
-export function processAncestors(
-  pid: number,
-  platform: NodeJS.Platform = process.platform,
-  programs: () => "unknown" | RunningProgram[] = runningPrograms,
-): number[] {
-  if (platform === "linux") return ancestorPids(pid, readProcStat);
-  const rows = programs();
-  if (rows === "unknown") return [];
-  const parents = new Map(rows.map((p) => [p.pid, p.parentPid]));
-  return ancestorsBy(pid, (p) => parents.get(p) ?? null);
 }
 export function checkedIdentity(
   env: Env,

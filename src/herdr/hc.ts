@@ -2,6 +2,8 @@ import { z } from "zod";
 import { isOlder } from "../build-info/semver";
 export const HC_TIMEOUT_MS = 15_000;
 export const MIN_HC_VERSION = "0.1.20";
+// Defined in resume.ts, which stays free of this file's zod: a hook imports it.
+export { RESUME_HC_VERSION } from "./resume";
 export type HcRunner = (
   args: string[],
   opts?: { timeoutMs?: number; stdin?: string },

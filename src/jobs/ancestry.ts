@@ -19,6 +19,7 @@
  */
 
 import { readFileSync } from "node:fs";
+import { type RunningProgram, runningPrograms } from "../worktrees/machine-facts";
 
 /** The text of `/proc/<pid>/stat`, or null when that process is gone or unreadable. */
 export type StatReader = (pid: number) => string | null;
@@ -69,6 +70,22 @@ export function ancestorPids(pid: number, readStat: StatReader): number[] {
     const stat = readStat(one);
     return stat === null ? null : parentPidFromStat(stat);
   });
+}
+
+/**
+ * Every ancestor of `pid`, nearest first: from `/proc` on Linux, from the process list
+ * (`runningPrograms`) elsewhere. An unreadable process list gives none.
+ */
+export function processAncestors(
+  pid: number,
+  platform: NodeJS.Platform = process.platform,
+  programs: () => "unknown" | RunningProgram[] = runningPrograms,
+): number[] {
+  if (platform === "linux") return ancestorPids(pid, readProcStat);
+  const rows = programs();
+  if (rows === "unknown") return [];
+  const parents = new Map(rows.map((p) => [p.pid, p.parentPid]));
+  return ancestorsBy(pid, (p) => parents.get(p) ?? null);
 }
 
 export interface NestingFacts {
