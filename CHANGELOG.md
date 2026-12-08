@@ -35,14 +35,16 @@ in your own terminal after the update; the user guide is [README.md](README.md).
     one, with your new brief, model, effort and mode, and `herdr stop` removes the record, so a
     stopped child stays stopped.
   - `doctor` says whether the current Herdr terminal comes back after a restart, judged from hc
-    and from the resume hook's record (a terminal with no token never reports), and never starts a
-    stopped core.
+    and from the resume hook's record (a terminal with no token never reports, and a session that
+    has not reported yet is told to restart Claude in its pane), and never starts a stopped core.
   - `sessions --open` leaves alone the sessions Herdr brings back itself, and prints no resume
     command for them. A pane Herdr does not keep holds a session only while Claude runs in it. It
     never reopens a lead's child (known by its lead label) as a plain window (that would lose its
     lead): when Herdr does not hold it, that child's line prints `herdr resume <terminal>`, to run
     in its lead's own session, in place of `claude --resume`.
 - **What to run:** `hc --version`. Resume needs a core at hc 0.1.23 or newer (its own version, not only the `hc` command's); below that, run `hc update`.
+  Then restart Claude in every open Herdr pane: a session that was open across the update runs the
+  hooks it started with, so it reports nothing to Herdr until it restarts (`doctor` says so).
   Children started before this version are not kept: they need a new `herdr start` after a restart.
 
 ## 7.0.0
