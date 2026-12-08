@@ -10,6 +10,7 @@ import { COMMAND } from "../build-info/names";
 import { cliPaths } from "../cli/paths";
 import { createOut } from "../cli/ui/out";
 import { TEST_HOST_VAR } from "../machine/host";
+import { writeResumeRecord } from "../testing/resume-record";
 import { tempDir } from "../testing/temp";
 import { type HerdrContext, LOGIN_SHELL_SCRIPT, runHerdr } from "./command";
 import type { HcRunner } from "./hc";
@@ -20,7 +21,6 @@ import {
   readResumeRecord,
   resumeArgv,
   resumeRecordPath,
-  writeResumeRecord,
 } from "./resume";
 
 const SOCKET = "/run/hc/core.sock";
@@ -176,6 +176,7 @@ function recordOf(w: World, over: Partial<ResumeRecord> = {}): ResumeRecord {
     labels: {},
     child: LAUNCH,
     agents: [],
+    reported: null,
     ...over,
   };
 }
@@ -207,6 +208,8 @@ test("a start on hc 0.1.23 keeps the child and launches it through env with its 
   const facts = JSON.parse((args[at + 2] ?? "").slice(`${KIT_HERDR_CHILD}=`.length));
   expect(facts).toMatchObject({ v: 1, model: "sonnet", effort: "high" });
   expect(args[at + 2]).toBe(`${KIT_HERDR_CHILD}=${encodeChildLaunch(facts)}`);
+  // The kit labels the child is launched with ride in its facts, so the hook's first record has them.
+  expect(facts.labels).toEqual({ "kit.lead": "core/t1", "kit.repo": w.ctx.cwd });
   // Outside a git project the worktree is not known, so it is left out.
   expect(facts.worktree).toBeUndefined();
   expect(args[args.indexOf("--add-dir") + 1]).toBe(facts.addDir);

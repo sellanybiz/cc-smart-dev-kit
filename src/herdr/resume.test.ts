@@ -4,10 +4,12 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "
 import { join } from "node:path";
 import { reachableFiles } from "../build-info/import-walk";
 import { LockBusyError, withLock } from "../setup/lock";
+import { writeResumeRecord } from "../testing/resume-record";
 import { tempDir } from "../testing/temp";
 import { RESUME_HC_VERSION as HC_RESUME_VERSION, MIN_HC_VERSION } from "./hc";
 import {
   BACKGROUND_NOTE,
+  childClaudeFlags,
   childLaunchEnv,
   coreKey,
   encodeChildLaunch,
@@ -29,7 +31,6 @@ import {
   resumeRecordPath,
   resumeSupported,
   updateResumeRecord,
-  writeResumeRecord,
 } from "./resume";
 
 const TOKEN = "dummy-token-replace-me";
@@ -115,6 +116,32 @@ describe("the child's launch facts", () => {
     expect(childLaunchEnv(CHILD)).toBe(`${KIT_HERDR_CHILD}=${encodeChildLaunch(CHILD)}`);
   });
 
+  test("the kit labels ride along as a map of text, and a map that is not one is no child", () => {
+    const labeled = { ...CHILD, labels: { "kit.lead": "core/t1", "kit.plan": "alpha" } };
+    expect(parseChildLaunch(encodeChildLaunch(labeled))).toEqual(labeled);
+    expect(
+      parseChildLaunch('{"v":1,"addDir":"/a","model":"m","effort":"e","labels":{"kit.plan":3}}'),
+    ).toBeNull();
+    expect(
+      parseChildLaunch('{"v":1,"addDir":"/a","model":"m","effort":"e","labels":["kit.plan"]}'),
+    ).toBeNull();
+  });
+
+  test("a report that carries a full set of kit labels stays inside hc's limits", () => {
+    const labels = {
+      "kit.lead": "core-with-a-long-name/t123",
+      "kit.repo": `/home/user/${"projects/".repeat(10)}app`,
+      "kit.task": "#1234",
+      "kit.plan": "a-plan-slug-of-a-fairly-long-length-for-a-test",
+      "kit.base": "origin/some/long/branch-name",
+    };
+    for (const background of [true, false]) {
+      const argv = resumeArgv("abc", { ...CHILD, labels }, background);
+      expect(argv.length).toBeLessThanOrEqual(64);
+      expect(osc7577Report({ ...BASE, argv, cwd: "/work/app" })).not.toBeNull();
+    }
+  });
+
   test("a missing or malformed value is no child", () => {
     for (const bad of [
       undefined,
@@ -132,6 +159,19 @@ describe("the child's launch facts", () => {
       '{"v":1,"addDir":"/a","model":"m","effort":"e","worktree":3}',
     ])
       expect(parseChildLaunch(bad)).toBeNull();
+  });
+});
+
+describe("childClaudeFlags", () => {
+  test("the flags a kit child's claude gets, in the order a start gives them", () => {
+    expect(childClaudeFlags(CHILD)).toEqual([
+      "--add-dir",
+      "/work/app",
+      "--model",
+      "sonnet",
+      "--effort",
+      "high",
+    ]);
   });
 });
 
@@ -268,6 +308,7 @@ describe("the resume record", () => {
     labels: { "kit.lead": "lead-1" },
     child: CHILD,
     agents: ["agent-1"],
+    reported: null,
     ...over,
   });
 
@@ -293,7 +334,9 @@ describe("the resume record", () => {
     expect(readResumeRecord(state, SOCKET, "t7")).toEqual(
       record({ agents: [], child: null, name: null }),
     );
-    expect(readdirSync(join(state, "herdr", "resume"))).toHaveLength(1);
+    expect(
+      readdirSync(join(state, "herdr", "resume")).filter((n) => n.endsWith(".json")),
+    ).toHaveLength(1);
   });
 
   test("a record for an address on another core is refused loudly", async () => {
@@ -362,7 +405,7 @@ describe("the resume record", () => {
         return {
           record: { ...record(), agents: ["agent-1", "agent-2"] },
           // The write is on disk before anything that must follow it, such as the hook's report.
-          afterWrite: () => readResumeRecord(state, SOCKET, "t7")?.agents.length,
+          afterWrite: () => ({ answer: readResumeRecord(state, SOCKET, "t7")?.agents.length }),
         };
       });
       expect(seen).toEqual([record()]);
@@ -415,12 +458,40 @@ describe("the resume record", () => {
       expect(called).toBe(false);
     });
 
-    test("removing a record takes its lock folder with it", async () => {
+    test("removing a record waits for the run that holds its lock, and keeps the lock's folder", async () => {
       const state = tempDir();
-      await updateResumeRecord(state, SOCKET, "t7", () => ({ record: record() }));
+      await writeResumeRecord(state, record());
+      let removed: Promise<void> = Promise.resolve();
+      await withLock(lockFolderOf(state, "t7"), async () => {
+        removed = removeResumeRecord(state, SOCKET, "t7");
+        // A remove that ignored the lock would have deleted the file by now.
+        expect(readResumeRecord(state, SOCKET, "t7")).toEqual(record());
+      });
+      await removed;
+      expect(readResumeRecord(state, SOCKET, "t7")).toBeNull();
       expect(existsSync(lockFolderOf(state, "t7"))).toBe(true);
-      removeResumeRecord(state, SOCKET, "t7");
-      expect(existsSync(lockFolderOf(state, "t7"))).toBe(false);
+    });
+
+    test("afterWrite's update is written once more under the same lock, and its answer is returned", async () => {
+      const state = tempDir();
+      const answer = await updateResumeRecord(state, SOCKET, "t7", () => ({
+        record: record({ reported: null }),
+        afterWrite: () => {
+          expect(readResumeRecord(state, SOCKET, "t7")?.reported).toBeNull();
+          expect(existsSync(join(lockFolderOf(state, "t7"), "lock"))).toBe(true);
+          return { answer: "sent", update: record({ reported: "background" }) };
+        },
+      }));
+      expect(answer).toBe("sent");
+      expect(readResumeRecord(state, SOCKET, "t7")?.reported).toBe("background");
+    });
+
+    test("a record whose reported is neither a command nor null is no record", async () => {
+      const state = tempDir();
+      await writeResumeRecord(state, record());
+      const file = resumeRecordPath(state, SOCKET, "t7") ?? "";
+      writeFileSync(file, JSON.stringify({ ...record(), reported: "loud" }));
+      expect(readResumeRecord(state, SOCKET, "t7")).toBeNull();
     });
 
     test("a lock folder is not a record, and the lock is free after the change", async () => {
@@ -435,9 +506,9 @@ describe("the resume record", () => {
     const state = tempDir();
     await writeResumeRecord(state, record());
     await writeResumeRecord(state, record({ address: "t8" }));
-    removeResumeRecord(state, SOCKET, "t7");
-    removeResumeRecord(state, SOCKET, "t7");
-    removeResumeRecord(state, SOCKET, "core-b/t7");
+    await removeResumeRecord(state, SOCKET, "t7");
+    await removeResumeRecord(state, SOCKET, "t7");
+    await removeResumeRecord(state, SOCKET, "core-b/t7");
     expect(readResumeRecord(state, SOCKET, "t7")).toBeNull();
     expect(readResumeRecord(state, SOCKET, "t8")).not.toBeNull();
   });
@@ -452,7 +523,7 @@ describe("the resume record", () => {
     await writeResumeRecord(state, record({ address: "fresh-gone", at: fresh }));
     await writeResumeRecord(state, record({ socket: "/other.sock", address: "old-gone", at: old }));
     writeFileSync(join(state, "herdr", "resume", "stray.json"), "nope");
-    pruneResumeRecords(state, SOCKET, new Set(["old-listed"]), now, RESUME_RECORD_MAX_AGE_MS);
+    await pruneResumeRecords(state, SOCKET, new Set(["old-listed"]), now, RESUME_RECORD_MAX_AGE_MS);
     expect(readResumeRecord(state, SOCKET, "old-gone")).toBeNull();
     expect(readResumeRecord(state, SOCKET, "old-listed")).not.toBeNull();
     expect(readResumeRecord(state, SOCKET, "fresh-gone")).not.toBeNull();

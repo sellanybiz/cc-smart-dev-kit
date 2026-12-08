@@ -13,7 +13,7 @@ import type { HookSpec } from "../run";
 export function herdrResumeSpec(facts?: ResumeFacts): HookSpec {
   return {
     name: "herdr-resume",
-    events: ["SessionStart", "SubagentStart", "SubagentStop"],
+    events: ["SessionStart", "SubagentStart", "SubagentStop", "CwdChanged"],
     onConfigProblem: (_message, input, event, _checkout, context) =>
       resumeReport(input, event, context, facts),
     outsideGit: (input, event, _why, context) => resumeReport(input, event, context, facts),

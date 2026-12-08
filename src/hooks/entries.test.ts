@@ -264,8 +264,10 @@ esac
     // hand-back with its brief's task still holding open blocking steps) and `agent-usage`
     // (each subagent's cost on record) and `herdr-resume` (which agents run, for the command that
     // resumes the session). SubagentStart is `review-record`'s own start (it notes the commit a
-    // review agent starts on) and `herdr-resume`'s, and nothing else.
+    // review agent starts on) and `herdr-resume`'s, and nothing else. CwdChanged is
+    // `herdr-resume`'s alone (a folder that changed is a new report).
     expect(Object.keys(hooksJson.hooks).sort()).toEqual([
+      "CwdChanged",
       "PostModelSwitch",
       "PostToolUse",
       "PostToolUseFailure",
@@ -281,6 +283,7 @@ esac
     expect(bundlesFor("Stop")).toEqual(["fable-session", "verify-gate", "keep-going", "user-away"]);
     expect(bundlesFor("SessionStart")).toContain("task-start");
     expect(bundlesFor("SubagentStart")).toEqual(["review-record", "herdr-resume"]);
+    expect(bundlesFor("CwdChanged")).toEqual(["herdr-resume"]);
     expect(bundlesFor("SubagentStop")).toEqual([
       "review-record",
       "subagent-background",
@@ -469,7 +472,7 @@ describe("the hook bundles, built as Claude Code runs them", () => {
     "agent-usage": 39_300,
     "builder-finish": 320_000,
     "fable-session": 330_000,
-    // 50.6 KB measured: the resume contract, the session records, the frame and the record's lock
+    // 52.2 KB measured: the resume contract, the session records, the frame and the record's lock
     // (`setup/lock.ts`), no parser.
     "herdr-resume": 55_700,
     // job-route holds no zod module: its chain was cut (`jobs/kind-defaults`, `workflow/merge`).

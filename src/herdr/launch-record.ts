@@ -15,6 +15,11 @@ import { realPath } from "../hooks/git";
 import { pathForm } from "../path-compare";
 import { type StartBase, writePrivate } from "./brief";
 
+/**
+ * Similar to `src/herdr/resume.ts:ResumeRecord`; not shared yet: both are a private, hashed-key
+ * JSON file under `<stateDir>/herdr/`, but this one is written once and never changed, and that
+ * one is changed under a lock by two writers (code-structure § 5).
+ */
 export interface LaunchRecord {
   /** When herdr bound the worktree, in milliseconds. */
   at: number;

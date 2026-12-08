@@ -15,9 +15,10 @@ import {
 import { dirname, join } from "node:path";
 import { cliPaths } from "../cli/paths";
 import { HcError, type HcRunner } from "../herdr/hc";
-import { RESUME_RECORD_MAX_AGE_MS, type ResumeRecord, writeResumeRecord } from "../herdr/resume";
+import { RESUME_RECORD_MAX_AGE_MS, type ResumeRecord } from "../herdr/resume";
 import { type ListedWorktree, listWorktrees } from "../hooks/git";
 import { makeRepo } from "../testing/hooks";
+import { writeResumeRecord } from "../testing/resume-record";
 import { sessionProcessIdentity } from "../testing/session-record";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
 import {
@@ -853,6 +854,7 @@ describe("the sessions command", () => {
       labels: {},
       name: null,
       pid: 4242,
+      reported: null,
       sessionId: id,
       socket,
       ...over,
