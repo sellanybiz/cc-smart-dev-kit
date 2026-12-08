@@ -5,9 +5,11 @@
  * Pure and free of zod: the `herdr-resume` hook imports it, so it must stay light.
  */
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { isOlder } from "../build-info/semver";
+import { stringField } from "../hooks/io";
+import { withLock } from "../setup/lock";
 import { writePrivate } from "./brief";
 
 /** The first hc core that resumes a program from an OSC 7577 report. `hc.ts` re-exports it. */
@@ -80,16 +82,16 @@ export function encodeChildLaunch(child: HerdrChildLaunch): string {
   return JSON.stringify(child);
 }
 
-function isText(value: unknown): value is string {
-  return typeof value === "string" && value !== "";
-}
-
 function childLaunchOf(value: unknown): HerdrChildLaunch | null {
   if (typeof value !== "object" || value === null) return null;
-  const { v, addDir, model, effort, worktree } = value as Record<string, unknown>;
-  if (v !== 1 || !isText(addDir) || !isText(model) || !isText(effort)) return null;
-  if (worktree === undefined) return { v, addDir, model, effort };
-  return isText(worktree) ? { v, addDir, model, effort, worktree } : null;
+  const fields = value as Record<string, unknown>;
+  const addDir = stringField(fields.addDir);
+  const model = stringField(fields.model);
+  const effort = stringField(fields.effort);
+  if (fields.v !== 1 || addDir === null || model === null || effort === null) return null;
+  if (fields.worktree === undefined) return { v: 1, addDir, model, effort };
+  const worktree = stringField(fields.worktree);
+  return worktree === null ? null : { v: 1, addDir, model, effort, worktree };
 }
 
 /** A child's launch facts from `KIT_HERDR_CHILD`, or null for a missing or malformed value. */
@@ -194,16 +196,20 @@ function resumeRecordOf(text: string): ResumeRecord | null {
     return null; // a half-written or foreign file is no record
   }
   if (typeof parsed !== "object" || parsed === null) return null;
-  const { sessionId, cwd, at, pid, socket, address, name, labels, child, agents } =
-    parsed as Record<string, unknown>;
+  const fields = parsed as Record<string, unknown>;
+  const sessionId = stringField(fields.sessionId);
+  const cwd = stringField(fields.cwd);
+  const socket = stringField(fields.socket);
+  const address = stringField(fields.address);
+  const { at, pid, name, labels, child, agents } = fields;
   const launch = child === null ? null : childLaunchOf(child);
   if (
-    !isText(sessionId) ||
-    !isText(cwd) ||
+    sessionId === null ||
+    cwd === null ||
     typeof at !== "number" ||
     typeof pid !== "number" ||
-    !isText(socket) ||
-    !isText(address) ||
+    socket === null ||
+    address === null ||
     (name !== null && typeof name !== "string") ||
     !isTextMap(labels) ||
     (child !== null && launch === null) ||
@@ -214,12 +220,69 @@ function resumeRecordOf(text: string): ResumeRecord | null {
   return { sessionId, cwd, at, pid, socket, address, name, labels, child: launch, agents };
 }
 
+function recordFileOf(stateDir: string, socket: string, address: string): string {
+  const file = resumeRecordPath(stateDir, socket, address);
+  if (file === null)
+    throw new Error(`The address ${address} is on another core: no resume record is kept.`);
+  return file;
+}
+
+async function writeRecordFile(file: string, record: ResumeRecord): Promise<void> {
+  await writePrivate(file, `${JSON.stringify(record)}\n`);
+}
+
 /** Writes the record, private and atomic. Throws for an address on another core and on a write that fails. */
 export async function writeResumeRecord(stateDir: string, record: ResumeRecord): Promise<void> {
-  const file = resumeRecordPath(stateDir, record.socket, record.address);
-  if (file === null)
-    throw new Error(`The address ${record.address} is on another core: no resume record is kept.`);
-  await writePrivate(file, `${JSON.stringify(record)}\n`);
+  await writeRecordFile(recordFileOf(stateDir, record.socket, record.address), record);
+}
+
+/**
+ * How long a record's lock may be held before it is judged gone when its holder cannot be judged
+ * by its process (`setup/lock.ts`). A hold is a read, a write and one `write()` to a terminal:
+ * milliseconds.
+ */
+export const RECORD_LOCK_STALE_MS = 30_000;
+/** How long a command waits for another run's hold on a record (`updateResumeRecord`). */
+export const RECORD_LOCK_WAIT_MS = 5_000;
+
+/** The folder that holds one record's lock: beside its file, never named like a record. */
+function recordLockFolder(file: string): string {
+  return `${file.slice(0, -RECORD_SUFFIX.length)}.lock`;
+}
+
+/** What a change to a record decides: the record to write, and what to do once it is written. */
+export interface RecordChange<T> {
+  /** The record to keep; null leaves the file as it is. */
+  record: ResumeRecord | null;
+  /** Runs while the lock is still held, after the write: the hook's report. Its answer is returned. */
+  afterWrite?: () => T;
+}
+
+/**
+ * Reads one terminal's record, lets `change` decide, writes what it returns and runs its
+ * `afterWrite`, all under a lock on that record. The hooks of one session run in parallel and the
+ * commands run beside them, so a read, change and write without it loses a change: with it they
+ * go one after the other, and the last report matches the last record. Waits at most
+ * `options.waitMs` and then throws `LockBusyError`; a lock whose holder died is taken over.
+ */
+export async function updateResumeRecord<T>(
+  stateDir: string,
+  socket: string,
+  address: string,
+  change: (current: ResumeRecord | null) => RecordChange<T>,
+  options: { waitMs?: number } = {},
+): Promise<T | null> {
+  const file = recordFileOf(stateDir, socket, address);
+  mkdirSync(resumeRecordsFolder(stateDir), { recursive: true, mode: 0o700 });
+  return await withLock(
+    recordLockFolder(file),
+    async () => {
+      const { record, afterWrite } = change(readRecordFile(file));
+      if (record !== null) await writeRecordFile(file, record);
+      return afterWrite?.() ?? null;
+    },
+    { waitMs: options.waitMs ?? RECORD_LOCK_WAIT_MS, fallbackStaleMs: RECORD_LOCK_STALE_MS },
+  );
 }
 
 function readRecordFile(file: string): ResumeRecord | null {
@@ -258,7 +321,9 @@ export function listResumeRecords(stateDir: string): ResumeRecord[] {
 
 export function removeResumeRecord(stateDir: string, socket: string, address: string): void {
   const file = resumeRecordPath(stateDir, socket, address);
-  if (file !== null) rmSync(file, { force: true });
+  if (file === null) return;
+  rmSync(file, { force: true });
+  rmSync(recordLockFolder(file), { recursive: true, force: true });
 }
 
 /**

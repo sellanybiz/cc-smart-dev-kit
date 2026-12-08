@@ -16,15 +16,21 @@
  * session record and a terminal device, so a nested `claude -p` or a hook of another program in
  * the same terminal never reports for it. Anything else is silence.
  *
- * **Order.** The record first (`writeResumeRecord`), then the report in one non-blocking
- * `write()` to Claude's own terminal device (a hook cannot open `/dev/tty`: herdr-core issue
- * #510). A record that cannot be written sends no report: a report with no record would leave
- * `herdr` unable to find the session when hc no longer lists the terminal.
+ * **Order.** The record first, then the report in one non-blocking `write()` to Claude's own
+ * terminal device (a hook cannot open `/dev/tty`: herdr-core issue #510). A record that cannot be
+ * written sends no report: a report with no record would leave `herdr` unable to find the session
+ * when hc no longer lists the terminal. Both happen under the record's lock
+ * (`updateResumeRecord`): Claude Code runs the hooks of one event in parallel, and a lead starts
+ * its builders together, so without it a start would overwrite another's agent id and the last
+ * report would not match the last record. A lock that cannot be had in time is one stderr line and
+ * no report, never a wrong one.
  *
- * **The token never reaches a tool.** On SessionStart the hook appends an `unset` of the token
- * (and of the variables a resume carries) to `CLAUDE_ENV_FILE`, which the Bash tool applies
- * before each command, so a command Claude runs — a nested `claude`, an injected script — cannot
- * report for this terminal.
+ * **The token stays out of the environment of Claude's tools.** On SessionStart the hook appends
+ * lines to `CLAUDE_ENV_FILE` that empty the token (and the variables a resume carries) for each
+ * Bash and PowerShell command, so a command Claude runs does not inherit it: a nested `claude`
+ * or an injected script finds none in its environment, and `ps` run by the hook gets none either.
+ * That is all it keeps: Claude's own process still holds the token, so a program of the same user
+ * that reads its environment (`/proc/<claude pid>/environ` on Linux) can report for the terminal.
  *
  * Never stdout. A failure is one stderr line, exit 0: a bug never stops a person's work.
  */
@@ -38,26 +44,56 @@ import {
   readlinkSync,
   writeSync,
 } from "node:fs";
-import { join } from "node:path";
 import { messageOf } from "../error-message";
 import {
+  type HerdrChildLaunch,
   KIT_HERDR_CHILD,
   osc7577Report,
   parseChildLaunch,
   RESUME_PROMPT_ENV,
   RESUME_TURN_ENV,
-  readResumeRecord,
+  type ResumeRecord,
   resumeArgv,
-  writeResumeRecord,
+  updateResumeRecord,
 } from "../herdr/resume";
+import { LockBusyError } from "../setup/lock";
 import { isAttended } from "./attended";
+import { startBudget } from "./budget";
 import { type HookInput, type HookResult, SILENT, stringField } from "./io";
 import type { HookEnvContext } from "./run";
 import { sessionPid } from "./session-pid";
 import { type SessionRecord, sessionRecordOf } from "./sessions";
 
-/** The variables a command Claude runs must not inherit: the report's token and a resume's own. */
-export const ENV_FILE_LINE = `unset OSC7577_TOKEN ${RESUME_TURN_ENV} ${RESUME_PROMPT_ENV} ${KIT_HERDR_CHILD}`;
+/**
+ * The seconds `plugin/hooks/hooks.json` gives this hook, in milliseconds (a test holds the two
+ * together): the lock's wait is cut to what is left of it.
+ */
+export const HERDR_RESUME_HOOK_TIMEOUT_MS = 5_000;
+/** The longest the hook waits for another run's hold on the record, which lasts milliseconds. */
+const LOCK_WAIT_MS = 2_000;
+
+/**
+ * What a command Claude runs gets instead of the report's token and a resume's own variables.
+ * Each value turns the variable off for its reader: the hook ends on an empty token, a kit
+ * child's facts that are not JSON are none (`parseChildLaunch`), Claude Code uses its default
+ * prompt for an empty one, and `0` is its documented off for resuming an interrupted turn.
+ */
+const NEUTRAL_VALUES: Readonly<Record<string, string>> = {
+  OSC7577_TOKEN: "",
+  [RESUME_TURN_ENV]: "0",
+  [RESUME_PROMPT_ENV]: "",
+  [KIT_HERDR_CHILD]: "",
+};
+
+/**
+ * The lines the hook adds to `CLAUDE_ENV_FILE`. Plain `export NAME='value'` lines only: Claude
+ * Code hands the file's variables to the PowerShell tool only when every line in it is a plain
+ * assignment (the hooks page, "Persisted variables in PowerShell commands"), so a line such as
+ * `unset` would leave that tool with none of the file's variables.
+ */
+export const ENV_FILE_LINES = Object.entries(NEUTRAL_VALUES)
+  .map(([name, value]) => `export ${name}='${value}'\n`)
+  .join("");
 
 /** What the hook asks of the machine, so a test hands in fakes and never touches a terminal. */
 export interface ResumeFacts {
@@ -95,22 +131,45 @@ export function terminalDevice(
   return MACOS_TERMINAL.test(name) ? `/dev/${name}` : null;
 }
 
-const PROBE: TerminalProbe = {
-  readLink: (path) => {
-    try {
-      return readlinkSync(path);
-    } catch {
-      return null; // the process is gone, or its descriptors are not ours to read
-    }
-  },
-  psTty: (pid) => {
-    const run = spawnSync("ps", ["-o", "tty=", "-p", String(pid)], {
-      encoding: "utf8",
-      timeout: 2000,
-    });
-    return run.status === 0 ? run.stdout : null;
-  },
-};
+/** The part of `spawnSync` that the `ps` probe uses, so a test sees what the child is given. */
+export type PsRunner = (
+  command: string,
+  args: string[],
+  options: { encoding: "utf8"; timeout: number; env: NodeJS.ProcessEnv },
+) => { status: number | null; stdout: string };
+
+/**
+ * The environment of a program the hook starts: `env` without the token and the resume variables
+ * (`NEUTRAL_VALUES`), which no child of the hook has any use for.
+ */
+export function childEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const kept = { ...env };
+  for (const name of Object.keys(NEUTRAL_VALUES)) delete kept[name];
+  return kept;
+}
+
+/** This machine's two probes: `readlink` on `/proc`, and `ps` run through `runPs` with `childEnv`. */
+export function terminalProbe(runPs: PsRunner, env: NodeJS.ProcessEnv): TerminalProbe {
+  return {
+    readLink: (path) => {
+      try {
+        return readlinkSync(path);
+      } catch {
+        return null; // the process is gone, or its descriptors are not ours to read
+      }
+    },
+    psTty: (pid) => {
+      const run = runPs("ps", ["-o", "tty=", "-p", String(pid)], {
+        encoding: "utf8",
+        timeout: 2000,
+        env: childEnv(env),
+      });
+      return run.status === 0 ? run.stdout : null;
+    },
+  };
+}
+
+const PROBE = terminalProbe(spawnSync, process.env);
 
 /** Opens the device without waiting and without making it this process's terminal, writes once. */
 export function writeToTerminal(device: string, bytes: string): void {
@@ -132,22 +191,7 @@ const MACHINE: ResumeFacts = {
   send: writeToTerminal,
 };
 
-/**
- * Whether Claude Code wrote this session's record as an interactive one. The record's reader
- * (`sessionRecordOf`) leaves `kind` out, and no other caller needs it, so it is read here.
- */
-function isInteractive(claudeConfigDir: string, pid: number): boolean {
-  try {
-    const record: unknown = JSON.parse(
-      readFileSync(join(claudeConfigDir, "sessions", `${String(pid)}.json`), "utf8"),
-    );
-    return (record as { kind?: unknown } | null)?.kind === "interactive";
-  } catch {
-    return false; // sessionRecordOf found the file moments ago: it went, or it is not JSON
-  }
-}
-
-/** Adds `ENV_FILE_LINE` to the file Claude Code applies before each Bash command, once. */
+/** Adds `ENV_FILE_LINES` to the file Claude Code applies before each Bash command, once. */
 function hideFromTools(envFile: string): void {
   let text = "";
   try {
@@ -155,13 +199,17 @@ function hideFromTools(envFile: string): void {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  if (text.endsWith(`${ENV_FILE_LINE}\n`)) return;
-  appendFileSync(envFile, `${text === "" || text.endsWith("\n") ? "" : "\n"}${ENV_FILE_LINE}\n`);
+  if (text.endsWith(ENV_FILE_LINES)) return;
+  appendFileSync(envFile, `${text === "" || text.endsWith("\n") ? "" : "\n"}${ENV_FILE_LINES}`);
 }
 
-/** The ids of the running subagents after this event, from the record's list. */
+/**
+ * The ids of the running subagents after this event, from the record's list. A session start of
+ * a new process (startup, resume, a clear's new session) finds none of the old ones running; a
+ * compaction is the same process and session, and its background agents keep running.
+ */
 function agentsAfter(event: string, before: readonly string[], input: HookInput): string[] {
-  if (event === "SessionStart") return [];
+  if (event === "SessionStart") return stringField(input.source) === "compact" ? [...before] : [];
   const agent = stringField(input.agent_id);
   if (agent === null) return [...before];
   const others = before.filter((one) => one !== agent);
@@ -179,9 +227,33 @@ interface Terminal {
   session: SessionRecord;
 }
 
+/** The report hc is sent for a record: null when it went out, else what went wrong. */
+function sendReport(
+  terminal: Terminal,
+  facts: ResumeFacts,
+  report: { sessionId: string; cwd: string; nowMs: number; child: HerdrChildLaunch | null },
+  background: boolean,
+): string | null {
+  const frame = osc7577Report({
+    pid: terminal.pid,
+    time: Math.floor(report.nowMs / 1000),
+    argv: resumeArgv(report.sessionId, report.child, background),
+    cwd: report.cwd,
+    token: terminal.token,
+  });
+  if (frame === null) return "hc would refuse the resume report, so none is sent";
+  try {
+    facts.send(terminal.device, frame);
+  } catch (error) {
+    return `the resume report cannot be sent (${messageOf(error)})`;
+  }
+  return null;
+}
+
 /**
- * Makes the record, then the report. Returns what went wrong, or null: a report that hc would
- * refuse (`osc7577Report`) still leaves the record, which `herdr resume` reads.
+ * Makes the record, then the report, under the record's lock. Returns what went wrong, or null:
+ * a report that hc would refuse (`osc7577Report`) still leaves the record, which `herdr resume`
+ * reads.
  */
 async function recordAndReport(
   input: HookInput,
@@ -198,47 +270,52 @@ async function recordAndReport(
     child?.worktree ?? (session.sessionId === sessionId ? session.cwd : stringField(input.cwd));
   if (sessionId === null || cwd === null) return "the hook input names no session or no folder";
 
-  const before = readResumeRecord(paths.stateDir, terminal.socket, terminal.address);
-  const sameSession = before?.sessionId === sessionId;
-  const known = sameSession ? before.agents : [];
-  const agents = agentsAfter(event, known, input);
-  // The argv differs only while agents run, so a subagent that starts or stops with others
-  // still running has nothing new for hc: the record may change, the report may not.
-  const report = event === "SessionStart" || !sameSession || known.length > 0 !== agents.length > 0;
-  if (!report && agents.length === known.length) return null;
-
+  const budget = startBudget(env, Date.now, HERDR_RESUME_HOOK_TIMEOUT_MS, nowMs);
   try {
-    await writeResumeRecord(paths.stateDir, {
-      sessionId,
-      cwd,
-      at: nowMs,
-      pid: terminal.pid,
-      socket: terminal.socket,
-      address: terminal.address,
-      name: before?.name ?? null,
-      labels: before?.labels ?? {},
-      child,
-      agents,
-    });
+    return await updateResumeRecord(
+      paths.stateDir,
+      terminal.socket,
+      terminal.address,
+      (before) => {
+        const sameSession = before?.sessionId === sessionId;
+        const known = sameSession ? before.agents : [];
+        const agents = agentsAfter(event, known, input);
+        // The argv differs only while agents run, so a subagent that starts or stops with others
+        // still running has nothing new for hc: the record may change, the report may not.
+        const report =
+          event === "SessionStart" || !sameSession || known.length > 0 !== agents.length > 0;
+        if (!report && agents.length === known.length) return { record: null };
+        // A new session at this address is the same terminal only when it is the same
+        // conversation or the same Claude process (a /clear): an address can come back after
+        // a core's state is wiped, and then the old name and labels belong to another child.
+        const sameTerminal = sameSession || before?.pid === terminal.pid;
+        const record: ResumeRecord = {
+          sessionId,
+          cwd,
+          at: nowMs,
+          pid: terminal.pid,
+          socket: terminal.socket,
+          address: terminal.address,
+          name: sameTerminal ? (before?.name ?? null) : null,
+          labels: sameTerminal ? (before?.labels ?? {}) : {},
+          child,
+          agents,
+        };
+        return report
+          ? {
+              record,
+              afterWrite: () =>
+                sendReport(terminal, facts, { sessionId, cwd, nowMs, child }, agents.length > 0),
+            }
+          : { record };
+      },
+      { waitMs: Math.max(0, budget.timeFor(LOCK_WAIT_MS)) },
+    );
   } catch (error) {
-    return `the resume record cannot be written (${messageOf(error)}): no report is sent`;
+    return error instanceof LockBusyError
+      ? "the resume record is held by another run for too long: no report is sent"
+      : `the resume record cannot be written (${messageOf(error)}): no report is sent`;
   }
-  if (!report) return null;
-
-  const frame = osc7577Report({
-    pid: terminal.pid,
-    time: Math.floor(nowMs / 1000),
-    argv: resumeArgv(sessionId, child, agents.length > 0),
-    cwd,
-    token: terminal.token,
-  });
-  if (frame === null) return "hc would refuse the resume report, so none is sent";
-  try {
-    facts.send(terminal.device, frame);
-  } catch (error) {
-    return `the resume report cannot be sent (${messageOf(error)})`;
-  }
-  return null;
 }
 
 /**
@@ -271,10 +348,7 @@ export async function resumeReport(
   } else {
     const pid = sessionPid(env, process.ppid);
     const session = pid === null ? null : sessionRecordOf(paths.claudeConfigDir, pid);
-    const device =
-      pid !== null && session !== null && isInteractive(paths.claudeConfigDir, pid)
-        ? facts.terminalOf(pid)
-        : null;
+    const device = pid !== null && session?.kind === "interactive" ? facts.terminalOf(pid) : null;
     if (pid !== null && session !== null && device !== null) {
       const problem = await recordAndReport(
         input,

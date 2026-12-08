@@ -61,6 +61,7 @@ import {
   KIT_BASE,
   KIT_FOLLOWUP,
   KIT_INDEPENDENT,
+  KIT_LABELS,
   KIT_LEAD,
   KIT_PLAN,
   KIT_REPO,
@@ -101,7 +102,7 @@ import {
   removeResumeRecord,
   resumeArgv,
   resumeSupported,
-  writeResumeRecord,
+  updateResumeRecord,
 } from "./resume";
 import { planStartCommand } from "./start-words";
 import { onlyWaiter, type WaiterDetails } from "./waiter";
@@ -1033,13 +1034,20 @@ function lastRecord(ctx: HerdrContext, agent: string | null, core: string): Resu
   if (!socket || named === null || named.core !== core) return null;
   return readResumeRecord(ctx.paths.stateDir, socket, named.address);
 }
-function labelsKey(labels: Record<string, string>): string {
-  return JSON.stringify(Object.entries(labels).sort(([a], [b]) => a.localeCompare(b)));
+/**
+ * The labels a resume record keeps: the ones the kit writes and reads. hc's own labels change
+ * all the time (`herdr.seen`, a terminal's `where`), and a record that held them would be
+ * rewritten at every `herdr list`, racing the hook that owns the rest of it.
+ */
+const RECORD_LABELS = new Set<string>([...Object.values(KIT_LABELS), HERDR_SPACE, HERDR_TAB]);
+function recordLabelsOf(labels: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(labels).filter(([key]) => RECORD_LABELS.has(key)));
 }
 /**
  * Keeps a child's name and labels in its resume record. The hook that writes the record makes no
  * hc call, so it cannot know them; `herdr resume` needs them to find and own a child hc no longer
- * lists. A terminal with no record yet is left alone: `herdr list` fills it in later.
+ * lists. A terminal with no record yet is left alone: `herdr list` fills it in later. The change
+ * is made under the record's lock, so it never overwrites what the hook wrote meanwhile.
  */
 async function rememberChild(
   ctx: HerdrContext,
@@ -1049,11 +1057,15 @@ async function rememberChild(
 ): Promise<void> {
   const socket = ctx.env.HC_TERMINAL_SOCKET;
   if (!socket) return;
-  const record = readResumeRecord(ctx.paths.stateDir, socket, address);
-  if (record === null || (record.name === name && labelsKey(record.labels) === labelsKey(labels)))
-    return;
+  const kept = recordLabelsOf(labels);
+  const needsChange = (record: ResumeRecord | null): record is ResumeRecord =>
+    record !== null && !(record.name === name && Bun.deepEquals(record.labels, kept));
+  // A record that is current, or none, needs no lock: `herdr list` runs this for every child.
+  if (!needsChange(readResumeRecord(ctx.paths.stateDir, socket, address))) return;
   try {
-    await writeResumeRecord(ctx.paths.stateDir, { ...record, name, labels });
+    await updateResumeRecord(ctx.paths.stateDir, socket, address, (record) => ({
+      record: needsChange(record) ? { ...record, name, labels: kept } : null,
+    }));
   } catch (error) {
     ctx.out.line(
       "warn",
