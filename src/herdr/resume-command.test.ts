@@ -182,6 +182,8 @@ function recordOf(w: World, over: Partial<ResumeRecord> = {}): ResumeRecord {
     agents: [],
     tasks: 0,
     mode: null,
+    model: null,
+    finished: true,
     reported: null,
     ...over,
   };
@@ -608,7 +610,11 @@ test("resume of a shell kills and removes it, then runs the recorded conversatio
   expect(args).toContain("kit.lead=core/t1");
   // The facts it is relaunched with name the new terminal and the labels it has now.
   const facts = { ...LAUNCH, name: "kit-one", labels: OWNED };
-  const [program, ...rest] = resumeArgv(record.sessionId, facts, { background: true, mode: null });
+  const [program, ...rest] = resumeArgv(record.sessionId, facts, {
+    background: true,
+    mode: null,
+    model: null,
+  });
   expect(args.slice(args.indexOf("kit") + 1)).toEqual([program ?? "", ...rest]);
   // The brief folder is not passed again: Claude Code would stop at its trust prompt, and the
   // resumed conversation already holds the brief.
@@ -654,6 +660,53 @@ test("resume gives Manual back, which a hook records as `default`, so a looser d
   expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
   const args = launched(w);
   expect(args[args.indexOf("--permission-mode") + 1]).toBe("manual");
+});
+
+test("resume of a lead cut before its first turn finished names its model, which Claude Code does not restore yet", async () => {
+  const w = world();
+  await gone(
+    w,
+    recordOf(w, {
+      name: "kit-one",
+      labels: OWNED,
+      child: null,
+      model: "claude-haiku-5-5",
+      finished: false,
+      mode: "auto",
+    }),
+  );
+  w.rows.t2 = child("t2", { keep: true, pid: 7 });
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
+  const args = launched(w);
+  expect(args[args.indexOf("--model") + 1]).toBe("claude-haiku-5-5");
+  expect(args[args.indexOf("--permission-mode") + 1]).toBe("auto");
+});
+
+test("resume of a lead that finished a turn leaves the model to Claude Code", async () => {
+  const w = world();
+  await gone(
+    w,
+    recordOf(w, {
+      name: "kit-one",
+      labels: OWNED,
+      child: null,
+      model: "claude-haiku-5-5",
+      finished: true,
+    }),
+  );
+  w.rows.t2 = child("t2", { keep: true, pid: 7 });
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
+  expect(launched(w)).not.toContain("--model");
+});
+
+test("resume of a child whose turn did not finish still passes only the model of its facts", async () => {
+  const w = world();
+  await gone(w, recordOf(w, { model: "claude-haiku-5-5", finished: false }));
+  w.rows.t2 = child("t2", { keep: true, pid: 7 });
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
+  const args = launched(w);
+  expect(args.filter((one) => one === "--model")).toHaveLength(1);
+  expect(args).not.toContain("claude-haiku-5-5");
 });
 
 test("resume of a child whose only background work was a shell takes the note's turn", async () => {

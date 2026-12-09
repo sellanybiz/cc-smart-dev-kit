@@ -236,6 +236,8 @@ describe("SessionStart", () => {
       agents: [],
       tasks: 0,
       mode: null,
+      model: null,
+      finished: false,
       reported: "plain",
     });
   });
@@ -341,6 +343,8 @@ describe("SessionStart", () => {
         agents: [],
         tasks: 0,
         mode: null,
+        model: null,
+        finished: true,
         reported: null,
       });
 
@@ -792,6 +796,8 @@ describe("the permission mode", () => {
       agents: [],
       tasks: 0,
       mode: "auto",
+      model: null,
+      finished: true,
       reported: null,
     });
     await w.run("SessionStart", { source: "startup" });
@@ -916,6 +922,196 @@ describe("the permission mode", () => {
       );
       expect(w.record()?.mode).toBe("default");
     });
+  });
+});
+
+describe("the model of a lead cut in its first turn", () => {
+  const HAIKU = "claude-haiku-5-5";
+  /** The plain resume command with `--model <id>`, before the mode flag when there is one. */
+  const withModel = (...tail: string[]) => [...RESUME_ARGV, "--model", HAIKU, ...tail];
+  const started = async (model = HAIKU) => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup", model });
+    return w;
+  };
+
+  test("a start records the model it reports, and the command carries it until a turn finishes", async () => {
+    const w = await started();
+    expect(w.sent.map((one) => one.bytes)).toEqual([report(withModel(), w.repo)]);
+    expect(w.record()).toMatchObject({ model: HAIKU, finished: false, reported: "plain+model" });
+  });
+
+  test("the mode from the first prompt joins it: the model first, then the mode", async () => {
+    const w = await started();
+    await w.run("UserPromptSubmit", { permission_mode: "auto" });
+    expect(w.sent.at(-1)?.bytes).toBe(report(withModel("--permission-mode", "auto"), w.repo));
+    expect(w.record()).toMatchObject({ finished: false, reported: "plain:auto+model" });
+  });
+
+  test("the first Stop finishes the turn: the command goes back without the model, which Claude Code restores", async () => {
+    const w = await started();
+    await w.run("UserPromptSubmit", { permission_mode: "auto" });
+    expect(await w.run("Stop", { permission_mode: "auto", effort: { level: "high" } })).toEqual({});
+    expect(w.sent.at(-1)?.bytes).toBe(
+      report([...RESUME_ARGV, "--permission-mode", "auto"], w.repo),
+    );
+    expect(w.record()).toMatchObject({ model: HAIKU, finished: true, reported: "plain:auto" });
+  });
+
+  test("later Stops change nothing: no lock, no write, no report, no terminal lookup", async () => {
+    const w = await started();
+    await w.run("Stop", { permission_mode: "auto" });
+    const kept = w.record();
+    w.clock.now += 5_000;
+    const terminalOf = w.facts.terminalOf;
+    const asked = { count: 0 };
+    w.facts.terminalOf = (pid) => {
+      asked.count += 1;
+      return terminalOf(pid);
+    };
+    const stopped = await withLock(resumeLockFolder(w.stateDir, SOCKET, ADDRESS), () =>
+      w.run("Stop", { permission_mode: "auto" }),
+    );
+    expect(stopped).toEqual({});
+    expect(w.record()).toEqual(kept);
+    expect(w.sent).toHaveLength(2);
+    expect(asked.count).toBe(0);
+  });
+
+  test("a Stop that carries an agent id is not the session's own turn", async () => {
+    const w = await started();
+    await w.run("Stop", { agent_id: "a1" });
+    expect(w.record()).toMatchObject({ finished: false, reported: "plain+model" });
+    expect(w.sent).toHaveLength(1);
+  });
+
+  test("a start that reports no model, or one that is not a plain token, passes none", async () => {
+    for (const model of [undefined, "", "opus; rm -rf x", "a b", "$(whoami)", "x'y", "a\nb"]) {
+      const w = world();
+      await w.run("SessionStart", { source: "startup", ...(model === undefined ? {} : { model }) });
+      expect(w.record()).toMatchObject({ model: null, reported: "plain" });
+      expect(w.sent.map((one) => one.bytes)).toEqual([report(RESUME_ARGV, w.repo)]);
+    }
+  });
+
+  test("an id with a dot, an underscore, a dash or a bracket is a token", async () => {
+    for (const model of ["opus", "claude-opus-5.1_x", "claude-sonnet-5[1m]"]) {
+      const w = await started(model);
+      expect(w.record()?.model).toBe(model);
+    }
+  });
+
+  test("a restart keeps the model and the flag while no turn finished, and leaves the flag out after one", async () => {
+    const w = await started();
+    await w.run("SessionStart", { source: "resume", model: "claude-opus-5-5" });
+    expect(w.sent.at(-1)?.bytes).toBe(report(withModel(), w.repo));
+    expect(w.record()).toMatchObject({ model: HAIKU, finished: false });
+    await w.run("Stop");
+    await w.run("SessionStart", { source: "resume", model: "claude-opus-5-5" });
+    expect(w.sent.at(-1)?.bytes).toBe(report(RESUME_ARGV, w.repo));
+    expect(w.record()).toMatchObject({ model: HAIKU, finished: true });
+  });
+
+  test("a resume of a conversation the record does not hold counts as finished: its model is not passed", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "resume", model: HAIKU });
+    expect(w.sent.map((one) => one.bytes)).toEqual([report(RESUME_ARGV, w.repo)]);
+    expect(w.record()).toMatchObject({ model: HAIKU, finished: true, reported: "plain" });
+  });
+
+  test("a /clear keeps the model the record has, and its new session has finished no turn", async () => {
+    const w = await started();
+    await w.run("Stop");
+    const cleared = "99999999-8888-7777-6666-555555555555";
+    w.writeSession({ sessionId: cleared });
+    await w.run("SessionStart", { source: "clear", session_id: cleared, model: "claude-opus-5-5" });
+    expect(w.sent.at(-1)?.bytes).toBe(
+      report([...withModel().slice(0, -3), cleared, "--model", HAIKU], w.repo),
+    );
+    expect(w.record()).toMatchObject({ sessionId: cleared, model: HAIKU, finished: false });
+  });
+
+  test("a compaction keeps both the model and whether a turn finished", async () => {
+    const unfinished = await started();
+    await unfinished.run("SessionStart", { source: "compact", model: "claude-opus-5-5" });
+    expect(unfinished.record()).toMatchObject({ model: HAIKU, finished: false });
+    const finished = await started();
+    await finished.run("Stop");
+    await finished.run("SessionStart", { source: "compact", model: "claude-opus-5-5" });
+    expect(finished.record()).toMatchObject({ model: HAIKU, finished: true });
+  });
+
+  test("another process's start in the terminal takes its own model", async () => {
+    const w = world();
+    await writeResumeRecord(w.stateDir, {
+      sessionId: "older",
+      cwd: w.repo,
+      at: 1,
+      pid: 1,
+      socket: SOCKET,
+      address: ADDRESS,
+      name: null,
+      labels: {},
+      child: null,
+      agents: [],
+      tasks: 0,
+      mode: null,
+      model: "claude-opus-5-5",
+      finished: false,
+      reported: null,
+    });
+    await w.run("SessionStart", { source: "startup", model: HAIKU });
+    expect(w.record()).toMatchObject({ model: HAIKU, finished: false });
+  });
+
+  test("a failed report heals: the Stop that finishes the turn sends again", async () => {
+    const w = await started();
+    w.failures.left = 1;
+    const failed = await w.run("Stop");
+    expect(failed.stderr).toContain("the resume report cannot be sent");
+    expect(w.record()).toMatchObject({ finished: true, reported: null });
+    await w.run("Stop");
+    expect(w.sent.at(-1)?.bytes).toBe(report(RESUME_ARGV, w.repo));
+    expect(w.record()?.reported).toBe("plain");
+  });
+
+  test("background work and the model are one command", async () => {
+    const w = await started();
+    await w.run("SubagentStart", { agent_id: "a1" });
+    expect(w.sent.at(-1)?.bytes).toBe(
+      report(["env", "claude", "--resume", SESSION, "--model", HAIKU, BACKGROUND_NOTE], w.repo),
+    );
+    expect(w.record()?.reported).toBe("background+model");
+  });
+
+  test("a kit child keeps its own facts' model: the start's model adds no second flag", async () => {
+    const child: HerdrChildLaunch & { worktree: string } = {
+      v: 1,
+      addDir: "/work/lead",
+      model: "opus",
+      effort: "high",
+      worktree: tempDir("herdr-worktree"),
+    };
+    const w = world({ env: { [KIT_HERDR_CHILD]: encodeChildLaunch(child) } });
+    await w.run("SessionStart", { source: "startup", model: HAIKU });
+    const argv = [
+      "env",
+      `${KIT_HERDR_CHILD}=${encodeChildLaunch(child)}`,
+      `${RESUME_TURN_ENV}=1`,
+      `${RESUME_PROMPT_ENV}=${RESUME_NOTE}`,
+      "claude",
+      "--resume",
+      SESSION,
+      "--model",
+      "opus",
+      "--effort",
+      "high",
+    ];
+    expect(w.sent.map((one) => one.bytes)).toEqual([report(argv, child.worktree)]);
+    expect(w.record()).toMatchObject({ model: HAIKU, finished: false, reported: "plain" });
+    await w.run("Stop");
+    expect(w.sent).toHaveLength(1);
+    expect(w.record()).toMatchObject({ finished: true, reported: "plain" });
   });
 });
 

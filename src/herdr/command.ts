@@ -113,9 +113,9 @@ import {
   type ResumeRecord,
   readResumeRecord,
   readResumeRecordNamed,
-  recordWorking,
   removeResumeRecord,
   resumeArgv,
+  resumeCommandOf,
   resumeSupported,
   updateResumeRecord,
 } from "./resume";
@@ -1097,10 +1097,7 @@ function resumeLaunchArgv(
   record: ResumeRecord,
   restart?: { child: HerdrChildLaunch; permissionMode: string; prompt: string },
 ): string[] {
-  const command = {
-    background: recordWorking(record),
-    mode: record.mode ?? record.child?.mode ?? null,
-  };
+  const command = resumeCommandOf(record);
   const [program = "env", ...rest] = restart
     ? resumeArgv(record.sessionId, restart.child, command, restart)
     : resumeArgv(record.sessionId, record.child, command);

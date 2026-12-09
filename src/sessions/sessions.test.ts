@@ -850,6 +850,8 @@ describe("the sessions command", () => {
       agents: [],
       tasks: 0,
       mode: null,
+      model: null,
+      finished: true,
       at: 1,
       child: null,
       cwd: "/work/my-app",

@@ -486,8 +486,8 @@ describe("the hook bundles, built as Claude Code runs them", () => {
     "agent-usage": 39_300,
     "builder-finish": 320_000,
     "fable-session": 330_000,
-    // 56.1 KB measured: the resume contract, the session records, the frame and the record's lock
-    // (`setup/lock.ts`), the permission mode and the background tasks of a Stop, no parser.
+    // 58.1 KB measured: the resume contract, the session records, the frame and the record's lock
+    // (`setup/lock.ts`), the permission mode, the model and the background tasks of a Stop, no parser.
     "herdr-resume": 61_800,
     // job-route holds no zod module: its chain was cut (`jobs/kind-defaults`, `workflow/merge`).
     "job-route": 176_000,

@@ -600,7 +600,8 @@ report to the terminal tells the core the command that brings it back. The `herd
 every session start, so a `/clear` or a resumed start reports the new id, when the session's
 background work starts or ends (its subagents, and the background tasks of any other kind that a
 `Stop` or `SubagentStop` lists), when the session's permission mode changes (seen at the first
-prompt, then at each prompt and `Stop`), and when the session's folder changes (`CwdChanged`: a lead that reported from a worktree and then removed it must not
+prompt, then at each prompt and `Stop`), when its first turn finishes (a lead's command drops the
+model it carried until then), and when the session's folder changes (`CwdChanged`: a lead that reported from a worktree and then removed it must not
 leave hc a gone folder, for hc opens a shell there). The frame is
 `ESC ] 7577 ; pid=<n>:time=<s>:argv=<base64,…>:cwd=<base64>:mac=<hex> ESC \`
 (`osc7577Report` in `src/herdr/resume.ts`, the one home of the contract). The `mac` is a SHA-256 of
@@ -631,11 +632,12 @@ program is not what the line is for.
 
 The hook writes the record below first, then the report, both under the record's lock: a record
 that cannot be written sends no report. The record also says which command hc was last told
-(`reported`: `plain` or `background`, with `:<mode>` when the command passes a permission mode, such
-as `background:auto`, or empty). The hook writes it empty, sends, and fills it in only when the send
-went out, so a send that failed is sent again at the next event, not lost. A report goes out at a
-session start, for a new session, when the command the record wants differs from `reported` (the
-work's flip, or a change of mode), and when the folder changed. The report's time is read inside the
+(`reported`: `plain` or `background`, with `:<mode>` when the command passes a permission mode and
+`+model` when it passes the model, such as `background:auto+model`, or empty). The hook writes it
+empty, sends, and fills it in only when the send went out, so a send that failed is sent again at
+the next event, not lost. A report goes out at a session start, for a new session, when the command
+the record wants differs from `reported` (the work's flip, a change of mode, or the first turn
+finishing), and when the folder changed. The report's time is read inside the
 lock, just before the send, so a long wait for the lock never makes hc drop it as stale.
 
 A prompt (`UserPromptSubmit`) and a `Stop` come at every turn, so the hook stays cheap there: it
@@ -682,6 +684,29 @@ in Manual comes back in Manual even when the settings' `defaultMode` is looser. 
 that ran in it comes back in the mode a new session would start in. No flag is passed for a value
 this build does not know. A mode the person changes in the middle of a turn is seen at the next
 prompt or `Stop`, so a cut before it brings the session back in the mode of the turn before.
+
+**The model.** A resume restores the model the session ran on only after a turn has finished (proved
+live, 2026-12-09, Claude Code 2.1.340). A lead started with `claude --model haiku` and cut in its
+first turn came back on the default model and effort, with the transcript showing the model change;
+a lead cut after one finished turn, idle or mid-turn, came back on its model every time. A kit child
+is not affected: its launch facts carry `--model` and `--effort`. So a lead's record keeps what
+`SessionStart` reports (its `model` input, e.g. `claude-haiku-5-5`) and whether a turn has finished,
+and the command carries `--model <id>` until the session's first `Stop`. After it the command leaves
+`--model` out, so Claude Code's own restore wins and follows a `/model` switch. The id comes from a
+hook's input and reaches an argv, so it must be a plain token (letters, digits, `.`, `-`, `_`, `[`,
+`]`); anything else is dropped. A start of a new process takes the model it reports; a `/clear` and a
+compaction keep the record's, since the session's model carries over; a resume keeps the record's
+when it is the same conversation. A resumed conversation the record does not hold counts as having
+finished a turn, because the hook cannot tell: no model is passed (the price is a first-turn cut of
+such a session coming back on the default model). The first `Stop` of the session itself sets "finished" (a `Stop` that names an agent does
+not), and a `/clear`'s new session starts unfinished. A change in the command is a change of
+`reported`, so it sends again, heals after a failed send, and a `Stop` that changes nothing ends
+after the read like any other.
+
+**A known limit: effort.** `SessionStart` does not carry the effort, so a lead cut in its first turn
+still comes back at its model's default effort. The hook reads no process arguments to find it.
+Once a turn has finished, Claude Code restores the effort with the model.
+
 The report's folder is the first of these that exists: the
 child's worktree root, the session record's folder (for the session that reports), the event's
 `new_cwd`, its `cwd`. A folder that is gone is never reported, since hc opens a shell there; when
@@ -734,7 +759,8 @@ Independent sessions were kept already. hc 0.1.20 stays the minimum for every ve
 **The resume record.** `<stateDir>/herdr/resume/<core key>-<address>.json`, private (mode 600,
 written atomically), one for each terminal: the session id, the folder, the time, Claude's pid, the
 core's socket, the launch facts, the running subagents' ids, how many background tasks run, the
-permission mode last seen and which command hc was last told (`reported`).
+permission mode last seen, the model `SessionStart` reported, whether a turn has finished and which
+command hc was last told (`reported`).
 The core key is a short hash of the socket, so two cores on one machine never mix. The hook makes no
 hc call, so it cannot know the terminal's name or the labels herdr fills in: a child's launch facts
 carry its terminal's name and its kit labels, so the hook's first write already names the terminal
@@ -846,7 +872,8 @@ apply. Any other child: the kit kills and removes a shell (a finished terminal i
 then runs `hc run --bg --keep --outlive-parent` with the same name, the record's folder and only the
 labels a record keeps (the `kit.*` ones, and the space and tab labels), never hc's own (`herdr.seen`,
 `where`), and the record's resume command through the login shell, with the permission mode the
-record last saw (`--permission-mode`, and never `bypassPermissions`) and no `--add-dir`. The launch
+record last saw (`--permission-mode`, and never `bypassPermissions`) and no `--add-dir`. A lead's
+record whose first turn never finished adds `--model <id>`, as hc's recovery does. The launch
 facts in that command carry the new terminal's name and the kit labels it has now (the listed ones,
 else the record's) and that mode, so its first record names its lead as of this call, not the lead it
 was first started under, and starts from the mode it ended in. The launch
@@ -917,7 +944,9 @@ stopped core. A session with no record (a machine with no Herdr) is offered as b
 - **Windows:** no `--keep` and no report. Resume is for Linux and macOS.
 - **A lead started with `cc-smart-dev-kit launch --profile` or `--gateway`** comes back as a plain
   `claude --resume`: the person's settings decide its model path. A lead's command has no
-  `--model` or `--effort`, so a lead killed before its first reply comes back on the default model.
+  `--effort`, and no `--model` once a turn has finished (Claude Code then restores it). A lead cut
+  in its first turn comes back on its model (the command carries it) but at that model's default
+  effort: `SessionStart` does not carry the effort, and the hook reads no process arguments.
 - **tmux, or an editor started from a Herdr pane,** runs a Claude whose terminal is not the pane's:
   hc ignores its report, and the kit's record may point at it.
 - **A child started before this version** has no `--keep` and no record: it is `gone`, and
@@ -974,6 +1003,7 @@ These are policy checks, not a sandbox; keep that limit explicit.
 | A lead was idle while its background builders ran | One turn on the kit's note: check what the background work finished and start again what is needed. |
 | A lead was idle while a background shell (or another task that is not a subagent) ran | The same one turn: the hook counts every task a `Stop` or `SubagentStop` lists as `running`, not only subagents. When the task ends, its `Stop` lists none, and the plain command goes back. |
 | A lead or child ran in `auto` (or `acceptEdits`, `dontAsk`, `plan`, Manual) | It comes back in that mode: the command passes `--permission-mode <mode>`, so it does not stop on a permission prompt. A change of mode is a new report, seen at the next prompt or `Stop`; a new session's first prompt gives its first mode. |
+| A lead was cut in its first turn | The command carries `--model <id>` (what `SessionStart` reported) until the session's first `Stop`, since Claude Code restores the model only after a finished turn: it comes back on its model, at the model's default effort (a known limit). After the first `Stop` the command leaves `--model` out. |
 | A session ran in `bypassPermissions` | It comes back in the mode a new session would start in: a resume never grants that mode again without the person's yes. |
 | A resumed kit child (hc's recovery, `herdr resume`) | The command passes `--model` and `--effort` and not `--add-dir`: Claude Code would stop at its "trust this added folder" prompt, and the conversation already holds its brief. |
 | The person had stopped the turn (Esc) | Not known: the docs do not say whether Claude Code continues it, and it was not run (owed live). |
@@ -1074,6 +1104,15 @@ not live UI behavior.
   brief folder: a resume no longer passes it. The same probe showed that a `SessionStart` input has
   no `permission_mode`, that `UserPromptSubmit` and `Stop` carry it (`auto` was seen), and that a
   `Stop` after the shell ended lists `background_tasks: []`.
+- *Proved live on a separate core* (2026-12-09, Claude Code 2.1.340, two runs): a lead started with
+  `claude --model haiku` and cut in its first turn came back with `claude --resume <id>
+  --permission-mode auto` on the default model and effort (Opus, high), though its own shutdown line
+  had printed `claude --model haiku --resume <id>`; its transcript showed haiku turns, then opus
+  after the resume. Leads cut after at least one finished turn, idle or mid-turn, came back on haiku
+  every time (four runs). A hook probe showed that `SessionStart` carries `model` (for example
+  `claude-haiku-5-5`) and no `permission_mode`, that `UserPromptSubmit` carries neither the model
+  nor the effort, and that `Stop` carries `effort` and no model. The command now passes `--model`
+  until a turn has finished; the effort of a first-turn cut stays a known limit.
 - *Read from the source, not run:* the OSC 7577 frame and hc's recovery rules (spec revision 0.6;
   herdr-core v0.1.23: the report's limits, who may report, recovery at the next core start, a
   shell for a loss within ten seconds). Neither Claude Code nor Herdr's own Claude integration

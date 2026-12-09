@@ -582,7 +582,11 @@ comes back in the permission mode it was in (`auto`, `plan`, Manual and the othe
 stop on a permission prompt or take a looser `defaultMode` from your settings. The mode is seen at
 your first prompt in the session, so a turn cut before it ends still comes back right.
 `bypassPermissions` is never given back: a session that ran in it comes back in the mode a new
-session would start in. A resumed child does not ask you to trust its brief folder again. After a restart, run `herdr list`: a child shows `coming back`
+session would start in. A resumed child does not ask you to trust its brief folder again. A lead
+comes back on its own model too: Claude Code restores the model only once a turn has finished, so
+a lead cut in its first turn would come back on the default model. Until its first turn ends, its
+resume command names the model the session started with. Its effort is not known at that point, so
+such a lead comes back at the model's default effort. After a restart, run `herdr list`: a child shows `coming back`
 (wait), `shell` (run `herdr resume <terminal>`) or is gone (`herdr resume` while its record lasts,
 else `herdr start`; a plan child resumes with `herdr start --plan <slug>`). Never `herdr stop` a
 child that is coming back. `herdr start --plan <slug>` on a plan whose child is gone continues that

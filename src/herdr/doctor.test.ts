@@ -118,6 +118,8 @@ async function paneWorld(recordPid: number | null, reported: "plain" | null = "p
       agents: [],
       tasks: 0,
       mode: null,
+      model: null,
+      finished: true,
       reported,
     });
   return { stateDir, env: { ...IN_PANE, HC_TERMINAL_SOCKET: socket } };

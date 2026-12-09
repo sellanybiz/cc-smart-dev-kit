@@ -2885,6 +2885,8 @@ async function leftConversation(p: ReturnType<typeof planWorld>, record: boolean
       agents: [],
       tasks: 0,
       mode: null,
+      model: null,
+      finished: true,
       reported: null,
     });
   p.rows.t3 = {
