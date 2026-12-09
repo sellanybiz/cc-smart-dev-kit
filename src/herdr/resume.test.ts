@@ -198,8 +198,12 @@ describe("restorableMode", () => {
       expect<string | null>(restorableMode(mode)).toBe(mode);
   });
 
-  test("never gives back bypassPermissions, the default (Manual's hook name) or an unknown mode", () => {
-    for (const mode of ["bypassPermissions", "default", "somethingNew", "", null, undefined])
+  test("gives Manual back by its flag name when a hook names it `default`", () => {
+    expect(restorableMode("default")).toBe("manual");
+  });
+
+  test("never gives back bypassPermissions or an unknown mode", () => {
+    for (const mode of ["bypassPermissions", "somethingNew", "", null, undefined])
       expect(restorableMode(mode)).toBeNull();
   });
 });
@@ -282,11 +286,18 @@ describe("resumeArgv", () => {
     ]);
   });
 
-  test("a mode that is not given back leaves the flag out: bypassPermissions, the default, an unknown one", () => {
-    for (const mode of ["bypassPermissions", "default", "somethingNew", null])
+  test("a mode that is not given back leaves the flag out: bypassPermissions, an unknown one", () => {
+    for (const mode of ["bypassPermissions", "somethingNew", null])
       expect(resumeArgv("abc", null, { background: false, mode })).not.toContain(
         "--permission-mode",
       );
+  });
+
+  test("Manual, which a hook names `default`, is given back as `manual`", () => {
+    expect(resumeArgv("abc", null, { background: false, mode: "default" }).slice(-2)).toEqual([
+      "--permission-mode",
+      "manual",
+    ]);
   });
 
   test("a start that continues a plan's conversation: this call's facts and mode, its own prompt, no notes", () => {
@@ -341,8 +352,13 @@ describe("what a resume command is called, and when it works", () => {
   });
 
   test("a mode a resume does not give back is the same command as none", () => {
-    for (const mode of ["bypassPermissions", "default", "somethingNew"])
+    for (const mode of ["bypassPermissions", "somethingNew"])
       expect(reportedCommand({ background: false, mode })).toBe("plain");
+  });
+
+  test("Manual is the same command under both of its names", () => {
+    expect(reportedCommand({ background: false, mode: "default" })).toBe("plain:manual");
+    expect(reportedCommand({ background: true, mode: "manual" })).toBe("background:manual");
   });
 
   test("a session works while it has agents or background tasks", () => {
@@ -573,12 +589,16 @@ describe("the resume record", () => {
       expect(readResumeRecord(state, SOCKET, "t7")?.reported).toBe("background");
     });
 
-    test("a record whose reported is neither a command nor null is no record", async () => {
+    test("a reported value this build does not know reads as nothing reported, and the rest of the record stays", async () => {
       const state = tempDir();
       await writeResumeRecord(state, record());
       const file = resumeRecordPath(state, SOCKET, "t7") ?? "";
-      writeFileSync(file, JSON.stringify({ ...record(), reported: "loud" }));
-      expect(readResumeRecord(state, SOCKET, "t7")).toBeNull();
+      for (const unknown of ["loud", "plain:bypassPermissions", 3]) {
+        writeFileSync(file, JSON.stringify({ ...record({ name: "kept" }), reported: unknown }));
+        expect(readResumeRecord(state, SOCKET, "t7")).toEqual(
+          record({ name: "kept", reported: null }),
+        );
+      }
     });
 
     test("keeps the permission mode, the task count and the reported command with its mode", async () => {
@@ -603,7 +623,7 @@ describe("the resume record", () => {
       const state = tempDir();
       await writeResumeRecord(state, record());
       const file = resumeRecordPath(state, SOCKET, "t7") ?? "";
-      for (const bad of [{ mode: 3 }, { tasks: "1" }, { reported: "plain:bypassPermissions" }]) {
+      for (const bad of [{ mode: 3 }, { tasks: "1" }]) {
         writeFileSync(file, JSON.stringify({ ...record(), ...bad }));
         expect(readResumeRecord(state, SOCKET, "t7")).toBeNull();
       }

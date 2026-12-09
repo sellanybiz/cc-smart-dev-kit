@@ -48,7 +48,7 @@ version's session) under the state lock; it never creates the folder, changes th
 ## The Herdr resume report
 
 The `herdr-resume` hook (`src/hooks/herdr-resume.ts`) runs at every session start, whatever the
-source (and on a subagent's start or stop, a turn's `Stop` and a change of folder, `CwdChanged`), and does two writes, never a question or a service change: one private state file (the
+source (and on a prompt, a subagent's start or stop, a turn's `Stop` and a change of folder, `CwdChanged`), and does two writes, never a question or a service change: one private state file (the
 resume record under `<stateDir>/herdr/resume/`, atomic, mode 600) and one terminal write (an OSC
 7577 report, a single non-blocking `write()` to Claude's own terminal device), both under the
 record's lock; the report's time is read inside it, at the send. The record's `reported` field

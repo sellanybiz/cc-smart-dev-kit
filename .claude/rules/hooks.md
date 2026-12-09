@@ -53,7 +53,7 @@ loses Claude Code's lock, its cleanup marker, `-w "#123"` and its Git LFS handli
 
 **A plugin SubagentStop hook that touches no worktree is fine.** Five are wired, all on the
 subagent's stop (`review-record` and `herdr-resume` also run on SubagentStart, and `herdr-resume` on
-SessionStart, Stop and CwdChanged too): `review-record`,
+SessionStart, UserPromptSubmit, Stop and CwdChanged too): `review-record`,
 `subagent-background`, `builder-finish`, `agent-usage` and `herdr-resume`. `agent-usage` (the
 person's spend), `builder-finish` (their task list) and `herdr-resume` (their terminal) are
 machine-wide; the other two are silent for a project that never opted in. None removes anything,
