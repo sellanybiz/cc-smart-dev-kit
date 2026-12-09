@@ -12,7 +12,9 @@
  * command differs while it runs: its agents, and the background tasks a Stop or SubagentStop
  * lists), when the session's permission mode changes (the command passes the mode back: a session
  * start names none, so the first prompt is where a new session's mode first shows, before its
- * first turn can be cut) and when its folder changes (hc opens a shell when the reported folder
+ * first turn can be cut), when a lead's first turn finishes (a resume restores the model only
+ * after a finished turn, so until then the lead's command names the one its session started
+ * with) and when its folder changes (hc opens a shell when the reported folder
  * is gone, so a folder that is gone is never reported: the event's own folder stands in, and with
  * none that exists nothing is sent). Only a session start may change which session the record holds: a subagent or a folder
  * change of another session than Claude's own record names is not this terminal's business (a
@@ -62,6 +64,7 @@ import { messageOf } from "../error-message";
 import {
   type HerdrChildLaunch,
   KIT_HERDR_CHILD,
+  modelToken,
   osc7577Report,
   parseChildLaunch,
   RESUME_PROMPT_ENV,
@@ -71,9 +74,9 @@ import {
   type ResumeCommand,
   type ResumeRecord,
   readResumeRecord,
-  recordWorking,
   reportedCommand,
   resumeArgv,
+  resumeCommandOf,
   updateResumeRecord,
 } from "../herdr/resume";
 import { LockBusyError } from "../setup/lock";
@@ -274,6 +277,46 @@ function liveMode(event: string, input: HookInput): string | null {
   return ofAnAgent ? null : stringField(input.permission_mode);
 }
 
+/**
+ * The model id the record holds after this event. Only a new session's start reports one
+ * (`model`, a plain token: `modelToken`), and a start that keeps the conversation keeps what the
+ * record had: a compaction, a clear (the session's model carries over) and a resume of the
+ * session the record holds. A resume of another conversation takes what it reports.
+ */
+function modelAfter(
+  event: string,
+  input: HookInput,
+  kept: string | null,
+  sameSession: boolean,
+): string | null {
+  if (event !== "SessionStart") return kept;
+  const reported = modelToken(stringField(input.model));
+  switch (stringField(input.source)) {
+    case "clear":
+    case "compact":
+      return kept ?? reported;
+    case "resume":
+      return sameSession ? (kept ?? reported) : reported;
+    default:
+      return reported;
+  }
+}
+
+/**
+ * Whether the session has finished a turn after this event: the first Stop of the session itself
+ * (not a teammate's) sets it. A start of a new conversation has finished none (`startup`, and a
+ * `clear`'s new session); a resumed or compacted conversation has, and the record's own value
+ * stands for the session it holds. Claude Code restores a resumed session's model only after a
+ * finished turn, so this decides whether a lead's command still carries it.
+ */
+function finishedAfter(event: string, input: HookInput, before: boolean | null): boolean {
+  if (event === "Stop" && stringField(input.agent_id) === null) return true;
+  if (event !== "SessionStart") return before ?? false;
+  const source = stringField(input.source);
+  if (source === "resume" || source === "compact") return before ?? true;
+  return false;
+}
+
 /** What one terminal's record and report are made of. */
 interface Terminal {
   token: string;
@@ -364,7 +407,14 @@ async function recordAndReport(
     // else the one a kit child was launched with.
     const mode =
       liveMode(event, input) ?? (sameTerminal ? before?.mode : null) ?? child?.mode ?? null;
-    const command: ResumeCommand = { background: recordWorking({ agents, tasks }), mode };
+    const model = modelAfter(
+      event,
+      input,
+      sameTerminal ? (before?.model ?? null) : null,
+      sameSession,
+    );
+    const finished = finishedAfter(event, input, sameSession ? before.finished : null);
+    const command = resumeCommandOf({ agents, tasks, mode, model, finished, child });
     const wanted = reportedCommand(command);
     // The report goes out when hc may hold something else: a session start, a new session, a
     // command that differs from what hc was last told (the work's flip, a change of mode, or a
@@ -376,14 +426,16 @@ async function recordAndReport(
         before.reported !== wanted ||
         before.cwd !== cwd);
     // The record changes with the report, and with what a report needs no folder for: a session
-    // start, a new session, the work, the mode.
+    // start, a new session, the work, the mode, the model, a turn finished.
     if (
       !report &&
       event !== "SessionStart" &&
       sameSession &&
       agents.length === known.length &&
       tasks === before.tasks &&
-      mode === before.mode
+      mode === before.mode &&
+      model === before.model &&
+      finished === before.finished
     )
       return { record: null };
     const record: ResumeRecord = {
@@ -400,6 +452,8 @@ async function recordAndReport(
       agents,
       tasks,
       mode,
+      model,
+      finished,
       reported: report || !sameSession ? null : before.reported,
     };
     if (!report || cwd === undefined) return { record };

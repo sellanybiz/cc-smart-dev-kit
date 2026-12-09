@@ -25,6 +25,7 @@ import {
   hcVersionAtLeast,
   KIT_HERDR_CHILD,
   listResumeRecords,
+  modelToken,
   osc7577Report,
   parseChildLaunch,
   pruneResumeRecords,
@@ -40,6 +41,7 @@ import {
   reportedCommand,
   restorableMode,
   resumeArgv,
+  resumeCommandOf,
   resumeLockFolder,
   resumeRecordPath,
   resumeSupported,
@@ -157,7 +159,11 @@ describe("the child's launch facts", () => {
     };
     for (const background of [true, false]) {
       const name = "kit-a-child-name-of-a-fairly-long-length-for-a-test";
-      const argv = resumeArgv("abc", { ...CHILD, name, labels }, { background, mode: "auto" });
+      const argv = resumeArgv(
+        "abc",
+        { ...CHILD, name, labels },
+        { background, mode: "auto", model: null },
+      );
       expect(argv.length).toBeLessThanOrEqual(64);
       expect(osc7577Report({ ...BASE, argv, cwd: "/work/app" })).not.toBeNull();
     }
@@ -223,7 +229,7 @@ describe("childClaudeFlags", () => {
 
 describe("resumeArgv", () => {
   test("a lead that was idle: the resume variables, no prompt, no flags", () => {
-    expect(resumeArgv("abc", null, { background: false, mode: null })).toEqual([
+    expect(resumeArgv("abc", null, { background: false, mode: null, model: null })).toEqual([
       "env",
       "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1",
       `CLAUDE_CODE_RESUME_PROMPT=${RESUME_NOTE}`,
@@ -233,8 +239,36 @@ describe("resumeArgv", () => {
     ]);
   });
 
+  test("a lead with a model to pass: the flag comes after the session id, before the mode and the note", () => {
+    const model = "claude-haiku-5-5";
+    expect(resumeArgv("abc", null, { background: false, mode: "auto", model })).toEqual([
+      "env",
+      "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1",
+      `CLAUDE_CODE_RESUME_PROMPT=${RESUME_NOTE}`,
+      "claude",
+      "--resume",
+      "abc",
+      "--model",
+      model,
+      "--permission-mode",
+      "auto",
+    ]);
+    expect(resumeArgv("abc", null, { background: true, mode: null, model }).slice(-4)).toEqual([
+      "abc",
+      "--model",
+      model,
+      BACKGROUND_NOTE,
+    ]);
+  });
+
+  test("a kit child gets its model from its facts only, never twice", () => {
+    const argv = resumeArgv("abc", CHILD, { background: false, mode: null, model: "other" });
+    expect(argv.filter((one) => one === "--model")).toEqual(["--model"]);
+    expect(argv).not.toContain("other");
+  });
+
   test("a kit child: its facts first, then the model and effort a resume does not restore, and no brief folder", () => {
-    expect(resumeArgv("abc", CHILD, { background: false, mode: null })).toEqual([
+    expect(resumeArgv("abc", CHILD, { background: false, mode: null, model: null })).toEqual([
       "env",
       `${KIT_HERDR_CHILD}=${encodeChildLaunch(CHILD)}`,
       "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1",
@@ -250,14 +284,14 @@ describe("resumeArgv", () => {
   });
 
   test("with background agents: no resume variables, the note is the last element", () => {
-    expect(resumeArgv("abc", null, { background: true, mode: null })).toEqual([
+    expect(resumeArgv("abc", null, { background: true, mode: null, model: null })).toEqual([
       "env",
       "claude",
       "--resume",
       "abc",
       BACKGROUND_NOTE,
     ]);
-    const child = resumeArgv("abc", CHILD, { background: true, mode: null });
+    const child = resumeArgv("abc", CHILD, { background: true, mode: null, model: null });
     expect(child.at(-1)).toBe(BACKGROUND_NOTE);
     expect(child.slice(0, 2)).toEqual(["env", `${KIT_HERDR_CHILD}=${encodeChildLaunch(CHILD)}`]);
     expect(child.some((word) => word.startsWith("CLAUDE_CODE_RESUME"))).toBe(false);
@@ -265,7 +299,7 @@ describe("resumeArgv", () => {
   });
 
   test("the session's permission mode comes back, before the note", () => {
-    expect(resumeArgv("abc", null, { background: false, mode: "auto" })).toEqual([
+    expect(resumeArgv("abc", null, { background: false, mode: "auto", model: null })).toEqual([
       "env",
       "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1",
       `CLAUDE_CODE_RESUME_PROMPT=${RESUME_NOTE}`,
@@ -275,7 +309,9 @@ describe("resumeArgv", () => {
       "--permission-mode",
       "auto",
     ]);
-    expect(resumeArgv("abc", CHILD, { background: true, mode: "plan" }).slice(-7)).toEqual([
+    expect(
+      resumeArgv("abc", CHILD, { background: true, mode: "plan", model: null }).slice(-7),
+    ).toEqual([
       "--model",
       "sonnet",
       "--effort",
@@ -288,21 +324,25 @@ describe("resumeArgv", () => {
 
   test("a mode that is not given back leaves the flag out: bypassPermissions, an unknown one", () => {
     for (const mode of ["bypassPermissions", "somethingNew", null])
-      expect(resumeArgv("abc", null, { background: false, mode })).not.toContain(
+      expect(resumeArgv("abc", null, { background: false, mode, model: null })).not.toContain(
         "--permission-mode",
       );
   });
 
   test("Manual, which a hook names `default`, is given back as `manual`", () => {
-    expect(resumeArgv("abc", null, { background: false, mode: "default" }).slice(-2)).toEqual([
-      "--permission-mode",
-      "manual",
-    ]);
+    expect(
+      resumeArgv("abc", null, { background: false, mode: "default", model: null }).slice(-2),
+    ).toEqual(["--permission-mode", "manual"]);
   });
 
   test("a start that continues a plan's conversation: this call's facts and mode, its own prompt, no notes", () => {
     const restart = { permissionMode: "acceptEdits", prompt: "Read your brief at /b and do it." };
-    const argv = resumeArgv("abc", CHILD, { background: false, mode: "auto" }, restart);
+    const argv = resumeArgv(
+      "abc",
+      CHILD,
+      { background: false, mode: "auto", model: null },
+      restart,
+    );
     expect(argv).toEqual([
       "env",
       childLaunchEnv(CHILD),
@@ -336,7 +376,7 @@ describe("resumeArgv", () => {
       expect(
         osc7577Report({
           ...BASE,
-          argv: resumeArgv("abc", CHILD, { background, mode: "auto" }),
+          argv: resumeArgv("abc", CHILD, { background, mode: "auto", model: null }),
           cwd: "/work/app",
         }),
       ).not.toBeNull();
@@ -345,20 +385,72 @@ describe("resumeArgv", () => {
 
 describe("what a resume command is called, and when it works", () => {
   test("reportedCommand names the work and the mode the command passes", () => {
-    expect(reportedCommand({ background: false, mode: null })).toBe("plain");
-    expect(reportedCommand({ background: true, mode: null })).toBe("background");
-    expect(reportedCommand({ background: false, mode: "auto" })).toBe("plain:auto");
-    expect(reportedCommand({ background: true, mode: "dontAsk" })).toBe("background:dontAsk");
+    expect(reportedCommand({ background: false, mode: null, model: null })).toBe("plain");
+    expect(reportedCommand({ background: true, mode: null, model: null })).toBe("background");
+    expect(reportedCommand({ background: false, mode: "auto", model: null })).toBe("plain:auto");
+    expect(reportedCommand({ background: true, mode: "dontAsk", model: null })).toBe(
+      "background:dontAsk",
+    );
   });
 
   test("a mode a resume does not give back is the same command as none", () => {
     for (const mode of ["bypassPermissions", "somethingNew"])
-      expect(reportedCommand({ background: false, mode })).toBe("plain");
+      expect(reportedCommand({ background: false, mode, model: null })).toBe("plain");
   });
 
   test("Manual is the same command under both of its names", () => {
-    expect(reportedCommand({ background: false, mode: "default" })).toBe("plain:manual");
-    expect(reportedCommand({ background: true, mode: "manual" })).toBe("background:manual");
+    expect(reportedCommand({ background: false, mode: "default", model: null })).toBe(
+      "plain:manual",
+    );
+    expect(reportedCommand({ background: true, mode: "manual", model: null })).toBe(
+      "background:manual",
+    );
+  });
+
+  test("a command that passes the model says so after the mode", () => {
+    const model = "claude-haiku-5-5";
+    expect(reportedCommand({ background: false, mode: null, model })).toBe("plain+model");
+    expect(reportedCommand({ background: true, mode: "auto", model })).toBe(
+      "background:auto+model",
+    );
+  });
+
+  test("a model id is a plain token: letters, digits, dot, dash, underscore and brackets", () => {
+    for (const id of ["opus", "claude-haiku-5-5", "claude-opus-5.1_x", "claude-sonnet-5[1m]"])
+      expect(modelToken(id)).toBe(id);
+    for (const id of ["", " opus", "a b", "opus;", "$(x)", "a'b", 'a"b', "a`b", "a\nb", "a/b"])
+      expect(modelToken(id)).toBeNull();
+    expect(modelToken(null)).toBeNull();
+    expect(modelToken(undefined)).toBeNull();
+  });
+
+  test("a lead's command carries the model until a turn has finished; a kit child's never does", () => {
+    const state = {
+      agents: [],
+      tasks: 0,
+      mode: "auto",
+      model: "claude-haiku-5-5",
+      finished: false,
+      child: null,
+    };
+    expect(resumeCommandOf(state)).toEqual({
+      background: false,
+      mode: "auto",
+      model: "claude-haiku-5-5",
+    });
+    expect(resumeCommandOf({ ...state, finished: true }).model).toBeNull();
+    expect(resumeCommandOf({ ...state, model: null }).model).toBeNull();
+    expect(resumeCommandOf({ ...state, child: CHILD }).model).toBeNull();
+  });
+
+  test("a child's command takes its launch mode when no live one was seen", () => {
+    const state = { agents: [], tasks: 0, model: null, finished: true };
+    expect(resumeCommandOf({ ...state, mode: null, child: { ...CHILD, mode: "plan" } }).mode).toBe(
+      "plan",
+    );
+    expect(
+      resumeCommandOf({ ...state, mode: "auto", child: { ...CHILD, mode: "plan" } }).mode,
+    ).toBe("auto");
   });
 
   test("a session works while it has agents or background tasks", () => {
@@ -412,6 +504,8 @@ describe("the resume record", () => {
     agents: ["agent-1"],
     tasks: 0,
     mode: null,
+    model: null,
+    finished: true,
     reported: null,
     ...over,
   });
@@ -619,11 +713,42 @@ describe("the resume record", () => {
       );
     });
 
-    test("a mode or a task count of the wrong kind is no record", async () => {
+    test("keeps the model and whether a turn finished", async () => {
+      const state = tempDir();
+      const held = record({ model: "claude-haiku-5-5", finished: false, reported: "plain+model" });
+      await writeResumeRecord(state, held);
+      expect(readResumeRecord(state, SOCKET, "t7")).toEqual(held);
+    });
+
+    test("a record from before the model was kept has none, and counts as finished", async () => {
       const state = tempDir();
       await writeResumeRecord(state, record());
       const file = resumeRecordPath(state, SOCKET, "t7") ?? "";
-      for (const bad of [{ mode: 3 }, { tasks: "1" }]) {
+      const { model: _model, finished: _finished, ...older } = record({ reported: "plain" });
+      writeFileSync(file, JSON.stringify(older));
+      expect(readResumeRecord(state, SOCKET, "t7")).toEqual(
+        record({ model: null, finished: true, reported: "plain" }),
+      );
+    });
+
+    test("a model that is not a plain token reads as none: it never reaches an argv", async () => {
+      const state = tempDir();
+      await writeResumeRecord(state, record());
+      const file = resumeRecordPath(state, SOCKET, "t7") ?? "";
+      writeFileSync(
+        file,
+        JSON.stringify({ ...record(), model: "opus; rm -rf x", finished: false }),
+      );
+      expect(readResumeRecord(state, SOCKET, "t7")).toEqual(
+        record({ model: null, finished: false }),
+      );
+    });
+
+    test("a mode, a task count, a model or a finished flag of the wrong kind is no record", async () => {
+      const state = tempDir();
+      await writeResumeRecord(state, record());
+      const file = resumeRecordPath(state, SOCKET, "t7") ?? "";
+      for (const bad of [{ mode: 3 }, { tasks: "1" }, { model: 3 }, { finished: "yes" }]) {
         writeFileSync(file, JSON.stringify({ ...record(), ...bad }));
         expect(readResumeRecord(state, SOCKET, "t7")).toBeNull();
       }

@@ -33,6 +33,12 @@ in your own terminal after the update; the user guide is [README.md](README.md).
     Manual included, so a looser `defaultMode` never takes over. The mode is recorded at the first
     prompt of a session, so a turn cut before its first end comes back right too. It never passes
     `bypassPermissions`: a restart does not grant that again.
+  - **A lead cut in its first turn comes back on its model.** Claude Code restores a resumed
+    session's model only after a turn has finished, so a lead started with `--model haiku` and cut
+    in its first turn came back on the default model. Until its first turn ends, the lead's resume
+    command carries `--model <id>`, the model its session started with. After that the command
+    leaves it out, so Claude Code's own restore (which follows a `/model` switch) wins. Such a lead
+    still comes back at the model's default effort: the session start does not report one.
   - `herdr start` now keeps each child it starts (`--keep`), and a child comes back with its model
     and effort. It does not pass its brief folder again: Claude Code asks you to trust an added
     folder at every launch, and the conversation already holds the brief.
