@@ -290,6 +290,14 @@ esac
     expect(bundlesFor("SessionStart")).toContain("task-start");
     expect(bundlesFor("SubagentStart")).toEqual(["review-record", "herdr-resume"]);
     expect(bundlesFor("CwdChanged")).toEqual(["herdr-resume"]);
+    // The first prompt is where a new session's permission mode first shows (a session start
+    // names none), so `herdr-resume` hears it before the first turn can be cut.
+    expect(bundlesFor("UserPromptSubmit")).toEqual([
+      "session-name",
+      "tier-view",
+      "user-away",
+      "herdr-resume",
+    ]);
     expect(bundlesFor("SubagentStop")).toEqual([
       "review-record",
       "subagent-background",

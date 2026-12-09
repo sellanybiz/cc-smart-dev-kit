@@ -639,14 +639,21 @@ test("resume starts from the mode the child was launched with when no hook saw a
   expect(launched(w)[launched(w).indexOf("--permission-mode") + 1]).toBe("plan");
 });
 
-test("resume never gives bypassPermissions back, and a record that saw the default passes no mode", async () => {
-  for (const mode of ["bypassPermissions", "default"]) {
-    const w = world();
-    await gone(w, recordOf(w, { mode, child: { ...LAUNCH, mode: "auto" } }));
-    w.rows.t2 = child("t2", { keep: true, pid: 7 });
-    expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
-    expect(launched(w)).not.toContain("--permission-mode");
-  }
+test("resume never gives bypassPermissions back: the command passes no mode", async () => {
+  const w = world();
+  await gone(w, recordOf(w, { mode: "bypassPermissions", child: { ...LAUNCH, mode: "auto" } }));
+  w.rows.t2 = child("t2", { keep: true, pid: 7 });
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
+  expect(launched(w)).not.toContain("--permission-mode");
+});
+
+test("resume gives Manual back, which a hook records as `default`, so a looser defaultMode never takes over", async () => {
+  const w = world();
+  await gone(w, recordOf(w, { mode: "default", child: { ...LAUNCH, mode: "auto" } }));
+  w.rows.t2 = child("t2", { keep: true, pid: 7 });
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
+  const args = launched(w);
+  expect(args[args.indexOf("--permission-mode") + 1]).toBe("manual");
 });
 
 test("resume of a child whose only background work was a shell takes the note's turn", async () => {

@@ -12,7 +12,8 @@ in your own terminal after the update; the user guide is [README.md](README.md).
   the same conversation, the lead and its children alike.
   - A new hook, `herdr-resume`, tells Herdr's core how to resume each session: at every session
     start (so a `/clear` reports the new conversation), and when the session's background agents
-    start or stop (a compaction keeps them), when a turn ends (so a background shell or another
+    start or stop (a compaction keeps them), when a prompt is sent (so a new session's permission
+    mode is known before its first turn), when a turn ends (so a background shell or another
     background task counts as work too, and a change of the permission mode is seen), and when the
     session's folder changes (so a lead that removed the worktree it reported from does not leave
     Herdr a gone folder). A report that fails
@@ -23,12 +24,15 @@ in your own terminal after the update; the user guide is [README.md](README.md).
     one stderr line. It also empties the terminal's token in the commands Claude runs.
   - **A session that was working continues by itself.** One cut off mid-turn continues that turn
     (Claude Code's own interrupted-turn resume). A lead whose background agents or background
-    commands were running takes one turn to check what they finished and start again what is
-    needed. An idle session comes back idle, with nothing re-run.
-  - **A session comes back in the permission mode it was in.** Claude Code starts a resumed session
-    in its default mode, so a lead or child that ran in `auto` stopped on a permission prompt. The
-    resume command now passes `--permission-mode` (`acceptEdits`, `auto`, `manual`, `dontAsk` or
-    `plan`). It never passes `bypassPermissions`: a restart does not grant that again.
+    commands were running takes one turn to check what the background work finished and start
+    again what is needed. An idle session comes back idle, with nothing re-run.
+  - **A session comes back in the permission mode it was in.** A resume does not always restore
+    the mode (it follows your settings' `defaultMode` for a session that ended in Manual, and a lead
+    or child that ran in `auto` came back in Manual and stopped on a permission prompt). The resume
+    command now passes `--permission-mode` (`acceptEdits`, `auto`, `manual`, `dontAsk` or `plan`),
+    Manual included, so a looser `defaultMode` never takes over. The mode is recorded at the first
+    prompt of a session, so a turn cut before its first end comes back right too. It never passes
+    `bypassPermissions`: a restart does not grant that again.
   - `herdr start` now keeps each child it starts (`--keep`), and a child comes back with its model
     and effort. It does not pass its brief folder again: Claude Code asks you to trust an added
     folder at every launch, and the conversation already holds the brief.

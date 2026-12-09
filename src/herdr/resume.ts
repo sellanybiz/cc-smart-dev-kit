@@ -150,9 +150,9 @@ export const RESUME_PROMPT_ENV = "CLAUDE_CODE_RESUME_PROMPT";
 export const RESUME_NOTE =
   "Continue from where you left off. This session was resumed after a restart or power cut: commands and agents it had running stopped; check their state and start again what is still needed.";
 
-/** The one turn a session takes when its background agents were running at the cut. One line. */
+/** The one turn a session takes when its background work was running at the cut. One line. */
 export const BACKGROUND_NOTE =
-  "This session was resumed after a restart or power cut while its background agents were running; they stopped. Check what they finished (git, your tasks) and start again what is still needed. If nothing was left, say so in one line and wait.";
+  "This session was resumed after a restart or power cut while its background work was running; it stopped. Check what it finished (git, your tasks) and start again what is still needed. If nothing was left, say so in one line and wait.";
 
 /** The model and effort a kit child's `claude` runs on, at a first start and at a resume. */
 function childModelFlags(child: HerdrChildLaunch): string[] {
@@ -171,10 +171,11 @@ export function childClaudeFlags(child: HerdrChildLaunch): string[] {
 
 /**
  * The permission modes a resume gives back, as `claude --permission-mode` names them. A hook's
- * `default` is Manual (`manual` is its flag), which a resume comes back in anyway, so it is not
- * listed. `bypassPermissions` is never given back: a resume must not grant it again without the
- * person's yes, so a session that ran in it resumes in the default mode. Any other value is one
- * this build does not know, and is left out. Similar to `words.ts:HERDR_MODES`; not shared yet:
+ * `default` is Manual (`manual` is its flag): it is given back too, since a resume follows the
+ * settings' `defaultMode` when a session ends in Manual, and that may be looser (the sessions
+ * page, "Permission mode on resume"). `bypassPermissions` is never given back: a resume must not
+ * grant it again without the person's yes. Any other value is one this build does not know, and
+ * is left out. Similar to `words.ts:HERDR_MODES`; not shared yet:
  * that list is what `herdr start --mode` accepts (it reads Manual as `default`), and its module
  * pulls the CLI parser and the model tables into this zod-free hook bundle (code-structure § 5).
  */
@@ -183,7 +184,8 @@ export type RestorableMode = (typeof RESTORABLE_MODES)[number];
 
 /** The mode a resume command passes, or null when the session's mode is not one it gives back. */
 export function restorableMode(mode: string | null | undefined): RestorableMode | null {
-  return RESTORABLE_MODES.find((one) => one === mode) ?? null;
+  const flag = mode === "default" ? "manual" : mode;
+  return RESTORABLE_MODES.find((one) => one === flag) ?? null;
 }
 
 /** What a resume command is for: the work the session had (`background`) and its permission mode. */
@@ -199,7 +201,7 @@ export interface ResumeCommand {
  * effort. Without background work a session cut off mid-turn continues with `RESUME_NOTE` and an
  * idle one comes back idle; with it the session takes one turn on `BACKGROUND_NOTE`, since a
  * finished turn with work running would not continue by itself. The session's permission mode
- * comes back with it (`restorableMode`): Claude Code starts a resumed session in its default mode.
+ * comes back with it (`restorableMode`): a resume does not always restore the mode it ended in.
  * A lead's start that continues the plan's conversation gives `restart` instead: this call's
  * permission mode and brief folder, and its own first message (the lead's current brief) in place
  * of both notes.
@@ -340,7 +342,10 @@ function resumeRecordOf(text: string): ResumeRecord | null {
   const cwd = stringField(fields.cwd);
   const socket = stringField(fields.socket);
   const address = stringField(fields.address);
-  const { at, pid, name, labels, child, agents, reported } = fields;
+  const { at, pid, name, labels, child, agents } = fields;
+  // A command this build does not know (a record a newer build wrote) reads as nothing reported:
+  // the next event sends the right one, and the rest of the record stays.
+  const reported = isReportedCommand(fields.reported) ? fields.reported : null;
   // A record a build before `tasks` and `mode` wrote has neither: no tasks, and no mode seen.
   const tasks = fields.tasks ?? 0;
   const mode = fields.mode ?? null;
@@ -358,8 +363,7 @@ function resumeRecordOf(text: string): ResumeRecord | null {
     !Array.isArray(agents) ||
     !agents.every((one) => typeof one === "string") ||
     typeof tasks !== "number" ||
-    (mode !== null && typeof mode !== "string") ||
-    (reported !== null && !isReportedCommand(reported))
+    (mode !== null && typeof mode !== "string")
   )
     return null;
   return {

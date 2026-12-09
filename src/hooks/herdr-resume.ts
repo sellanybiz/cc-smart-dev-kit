@@ -1,7 +1,8 @@
 /**
- * SessionStart, SubagentStart, SubagentStop, Stop, CwdChanged: tells Herdr's core how to resume
- * this Claude session, and keeps the kit's resume record (`src/herdr/resume.ts` is the contract;
- * the design is `docs/design/herdr.md` § Coming back after a restart).
+ * SessionStart, UserPromptSubmit, SubagentStart, SubagentStop, Stop, CwdChanged: tells Herdr's
+ * core how to resume this Claude session, and keeps the kit's resume record
+ * (`src/herdr/resume.ts` is the contract; the design is `docs/design/herdr.md` § Coming back
+ * after a restart).
  *
  * Herdr's core (hc) gives each terminal an `OSC7577_TOKEN`. A program that writes an OSC 7577
  * report to the terminal's pty tells hc the command that brings it back, and hc runs that
@@ -9,13 +10,16 @@
  * `claude --resume <session id>` (`resumeArgv`), at every session start (so `/clear` and a
  * resumed start report the new id), when the session's background work starts or ends (the
  * command differs while it runs: its agents, and the background tasks a Stop or SubagentStop
- * lists), when the session's permission mode changes (the command passes the mode back) and when
- * its folder changes (hc opens a shell when the reported folder is gone, so a folder that is gone
- * is never reported: the event's own folder stands in, and with none that exists nothing is
- * sent). Only a session start may change which session the record holds: a subagent or a folder
+ * lists), when the session's permission mode changes (the command passes the mode back: a session
+ * start names none, so the first prompt is where a new session's mode first shows, before its
+ * first turn can be cut) and when its folder changes (hc opens a shell when the reported folder
+ * is gone, so a folder that is gone is never reported: the event's own folder stands in, and with
+ * none that exists nothing is sent). Only a session start may change which session the record holds: a subagent or a folder
  * change of another session than Claude's own record names is not this terminal's business (a
- * background agent that outlives a `/clear` must not undo it). A Stop comes every turn: with
- * nothing changed it reads the record and ends, with no lock, write or report.
+ * background agent that outlives a `/clear` must not undo it). A prompt and a Stop come every
+ * turn: with nothing changed they read the record and end, with no terminal lookup, lock, write or
+ * report. A prompt starts a turn, which is not background work: it leaves the agents and tasks as
+ * they were. It adds no context to the prompt and never blocks it.
  *
  * **It acts only for its own Claude.** The token, the terminal id and the core's socket must be
  * set, a person must see the session, and the platform must not be Windows (it has no pty for
@@ -259,14 +263,15 @@ function tasksAfter(event: string, before: number, input: HookInput): number {
 }
 
 /**
- * The permission mode the hook sees now: the input's own, from the session's own events. A
- * subagent's events are left out: it may run in another mode than the session. A session start
- * names none (proved live on 2.1.340), and then the record's value stands.
+ * The permission mode the hook sees now: the input's own, from the session's own events (a prompt
+ * or a Stop). Any event that names an agent is left out, a subagent's start or stop or a
+ * teammate's own prompt: it may run in another mode than the session. A session start names none
+ * (proved live on 2.1.340), and then the record's value stands.
  */
 function liveMode(event: string, input: HookInput): string | null {
-  return event === "SubagentStart" || event === "SubagentStop"
-    ? null
-    : stringField(input.permission_mode);
+  const ofAnAgent =
+    event === "SubagentStart" || event === "SubagentStop" || stringField(input.agent_id) !== null;
+  return ofAnAgent ? null : stringField(input.permission_mode);
 }
 
 /** What one terminal's record and report are made of. */
@@ -275,7 +280,6 @@ interface Terminal {
   address: string;
   socket: string;
   pid: number;
-  device: string;
   /** Claude's own session record: the session it holds and the folder it works in. */
   session: SessionRecord;
 }
@@ -287,6 +291,7 @@ interface Terminal {
  */
 function sendReport(
   terminal: Terminal,
+  device: string,
   facts: ResumeFacts,
   report: { sessionId: string; cwd: string; child: HerdrChildLaunch | null },
   command: ResumeCommand,
@@ -300,7 +305,7 @@ function sendReport(
   });
   if (frame === null) return "hc would refuse the resume report, so none is sent";
   try {
-    facts.send(terminal.device, frame);
+    facts.send(device, frame);
   } catch (error) {
     return `the resume report cannot be sent (${messageOf(error)})`;
   }
@@ -324,6 +329,8 @@ async function recordAndReport(
   terminal: Terminal,
   facts: ResumeFacts,
 ): Promise<string | null> {
+  // Set before the lock is taken; only a report that goes out reads it.
+  let device = "";
   const { env, paths, nowMs } = context;
   const { session } = terminal;
   const sessionId = stringField(input.session_id);
@@ -399,7 +406,7 @@ async function recordAndReport(
     return {
       record,
       afterWrite: () => {
-        const problem = sendReport(terminal, facts, { sessionId, cwd, child }, command);
+        const problem = sendReport(terminal, device, facts, { sessionId, cwd, child }, command);
         return {
           answer: problem,
           ...(problem === null ? { update: { ...record, reported: wanted } } : {}),
@@ -408,14 +415,19 @@ async function recordAndReport(
     };
   };
 
-  // A Stop comes every turn, and most events change nothing: they read the record and stop, and
-  // only a change takes the lock (and then decides again from what it finds under it).
+  // A prompt and a Stop come every turn, and most change nothing: they read the record and stop,
+  // and only a change takes the lock (and then decides again from what it finds under it). The
+  // terminal is looked up only once something may change (macOS runs `ps` for it), and a process
+  // with none writes nothing.
   const noFolder = cwd === undefined ? noFolderToReport(first) : null;
-  if (
+  const unchanged =
     event !== "SessionStart" &&
-    decide(readResumeRecord(paths.stateDir, terminal.socket, terminal.address)).record === null
-  )
-    return noFolder;
+    decide(readResumeRecord(paths.stateDir, terminal.socket, terminal.address)).record === null;
+  if (unchanged && noFolder === null) return null;
+  const found = facts.terminalOf(terminal.pid);
+  if (found === null) return null;
+  device = found;
+  if (unchanged) return noFolder;
   const budget = startBudget(env, Date.now, HERDR_RESUME_HOOK_TIMEOUT_MS, nowMs);
   try {
     const answer = await updateResumeRecord(
@@ -472,13 +484,12 @@ export async function resumeReport(
         `Claude Code has no session record for process ${String(pid)} yet, so nothing is reported`,
       );
     }
-    const device = pid !== null && session?.kind === "interactive" ? facts.terminalOf(pid) : null;
-    if (pid !== null && session !== null && device !== null) {
+    if (pid !== null && session?.kind === "interactive") {
       const problem = await recordAndReport(
         input,
         event,
         context,
-        { token, address, socket, pid, device, session },
+        { token, address, socket, pid, session },
         facts,
       );
       if (problem !== null) problems.push(problem);

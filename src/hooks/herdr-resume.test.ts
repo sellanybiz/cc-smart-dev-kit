@@ -71,6 +71,15 @@ const RESUME_ARGV = [
 ];
 const BACKGROUND_ARGV = ["env", "claude", "--resume", SESSION, BACKGROUND_NOTE];
 
+const task = (over: Record<string, unknown> = {}) => ({
+  id: "bash-1",
+  type: "shell",
+  status: "running",
+  description: "sleep 600",
+  command: "sleep 600",
+  ...over,
+});
+
 interface World {
   env: Record<string, string>;
   /** The folder the session works in, a git repo. */
@@ -188,6 +197,22 @@ describe("when it stays silent: nothing is sent and nothing is kept", () => {
     expect(await w.run("SessionStart", { source: "startup" })).toEqual({});
     expect(w.sent).toEqual([]);
     expect(w.record()).toBeNull();
+  });
+});
+
+describe("a process with no terminal", () => {
+  test("is asked for its terminal once, and an event that would change the record then keeps nothing", async () => {
+    const w = world({ terminal: null });
+    const asked = { count: 0 };
+    const terminalOf = w.facts.terminalOf;
+    w.facts.terminalOf = (pid) => {
+      asked.count += 1;
+      return terminalOf(pid);
+    };
+    expect(await w.run("Stop", { permission_mode: "auto" })).toEqual({});
+    expect(w.sent).toEqual([]);
+    expect(w.record()).toBeNull();
+    expect(asked.count).toBe(1);
   });
 });
 
@@ -505,15 +530,6 @@ describe("background agents", () => {
 });
 
 describe("background tasks other than subagents (Stop and SubagentStop carry them)", () => {
-  const task = (over: Record<string, unknown> = {}) => ({
-    id: "bash-1",
-    type: "shell",
-    status: "running",
-    description: "sleep 600",
-    command: "sleep 600",
-    ...over,
-  });
-
   test("a Stop that lists a running shell makes the session work: the background command goes out", async () => {
     const w = world();
     await w.run("SessionStart", { source: "startup" });
@@ -568,12 +584,18 @@ describe("background tasks other than subagents (Stop and SubagentStop carry the
     expect(w.record()?.tasks).toBe(2);
   });
 
-  test("a Stop that changes nothing reads the record and ends: no lock, no write, no report", async () => {
+  test("a Stop that changes nothing reads the record and ends: no lock, no write, no report, no terminal lookup", async () => {
     const w = world();
     await w.run("SessionStart", { source: "startup" });
     await w.run("Stop", { background_tasks: [task()] });
     const kept = w.record();
     w.clock.now += 5_000;
+    const terminalOf = w.facts.terminalOf;
+    const asked = { count: 0 };
+    w.facts.terminalOf = (pid) => {
+      asked.count += 1;
+      return terminalOf(pid);
+    };
     // Another run holds the record's lock: a Stop that needed it would wait and then fail.
     const stopped = await withLock(resumeLockFolder(w.stateDir, SOCKET, ADDRESS), () =>
       w.run("Stop", { background_tasks: [task()] }),
@@ -581,6 +603,7 @@ describe("background tasks other than subagents (Stop and SubagentStop carry the
     expect(stopped).toEqual({});
     expect(w.record()).toEqual(kept);
     expect(w.sent).toHaveLength(2);
+    expect(asked.count).toBe(0);
   });
 
   test("a SubagentStop lists the stopping agent itself: it is not a task that keeps the session working", async () => {
@@ -652,7 +675,7 @@ describe("the permission mode", () => {
   /** The plain resume command with `--permission-mode <mode>` at its end. */
   const withMode = (mode: string) => [...RESUME_ARGV, "--permission-mode", mode];
 
-  test("a session start names none, so the first report has no flag and the record no mode", async () => {
+  test("a session start names none, so the first report has no flag and the record no mode (the first prompt gives it)", async () => {
     const w = world();
     await w.run("SessionStart", { source: "startup" });
     expect(w.sent.map((one) => one.bytes)).toEqual([report(RESUME_ARGV, w.repo)]);
@@ -681,13 +704,19 @@ describe("the permission mode", () => {
     expect(w.record()).toMatchObject({ mode: "plan", reported: "plain:plan" });
   });
 
+  test("Manual, which a hook names `default`, is given back as `manual`: a looser defaultMode never takes over", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    await w.run("Stop", { permission_mode: "default" });
+    expect(w.sent.at(-1)?.bytes).toBe(report(withMode("manual"), w.repo));
+    expect(w.record()).toMatchObject({ mode: "default", reported: "plain:manual" });
+    await w.run("Stop", { permission_mode: "default" });
+    expect(w.sent).toHaveLength(2);
+  });
+
   test("a mode that is not given back changes the command only when it takes a flag away", async () => {
     const w = world();
     await w.run("SessionStart", { source: "startup" });
-    // Manual arrives as `default`: the command has no flag, as it had none.
-    await w.run("Stop", { permission_mode: "default" });
-    expect(w.sent).toHaveLength(1);
-    expect(w.record()).toMatchObject({ mode: "default", reported: "plain" });
     await w.run("Stop", { permission_mode: "auto" });
     expect(w.sent).toHaveLength(2);
     // bypassPermissions is never given back: hc is told the command without the flag.
@@ -695,8 +724,9 @@ describe("the permission mode", () => {
     expect(w.sent.at(-1)?.bytes).toBe(report(RESUME_ARGV, w.repo));
     expect(w.record()).toMatchObject({ mode: "bypassPermissions", reported: "plain" });
     // From one such mode to another, hc already holds the right command.
-    await w.run("Stop", { permission_mode: "default" });
+    await w.run("Stop", { permission_mode: "somethingNew" });
     expect(w.sent).toHaveLength(3);
+    expect(w.record()).toMatchObject({ mode: "somethingNew", reported: "plain" });
   });
 
   test("a mode and the background work are one command: either changing reports again", async () => {
@@ -778,6 +808,70 @@ describe("the permission mode", () => {
     expect(w.record()?.mode).toBe("auto");
   });
 
+  test("nor is the mode of any event that names an agent: a teammate's or subagent's prompt or stop", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    await w.run("Stop", { permission_mode: "auto" });
+    await w.run("UserPromptSubmit", { agent_id: "a1", permission_mode: "plan" });
+    await w.run("Stop", { agent_id: "a1", permission_mode: "plan" });
+    expect(w.record()?.mode).toBe("auto");
+    expect(w.sent).toHaveLength(2);
+  });
+
+  describe("UserPromptSubmit: the first turn already has its mode", () => {
+    test("a prompt records the mode and reports it before the turn runs, as quiet as a Stop", async () => {
+      const w = world();
+      await w.run("SessionStart", { source: "startup" });
+      expect(await w.run("UserPromptSubmit", { permission_mode: "auto", prompt: "go" })).toEqual(
+        {},
+      );
+      expect(w.sent.at(-1)?.bytes).toBe(report(withMode("auto"), w.repo));
+      expect(w.record()).toMatchObject({ mode: "auto", reported: "plain:auto" });
+    });
+
+    test("a prompt that changes nothing reads the record and ends: no lock, no write, no report, no terminal lookup", async () => {
+      const w = world();
+      await w.run("SessionStart", { source: "startup" });
+      await w.run("UserPromptSubmit", { permission_mode: "auto" });
+      const kept = w.record();
+      w.clock.now += 5_000;
+      const terminalOf = w.facts.terminalOf;
+      const asked = { count: 0 };
+      w.facts.terminalOf = (pid) => {
+        asked.count += 1;
+        return terminalOf(pid);
+      };
+      const prompted = await withLock(resumeLockFolder(w.stateDir, SOCKET, ADDRESS), () =>
+        w.run("UserPromptSubmit", { permission_mode: "auto" }),
+      );
+      expect(prompted).toEqual({});
+      expect(w.record()).toEqual(kept);
+      expect(w.sent).toHaveLength(2);
+      expect(asked.count).toBe(0);
+    });
+
+    test("a prompt leaves the work as it was: a turn starting is not background work, and it ends none", async () => {
+      const w = world();
+      await w.run("SessionStart", { source: "startup" });
+      await w.run("SubagentStart", { agent_id: "a1" });
+      await w.run("Stop", { background_tasks: [task()] });
+      await w.run("UserPromptSubmit", { permission_mode: "auto", background_tasks: [] });
+      expect(w.record()).toMatchObject({ agents: ["a1"], tasks: 1, reported: "background:auto" });
+      const plain = world();
+      await plain.run("SessionStart", { source: "startup" });
+      await plain.run("UserPromptSubmit", { permission_mode: "plan" });
+      expect(plain.record()).toMatchObject({ agents: [], tasks: 0, reported: "plain:plan" });
+    });
+
+    test("a prompt of a session this terminal does not hold changes nothing", async () => {
+      const w = world();
+      await w.run("SessionStart", { source: "startup" });
+      await w.run("UserPromptSubmit", { session_id: "another", permission_mode: "plan" });
+      expect(w.record()?.mode).toBeNull();
+      expect(w.sent).toHaveLength(1);
+    });
+  });
+
   describe("a kit child", () => {
     const launch = (mode: string): HerdrChildLaunch & { worktree: string } => ({
       v: 1,
@@ -810,12 +904,16 @@ describe("the permission mode", () => {
         report(argvOf(child, "--permission-mode", "auto"), child.worktree),
       ]);
       expect(w.record()?.mode).toBe("auto");
-      // The person moved it to Manual: that is now the mode, and the flag goes.
+      // The person moved it to Manual: that is now the mode, and the flag says so.
       await w.run("Stop", { permission_mode: "default" });
-      expect(w.sent.at(-1)?.bytes).toBe(report(argvOf(child), child.worktree));
+      expect(w.sent.at(-1)?.bytes).toBe(
+        report(argvOf(child, "--permission-mode", "manual"), child.worktree),
+      );
       // A restart does not bring the launch mode back over the live one.
       await w.run("SessionStart", { source: "resume" });
-      expect(w.sent.at(-1)?.bytes).toBe(report(argvOf(child), child.worktree));
+      expect(w.sent.at(-1)?.bytes).toBe(
+        report(argvOf(child, "--permission-mode", "manual"), child.worktree),
+      );
       expect(w.record()?.mode).toBe("default");
     });
   });
