@@ -28,6 +28,7 @@ export const HERDR_VERBS = [
   "report",
   "adopt",
   "stop",
+  "resume",
   "machines",
 ] as const;
 const USAGE_LINES = {
@@ -40,6 +41,7 @@ const USAGE_LINES = {
   report: "report <text>",
   adopt: "adopt",
   stop: "stop <terminal>",
+  resume: "resume <terminal>",
   machines: "machines [list | allow <name> | forget <name> | production <name>]",
 } as const;
 export const HERDR_USAGE = HERDR_VERBS.map(
@@ -124,6 +126,7 @@ export type HerdrArgs =
   | { verb: "report"; text: string }
   | { verb: "adopt" }
   | { verb: "stop"; target: string }
+  | { verb: "resume"; target: string }
   | { verb: "machines"; action: "list" }
   | { verb: "machines"; action: "allow" | "forget" | "production"; name: string };
 function isBriefFileArg(arg: string): boolean {
@@ -298,6 +301,7 @@ export function parseHerdrArgs(args: string[]): HerdrArgs | { error: string } {
     case "adopt":
       return p.length ? fail("adopt takes no arguments.") : { verb };
     case "stop":
+    case "resume":
       return p.length === 1 ? { verb, target } : fail("Give one terminal.");
     case "send": {
       const briefFile = o.get(BRIEF_FILE);

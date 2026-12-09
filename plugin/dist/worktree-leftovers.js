@@ -570,7 +570,7 @@ import { dirname as dirname5, join as join7 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.0.0",
+  version: "7.1.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -587,7 +587,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "cd557fdd80feaa20e29f56fa34ef471daca166fbe1740996ac34e86377e344f2";
+var PARSER_FINGERPRINT = "241c1f71744a8c81e1e918530c1a7046cea53657648dc4a2545d39e600beecb4";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -6719,6 +6719,13 @@ import { join as join12 } from "path";
 
 // src/jobs/ancestry.ts
 import { readFileSync as readFileSync9 } from "fs";
+
+// src/worktrees/machine-facts.ts
+var OUR_TOOLS = new Set(["git", "docker", "ps", "powershell", "pgrep"]);
+var SHELL_NAMES = new Set(["sh", "bash", "zsh", "dash", "fish", "ksh", "pwsh", "powershell"]);
+var LIST_PROGRAMS = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " + "Get-CimInstance Win32_Process | Where-Object ExecutablePath | " + 'ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.ExecutablePath)" }';
+
+// src/jobs/ancestry.ts
 function readProcStat(pid) {
   try {
     return readFileSync9(`/proc/${String(pid)}/stat`, "utf8");
@@ -6737,7 +6744,7 @@ function parseSessionRecord(json) {
   }
   if (typeof value !== "object" || value === null)
     return null;
-  const { cwd, name, pid, sessionId, procStart } = value;
+  const { cwd, name, pid, sessionId, kind, procStart } = value;
   if (typeof cwd !== "string" || typeof pid !== "number" || typeof sessionId !== "string") {
     return null;
   }
@@ -6746,6 +6753,7 @@ function parseSessionRecord(json) {
     sessionId,
     cwd,
     name: typeof name === "string" ? name : sessionId.slice(0, 8),
+    ...typeof kind === "string" ? { kind } : {},
     ...typeof procStart === "string" ? { procStart } : {}
   };
 }

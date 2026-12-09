@@ -82,11 +82,19 @@ function procStartTime(pid: number): string | null {
   }
 }
 
+/**
+ * What `ps` is given: its search path and the plain locale its date is read in, and nothing else.
+ * The whole environment would hand a program that has no use for it every token in it.
+ */
+function psEnvironment(env: NodeJS.ProcessEnv): Record<string, string> {
+  return { ...(env.PATH === undefined ? {} : { PATH: env.PATH }), LC_ALL: "C" };
+}
+
 /** `ps -o lstart=`: the start date of the process, where there is no /proc (macOS). */
 function psStartTime(pid: number): string | null {
   try {
     const result = Bun.spawnSync(["ps", "-o", "lstart=", "-p", String(pid)], {
-      env: { ...process.env, LC_ALL: "C" },
+      env: psEnvironment(process.env),
       stdout: "pipe",
       stderr: "ignore",
     });
@@ -307,7 +315,8 @@ export function lockIsHeld(stateDir: string, fallbackStaleMs = FALLBACK_STALE_MS
  * The lock holds the pid, the start time of that process, the host name and the pid
  * namespace. It is taken over only when its holder is gone (isStale), so a long run keeps
  * it, also one that is busy with synchronous work. A waiting run tries until `waitMs`,
- * then says who holds it.
+ * then says who holds it. When `stateDir` is removed while it waits (a sweep of empty
+ * folders), it makes the folder again and goes on.
  */
 export async function withLock<T>(
   stateDir: string,
@@ -323,7 +332,17 @@ export async function withLock<T>(
 
   for (;;) {
     mine.time = Date.now();
-    if (tryCreate(file, mine, mode)) break;
+    let created: boolean;
+    try {
+      created = tryCreate(file, mine, mode);
+    } catch (error) {
+      // Another run removed the folder while this one waited (a sweep of empty folders): make
+      // it again and try again, within the same wait.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" || Date.now() > deadline) throw error;
+      mkdirSync(stateDir, { recursive: true });
+      continue;
+    }
+    if (created) break;
     const held = readHeld(file);
     if (held === null) continue; // released just now: try again at once
     if (isStale(held, fallbackStaleMs) && takeOverStale(file, held, fallbackStaleMs, mode)) {

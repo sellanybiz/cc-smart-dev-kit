@@ -7,6 +7,7 @@
 import { PLUGIN, VERSION } from "../build-info";
 import { cliPaths } from "../cli/paths";
 import { startDetached } from "../hooks/detached";
+import { sessionPid } from "../hooks/session-pid";
 import { startPortalAtSessionStart } from "../portal/session-start";
 import { pluginFolderBeside } from "../setup/bun-config";
 import { findUserInstall } from "../setup/installed-plugins";
@@ -23,12 +24,6 @@ import {
 
 const env = process.env;
 const paths = cliPaths(env);
-
-/** The Claude session's process: Claude Code sets CLAUDE_PID for its hooks; else the parent. */
-function sessionPid(): null | number {
-  const pid = Number(env.CLAUDE_PID ?? process.ppid);
-  return Number.isInteger(pid) && pid > 1 ? pid : null;
-}
 
 if (process.argv.includes("--background")) {
   const which = (command: string) => Bun.which(command, { PATH: env.PATH ?? "" });
@@ -49,7 +44,7 @@ if (process.argv.includes("--background")) {
       paths,
       env,
       nowMs: Date.now(),
-      sessionPid: sessionPid(),
+      sessionPid: sessionPid(env, process.ppid),
       source,
       version: VERSION,
       spawnBackground: () => {

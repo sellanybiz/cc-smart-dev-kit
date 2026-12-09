@@ -7,7 +7,7 @@ var COMMAND = "cc-smart-dev-kit";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.0.0",
+  version: "7.1.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -188,6 +188,12 @@ function startDetached(platform, argv, options) {
   } catch (error) {
     options.onError(error instanceof Error ? error.message : String(error));
   }
+}
+
+// src/hooks/session-pid.ts
+function sessionPid(env, ppid) {
+  const pid = Number(env.CLAUDE_PID ?? ppid);
+  return Number.isInteger(pid) && pid > 1 ? pid : null;
 }
 
 // src/portal/session-start.ts
@@ -581,10 +587,13 @@ function procStartTime(pid) {
     return null;
   }
 }
+function psEnvironment(env) {
+  return { ...env.PATH === undefined ? {} : { PATH: env.PATH }, LC_ALL: "C" };
+}
 function psStartTime(pid) {
   try {
     const result = Bun.spawnSync(["ps", "-o", "lstart=", "-p", String(pid)], {
-      env: { ...process.env, LC_ALL: "C" },
+      env: psEnvironment(process.env),
       stdout: "pipe",
       stderr: "ignore"
     });
@@ -747,7 +756,16 @@ async function withLock(stateDir, fn, options = {}) {
   const mode = options.mode ?? 384;
   for (;; ) {
     mine.time = Date.now();
-    if (tryCreate(file, mine, mode))
+    let created;
+    try {
+      created = tryCreate(file, mine, mode);
+    } catch (error) {
+      if (error.code !== "ENOENT" || Date.now() > deadline)
+        throw error;
+      mkdirSync2(stateDir, { recursive: true });
+      continue;
+    }
+    if (created)
       break;
     const held = readHeld(file);
     if (held === null)
@@ -9743,10 +9761,6 @@ function startPortalAtSessionStart(deps) {
 // src/entries/update-check.ts
 var env = process.env;
 var paths = cliPaths(env);
-function sessionPid() {
-  const pid = Number(env.CLAUDE_PID ?? process.ppid);
-  return Number.isInteger(pid) && pid > 1 ? pid : null;
-}
 if (process.argv.includes("--background")) {
   const which = (command) => Bun.which(command, { PATH: env.PATH ?? "" });
   const run = capturingRunner(env, paths.home);
@@ -9765,7 +9779,7 @@ if (process.argv.includes("--background")) {
       paths,
       env,
       nowMs: Date.now(),
-      sessionPid: sessionPid(),
+      sessionPid: sessionPid(env, process.ppid),
       source,
       version: VERSION,
       spawnBackground: () => {

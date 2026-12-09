@@ -14,8 +14,20 @@ import type { CliPaths } from "../cli/paths";
 import { createOut } from "../cli/ui/out";
 import { terminalPrompts } from "../cli/ui/prompt";
 import { currentTerminal } from "../cli/ui/terminal";
+import {
+  coreStopped,
+  HcError,
+  type HcRunner,
+  hcGet,
+  hcRunnerWith,
+  type Terminal,
+  terminalEnded,
+} from "../herdr/hc";
+import { KIT_INDEPENDENT, KIT_LEAD } from "../herdr/labels";
+import { holdsClaudeSession } from "../herdr/pane-life";
+import { listResumeRecords, type ResumeRecord } from "../herdr/resume";
 import { type ListedWorktree, listWorktrees, realPath } from "../hooks/git";
-import { liveSessions } from "../hooks/sessions";
+import { liveSessions, sessionRecordOf } from "../hooks/sessions";
 import { callClaude, findClaude } from "../machine/claude";
 import { locateCheckout } from "../project/resolve";
 import { atomicWrite } from "../setup/write";
@@ -31,6 +43,8 @@ import {
   closedWithWindow,
   describeSession,
   desktopLaunch,
+  HERDR_HOLD_WORDS,
+  type HerdrHold,
   isSessionId,
   pickReopenTerminal,
   type SavedSession,
@@ -220,9 +234,125 @@ export function markOpened(stateDir: string, id: string, now: number): void {
   }
 }
 
+/**
+ * hc, asked about the core that holds a terminal: the socket a resume record names (`HC_SOCKET`
+ * is the variable hc's client reads). A socket that is gone is a core that is down, and hc is not
+ * run: it starts a stopped core, and a read of the sessions must not.
+ */
+export function hcOnSocket(socket: string): HcRunner {
+  return (args, opts) => {
+    if (coreStopped(socket))
+      throw new HcError("unreachable", `The core at ${socket} is not running.`);
+    return hcRunnerWith({ ...process.env, HC_SOCKET: socket })(args, opts);
+  };
+}
+
+/** What the Herdr resume records say of the sessions that could be opened again. */
+interface HerdrView {
+  /** The sessions Herdr brings back by itself, and why `--open` leaves them. */
+  holds: Map<string, HerdrHold>;
+  /** The newest terminal of a linked child, by session id: `herdr resume` brings it back. */
+  linked: Map<string, string>;
+}
+
+/**
+ * Whether the Claude process of a terminal that runs Claude runs another session than the one
+ * the record names. Claude Code's own record of that process (`<config>/sessions/<pid>.json`)
+ * says which session it runs. A process with no record there, one whose record cannot be read,
+ * and a terminal hc gives no process for (a launch on its way) are no proof of another session.
+ */
+function runsOtherSession(
+  record: ResumeRecord,
+  terminal: Terminal,
+  claudeConfigDir: string,
+): boolean {
+  const pids = new Set([terminal.foreground?.pid, terminal.pid].filter((pid) => pid != null));
+  for (const pid of pids) {
+    try {
+      const running = sessionRecordOf(claudeConfigDir, pid);
+      if (running !== null) return running.sessionId !== record.sessionId;
+    } catch {
+      // A record that cannot be read says nothing: Herdr keeps the session.
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether Herdr brings this record's session back. A terminal that holds a Claude session
+ * (`holdsClaudeSession`: Claude runs in it, or it is kept and on its way back) is `pane`; without
+ * `keep` Herdr brings nothing back, so a shell prompt or an exited Claude there holds nothing. A core
+ * that is down or does not answer is `core`, and so is a core whose socket is there while hc
+ * cannot run here: a core may run and bring the session back, and a second copy beside it would
+ * fight the first. A terminal the core does not list, a finished one, a shell and one that runs
+ * another session are no one's to bring back. `answered` takes the labels hc gives for the terminal.
+ */
+function holdOf(
+  record: ResumeRecord,
+  hcOn: (socket: string) => HcRunner,
+  downCores: Set<string>,
+  claudeConfigDir: string,
+  answered: Record<string, string>,
+): HerdrHold | null {
+  if (downCores.has(record.socket)) return "core";
+  try {
+    const terminal = hcGet(hcOn(record.socket), record.address);
+    Object.assign(answered, terminal.labels);
+    if (!holdsClaudeSession(terminal)) return null;
+    return runsOtherSession(record, terminal, claudeConfigDir) ? null : "pane";
+  } catch (error) {
+    if (!(error instanceof HcError)) throw error;
+    if (terminalEnded(error)) return null;
+    downCores.add(record.socket);
+    return "core";
+  }
+}
+
+/**
+ * Whether a record is a lead's child, the one rule `herdr resume` owns a record by: a lead label,
+ * and not independent. The record's labels and the ones hc gave for the terminal both count. The
+ * launch facts do not: an independent session has them too.
+ */
+function isLinkedChild(record: ResumeRecord, answered: Record<string, string>): boolean {
+  const labels = { ...record.labels, ...answered };
+  return !!labels[KIT_LEAD] && !labels[KIT_INDEPENDENT];
+}
+
+/**
+ * Asks each record's core about its terminal, for the records that name one of `candidates`
+ * (sessions used in the last `PIN_HOURS`). A core that fails to answer is asked once: its
+ * sessions come back when it starts. That promise ends with the candidate list: a session the
+ * core has not brought back for `PIN_HOURS` is no longer listed. The record's own age is no
+ * measure: a lead's record is written only when its session starts or its agents change.
+ */
+function readHerdr(
+  records: readonly ResumeRecord[],
+  candidates: ReadonlySet<string>,
+  hcOn: (socket: string) => HcRunner,
+  claudeConfigDir: string,
+): HerdrView {
+  const view: HerdrView = { holds: new Map(), linked: new Map() };
+  const downCores = new Set<string>();
+  const newestFirst = records
+    .filter((record) => candidates.has(record.sessionId))
+    .sort((a, b) => b.at - a.at);
+  for (const record of newestFirst) {
+    const answered: Record<string, string> = {};
+    const hold = holdOf(record, hcOn, downCores, claudeConfigDir, answered);
+    // A terminal that has it beats a core that is down.
+    if (hold !== null && (hold === "pane" || !view.holds.has(record.sessionId)))
+      view.holds.set(record.sessionId, hold);
+    if (isLinkedChild(record, answered) && !view.linked.has(record.sessionId))
+      view.linked.set(record.sessionId, record.address);
+  }
+  return view;
+}
+
 export interface SessionsDeps {
   agents?: () => null | SessionAgentRow[];
   confirm?: (question: string) => boolean;
+  /** hc on the core behind a socket (`hcOnSocket`); tests give a fake. */
+  hcOnSocket?: (socket: string) => HcRunner;
   runClaude?: (args: string[]) => number;
   /** Runs a command and says whether it worked; the opener never reads a terminal. */
   spawnDetached: (argv: string[]) => { exited: Promise<number> };
@@ -441,14 +571,29 @@ export async function runSessions(
     }
   }
   const running = openNow();
+  const herdr = readHerdr(
+    listResumeRecords(paths.stateDir),
+    new Set(
+      sessions.map((session) => session.id).filter((sessionId) => running?.has(sessionId) !== true),
+    ),
+    deps.hcOnSocket ?? hcOnSocket,
+    paths.claudeConfigDir,
+  );
   // A session this command opened a moment ago is left out: it is running now, or starting,
   // and opening it again starts a second copy of it.
-  const toOpen =
+  const stoppedToOpen =
     running === null
       ? []
-      : sessionsToReopen(sessions, running, machineStartedAt, RESTORE_HOURS).filter(
-          (session) => !openedRecently(paths.stateDir, session.id, deps.now),
-        );
+      : sessionsToReopen(
+          sessions,
+          running,
+          new Set(herdr.holds.keys()),
+          machineStartedAt,
+          RESTORE_HOURS,
+        ).filter((session) => !openedRecently(paths.stateDir, session.id, deps.now));
+  // A lead's child comes back with `herdr resume`, which keeps its link; a plain window loses it.
+  const toOpen = stoppedToOpen.filter((session) => !herdr.linked.has(session.id));
+  const toResume = stoppedToOpen.filter((session) => herdr.linked.has(session.id));
   const withWindow = new Set(
     running === null
       ? []
@@ -476,6 +621,8 @@ export async function runSessions(
 
   function stateOf(session: SavedSession): string {
     if (running?.has(session.id) === true) return "open now";
+    const hold = herdr.holds.get(session.id);
+    if (hold !== undefined) return HERDR_HOLD_WORDS[hold];
     if (withWindow.has(session)) return "CLOSED with its window — not resumed yet";
     if (session.lastWrite >= machineStartedAt) return "used since this machine started";
     if (stopped.has(session)) {
@@ -490,7 +637,19 @@ export async function runSessions(
   for (const session of sessions) {
     console.log(`  ${sessionLabel(session)}`);
     console.log(`      last used ${clock(session.lastWrite)} · ${stateOf(session)}`);
-    console.log(`      claude --resume ${session.id}     (run it in ${mainCheckout})\n`);
+    // A session Herdr brings back prints no command: a copy run while its core is down is the
+    // second one the hold prevents. A lead's child keeps its link only through `herdr resume`,
+    // which its own lead runs; a plain `claude --resume` loses it. Said here once, for the list
+    // and for `--open`.
+    if (!herdr.holds.has(session.id)) {
+      const child = herdr.linked.get(session.id);
+      console.log(
+        child === undefined
+          ? `      claude --resume ${session.id}     (run it in ${mainCheckout})`
+          : `      ${deps.command} herdr resume ${child}     (a lead's child: run it in its lead's own session, where it keeps its link; anywhere else it is refused. --open leaves it alone)`,
+      );
+    }
+    console.log("");
   }
 
   const reopenIn = pickReopenTerminal({
@@ -520,9 +679,10 @@ export async function runSessions(
     return 0;
   }
   if (toOpen.length === 0) {
-    console.log(
-      "Nothing to bring back: no session was open when the machine last went down or when a window closed, or each one is open again.",
-    );
+    if (toResume.length === 0)
+      console.log(
+        "Nothing to bring back: no session was open when the machine last went down or when a window closed, or each one is open again.",
+      );
     return 0;
   }
   if (reopenIn === "nowhere" || options.dryRun) {

@@ -131,3 +131,220 @@ test("encoded addresses and missing turns round trip", () => {
   }
   expect(parseHerdrArgs(["wait", "--seen", "%ZZ:?:done"])).toHaveProperty("error");
 });
+
+/** hc's `lost` or `restarted` event, as `followEvents` hands it on: its data is the terminal read again. */
+const recovery = (
+  type: "lost" | "restarted",
+  address: string,
+  terminal: Record<string, unknown>,
+) => ({
+  method: "event",
+  params: { type, terminal: address, data: { address, state: "live", labels: {}, ...terminal } },
+});
+const COMING_BACK = { keep: true };
+const CLAUDE_AGAIN = { keep: true, pid: 7, status: { app: "claude-code", state: "working" } };
+const SHELL_LEFT = { keep: true, pid: 7, foreground: { pid: 7, argv: ["zsh", "-l"] } };
+
+test("a kept child's loss is not news: Herdr brings it back, and it stays in the barrier", () => {
+  const all = new WaitBarrier("all");
+  all.consume({ terminals: [child("t1", "working", 1), child("t2", "working", 1)] });
+  expect(all.consume(recovery("lost", "t1", COMING_BACK))).toBe(false);
+  expect(all.news).toEqual([]);
+  expect(all.pending()).toEqual(["t1", "t2"]);
+  // It comes back running Claude: still nothing to say, still waited for.
+  expect(all.consume(recovery("restarted", "t1", CLAUDE_AGAIN))).toBe(false);
+  expect(all.news).toEqual([]);
+  expect(all.pending()).toEqual(["t1", "t2"]);
+  const any = new WaitBarrier("any");
+  any.consume({ terminals: [child("t1", "working", 1)] });
+  expect(any.consume(recovery("lost", "t1", COMING_BACK))).toBe(false);
+});
+
+test("a kept child that comes back as a shell is news with the shell words, and leaves the barrier", () => {
+  const all = new WaitBarrier("all");
+  all.consume({ terminals: [child("t1", "working", 1), child("t2", "working", 1)] });
+  expect(all.consume(recovery("lost", "t1", COMING_BACK))).toBe(false);
+  expect(all.consume(recovery("restarted", "t1", SHELL_LEFT))).toBe(false);
+  expect(all.news).toEqual([{ terminal: "t1", state: "shell", status_ms: null, turn: null }]);
+  expect(all.pending()).toEqual(["t2"]);
+  expect(
+    all.consume({
+      method: "event",
+      params: { terminal: "t2", type: "status", data: { state: "done", turn: 2 } },
+    }),
+  ).toBe(true);
+  const any = new WaitBarrier("any");
+  any.consume({ terminals: [child("t1", "working", 1)] });
+  expect(any.consume(recovery("restarted", "t1", SHELL_LEFT))).toBe(true);
+});
+
+test("a lost child that Herdr does not keep, or that is gone, is finished as before", () => {
+  const all = new WaitBarrier("all");
+  all.consume({ terminals: [child("t1", "working", 1)] });
+  expect(all.consume(recovery("lost", "t1", { keep: false, pid: 7 }))).toBe(true);
+  expect(all.news).toEqual([{ terminal: "t1", state: "finished", status_ms: null, turn: null }]);
+  // A restart of a terminal that cannot be read says nothing.
+  const restarted = new WaitBarrier("any");
+  restarted.consume({ terminals: [child("t1", "working", 1)] });
+  expect(
+    restarted.consume({ method: "event", params: { type: "restarted", terminal: "t1", data: {} } }),
+  ).toBe(false);
+});
+
+/** What hc has for a kept child at its `restarted` event: a process, its core's plain shell as the command, no foreground read yet, no status. */
+const JUST_RESTARTED = {
+  keep: true,
+  pid: 7,
+  argv: ["/usr/bin/zsh"],
+  foreground: null,
+  status: null,
+};
+const foreground = (address: string, terminal: Record<string, unknown>) => ({
+  method: "event",
+  params: {
+    type: "foreground",
+    terminal: address,
+    data: { address, state: "live", labels: {}, ...terminal },
+  },
+});
+
+test("a kept child at hc's restarted event, before its foreground is read, stays in the barrier; a plain shell read after it is news", () => {
+  const all = new WaitBarrier("all");
+  all.consume({ terminals: [child("t1", "working", 1), child("t2", "working", 1)] });
+  expect(all.consume(recovery("lost", "t1", COMING_BACK))).toBe(false);
+  expect(all.consume(recovery("restarted", "t1", JUST_RESTARTED))).toBe(false);
+  expect(all.news).toEqual([]);
+  expect(all.pending()).toEqual(["t1", "t2"]);
+  // hc then reads the foreground: its own recovery step, still nothing to say.
+  const step = {
+    argv: ["/usr/bin/zsh", "-lic", 'exec "$1" __resume "$2"', "zsh", "/hc", "/r.json"],
+  };
+  expect(all.consume(foreground("t1", { ...JUST_RESTARTED, foreground: step }))).toBe(false);
+  expect(all.news).toEqual([]);
+  expect(all.recovers("t1")).toBe(true);
+  // A plain shell where Claude was: news, and the child leaves the barrier.
+  expect(
+    all.consume(
+      foreground("t1", {
+        ...JUST_RESTARTED,
+        foreground: { pid: 7, argv: ["/usr/bin/zsh", "-li"] },
+      }),
+    ),
+  ).toBe(false);
+  expect(all.news).toEqual([{ terminal: "t1", state: "shell", status_ms: null, turn: null }]);
+  expect(all.pending()).toEqual(["t2"]);
+  expect(all.recovers("t1")).toBe(false);
+});
+
+test("a recovery that reaches Claude stops being followed, and a foreground event of any other child is inert", () => {
+  const all = new WaitBarrier("all");
+  all.consume({ terminals: [child("t1", "working", 1), child("t2", "working", 1)] });
+  all.consume(recovery("restarted", "t1", JUST_RESTARTED));
+  expect(all.recovers("t1")).toBe(true);
+  expect(all.recovers("t2")).toBe(false);
+  expect(
+    all.consume(
+      foreground("t1", { ...CLAUDE_AGAIN, foreground: { name: "claude", argv: ["claude"] } }),
+    ),
+  ).toBe(false);
+  expect(all.recovers("t1")).toBe(false);
+  expect(all.pending()).toEqual(["t1", "t2"]);
+  // hc's raw event for a child nobody re-read (its data is the foreground, not the terminal) says nothing.
+  expect(
+    all.consume({
+      method: "event",
+      params: { type: "foreground", terminal: "t2", data: { pid: 9, argv: ["zsh"] } },
+    }),
+  ).toBe(false);
+  expect(all.news).toEqual([]);
+});
+
+/** What hc reads while a recovered child's login shell runs a program from its rc file: not the root process. */
+const RC_JOB = { ...JUST_RESTARTED, foreground: { pid: 12, argv: ["fastfetch"] } };
+const ROOT_SHELL = { ...JUST_RESTARTED, foreground: { pid: 7, argv: ["/usr/bin/zsh", "-li"] } };
+
+test("a program the login shell's rc file runs in front keeps the child pending and followed; the root shell after it is news", () => {
+  const all = new WaitBarrier("all");
+  all.consume({ terminals: [child("t1", "working", 1), child("t2", "working", 1)] });
+  all.consume(recovery("lost", "t1", COMING_BACK));
+  all.consume(recovery("restarted", "t1", JUST_RESTARTED));
+  expect(all.consume(foreground("t1", RC_JOB))).toBe(false);
+  expect(all.news).toEqual([]);
+  expect(all.pending()).toEqual(["t1", "t2"]);
+  expect(all.recovers("t1")).toBe(true);
+  // The rc file ends and hc's own shell is the process in front: now it is a shell Herdr left.
+  expect(all.consume(foreground("t1", ROOT_SHELL))).toBe(false);
+  expect(all.news).toEqual([{ terminal: "t1", state: "shell", status_ms: null, turn: null }]);
+  expect(all.pending()).toEqual(["t2"]);
+});
+
+test("a missed snapshot that reads a child in its rc program keeps following it", () => {
+  const all = new WaitBarrier("all");
+  all.consume({ terminals: [child("t1", "working", 1), child("t2", "working", 1)] });
+  all.consume(recovery("restarted", "t1", JUST_RESTARTED));
+  all.consume(foreground("t1", RC_JOB));
+  expect(all.recovers("t1")).toBe(true);
+  all.consume({
+    method: "missed",
+    params: {
+      terminals: [
+        { address: "t1", state: "live", labels: {}, ...RC_JOB },
+        child("t2", "working", 1),
+      ],
+    },
+  });
+  expect(all.recovers("t1")).toBe(true);
+  expect(all.news).toEqual([]);
+  expect(all.consume(foreground("t1", ROOT_SHELL))).toBe(false);
+  expect(all.news).toEqual([{ terminal: "t1", state: "shell", status_ms: null, turn: null }]);
+});
+
+/** hc's `status` event for a kept child, read again by `followEvents`: its data is the terminal. */
+const status = (address: string, terminal: Record<string, unknown>) => ({
+  method: "event",
+  params: {
+    type: "status",
+    terminal: address,
+    data: { address, state: "live", labels: {}, ...terminal },
+  },
+});
+
+test("a recovered child whose resumed Claude exits to hc's shell is news at its status event", () => {
+  const all = new WaitBarrier("all");
+  all.consume({ terminals: [child("t1", "working", 1), child("t2", "working", 1)] });
+  all.consume(recovery("lost", "t1", COMING_BACK));
+  all.consume(recovery("restarted", "t1", JUST_RESTARTED));
+  // Claude runs again: the child leaves its recovery.
+  all.consume(
+    foreground("t1", {
+      ...CLAUDE_AGAIN,
+      foreground: { pid: 21, name: "claude", argv: ["claude"] },
+    }),
+  );
+  expect(all.recovers("t1")).toBe(false);
+  // Claude's status goes with it and hc's script execs the shell: the status event, read again.
+  expect(all.consume(status("t1", { ...ROOT_SHELL, status: null }))).toBe(false);
+  expect(all.news).toEqual([{ terminal: "t1", state: "shell", status_ms: null, turn: null }]);
+  expect(all.pending()).toEqual(["t2"]);
+});
+
+test("a status event of a kept child that runs Claude, or has a program in front, is no shell news", () => {
+  const all = new WaitBarrier("all");
+  all.consume({ terminals: [child("t1", "working", 1), child("t2", "working", 1)] });
+  all.consume(status("t1", { ...CLAUDE_AGAIN, foreground: { pid: 21, argv: ["claude"] } }));
+  all.consume(status("t2", { ...RC_JOB, status: null }));
+  expect(all.news).toEqual([]);
+  expect(all.pending()).toEqual(["t1", "t2"]);
+});
+
+test("a kept child already coming back when the wait starts is followed from the first look", () => {
+  const all = new WaitBarrier("all");
+  all.consume({
+    terminals: [
+      { address: "t1", state: "live", labels: {}, ...JUST_RESTARTED },
+      child("t2", "working", 1),
+    ],
+  });
+  expect(all.recovers("t1")).toBe(true);
+  expect(all.recovers("t2")).toBe(false);
+});

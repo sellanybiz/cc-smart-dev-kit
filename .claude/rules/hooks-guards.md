@@ -84,6 +84,16 @@ evidence: `docs/claude-code-contract.md`. Detailed behavior: `docs/design/hooks.
 - `subagent-background` blocks only for background work found in the agent's own tool
   results, never an id from its brief or a file. A failed read never blocks its stop.
 - `agent-usage` only appends its record; failures are stderr lines, never blocks.
+- `herdr-resume` writes its resume record before its terminal report, both under the record's
+  lock. A record it cannot write sends no report, a lock it cannot have in time sends none, a
+  folder that no longer exists is never reported (none that exists: nothing is sent, but the
+  record still follows the session and its agents), and
+  a report hc would refuse is not sent; each is a stderr line, never a block. The record's
+  `reported` field says which command hc was last told (the work and the permission mode): a send
+  that fails leaves it empty, so the next event sends again. Only a session start may change the
+  session; any other event acts only for the session Claude's own record names. Its `Stop` runs
+  every turn, so one that changes nothing reads the record and ends, with no lock, write or report.
+  A resume never passes `bypassPermissions`: the person's yes grants it, never a restart.
 - The frame's masked ask log (`ask-log.ts`) records any answer that asks the person. Failed
   logging never changes the answer.
 - Hooks may start a detached cleanup, never wait for it or remove work themselves. The

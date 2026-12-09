@@ -1,7 +1,11 @@
+import { existsSync } from "node:fs";
 import { z } from "zod";
-import { isOlder } from "../build-info/semver";
+import type { Env } from "../hooks/run";
+import { hcVersionAtLeast } from "./resume";
 export const HC_TIMEOUT_MS = 15_000;
 export const MIN_HC_VERSION = "0.1.20";
+// Defined in resume.ts, which stays free of this file's zod: a hook imports it.
+export { RESUME_HC_VERSION } from "./resume";
 export type HcRunner = (
   args: string[],
   opts?: { timeoutMs?: number; stdin?: string },
@@ -17,28 +21,36 @@ export class HcError extends Error {
     super(message);
   }
 }
-export const defaultHcRunner: HcRunner = (args, opts) => {
-  try {
-    const result = Bun.spawnSync(["hc", ...args], {
-      env: process.env,
-      ...(opts?.stdin === undefined ? {} : { stdin: Buffer.from(opts.stdin) }),
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: opts?.timeoutMs ?? HC_TIMEOUT_MS,
-    });
-    return {
-      exitCode: result.exitCode,
-      stdout: result.stdout.toString(),
-      stderr: result.stderr.toString(),
-    };
-  } catch (error) {
-    throw new HcError(
-      "unknown",
-      error instanceof Error ? (error.message.split(/\r?\n/)[0] ?? "hc failed") : "hc failed",
-      "Check that hc is installed and its core is running.",
-    );
-  }
-};
+/**
+ * An hc runner whose process has this environment: how a caller points hc at another core
+ * (`HC_SOCKET`) without writing to its own `process.env`. A failed spawn (hc is not installed, or
+ * cannot run) is an HcError of kind "missing": no core answers, and none is to be started.
+ */
+export function hcRunnerWith(env: Env): HcRunner {
+  return (args, opts) => {
+    try {
+      const result = Bun.spawnSync(["hc", ...args], {
+        env,
+        ...(opts?.stdin === undefined ? {} : { stdin: Buffer.from(opts.stdin) }),
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: opts?.timeoutMs ?? HC_TIMEOUT_MS,
+      });
+      return {
+        exitCode: result.exitCode,
+        stdout: result.stdout.toString(),
+        stderr: result.stderr.toString(),
+      };
+    } catch (error) {
+      throw new HcError(
+        "missing",
+        error instanceof Error ? (error.message.split(/\r?\n/)[0] ?? "hc failed") : "hc failed",
+        "Check that hc is installed and its core is running.",
+      );
+    }
+  };
+}
+export const defaultHcRunner: HcRunner = (args, opts) => hcRunnerWith(process.env)(args, opts);
 const ForegroundSchema = z
   .object({
     argv: z.array(z.string()).optional(),
@@ -56,6 +68,8 @@ export const TerminalSchema = z
     labels: z.record(z.string(), z.string()).default({}),
     parent: z.string().nullable().optional(),
     pid: z.number().nullable().optional(),
+    /** Whether the core brings the terminal back after a restart (`--keep`, `hc keep`). */
+    keep: z.boolean().optional().catch(undefined),
     state: z.enum(["live", "finished"]),
     status: z
       .object({
@@ -147,26 +161,35 @@ export function invoke(
     result.exitCode,
   );
 }
-function json<S extends z.ZodType>(runner: HcRunner, args: string[], schema: S): z.output<S> {
-  const text = invoke(runner, args);
+/** `text` read as JSON through `schema`: the parsed value, or which step failed. */
+function readJson<S extends z.ZodType>(
+  text: string,
+  schema: S,
+):
+  | { ok: true; data: z.output<S> }
+  | { ok: false; invalid: "json" }
+  | { ok: false; invalid: "shape"; why: string } {
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
-    throw new HcError(
-      "invalid_response",
-      "hc returned invalid JSON.",
-      "Check the installed hc version.",
-    );
+    return { ok: false, invalid: "json" };
   }
   const parsed = schema.safeParse(value);
-  if (!parsed.success)
-    throw new HcError(
-      "invalid_response",
-      `hc returned an unexpected shape: ${parsed.error.message}`,
-      "Check the installed hc version.",
-    );
-  return parsed.data;
+  return parsed.success
+    ? { ok: true, data: parsed.data }
+    : { ok: false, invalid: "shape", why: parsed.error.message };
+}
+function json<S extends z.ZodType>(runner: HcRunner, args: string[], schema: S): z.output<S> {
+  const read = readJson(invoke(runner, args), schema);
+  if (read.ok) return read.data;
+  throw new HcError(
+    "invalid_response",
+    read.invalid === "json"
+      ? "hc returned invalid JSON."
+      : `hc returned an unexpected shape: ${read.why}`,
+    "Check the installed hc version.",
+  );
 }
 export function hcVersion(runner: HcRunner): string {
   const text = invoke(runner, ["--version"]).trim();
@@ -175,11 +198,37 @@ export function hcVersion(runner: HcRunner): string {
   return match[1];
 }
 export function hcNewEnough(version: string): boolean {
-  if (!/^\d+\.\d+\.\d+$/.test(version)) return false;
-  return !isOlder(version, MIN_HC_VERSION);
+  return hcVersionAtLeast(version, MIN_HC_VERSION);
+}
+/** The core's own id and version: the `hc` command line need not be the same version as the core it asks. */
+export interface CoreStatus {
+  id: string;
+  version: string;
+}
+function coreStatusOf(status: z.output<typeof ServerStatusSchema>): CoreStatus {
+  return { id: status.core.id, version: status.version };
+}
+export function coreStatus(runner: HcRunner): CoreStatus {
+  return coreStatusOf(json(runner, ["server", "status", "--json"], ServerStatusSchema));
+}
+/** `hc server status --json` as text (read on another machine), or null when it is no status. */
+export function parseCoreStatus(text: string): CoreStatus | null {
+  const read = readJson(text, ServerStatusSchema);
+  return read.ok ? coreStatusOf(read.data) : null;
 }
 export function coreId(runner: HcRunner): string {
-  return json(runner, ["server", "status", "--json"], ServerStatusSchema).core.id;
+  return coreStatus(runner).id;
+}
+/**
+ * Whether the core behind a socket is stopped: its socket file is gone. A command to a stopped
+ * core starts it, so whatever only reads (`doctor`, `sessions`) must not run hc then.
+ */
+export function coreStopped(socket: string): boolean {
+  return !existsSync(socket);
+}
+/** Whether a failed hc call says its terminal is finished or no longer listed. */
+export function terminalEnded(error: unknown): boolean {
+  return error instanceof HcError && ["finished", "not_found"].includes(error.kind);
 }
 export function hcGet(runner: HcRunner, target: string): Terminal {
   return json(runner, ["get", "--json", "--", target], TerminalSchema);

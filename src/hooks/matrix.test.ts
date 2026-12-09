@@ -39,6 +39,7 @@ import {
   builderFinishHook,
   fableSessionHook,
   HOOKS,
+  herdrResumeHook,
   jobRouteHook,
   keepGoingHook,
   reviewRecordHook,
@@ -487,6 +488,38 @@ const CASES: Case[] = [
       expect(result.exitCode ?? 0).toBe(0);
       expect(result.stdout).toBeUndefined();
       expect(result.stderr).toStartWith("cc-smart-dev-kit agent-usage: ");
+    },
+  },
+  {
+    spec: herdrResumeHook,
+    own: { event: "SessionStart" },
+    // Machine-wide: the terminal and its core are the person's, so it reports with no file and
+    // with a broken one alike. A report that works is silence (it writes to the terminal, never
+    // to stdout), so the one answer this hook has is a failure: Herdr gave the terminal a token
+    // but no core socket. That is also how the shared rows' "it speaks" is proved here.
+    machineWide: true,
+    setup: (config) => {
+      const env: Record<string, string> = {
+        ...hookEnv(),
+        OSC7577_TOKEN: "token",
+        HC_TERMINAL_ID: "t-1",
+      };
+      delete env.HC_TERMINAL_SOCKET;
+      return {
+        input: {
+          hook_event_name: "SessionStart",
+          session_id: SESSION,
+          cwd: project(config),
+          source: "startup",
+        },
+        env,
+      };
+    },
+    // One stderr line, exit 0: a bug never stops a person's work.
+    failsClosed: (result) => {
+      expect(result.exitCode ?? 0).toBe(0);
+      expect(result.stdout).toBeUndefined();
+      expect(result.stderr).toStartWith("cc-smart-dev-kit herdr-resume: ");
     },
   },
   {

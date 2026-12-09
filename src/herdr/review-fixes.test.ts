@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { processAncestors } from "../jobs/ancestry";
 import { withLock } from "../setup/lock";
 import { tempDir } from "../testing/temp";
 import { reportPath, writeBrief, writePrivate } from "./brief";
 import { followEvents, WaitBarrier, waitFacts } from "./command";
 import { herdrChecks } from "./doctor";
 import type { HcRunner } from "./hc";
-import { processAncestors } from "./identity";
 import { parseHerdrArgs } from "./words";
 
 test("2/6 snapshots, since and all barrier", () => {
@@ -159,6 +159,84 @@ test("buffered status news is drained and enrich disappearance reports finished"
     );
     expect(await followEvents({}, 1000)).toMatchObject({
       news: [{ terminal: "a", state: "finished", turn: null }],
+    });
+  } finally {
+    if (old === undefined) delete process.env.PATH;
+    else process.env.PATH = old;
+  }
+});
+test("a kept child's lost event is read again: nothing while Herdr brings it back, news as a shell", async () => {
+  const dir = tempDir(),
+    file = join(dir, "hc"),
+    old = process.env.PATH;
+  const snapshot = JSON.stringify({
+    terminals: [{ address: "t1", state: "live", status: { state: "working" }, turn: 1 }],
+  });
+  const lost = JSON.stringify({
+    method: "event",
+    params: { terminal: "t1", type: "lost", data: {} },
+  });
+  const hcAnswering = (terminal: Record<string, unknown>) => {
+    const read = JSON.stringify({
+      address: "t1",
+      state: "live",
+      labels: {},
+      keep: true,
+      ...terminal,
+    });
+    return `#!/bin/sh\nif [ "$1" = get ]; then printf '%s' '${read}'; exit 0; fi\nprintf '%s\\n' '${snapshot}' '${lost}'\n`;
+  };
+  try {
+    process.env.PATH = dir;
+    // Kept and without a process: Herdr is bringing it back, so the lost event is no news.
+    writeFileSync(file, hcAnswering({}));
+    chmodSync(file, 0o755);
+    expect(await followEvents({}, 1000)).toBe("ended");
+    // Kept, with a shell where Claude was: news, with the shell's own state.
+    writeFileSync(file, hcAnswering({ pid: 7, foreground: { pid: 7, argv: ["zsh", "-l"] } }));
+    expect(await followEvents({}, 1000)).toMatchObject({
+      news: [{ terminal: "t1", state: "shell" }],
+      pending: [],
+    });
+  } finally {
+    if (old === undefined) delete process.env.PATH;
+    else process.env.PATH = old;
+  }
+});
+test("a kept child hc is resuming stays pending at restarted; hc's foreground event makes a shell it left news", async () => {
+  const dir = tempDir(),
+    file = join(dir, "hc"),
+    old = process.env.PATH;
+  const snapshot = JSON.stringify({
+    terminals: [{ address: "t1", state: "live", status: { state: "working" }, turn: 1 }],
+  });
+  const event = (type: string, data: unknown) =>
+    JSON.stringify({ method: "event", params: { terminal: "t1", type, data } });
+  const read = (terminal: Record<string, unknown>) =>
+    JSON.stringify({ address: "t1", state: "live", labels: {}, keep: true, pid: 7, ...terminal });
+  // The first read is at the restarted event (hc has no foreground yet); every later read is after the foreground event.
+  const justRestarted = read({ argv: ["/usr/bin/zsh"], foreground: null });
+  const hcThen = (terminal: Record<string, unknown>) => {
+    rmSync(join(dir, "read"), { force: true });
+    writeFileSync(
+      file,
+      `#!/bin/sh\nif [ "$1" = get ]; then\n  if [ -f "${dir}/read" ]; then printf '%s' '${read(terminal)}'; else : > "${dir}/read"; printf '%s' '${justRestarted}'; fi\n  exit 0\nfi\nprintf '%s\\n' '${snapshot}' '${event("restarted", {})}' '${event("foreground", { pid: 7 })}'\n`,
+    );
+    chmodSync(file, 0o755);
+  };
+  try {
+    process.env.PATH = dir;
+    // hc resumes Claude: its recovery step is the foreground, so nothing is news.
+    hcThen({
+      argv: ["/usr/bin/zsh"],
+      foreground: { argv: ["/usr/bin/zsh", "-lic", 'exec "$1" __resume "$2"', "zsh", "/hc", "/r"] },
+    });
+    expect(await followEvents({}, 1000)).toBe("ended");
+    // hc left a plain shell: the foreground event is what makes it news.
+    hcThen({ argv: ["/usr/bin/zsh"], foreground: { pid: 7, argv: ["/usr/bin/zsh", "-li"] } });
+    expect(await followEvents({}, 1000)).toMatchObject({
+      news: [{ terminal: "t1", state: "shell" }],
+      pending: [],
     });
   } finally {
     if (old === undefined) delete process.env.PATH;

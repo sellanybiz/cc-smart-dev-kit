@@ -16,6 +16,7 @@
  * | verify-gate | Stop | one block when the session changed files and the project's fast check did not run after the last change |
  * | keep-going | Stop | machine-wide: it reads no project setting, so a broken file judges the same; one block per stalled state when a phase of this session's plan is in progress, nothing runs and no `Waiting for:` line says the wait; names the builder to resume (`keep-going.ts`) |
  * | agent-usage | SubagentStop | machine-wide: each subagent's cost on record (`agent-usage.ts`) |
+ * | herdr-resume | SessionStart, UserPromptSubmit, SubagentStart, SubagentStop, Stop, CwdChanged | machine-wide: it tells Herdr's core how to resume the session (`claude --resume <id>`) and keeps the resume record; it reads no project setting, so a broken file reports the same, and it says nothing but one stderr line when the record or the report fails (`herdr-resume.ts`) |
  * | worktree-leftovers | SessionStart (startup, resume) | one line |
  * | session-name | SessionStart, UserPromptSubmit | nothing but a line on stderr |
  * | user-away | PreToolUse (AskUserQuestion, ExitPlanMode), UserPromptSubmit, Stop | machine-wide, and `ownHooks` cannot switch it off: while the person cannot answer, a question is refused with the step to take the recommended option and record a decision, nothing is parked, and a note is said once per change — at the prompt, or by one block at the stop of a session that has not heard it (`user-away.ts`) |
@@ -34,6 +35,7 @@ import { afterMergeHook } from "./specs/after-merge";
 import { agentUsageHook } from "./specs/agent-usage";
 import { builderFinishHook } from "./specs/builder-finish";
 import { fableSessionHook } from "./specs/fable-session";
+import { herdrResumeHook } from "./specs/herdr-resume";
 import { jobRouteHook } from "./specs/job-route";
 import { keepGoingHook } from "./specs/keep-going";
 import { reviewRecordHook } from "./specs/review-record";
@@ -54,6 +56,7 @@ export {
   agentUsageHook,
   builderFinishHook,
   fableSessionHook,
+  herdrResumeHook,
   jobRouteHook,
   keepGoingHook,
   reviewRecordHook,
@@ -78,6 +81,7 @@ export const HOOKS: readonly HookSpec[] = [
   verifyGateHook,
   keepGoingHook,
   agentUsageHook,
+  herdrResumeHook,
   worktreeLeftoversHook,
   sessionNameHook,
   userAwayHook,
@@ -119,8 +123,9 @@ export const USER_HOOKS: readonly string[] = ["update-check", "playwright-output
  * `task-start` (the session's own task list),
  * `keep-going` (whether the session's own plan has a phase in progress), `builder-finish`
  * (whether a builder's task still has open steps), `tier-view` (what each
- * subagent tier runs), `user-away` (whether the person can answer) and
- * `agent-usage` (each subagent's cost on record: the person's spend, not a project's policy). `doctor`'s project checks never warn
+ * subagent tier runs), `user-away` (whether the person can answer), `agent-usage` (each
+ * subagent's cost on record: the person's spend, not a project's policy) and `herdr-resume`
+ * (the person's terminal and its core). `doctor`'s project checks never warn
  * about a project hook that runs beside one of these: it is the person's own business, not a
  * second copy of a project piece, and `USER_HOOKS` cannot be listed in `ownHooks` in any case.
  */
@@ -132,5 +137,6 @@ export const MACHINE_WIDE_HOOKS: readonly string[] = [
   "fable-session",
   "tier-view",
   "agent-usage",
+  "herdr-resume",
   "user-away",
 ];

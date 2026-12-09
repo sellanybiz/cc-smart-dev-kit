@@ -8,6 +8,7 @@ paths:
   - "src/hooks/worktree-leftovers*"
   - "src/hooks/session-name*"
   - "src/hooks/fable-session*"
+  - "src/hooks/herdr-resume*"
   - "src/entries/update-check.ts"
 ---
 
@@ -34,7 +35,8 @@ never runs in `claude -p`, never on a `clear` or a `compact`, and its lines go t
 `<stateDir>/portal.log`, never to the session.
 
 SessionStart runs the worktree-leftovers and session-name notes, the Fable-session note,
-the task note, the portal starter and the background update. The leftovers note reads the
+the task note, the portal starter, the background update and the Herdr resume report
+(`herdr-resume`, below). The leftovers note reads the
 main checkout without fetching. In a guarded main checkout it names the person's command,
 not a step for the session, and adds, as the last of the main-checkout lines, one that this session is in the main checkout
 and its first change goes into a worktree (`mainCheckoutNudge`: no git call, none in
@@ -42,6 +44,30 @@ and its first change goes into a worktree (`mainCheckoutNudge`: no git call, non
 git hooks folder (`refreshGitHooksFolder`, only one setup wrote, only from the installed
 version's session) under the state lock; it never creates the folder, changes the user's
 `CLAUDE.md` block or asks a question. A refresh failure is one stderr line.
+
+## The Herdr resume report
+
+The `herdr-resume` hook (`src/hooks/herdr-resume.ts`) runs at every session start, whatever the
+source (and on a prompt, a subagent's start or stop, a turn's `Stop` and a change of folder, `CwdChanged`), and does two writes, never a question or a service change: one private state file (the
+resume record under `<stateDir>/herdr/resume/`, atomic, mode 600) and one terminal write (an OSC
+7577 report, a single non-blocking `write()` to Claude's own terminal device), both under the
+record's lock; the report's time is read inside it, at the send. The record's `reported` field
+says which command hc was last told (the work, and the permission mode it passes), so a report that
+failed is sent again at the next event, and a change of mode is a new report. A `Stop` comes every
+turn: with nothing changed the hook reads the record and ends, with no lock, write or report. The lock is
+the one wait the hook may have, bounded to 2 seconds inside its 5-second timeout; a lock it cannot
+have is one stderr line and no report. It acts only in a Herdr terminal
+that holds the token, in an attended session, off Windows. It never prints to stdout, never waits
+for the terminal, and a failure is one stderr line with exit 0. The token comes from the environment
+only, is hashed in the hook's own process, and is never written to a file or a log. It then appends
+plain `export NAME='value'` lines that empty the token and the resume variables (`0` for
+`CLAUDE_CODE_RESUME_INTERRUPTED_TURN`) to `CLAUDE_ENV_FILE` (never an `unset`: the PowerShell tool gets the file's variables only when every line is a plain
+assignment), so a command Claude runs has no token to report with. That is all it stops: Claude's
+own process still holds the token. A compaction keeps the record's list of running agents and its
+count of background tasks. The resume command passes the session's permission mode back, and never
+`bypassPermissions`; a resumed kit child's command leaves out `--add-dir` (Claude Code stops at its
+trust prompt for an added folder). The
+design: `docs/design/herdr.md` § Coming back after a restart.
 
 ## The background self-update
 

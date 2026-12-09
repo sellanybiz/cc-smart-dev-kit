@@ -6,6 +6,7 @@ paths:
   - "src/entries/builder-finish.ts"
   - "src/entries/config-check.ts"
   - "src/entries/fable-session.ts"
+  - "src/entries/herdr-resume.ts"
   - "src/entries/job-route.ts"
   - "src/entries/keep-going.ts"
   - "src/entries/playwright-output.ts"
@@ -50,14 +51,16 @@ subagents, and one that prints no folder makes the creation fail (proved live). 
 WorktreeCreate cannot step aside for a project that did not opt in, and a hook-made worktree
 loses Claude Code's lock, its cleanup marker, `-w "#123"` and its Git LFS handling.
 
-**A plugin SubagentStop hook that touches no worktree is fine.** Four are wired, all on the
-subagent's stop alone (`review-record` also runs on SubagentStart): `review-record`,
-`subagent-background`, `builder-finish` and `agent-usage`. `agent-usage` (the person's spend)
-and `builder-finish` (their task list) are machine-wide; the other two are silent for a project
-that never opted in. None removes anything, and no two answer the same thing; what each does:
-`docs/design/hooks.md` § The hooks. `entries.test.ts` fails when `hooks.json` wires
-WorktreeCreate, WorktreeRemove, or a SubagentStart or SubagentStop entry outside that list, so
-a new entry is checked before it is wired. The review gate `review-record` feeds stops
+**A plugin SubagentStop hook that touches no worktree is fine.** Five are wired, all on the
+subagent's stop (`review-record` and `herdr-resume` also run on SubagentStart, and `herdr-resume` on
+SessionStart, UserPromptSubmit, Stop and CwdChanged too): `review-record`,
+`subagent-background`, `builder-finish`, `agent-usage` and `herdr-resume`. `agent-usage` (the
+person's spend), `builder-finish` (their task list) and `herdr-resume` (their terminal) are
+machine-wide; the other two are silent for a project that never opted in. None removes anything,
+and no two answer the same thing; what each does: `docs/design/hooks.md` § The hooks.
+`entries.test.ts` fails when `hooks.json` wires WorktreeCreate, WorktreeRemove, or a
+SubagentStart or SubagentStop entry outside that list, so a new entry is checked before it is
+wired. The review gate `review-record` feeds stops
 mistakes, not a same-user process set on getting past it (`docs/design/workflow.md` § The
 review record).
 
@@ -151,7 +154,7 @@ parser's build fingerprint. The parsers sit in the sibling bundle `dist/config-c
   never calls `loadProjectConfig()` (the CLI's reader, which loads zod).
 - **A module on a zod-free hook's path** imports `src/project/locate.ts` and
   `src/project/config-facts.ts`, never `project/resolve.ts` or `config.ts`, and no zod. A warm
-  run of `agent-usage`, `session-name`, `verify-gate` and `job-route` loads no zod, and
+  run of `agent-usage`, `herdr-resume`, `session-name`, `verify-gate` and `job-route` loads no zod, and
   `after-merge` loads it only on a line that merges: `entries.test.ts` traps and budgets them.
 - **A missing sibling fails closed** (one fix: reinstall the plugin); a config problem in it
   is data, said in the old words; any other error inside it stays a crash.

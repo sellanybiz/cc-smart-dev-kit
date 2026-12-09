@@ -62,9 +62,10 @@ import type { ClaimProcess, Who, WorkTask } from "../tasks/work/types";
 import { baseBranch } from "../worktrees/command";
 import { inDefaultFolder, worktreePath } from "../worktrees/paths";
 import { type PullRequestState, pullRequestState } from "../worktrees/scan";
-import { HcError, type HcRunner, hcGet, hcList } from "./hc";
-import { HERDR_AGENT_PREFIX, isHerdrAgent, KIT_PLAN, parseLeadId } from "./labels";
+import { type HcRunner, hcGet, hcList, terminalEnded } from "./hc";
+import { herdrAgentOf, KIT_PLAN } from "./labels";
 import { launchedHere } from "./launch-record";
+import { holdsSession, paneIs, paneLife, WAIT_FOR_RETURN } from "./pane-life";
 import { planStartCommand } from "./start-words";
 
 /** How often `herdr plans --wait` looks again: a gh call per plan with a child, so not often. */
@@ -82,8 +83,12 @@ export const HANDOUT_GRACE_MS = 120_000;
  */
 export const PENDING_AGENT_PREFIX = "pending:";
 
-/** Where a plan child's pane stands: `none` (no child was bound), `live`, `gone`, or `unknown` (another core, say). */
-export type PaneState = "none" | "live" | "gone" | "unknown";
+/**
+ * Where a plan child's pane stands: `none` (no child was bound), `live` (Claude runs, or is on its
+ * way), `coming-back` (Herdr is restarting it), `shell` (Herdr brought the pane back without
+ * Claude), `gone`, or `unknown` (another core, say).
+ */
+export type PaneState = "none" | "live" | "coming-back" | "shell" | "gone" | "unknown";
 export interface Pane {
   state: PaneState;
   /** The child's own status (idle, working, blocked), when the pane is live. */
@@ -315,6 +320,8 @@ function paneWords(pane: Pane | null): string {
   if (pane.state === "live" && pane.address === null) return "a child is starting";
   if (pane.state === "live")
     return `pane ${pane.address} live${pane.status ? `, ${pane.status}` : ""}`;
+  const notRunning = paneIs(pane.state);
+  if (notRunning !== null) return `pane ${pane.address} ${notRunning}`;
   if (pane.state === "gone") return `pane ${pane.address ?? ""} gone`.replace("  ", " ");
   return `pane ${pane.address ?? ""} cannot be read from this core`.replace("  ", " ");
 }
@@ -518,7 +525,9 @@ export function judgePlans(input: PlansWorld, only?: string, start?: string): Ju
             lineOf(
               base,
               "stale",
-              "its child never took the plan and its pane is gone",
+              pane.state === "shell"
+                ? `its child never took the plan and ${paneWords(pane)}`
+                : "its child never took the plan and its pane is gone",
               `relaunch it in its own worktree: ${planStartCommand(slug)}`,
               { pane },
             ),
@@ -554,13 +563,23 @@ export function judgePlans(input: PlansWorld, only?: string, start?: string): Ju
               { pr, pane, drift },
             ),
           );
-        else if (pane.state === "gone" || pane.state === "none")
+        else if (pane.state === "gone" || pane.state === "none" || pane.state === "shell")
           lines.push(
             lineOf(
               base,
               "child-gone",
               `its child is gone (${paneWords(pane)})${driftText}`,
               `resume it in its own worktree: ${planStartCommand(slug)}`,
+              { pr, pane, drift },
+            ),
+          );
+        else if (pane.state === "coming-back")
+          lines.push(
+            lineOf(
+              base,
+              "child-gone",
+              `its child's session is not running (${paneWords(pane)})${driftText}`,
+              WAIT_FOR_RETURN,
               { pr, pane, drift },
             ),
           );
@@ -640,7 +659,9 @@ function staleHandout(
 ): Handout | null {
   if (plan.lead === null || plan.lead.holder !== "child" || !owns(plan)) return null;
   const stale =
-    plan.agent === null ? world.now() - plan.updatedAt > HANDOUT_GRACE_MS : pane.state === "gone";
+    plan.agent === null
+      ? world.now() - plan.updatedAt > HANDOUT_GRACE_MS
+      : pane.state === "gone" || pane.state === "shell";
   if (!stale) return null;
   return plan.worktree === null ? "release" : "relaunch";
 }
@@ -781,6 +802,8 @@ export type PlanStart =
        * first start, where the reservation is the claim.
        */
       claim: { marker: string; previous: string | null } | null;
+      /** The shell Herdr left of the plan's last child: the launch removes it first. Null when the pane is gone. */
+      replaces: string | null;
       /** The reservation's overlap lines (`warnOverlaps`), for the caller to print; also noted on both plans. */
       warnings: string[];
     };
@@ -869,6 +892,7 @@ function reserveReady(
     resume: false,
     recorded: null,
     claim: null,
+    replaces: null,
     warnings: warnOverlaps(world.db, found, world.check, world.who, now),
   };
 }
@@ -958,16 +982,21 @@ export function prepareStart(world: PlansWorld, ref: string, start?: string): Pl
   if (stored.state === "with-child" || stored.state === "child-gone") {
     const pane = paneOf(world, plan);
     const handout = stored.state === "with-child" ? staleHandout(world, plan, pane, owns) : null;
-    const gone = pane.state === "gone" || pane.state === "none";
+    // A shell is what Herdr leaves of a child whose Claude is gone: the start replaces it.
+    const gone = pane.state === "gone" || pane.state === "none" || pane.state === "shell";
     if (stored.state === "child-gone" && !gone)
       return refuse(
         `Plan "${slug}": its child's session ended, but ${paneWords(pane)}.`,
-        `close that pane first: ${COMMAND} herdr stop ${pane.address ?? "<terminal>"}`,
+        pane.state === "coming-back"
+          ? WAIT_FOR_RETURN
+          : `close that pane first: ${COMMAND} herdr stop ${pane.address ?? "<terminal>"}`,
       );
     if (stored.state === "with-child" && handout === null)
       return refuse(
         `Plan "${slug}" already has a child${plan.agent ? ` (${plan.agent})` : ""}: ${paneWords(pane)}.`,
-        `wait for it (${COMMAND} herdr wait), or stop it: ${COMMAND} herdr stop <terminal>`,
+        pane.state === "coming-back"
+          ? WAIT_FOR_RETURN
+          : `wait for it (${COMMAND} herdr wait), or stop it: ${COMMAND} herdr stop <terminal>`,
       );
     if (plan.lead === null)
       return refuse(`Plan "${slug}" lost its reservation: run ${COMMAND} herdr plans.`);
@@ -1027,6 +1056,7 @@ export function prepareStart(world: PlansWorld, ref: string, start?: string): Pl
       resume: stored.state === "child-gone",
       recorded,
       claim: { marker, previous: plan.agent },
+      replaces: pane.state === "shell" ? pane.address : null,
       warnings: [],
     };
   }
@@ -1174,34 +1204,43 @@ export interface PlansEnv {
 export function paneProbe(r: HcRunner, core: string): PaneProbe {
   return (agent, slug) => {
     if (agent === null) return { state: "none", status: null, address: null };
-    const named = isHerdrAgent(agent) ? parseLeadId(agent.slice(HERDR_AGENT_PREFIX.length)) : null;
+    const named = herdrAgentOf(agent);
     if (named === null) return { state: "unknown", status: null, address: null };
     if (named.core !== core) return { state: "unknown", status: null, address: named.address };
     try {
       const pane = hcGet(r, named.address);
       // A reused address that is not this plan's child is not its pane.
-      return pane.state === "live" && pane.labels[KIT_PLAN] === slug
-        ? { state: "live", status: pane.status?.state ?? null, address: named.address }
-        : { state: "gone", status: null, address: named.address };
-    } catch (error) {
-      if (error instanceof HcError && ["finished", "not_found"].includes(error.kind))
+      if (pane.labels[KIT_PLAN] !== slug)
         return { state: "gone", status: null, address: named.address };
+      const life = paneLife(pane);
+      return life === "gone"
+        ? { state: "gone", status: null, address: named.address }
+        : {
+            state: life === "claude" ? "live" : life,
+            status: pane.status?.state ?? null,
+            address: named.address,
+          };
+    } catch (error) {
+      if (terminalEnded(error)) return { state: "gone", status: null, address: named.address };
       throw error;
     }
   };
 }
 
-/** The live terminal labelled `kit.plan=<slug>`, read through hc (`ls` by label, then each one's own label). */
+/**
+ * The terminal labelled `kit.plan=<slug>` that holds a session (running Claude, or coming back),
+ * read through hc (`ls` by label, then each one's own label). A shell is what Herdr leaves of a
+ * child that is gone: no session lives in it, so it never blocks a start.
+ */
 export function labelledProbe(r: HcRunner): (slug: string) => string | null {
   return (slug) => {
     for (const listed of hcList(r, { labels: { [KIT_PLAN]: slug } }).terminals) {
       try {
         const terminal = hcGet(r, listed.address);
-        if (terminal.state === "live" && terminal.labels[KIT_PLAN] === slug)
+        if (holdsSession(paneLife(terminal)) && terminal.labels[KIT_PLAN] === slug)
           return terminal.address;
       } catch (error) {
-        if (!(error instanceof HcError) || !["finished", "not_found"].includes(error.kind))
-          throw error;
+        if (!terminalEnded(error)) throw error;
       }
     }
     return null;

@@ -189,14 +189,27 @@ cc-smart-dev-kit herdr send <terminal> "Follow-up [#n]: <finding> [files now hel
 
 A plan whose child is gone restarts with `cc-smart-dev-kit herdr start --plan <slug>`, plus the
 usual `--model`, `--effort`, `--mode` and brief: the child
-continues in its own worktree and branch, and takes no fresh start. It is refused while that
-child's pane still lives.
+continues in its own worktree and branch, and takes no fresh start. When the child's last
+conversation has a resume record naming this plan, the new child continues it, with this call's
+brief, model, effort and mode. The start is refused while that child's pane runs Claude or is
+coming back; a pane Herdr left as a shell is replaced.
+
+**After a restart or a power cut,** Herdr brings kept terminals back as the same conversations, and
+a session that was working continues by itself. Run `cc-smart-dev-kit herdr list` and read each
+child's state. `coming back`: Herdr is relaunching it, so wait and look again. `shell` (`wait`
+names it as "came back without Claude" with its fix, also when it turns into a shell during the
+wait, and keeps waiting for the other children), or
+gone with a resume record: run `cc-smart-dev-kit herdr resume <terminal>` in your own session, or
+`herdr start --plan <slug>` for a plan child. Never start a fresh child for one that can resume,
+and never `herdr stop` one that is coming back. A refusal names its fix: a child started before
+resume existed has no record, and then a fresh start is right. Resume needs a core at hc 0.1.23 or
+newer, on Linux or macOS.
 
 `cc-smart-dev-kit herdr stop <terminal>` stops and removes an owned linked terminal. Its
 worktree remains; cleanup is a separate `cc-smart-dev-kit worktrees --clean` decision.
 After a lead restart, run `cc-smart-dev-kit herdr adopt` to recover same-repository children
 whose old lead no longer runs Claude. A bare shell counts as gone; a blocked Claude does
-not. Adopt prints saved report paths. A restarted Claude in the same terminal is still the
+not, and neither does a lead Herdr is still bringing back. Adopt prints saved report paths. A restarted Claude in the same terminal is still the
 lead, without adoption. The hc parent stays unchanged. Independent sessions are not adopted.
 Adopt also moves every plan whose lead ended, so the new lead owns its children's plans and the
 hand-outs no child took. A plan the old lead built itself must be taken before its next phase:

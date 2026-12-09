@@ -3,6 +3,72 @@
 What each release changed, newest first. A release's **What to run** steps are the ones to do
 in your own terminal after the update; the user guide is [README.md](README.md).
 
+## 7.1.0
+
+- **Herdr sessions come back as the same conversation after a crash, a power cut or a
+  restart.** You said: "after crash or power cut or restart i open herdr i want my all claude
+  sessions to appear and auto resume which was in working before". When Herdr's core starts
+  again, every Claude session in a kept Herdr terminal comes back in place: the same terminal,
+  the same conversation, the lead and its children alike.
+  - A new hook, `herdr-resume`, tells Herdr's core how to resume each session: at every session
+    start (so a `/clear` reports the new conversation), and when the session's background agents
+    start or stop (a compaction keeps them), when a prompt is sent (so a new session's permission
+    mode is known before its first turn), when a turn ends (so a background shell or another
+    background task counts as work too, and a change of the permission mode is seen), and when the
+    session's folder changes (so a lead that removed the worktree it reported from does not leave
+    Herdr a gone folder). A report that fails
+    to send goes out again at the next event, and only a session start can change which session the
+    terminal holds. It acts only inside a Herdr terminal, for a session a
+    person sees, off Windows. It writes one private record file, under a lock so builders that start
+    together all stay in it, and one report to its own terminal; it never asks, and a failure is
+    one stderr line. It also empties the terminal's token in the commands Claude runs.
+  - **A session that was working continues by itself.** One cut off mid-turn continues that turn
+    (Claude Code's own interrupted-turn resume). A lead whose background agents or background
+    commands were running takes one turn to check what the background work finished and start
+    again what is needed. An idle session comes back idle, with nothing re-run.
+  - **A session comes back in the permission mode it was in.** A resume does not always restore
+    the mode (it follows your settings' `defaultMode` for a session that ended in Manual, and a lead
+    or child that ran in `auto` came back in Manual and stopped on a permission prompt). The resume
+    command now passes `--permission-mode` (`acceptEdits`, `auto`, `manual`, `dontAsk` or `plan`),
+    Manual included, so a looser `defaultMode` never takes over. The mode is recorded at the first
+    prompt of a session, so a turn cut before its first end comes back right too. It never passes
+    `bypassPermissions`: a restart does not grant that again.
+  - **A lead cut in its first turn comes back on its model.** Claude Code restores a resumed
+    session's model only after a turn has finished, so a lead started with `--model haiku` and cut
+    in its first turn came back on the default model. Until its first turn ends, the lead's resume
+    command carries `--model <id>`, the model its session started with. After that the command
+    leaves it out, so Claude Code's own restore (which follows a `/model` switch) wins. A `/model`
+    in the first turn drops it too (the hook finds it in the transcript at the next prompt), and a
+    `/clear` reports no model, so the command names none. The id must be a plain token that starts
+    with a letter or a digit (at most 128 characters). Known limits: such a lead still comes back
+    at the model's default effort (the session start does not report one); a lead started with
+    `--model`, cleared and cut in its first turn comes back on the default model; and
+    `herdr resume` passes `--model` only once.
+  - `herdr start` now keeps each child it starts (`--keep`), and a child comes back with its model
+    and effort. It does not pass its brief folder again: Claude Code asks you to trust an added
+    folder at every launch, and the conversation already holds the brief.
+  - `herdr list` shows two new states: **coming back** (Herdr is restarting it: wait) and
+    **shell** (the pane came back without Claude). `herdr send` and `herdr wait` say so and give
+    the fix, never `herdr stop`; `wait` goes on waiting for the other children. It also names a
+    child that turns into a shell while it waits, and a timed-out wait says what each child is.
+  - New verb: `herdr resume <terminal>` brings a child's conversation back by hand, in a new
+    terminal (a new address, with the same name and labels), when the automatic resume could not.
+    `herdr start --plan` continues the plan's earlier child conversation instead of starting a new
+    one, with your new brief, model, effort and mode, and `herdr stop` removes the record, so a
+    stopped child stays stopped.
+  - `doctor` says whether the current Herdr terminal comes back after a restart, judged from hc
+    and from the resume hook's record (a terminal with no token never reports, and a session that
+    has not reported yet is told to restart Claude in its pane), and never starts a stopped core.
+  - `sessions --open` leaves alone the sessions Herdr brings back itself, and prints no resume
+    command for them. A pane Herdr does not keep holds a session only while Claude runs in it. It
+    never reopens a lead's child (known by its lead label) as a plain window (that would lose its
+    lead): when Herdr does not hold it, that child's line prints `herdr resume <terminal>`, to run
+    in its lead's own session, in place of `claude --resume`.
+- **What to run:** `hc --version`. Resume needs a core at hc 0.1.23 or newer (its own version, not only the `hc` command's); below that, run `hc update`.
+  Then restart Claude in every open Herdr pane: a session that was open across the update runs the
+  hooks it started with, so it reports nothing to Herdr until it restarts (`doctor` says so).
+  Children started before this version are not kept: they need a new `herdr start` after a restart.
+
 ## 7.0.0
 
 - **claude-mem leaves the kit.** You said: "we need to drop claude-mem support and all of it

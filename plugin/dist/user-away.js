@@ -220,10 +220,13 @@ function procStartTime(pid) {
     return null;
   }
 }
+function psEnvironment(env) {
+  return { ...env.PATH === undefined ? {} : { PATH: env.PATH }, LC_ALL: "C" };
+}
 function psStartTime(pid) {
   try {
     const result = Bun.spawnSync(["ps", "-o", "lstart=", "-p", String(pid)], {
-      env: { ...process.env, LC_ALL: "C" },
+      env: psEnvironment(process.env),
       stdout: "pipe",
       stderr: "ignore"
     });
@@ -386,7 +389,16 @@ async function withLock(stateDir, fn, options = {}) {
   const mode = options.mode ?? 384;
   for (;; ) {
     mine.time = Date.now();
-    if (tryCreate(file, mine, mode))
+    let created;
+    try {
+      created = tryCreate(file, mine, mode);
+    } catch (error) {
+      if (error.code !== "ENOENT" || Date.now() > deadline)
+        throw error;
+      mkdirSync(stateDir, { recursive: true });
+      continue;
+    }
+    if (created)
       break;
     const held = readHeld(file);
     if (held === null)
@@ -721,7 +733,7 @@ import { dirname as dirname3, join as join7 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.0.0",
+  version: "7.1.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -738,7 +750,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "cd557fdd80feaa20e29f56fa34ef471daca166fbe1740996ac34e86377e344f2";
+var PARSER_FINGERPRINT = "241c1f71744a8c81e1e918530c1a7046cea53657648dc4a2545d39e600beecb4";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -7068,6 +7080,13 @@ import { join as join9 } from "path";
 
 // src/jobs/ancestry.ts
 import { readFileSync as readFileSync7 } from "fs";
+
+// src/worktrees/machine-facts.ts
+var OUR_TOOLS = new Set(["git", "docker", "ps", "powershell", "pgrep"]);
+var SHELL_NAMES = new Set(["sh", "bash", "zsh", "dash", "fish", "ksh", "pwsh", "powershell"]);
+var LIST_PROGRAMS = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " + "Get-CimInstance Win32_Process | Where-Object ExecutablePath | " + 'ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.ExecutablePath)" }';
+
+// src/jobs/ancestry.ts
 function readProcStat(pid) {
   try {
     return readFileSync7(`/proc/${String(pid)}/stat`, "utf8");
@@ -7086,7 +7105,7 @@ function parseSessionRecord(json) {
   }
   if (typeof value !== "object" || value === null)
     return null;
-  const { cwd, name, pid, sessionId, procStart } = value;
+  const { cwd, name, pid, sessionId, kind, procStart } = value;
   if (typeof cwd !== "string" || typeof pid !== "number" || typeof sessionId !== "string") {
     return null;
   }
@@ -7095,6 +7114,7 @@ function parseSessionRecord(json) {
     sessionId,
     cwd,
     name: typeof name === "string" ? name : sessionId.slice(0, 8),
+    ...typeof kind === "string" ? { kind } : {},
     ...typeof procStart === "string" ? { procStart } : {}
   };
 }
@@ -8918,6 +8938,7 @@ var PLUGIN_HOOK_NAMES = [
   "verify-gate",
   "keep-going",
   "agent-usage",
+  "herdr-resume",
   "worktree-leftovers",
   "session-name",
   "task-start"
@@ -9151,6 +9172,25 @@ function startBudget(env, now = Date.now, ceilingMs = GUARD_BUDGET_MS, startedAt
 }
 
 // src/herdr/labels.ts
+var KIT_LEAD = "kit.lead";
+var KIT_REPO = "kit.repo";
+var KIT_TASK = "kit.task";
+var KIT_PLAN = "kit.plan";
+var KIT_FOLLOWUP = "kit.followup";
+var KIT_BASE = "kit.base";
+var KIT_INDEPENDENT = "kit.independent";
+var KIT_STARTED_BY = "kit.started-by";
+var KIT_LABELS = {
+  lead: KIT_LEAD,
+  repo: KIT_REPO,
+  task: KIT_TASK,
+  plan: KIT_PLAN,
+  followup: KIT_FOLLOWUP,
+  base: KIT_BASE,
+  independent: KIT_INDEPENDENT,
+  startedBy: KIT_STARTED_BY
+};
+var KIT_LABEL_NAMES = new Set(Object.values(KIT_LABELS));
 var REPORT_TAG = "kit-report";
 
 // src/hooks/transcript.ts
@@ -9217,6 +9257,7 @@ function tailLines(transcriptPath, bytes = TRANSCRIPT_TAIL_BYTES) {
   }
   return splitLines(text);
 }
+var MODEL_COMMAND_SCAN_BYTES = 4 * 1024 * 1024;
 var BRIEF_HEAD_BYTES = 1024 * 1024;
 var PROMPT_SCAN_MAX_BYTES = 16 * 1024 * 1024;
 var NOTICE_HEAD = "<task-notification>\\n<task-id>[^<]*</task-id>\\n<tool-use-id>([^<]*)</tool-use-id>\\n<output-file>[^<]*</output-file>\\n<status>[^<]*</status>\\n";

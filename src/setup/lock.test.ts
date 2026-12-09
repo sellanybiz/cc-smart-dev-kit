@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   statSync,
   utimesSync,
   writeFileSync,
@@ -137,6 +138,23 @@ describe("withLock", () => {
     setTimeout(release, 200);
     await first;
     expect(await second).toBe("second");
+  });
+
+  test("a waiter whose lock folder is removed makes it again and gets the lock", async () => {
+    const stateDir = tempDir("lock");
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const first = withLock(stateDir, () => held);
+    const second = withLock(stateDir, () => "second", { waitMs: 5_000 });
+    // Another run's sweep removes the folder while the second one sleeps between its tries.
+    await Bun.sleep(150);
+    rmSync(stateDir, { recursive: true, force: true });
+    expect(await second).toBe("second");
+    release();
+    await first;
+    expect(existsSync(join(stateDir, "lock"))).toBe(false);
   });
 
   test("a lock whose process is dead is taken over", async () => {
@@ -297,5 +315,29 @@ describe("processStartTime", () => {
 
   test("reads from the source of an earlier value: ps for a ps value", () => {
     expect(processStartTime(process.pid, "ps:then")).toMatch(/^ps:\S/);
+  });
+
+  test("ps gets its search path and the plain locale, and no other variable of ours", () => {
+    const bin = tempDir("fake-ps");
+    const log = join(bin, "env.log");
+    writeFileSync(join(bin, "ps"), `#!/bin/sh\nenv > "${log}"\necho "Mon Jan  1 00:00:00 2024"\n`, {
+      mode: 0o755,
+    });
+    const before = { path: process.env.PATH, secret: process.env.OSC7577_TOKEN };
+    process.env.PATH = `${bin}:${before.path ?? ""}`;
+    process.env.OSC7577_TOKEN = "probe-token";
+    try {
+      expect(processStartTime(process.pid, "ps:then")).toBe("ps:Mon Jan  1 00:00:00 2024");
+    } finally {
+      process.env.PATH = before.path;
+      if (before.secret === undefined) delete process.env.OSC7577_TOKEN;
+      else process.env.OSC7577_TOKEN = before.secret;
+    }
+    const names = readFileSync(log, "utf8")
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => line.split("=")[0])
+      .filter((name) => name !== "PWD" && name !== "SHLVL" && name !== "_");
+    expect(names.sort()).toEqual(["LC_ALL", "PATH"]);
   });
 });

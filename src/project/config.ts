@@ -40,6 +40,7 @@ export const PLUGIN_HOOK_NAMES = [
   "verify-gate",
   "keep-going",
   "agent-usage",
+  "herdr-resume",
   "worktree-leftovers",
   "session-name",
   "task-start",
@@ -226,6 +227,8 @@ export const OWN_HOOK_NAMES_SINCE: Readonly<
   "deploy-guard": DEPLOY_GUARD_SINCE,
   // Never listable before: the strict parse of an older plugin refuses the name.
   "session-escape-guard": "6.0.0",
+  // 7.1.0: the hook that tells Herdr how to resume a session; an older plugin refuses the name.
+  "herdr-resume": "7.1.0",
 };
 
 /**

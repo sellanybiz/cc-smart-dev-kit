@@ -379,15 +379,33 @@ function newestCloseTogether(endedCleanly: SavedSession[]): SavedSession[] {
   return group.length >= 2 ? group : newest;
 }
 
-/** The saved sessions that were open when the machine stopped, or when a window closed. */
+/**
+ * Why `--open` leaves a session to Herdr, in the words the list shows: its terminal is coming
+ * back or running Claude (`pane`), or its core is down and brings the terminal back when it starts
+ * (`core`).
+ */
+export const HERDR_HOLD_WORDS = {
+  core: "Herdr brings it back when its core starts",
+  pane: "Herdr brings it back",
+} as const;
+
+export type HerdrHold = keyof typeof HERDR_HOLD_WORDS;
+
+/**
+ * The saved sessions that were open when the machine stopped, or when a window closed. `held`
+ * are the sessions Herdr brings back by itself: a second copy would fight the first. They are
+ * left out after the close groups are found, not before: a held session closed in the same
+ * moment as a plain one is still what tells that the plain one closed with a window.
+ */
 export function sessionsToReopen(
   sessions: SavedSession[],
   running: Set<string>,
+  held: ReadonlySet<string>,
   machineStartedAt: number,
   withinHours: number,
 ): SavedSession[] {
   const notRunning = sessions.filter((session) => !running.has(session.id));
   const stopped = stoppedByRestart(notRunning, machineStartedAt, withinHours);
   const withWindow = closedWithWindow(notRunning, machineStartedAt);
-  return [...stopped, ...withWindow];
+  return [...stopped, ...withWindow].filter((session) => !held.has(session.id));
 }

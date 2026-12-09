@@ -95,6 +95,8 @@ test("every verb", () => {
   expect(parseHerdrArgs(["report", "done"])).toEqual({ verb: "report", text: "done" });
   expect(parseHerdrArgs(["adopt"])).toEqual({ verb: "adopt" });
   expect(parseHerdrArgs(["stop", "t7"])).toEqual({ verb: "stop", target: "t7" });
+  expect(parseHerdrArgs(["resume", "t7"])).toEqual({ verb: "resume", target: "t7" });
+  expect(HERDR_USAGE).toContain("herdr resume <terminal>");
   expect(parseHerdrArgs(["machines"])).toEqual({ verb: "machines", action: "list" });
   expect(parseHerdrArgs(["machines", "list"])).toEqual({ verb: "machines", action: "list" });
   for (const action of ["allow", "forget", "production"] as const)
@@ -111,6 +113,8 @@ test("errors carry usage", () => {
     ["list", "--all", "--all"],
     ["send", "t7"],
     ["stop", "t7", "extra"],
+    ["resume"],
+    ["resume", "t7", "extra"],
     ["adopt", "extra"],
     ["wait", "--any", "--all"],
     ["machines", "allow"],

@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { tempDir } from "../testing/temp";
 import {
   coreId,
+  coreStatus,
+  coreStopped,
   defaultHcRunner,
   HcError,
   type HcRunner,
@@ -16,8 +18,11 @@ import {
   hcRead,
   hcRm,
   hcRun,
+  hcRunnerWith,
   hcSend,
   hcVersion,
+  parseCoreStatus,
+  terminalEnded,
 } from "./hc";
 
 const terminal = {
@@ -41,6 +46,23 @@ test("tolerant shapes and version", () => {
   ).toBe("working");
   expect(() => hcList(runner({ terminals: [terminal] }))).toThrow(HcError);
   expect(coreId(runner({ core: { id: "core", name: "local" }, version: "0.1.20" }))).toBe("core");
+  expect(coreStatus(runner({ core: { id: "core", name: "local" }, version: "0.1.23" }))).toEqual({
+    id: "core",
+    version: "0.1.23",
+  });
+  const status = JSON.stringify({ core: { id: "c2", name: "far" }, version: "0.1.22" });
+  expect(parseCoreStatus(status)).toEqual({ id: "c2", version: "0.1.22" });
+  for (const bad of ["", "not json", "[]", '{"version":"0.1.22"}'])
+    expect(parseCoreStatus(bad)).toBeNull();
+  // A core is stopped when its socket file is gone; hc is never run to ask it.
+  const socket = join(tempDir(), "core.sock");
+  expect(coreStopped(socket)).toBe(true);
+  writeFileSync(socket, "");
+  expect(coreStopped(socket)).toBe(false);
+  expect(terminalEnded(new HcError("finished", "x"))).toBe(true);
+  expect(terminalEnded(new HcError("not_found", "x"))).toBe(true);
+  expect(terminalEnded(new HcError("unreachable", "x"))).toBe(false);
+  expect(terminalEnded(new Error("finished"))).toBe(false);
   expect(hcVersion(() => ({ exitCode: 0, stdout: "hc 0.1.20\n", stderr: "" }))).toBe("0.1.20");
   for (const v of ["0.1.20", "0.1.21", "0.2.0", "1.0.0"]) expect(hcNewEnough(v)).toBe(true);
   for (const v of ["0.1.19", "bad", "0.1.20-beta"]) expect(hcNewEnough(v)).toBe(false);
@@ -137,5 +159,38 @@ test("default runner uses fake hc on PATH and timeout", () => {
     else process.env.PATH = path;
     if (oldLog === undefined) delete process.env.HC_TEST_LOG;
     else process.env.HC_TEST_LOG = oldLog;
+  }
+});
+test("a runner with its own environment gives hc that environment, and this process keeps its own", () => {
+  const dir = tempDir(),
+    file = join(dir, "hc");
+  writeFileSync(file, '#!/bin/sh\nprintf "%s" "$HC_SOCKET"\n');
+  chmodSync(file, 0o755);
+  const path = process.env.PATH,
+    socket = process.env.HC_SOCKET;
+  try {
+    process.env.PATH = dir;
+    delete process.env.HC_SOCKET;
+    expect(hcRunnerWith({ ...process.env, HC_SOCKET: "/core/a.sock" })(["ls"]).stdout).toBe(
+      "/core/a.sock",
+    );
+    expect(process.env.HC_SOCKET).toBeUndefined();
+    expect(defaultHcRunner(["ls"]).stdout).toBe("");
+  } finally {
+    if (path === undefined) delete process.env.PATH;
+    else process.env.PATH = path;
+    if (socket === undefined) delete process.env.HC_SOCKET;
+    else process.env.HC_SOCKET = socket;
+  }
+});
+test("hc that cannot be started is an HcError of kind missing", () => {
+  const dir = tempDir(),
+    path = process.env.PATH;
+  try {
+    process.env.PATH = dir;
+    expect(() => defaultHcRunner(["ls"])).toThrow(expect.objectContaining({ kind: "missing" }));
+  } finally {
+    if (path === undefined) delete process.env.PATH;
+    else process.env.PATH = path;
   }
 });

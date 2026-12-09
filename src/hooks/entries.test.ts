@@ -262,9 +262,12 @@ esac
     // `review-record` (the merge gate's record), `subagent-background` (a subagent's
     // hand-back with its own background work still running), `builder-finish` (a builder's
     // hand-back with its brief's task still holding open blocking steps) and `agent-usage`
-    // (each subagent's cost on record). SubagentStart is `review-record`'s own start (it notes the commit a
-    // review agent starts on) and nothing else.
+    // (each subagent's cost on record) and `herdr-resume` (which agents run, for the command that
+    // resumes the session). SubagentStart is `review-record`'s own start (it notes the commit a
+    // review agent starts on) and `herdr-resume`'s, and nothing else. CwdChanged is
+    // `herdr-resume`'s alone (a folder that changed is a new report).
     expect(Object.keys(hooksJson.hooks).sort()).toEqual([
+      "CwdChanged",
       "PostModelSwitch",
       "PostToolUse",
       "PostToolUseFailure",
@@ -277,14 +280,30 @@ esac
     ]);
     const bundlesFor = (event: string) =>
       wired.filter(({ event: one }) => one === event).map(({ handler }) => bundleOf(handler));
-    expect(bundlesFor("Stop")).toEqual(["fable-session", "verify-gate", "keep-going", "user-away"]);
+    expect(bundlesFor("Stop")).toEqual([
+      "fable-session",
+      "verify-gate",
+      "keep-going",
+      "user-away",
+      "herdr-resume",
+    ]);
     expect(bundlesFor("SessionStart")).toContain("task-start");
-    expect(bundlesFor("SubagentStart")).toEqual(["review-record"]);
+    expect(bundlesFor("SubagentStart")).toEqual(["review-record", "herdr-resume"]);
+    expect(bundlesFor("CwdChanged")).toEqual(["herdr-resume"]);
+    // The first prompt is where a new session's permission mode first shows (a session start
+    // names none), so `herdr-resume` hears it before the first turn can be cut.
+    expect(bundlesFor("UserPromptSubmit")).toEqual([
+      "session-name",
+      "tier-view",
+      "user-away",
+      "herdr-resume",
+    ]);
     expect(bundlesFor("SubagentStop")).toEqual([
       "review-record",
       "subagent-background",
       "builder-finish",
       "agent-usage",
+      "herdr-resume",
     ]);
   });
 
@@ -462,11 +481,15 @@ describe("the hook bundles, built as Claude Code runs them", () => {
   const BUNDLE_BUDGET_BYTES: Record<string, number> = {
     // 376 KB measured: the task store's reader, behind a dynamic import, for the lead's Kept note.
     "after-merge": 414_000,
-    // agent-usage, session-name and verify-gate hold no zod module ("no zod on a warm run"
-    // below): a parser that creeps back in is about 200 KB over their budgets.
+    // agent-usage, herdr-resume, session-name and verify-gate hold no zod module ("no zod on a
+    // warm run" below): a parser that creeps back in is about 200 KB over their budgets.
     "agent-usage": 39_300,
     "builder-finish": 320_000,
     "fable-session": 330_000,
+    // 60.8 KB measured: the resume contract, the session records, the frame and the record's lock
+    // (`setup/lock.ts`), the permission mode, the model (and the `/model` reader of the transcript's
+    // tail) and the background tasks of a Stop, no parser.
+    "herdr-resume": 61_800,
     // job-route holds no zod module: its chain was cut (`jobs/kind-defaults`, `workflow/merge`).
     "job-route": 176_000,
     "keep-going": 350_000,
@@ -726,6 +749,16 @@ Object.defineProperty(globalThis, "__zod_globalConfig", {
       "agent-usage": {
         input: (cwd) => ({ hook_event_name: "SubagentStop", session_id: "s", cwd }),
         stderr: "cc-smart-dev-kit agent-usage: the input names no agent transcript\n",
+      },
+      "herdr-resume": {
+        // A session start in a terminal with no token: it reports nothing and says nothing.
+        input: (cwd) => ({
+          hook_event_name: "SessionStart",
+          session_id: "s",
+          cwd,
+          source: "startup",
+        }),
+        stderr: "",
       },
       "verify-gate": {
         // An edit with no run of the project's fast check since: the one Stop block.
