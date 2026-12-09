@@ -598,9 +598,10 @@ session, and it handles the states the core can leave behind. Its live proof so 
 report to the terminal tells the core the command that brings it back. The `herdr-resume` hook
 (`src/hooks/herdr-resume.ts`; `docs/design/hooks.md` § The plugin's hooks) writes that report at
 every session start, so a `/clear` or a resumed start reports the new id, when the session's
-background agents start or end, and when the session's folder changes (`CwdChanged`: a lead that
-reported from a worktree and then removed it must not leave hc a gone folder, for hc opens a shell
-there). The frame is
+background work starts or ends (its subagents, and the background tasks of any other kind that a
+`Stop` or `SubagentStop` lists), when the session's permission mode changes, and when the session's
+folder changes (`CwdChanged`: a lead that reported from a worktree and then removed it must not
+leave hc a gone folder, for hc opens a shell there). The frame is
 `ESC ] 7577 ; pid=<n>:time=<s>:argv=<base64,…>:cwd=<base64>:mac=<hex> ESC \`
 (`osc7577Report` in `src/herdr/resume.ts`, the one home of the contract). The `mac` is a SHA-256 of
 the body and the token, made in the hook's own process: the token never reaches a command line, a
@@ -629,19 +630,43 @@ its environment (`/proc/<claude pid>/environ` on Linux) can report for the termi
 program is not what the line is for.
 
 The hook writes the record below first, then the report, both under the record's lock: a record
-that cannot be written sends no report. The record also says what hc was last told (`reported`:
-`plain`, `background` or empty). The hook writes it empty, sends, and fills it in only when the
-send went out, so a send that failed is sent again at the next event, not lost. A report goes out at
-a session start, for a new session, when the command the record wants differs from `reported`, and
-when the folder changed. The report's time is read inside the lock, just before the send, so a long
-wait for the lock never makes hc drop it as stale.
+that cannot be written sends no report. The record also says which command hc was last told
+(`reported`: `plain` or `background`, with `:<mode>` when the command passes a permission mode, such
+as `background:auto`, or empty). The hook writes it empty, sends, and fills it in only when the send
+went out, so a send that failed is sent again at the next event, not lost. A report goes out at a
+session start, for a new session, when the command the record wants differs from `reported` (the
+work's flip, or a change of mode), and when the folder changed. The report's time is read inside the
+lock, just before the send, so a long wait for the lock never makes hc drop it as stale.
+
+A `Stop` comes at the end of every turn, so the hook stays cheap there: it reads the record, and
+only a change (the work, the mode, the folder, a failed earlier send) takes the lock, writes and
+reports. A `Stop` that changes nothing ends after the read.
 
 **What it reports.** `claude --resume <session id>` through `env`, with bare names only (`env`,
 `claude`), so a plugin update never breaks a saved command. A kit child also carries the launch
-facts that `--resume` does not restore: the command adds `--add-dir <its brief folder> --model
-<model> --effort <effort>`, and a `KIT_HERDR_CHILD` variable (JSON: those three values, the
+facts that `--resume` does not restore: the command adds `--model <model> --effort <effort>`, and a
+`KIT_HERDR_CHILD` variable (JSON: those two values, its brief folder, its launch permission mode, the
 terminal's name, the kit labels the child was started with, such as its lead, plan and task, and,
-when the start knows it, the worktree). The report's folder is the first of these that exists: the
+when the start knows it, the worktree). A resume does **not** pass `--add-dir <its brief folder>`:
+Claude Code asks the person to trust an added folder at every launch (it does not remember the
+answer), so a resumed child would stop at that prompt, and a restart would leave it blocked until the
+person answered. The resumed conversation already holds its brief. A first start, and a `start
+--plan` that continues a plan's conversation with a new brief, pass the folder.
+
+**The permission mode.** Claude Code starts a resumed session in its default mode, whatever mode it
+had. The record keeps the mode the session was last seen in, and the command passes it back as
+`--permission-mode <mode>`, so a lead or a child that ran in `auto` comes back in `auto` and does not
+stop on a permission prompt. The mode comes from the hook input's `permission_mode` on the session's
+own events that carry one (proved live for `Stop`, on Claude Code 2.1.340; a `SessionStart` names
+none, and a subagent's own mode is not the session's, so its events are not read); for a kit child, from its launch mode
+(`KIT_HERDR_CHILD`) until a hook sees a live value; and across a restart of the same conversation,
+a `/clear` in the same terminal and a compaction, from the record. The command passes it when it is
+`acceptEdits`, `auto`, `manual`, `dontAsk` or `plan`. It never passes **`bypassPermissions`**: a
+resume must not grant that again without the person's yes, so a session that ran in it comes back in
+the default mode. The hook names Manual `default`, which a resume gives anyway, so no flag is passed
+for it, nor for a value this build does not know. A mode the person changes in the middle of a turn
+is seen at that turn's `Stop`, so a cut before it brings the session back in the mode of the turn
+before. The report's folder is the first of these that exists: the
 child's worktree root, the session record's folder (for the session that reports), the event's
 `new_cwd`, its `cwd`. A folder that is gone is never reported, since hc opens a shell there; when
 none exists the hook sends nothing and prints one stderr line.
@@ -656,16 +681,22 @@ that was **working** continues by itself, the lead too:
   A turn that had finished does not continue (proved live). A turn the person stopped with Esc: the
   docs say nothing and it was not run (owed live below).
 - **Idle:** it comes back idle, with no prompt and nothing re-run.
-- **Idle while its background agents ran** (a lead during a build): a finished turn does not
-  continue, and Claude Code starts no turn from its note about lost background work. So while the
-  hook counts running subagents (their ids, from SubagentStart and SubagentStop), the command has
-  no resume variables and carries a different note as its prompt: check what the agents finished
-  (git, the tasks) and start again what is needed, or say so in one line and wait. The session
-  always takes that one turn. A SubagentStop that never came leaves a stale id: the price is one
-  harmless check turn, and the next start of a new process (a start, a resume, a `/clear`'s new
-  session) empties the list. A **compaction** does not: it keeps the same process and session, and
-  Claude Code keeps background agents running through it, so the hook keeps the list and reports
-  the background command again.
+- **Idle while its background work ran** (a lead during a build, or one that waits on a background
+  shell): a finished turn does not continue, and Claude Code starts no turn from its note about lost
+  background work. So while the session **works**, the command has no resume variables and carries
+  a different note as its prompt: check what the work finished (git, the tasks) and start again what
+  is needed, or say so in one line and wait. The session always takes that one turn. It works while
+  the hook counts a running subagent (their ids, from SubagentStart and SubagentStop) **or** a
+  running background task: `Stop` and `SubagentStop` carry `background_tasks`, a list of `{id, type,
+  status, description, command}`, and every task whose `status` is `running` counts, whatever its
+  type (a shell, a workflow, a teammate, a subagent). A stopping subagent lists itself, so its own
+  entry is not counted. When a task ends, Claude Code runs a turn and its `Stop` lists the rest, so
+  the plain command goes back. The tasks are the session's own count: a `SessionStart` of a new
+  process (a start, a resume, a `/clear`'s new session) finds none, since they died with it. A
+  SubagentStop that never came leaves a stale id: the price is one harmless check turn, and the
+  next start of a new process empties the list. A **compaction** does not: it keeps the same process
+  and session, and Claude Code keeps background work running through it, so the hook keeps the agents
+  and the task count and reports the background command again.
 - **How old:** by default there is no age bound (some turns, such as one that ended on an API
   error, resume only within six hours). A person who wants one sets
   `CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS` in their login environment, which hc's recovery
@@ -686,7 +717,8 @@ Independent sessions were kept already. hc 0.1.20 stays the minimum for every ve
 
 **The resume record.** `<stateDir>/herdr/resume/<core key>-<address>.json`, private (mode 600,
 written atomically), one for each terminal: the session id, the folder, the time, Claude's pid, the
-core's socket, the launch facts, the running subagents' ids and what hc was last told (`reported`).
+core's socket, the launch facts, the running subagents' ids, how many background tasks run, the
+permission mode last seen and which command hc was last told (`reported`).
 The core key is a short hash of the socket, so two cores on one machine never mix. The hook makes no
 hc call, so it cannot know the terminal's name or the labels herdr fills in: a child's launch facts
 carry its terminal's name and its kit labels, so the hook's first write already names the terminal
@@ -797,9 +829,11 @@ A plan child takes the `start --plan` path below, so its claim and its labelled-
 apply. Any other child: the kit kills and removes a shell (a finished terminal is only removed),
 then runs `hc run --bg --keep --outlive-parent` with the same name, the record's folder and only the
 labels a record keeps (the `kit.*` ones, and the space and tab labels), never hc's own (`herdr.seen`,
-`where`), and the record's resume command through the login shell. The launch facts in that command
-carry the new terminal's name and the kit labels it has now (the listed ones, else the record's), so
-its first record names its lead as of this call, not the lead it was first started under. The launch
+`where`), and the record's resume command through the login shell, with the permission mode the
+record last saw (`--permission-mode`, and never `bypassPermissions`) and no `--add-dir`. The launch
+facts in that command carry the new terminal's name and the kit labels it has now (the listed ones,
+else the record's) and that mode, so its first record names its lead as of this call, not the lead it
+was first started under, and starts from the mode it ended in. The launch
 check is the one `herdr start` uses (one helper), without the start-only worktree advice. The kit
 then rebinds the task's `agent` to the new address and prints `resumed <old> as <new>`. The old
 record is removed only if the launch check sees the new child run Claude within its 20 seconds. A
@@ -814,11 +848,13 @@ conversation of the plan's last agent terminal when that terminal has a record w
 this plan (a reused address would hold another conversation) and its session is not running. The
 record carries the label once `herdr start` or `herdr list` has copied it from hc. The start is
 still a new start, with this call's facts: the child gets this call's model, effort and mode (in its
-resume command and its `KIT_HERDR_CHILD`), and the lead's brief goes in as a fresh start's does,
+resume command and its `KIT_HERDR_CHILD`) and its new brief folder (`--add-dir`: this start is the
+one resume that passes it, since the brief is new), and the lead's brief goes in as a fresh start's does,
 after one line that says the conversation was resumed after its pane ended and that the brief below
 is the lead's current one. A child that died idle would otherwise come back with nothing to do.
 `herdr resume` of a plan child takes the same path but keeps the recorded launch (with the new
-terminal's name and the current kit labels, as above) and sends no new brief. The old record goes by
+terminal's name and the current kit labels, as above, the recorded mode, and no `--add-dir`) and
+sends no new brief. The old record goes by
 the same rule: only if the launch check sees the new child run Claude. The start refuses a record whose folder is gone or whose session runs elsewhere, with the
 fix. With no record, or one that names another plan, it starts fresh as before (the resume brief of
 § Handing out plans) and says why in a `warn` line.
@@ -920,12 +956,16 @@ These are policy checks, not a sandbox; keep that limit explicit.
 | A session was working when the machine went down | It continues by itself, lead and child alike (Claude Code's own mid-turn resume with the kit's note). |
 | A session was idle | It comes back idle: no prompt, nothing re-run. |
 | A lead was idle while its background builders ran | One turn on the kit's note: check what the agents finished and start again what is needed. |
+| A lead was idle while a background shell (or another task that is not a subagent) ran | The same one turn: the hook counts every task a `Stop` or `SubagentStop` lists as `running`, not only subagents. When the task ends, its `Stop` lists none, and the plain command goes back. |
+| A lead or child ran in `auto` (or `acceptEdits`, `dontAsk`, `plan`, Manual) | It comes back in that mode: the command passes `--permission-mode <mode>`, so it does not stop on a permission prompt. A change of mode is a new report, seen at the turn's `Stop`. |
+| A session ran in `bypassPermissions` | It comes back in the default mode: a resume never grants that mode again without the person's yes. |
+| A resumed kit child (hc's recovery, `herdr resume`) | The command passes `--model` and `--effort` and not `--add-dir`: Claude Code would stop at its "trust this added folder" prompt, and the conversation already holds its brief. |
 | The person had stopped the turn (Esc) | Not known: the docs do not say whether Claude Code continues it, and it was not run (owed live). |
 | A child ran `/clear` | The hook reported the new id at that session start: the post-clear conversation comes back. A background agent of the old session that starts or ends later changes nothing: only a session start moves the session. |
 | A `claude -p` or script in a Bash tool | It has no token (`CLAUDE_ENV_FILE` empties it) and `-p` is unattended: no report, no record. A same-user program that reads Claude's own `/proc/<pid>/environ` still finds the token. |
-| A compaction, manual or automatic | Same process and session: the running agents stay in the record, and the hook reports the background command again. |
+| A compaction, manual or automatic | Same process and session: the running agents and tasks stay in the record, and the hook reports the background command again. |
 | Several subagents start at once | One lock for each record: every id is kept, and the last report matches the last record. A lock not had within 2 s is one stderr line and no report. |
-| A report cannot be sent (the terminal write fails, or hc would refuse the frame) | The record's `reported` stays empty, so the next event (a subagent's start or stop, a folder change, a session start) sends again. |
+| A report cannot be sent (the terminal write fails, or hc would refuse the frame) | The record's `reported` stays empty, so the next event (a subagent's start or stop, a turn's `Stop`, a folder change, a session start) sends again. |
 | A lead removes the worktree it reported from, or changes folder | `CwdChanged` re-reports the first folder that exists (the child's worktree, the session record's folder, the event's `new_cwd`, its `cwd`), so hc does not resume in a gone folder. With none that exists, nothing is sent and one stderr line says so, but the record still follows a session start and the running agents (a builder that starts then is not lost), and keeps what hc was last told, so the next event with a folder reports the right command. Whether Claude Code's session record already holds the new folder when the hook runs is owed live. |
 | A new session at an address that has an old record, after a wiped core state | The old name and labels are kept only for the same session or the same Claude process; any other session starts with none. |
 | Herdr is bringing a child back (live, no process) | Pane state `coming back`: `send` and `resume` refuse with "wait", `start --plan` refuses, nothing says `herdr stop`. |
@@ -1007,6 +1047,16 @@ not live UI behavior.
   A session killed before its first reply came back on the default model, not its launch model
   (no reply had recorded one), which is why a child's command passes `--model` and `--effort`.
   The docs name SDK mode for these variables; this is the proof for an interactive session.
+- *Proved live on a separate core* (2026-12-09, Claude Code 2.1.340): an idle lead, a lead mid-turn,
+  a lead with a background subagent, `/clear`, a child and `herdr resume` all came back as the same
+  conversation. The live test found three failures, fixed here. The resumed sessions came back in
+  Manual mode and blocked on a permission prompt, since Claude Code starts a resumed session in its
+  default mode: the command now passes the mode. A lead whose only background work was a shell came
+  back idle: a `Stop`'s `background_tasks` (`{type: "shell", status: "running"}`) now counts as
+  working. A resumed child stopped at the "Adding a new directory" trust prompt for its `--add-dir`
+  brief folder: a resume no longer passes it. The same probe showed that a `SessionStart` input has
+  no `permission_mode`, that `UserPromptSubmit` and `Stop` carry it (`auto` was seen), and that a
+  `Stop` after the shell ended lists `background_tasks: []`.
 - *Read from the source, not run:* the OSC 7577 frame and hc's recovery rules (spec revision 0.6;
   herdr-core v0.1.23: the report's limits, who may report, recovery at the next core start, a
   shell for a loss within ten seconds). Neither Claude Code nor Herdr's own Claude integration
@@ -1020,7 +1070,7 @@ not live UI behavior.
   `/clear` in a child, then stop and start: the post-clear conversation returns; the lead's own pane
   returns as Claude; `claude -p hi` in a child's Bash tool, then stop and start: the child's own
   conversation returns, and `echo ${OSC7577_TOKEN:-none}` in a Bash tool prints `none`;
-  `CLAUDE_PID` and `CLAUDE_ENV_FILE` in a SubagentStart, SubagentStop or CwdChanged hook; the hook
+  `CLAUDE_PID` and `CLAUDE_ENV_FILE` in a SubagentStart, SubagentStop, Stop or CwdChanged hook; the hook
   input's `cwd` and the session record's `cwd` for a `-w` child, and whether the session record
   already holds the new folder when a CwdChanged hook runs (the lead that removes its worktree); `kill -9` a child's Claude, then `herdr resume`;
   `herdr resume` on a child older than the update; a `herdr wait` that follows a recovering child

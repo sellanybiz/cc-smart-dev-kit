@@ -1,19 +1,21 @@
 /**
- * SessionStart, SubagentStart, SubagentStop, CwdChanged: tells Herdr's core how to resume this
- * Claude session, and keeps the kit's resume record (`src/herdr/resume.ts` is the contract; the design
- * is `docs/design/herdr.md` § Coming back after a restart).
+ * SessionStart, SubagentStart, SubagentStop, Stop, CwdChanged: tells Herdr's core how to resume
+ * this Claude session, and keeps the kit's resume record (`src/herdr/resume.ts` is the contract;
+ * the design is `docs/design/herdr.md` § Coming back after a restart).
  *
  * Herdr's core (hc) gives each terminal an `OSC7577_TOKEN`. A program that writes an OSC 7577
  * report to the terminal's pty tells hc the command that brings it back, and hc runs that
  * command after a restart or a power cut. This hook is that program's voice: it reports
  * `claude --resume <session id>` (`resumeArgv`), at every session start (so `/clear` and a
- * resumed start report the new id), when the session's background agents start or end (the
- * command differs while they run) and when its folder changes (hc opens a shell when the
- * reported folder is gone, so a folder that is gone is never reported: the event's own folder
- * stands in, and with none that exists nothing is sent). Only a session start may change which
- * session the record holds: a
- * subagent or a folder change of another session than Claude's own record names is not this
- * terminal's business (a background agent that outlives a `/clear` must not undo it).
+ * resumed start report the new id), when the session's background work starts or ends (the
+ * command differs while it runs: its agents, and the background tasks a Stop or SubagentStop
+ * lists), when the session's permission mode changes (the command passes the mode back) and when
+ * its folder changes (hc opens a shell when the reported folder is gone, so a folder that is gone
+ * is never reported: the event's own folder stands in, and with none that exists nothing is
+ * sent). Only a session start may change which session the record holds: a subagent or a folder
+ * change of another session than Claude's own record names is not this terminal's business (a
+ * background agent that outlives a `/clear` must not undo it). A Stop comes every turn: with
+ * nothing changed it reads the record and ends, with no lock, write or report.
  *
  * **It acts only for its own Claude.** The token, the terminal id and the core's socket must be
  * set, a person must see the session, and the platform must not be Windows (it has no pty for
@@ -60,9 +62,13 @@ import {
   parseChildLaunch,
   RESUME_PROMPT_ENV,
   RESUME_TURN_ENV,
+  type RecordChange,
   RecordNoteError,
-  type ReportedCommand,
+  type ResumeCommand,
   type ResumeRecord,
+  readResumeRecord,
+  recordWorking,
+  reportedCommand,
   resumeArgv,
   updateResumeRecord,
 } from "../herdr/resume";
@@ -230,6 +236,39 @@ function agentsAfter(event: string, before: readonly string[], input: HookInput)
   return event === "SubagentStart" ? [...others, agent] : others;
 }
 
+/**
+ * How many background tasks run after this event. A Stop and a SubagentStop list the session's
+ * background work (`background_tasks`): every task whose status is `running` counts, whatever its
+ * type (a shell, a workflow, a teammate, a subagent). A stopping background subagent lists itself
+ * while it ends, so its own entry is not counted. Any other event leaves the count as it was,
+ * and a session start of a new process finds no task running: they died with it (a compaction
+ * keeps the process).
+ */
+function tasksAfter(event: string, before: number, input: HookInput): number {
+  if (event === "SessionStart") return stringField(input.source) === "compact" ? before : 0;
+  if ((event !== "Stop" && event !== "SubagentStop") || !Array.isArray(input.background_tasks))
+    return before;
+  const stopping = stringField(input.agent_id);
+  let running = 0;
+  for (const task of input.background_tasks) {
+    if (typeof task !== "object" || task === null || Array.isArray(task)) continue;
+    const { status, id } = task as Record<string, unknown>;
+    if (status === "running" && (stopping === null || id !== stopping)) running += 1;
+  }
+  return running;
+}
+
+/**
+ * The permission mode the hook sees now: the input's own, from the session's own events. A
+ * subagent's events are left out: it may run in another mode than the session. A session start
+ * names none (proved live on 2.1.340), and then the record's value stands.
+ */
+function liveMode(event: string, input: HookInput): string | null {
+  return event === "SubagentStart" || event === "SubagentStop"
+    ? null
+    : stringField(input.permission_mode);
+}
+
 /** What one terminal's record and report are made of. */
 interface Terminal {
   token: string;
@@ -250,12 +289,12 @@ function sendReport(
   terminal: Terminal,
   facts: ResumeFacts,
   report: { sessionId: string; cwd: string; child: HerdrChildLaunch | null },
-  background: boolean,
+  command: ResumeCommand,
 ): string | null {
   const frame = osc7577Report({
     pid: terminal.pid,
     time: Math.floor(facts.now() / 1000),
-    argv: resumeArgv(report.sessionId, report.child, background),
+    argv: resumeArgv(report.sessionId, report.child, command),
     cwd: report.cwd,
     token: terminal.token,
   });
@@ -305,68 +344,90 @@ async function recordAndReport(
   if (first === undefined) return noFolderToReport("none named");
   const cwd = named.find((folder) => existsSync(folder));
 
+  const decide = (before: ResumeRecord | null): RecordChange<string | null> => {
+    const sameSession = before?.sessionId === sessionId;
+    // A new session at this address is the same terminal only when it is the same conversation
+    // or the same Claude process (a /clear): an address can come back after a core's state is
+    // wiped, and then the old name, labels and mode belong to another child.
+    const sameTerminal = sameSession || before?.pid === terminal.pid;
+    const known = sameSession ? before.agents : [];
+    const agents = agentsAfter(event, known, input);
+    const tasks = tasksAfter(event, sameSession ? before.tasks : 0, input);
+    // The mode a hook saw live, else the one the record holds (it carries across a /clear),
+    // else the one a kit child was launched with.
+    const mode =
+      liveMode(event, input) ?? (sameTerminal ? before?.mode : null) ?? child?.mode ?? null;
+    const command: ResumeCommand = { background: recordWorking({ agents, tasks }), mode };
+    const wanted = reportedCommand(command);
+    // The report goes out when hc may hold something else: a session start, a new session, a
+    // command that differs from what hc was last told (the work's flip, a change of mode, or a
+    // send that failed), or a folder that changed.
+    const report =
+      cwd !== undefined &&
+      (event === "SessionStart" ||
+        !sameSession ||
+        before.reported !== wanted ||
+        before.cwd !== cwd);
+    // The record changes with the report, and with what a report needs no folder for: a session
+    // start, a new session, the work, the mode.
+    if (
+      !report &&
+      event !== "SessionStart" &&
+      sameSession &&
+      agents.length === known.length &&
+      tasks === before.tasks &&
+      mode === before.mode
+    )
+      return { record: null };
+    const record: ResumeRecord = {
+      sessionId,
+      cwd: cwd ?? (sameSession ? before.cwd : first),
+      at: facts.now(),
+      pid: terminal.pid,
+      socket: terminal.socket,
+      address: terminal.address,
+      // What the child was launched with, then whatever `herdr` filled in since.
+      name: (sameTerminal ? before?.name : null) ?? child?.name ?? null,
+      labels: { ...child?.labels, ...(sameTerminal ? before?.labels : {}) },
+      child,
+      agents,
+      tasks,
+      mode,
+      reported: report || !sameSession ? null : before.reported,
+    };
+    if (!report || cwd === undefined) return { record };
+    return {
+      record,
+      afterWrite: () => {
+        const problem = sendReport(terminal, facts, { sessionId, cwd, child }, command);
+        return {
+          answer: problem,
+          ...(problem === null ? { update: { ...record, reported: wanted } } : {}),
+        };
+      },
+    };
+  };
+
+  // A Stop comes every turn, and most events change nothing: they read the record and stop, and
+  // only a change takes the lock (and then decides again from what it finds under it).
+  const noFolder = cwd === undefined ? noFolderToReport(first) : null;
+  if (
+    event !== "SessionStart" &&
+    decide(readResumeRecord(paths.stateDir, terminal.socket, terminal.address)).record === null
+  )
+    return noFolder;
   const budget = startBudget(env, Date.now, HERDR_RESUME_HOOK_TIMEOUT_MS, nowMs);
   try {
     const answer = await updateResumeRecord(
       paths.stateDir,
       terminal.socket,
       terminal.address,
-      (before) => {
-        const sameSession = before?.sessionId === sessionId;
-        const known = sameSession ? before.agents : [];
-        const agents = agentsAfter(event, known, input);
-        const wanted: ReportedCommand = agents.length > 0 ? "background" : "plain";
-        // The report goes out when hc may hold something else: a session start, a new session, a
-        // command that differs from what hc was last told (the agents' flip, or a send that
-        // failed), or a folder that changed.
-        const report =
-          cwd !== undefined &&
-          (event === "SessionStart" ||
-            !sameSession ||
-            before.reported !== wanted ||
-            before.cwd !== cwd);
-        // The record changes with the report, and with what a report needs no folder for: a
-        // session start, a new session, the agents.
-        if (!report && event !== "SessionStart" && sameSession && agents.length === known.length)
-          return { record: null };
-        // A new session at this address is the same terminal only when it is the same
-        // conversation or the same Claude process (a /clear): an address can come back after
-        // a core's state is wiped, and then the old name and labels belong to another child.
-        const sameTerminal = sameSession || before?.pid === terminal.pid;
-        const record: ResumeRecord = {
-          sessionId,
-          cwd: cwd ?? (sameSession ? before.cwd : first),
-          at: facts.now(),
-          pid: terminal.pid,
-          socket: terminal.socket,
-          address: terminal.address,
-          // What the child was launched with, then whatever `herdr` filled in since.
-          name: (sameTerminal ? before?.name : null) ?? child?.name ?? null,
-          labels: { ...child?.labels, ...(sameTerminal ? before?.labels : {}) },
-          child,
-          agents,
-          reported: report || !sameSession ? null : before.reported,
-        };
-        if (!report || cwd === undefined) return { record };
-        return {
-          record,
-          afterWrite: () => {
-            const problem = sendReport(
-              terminal,
-              facts,
-              { sessionId, cwd, child },
-              wanted === "background",
-            );
-            return {
-              answer: problem,
-              ...(problem === null ? { update: { ...record, reported: wanted } } : {}),
-            };
-          },
-        };
+      decide,
+      {
+        waitMs: Math.max(0, budget.timeFor(LOCK_WAIT_MS)),
       },
-      { waitMs: Math.max(0, budget.timeFor(LOCK_WAIT_MS)) },
     );
-    return answer ?? (cwd === undefined ? noFolderToReport(first) : null);
+    return answer ?? noFolder;
   } catch (error) {
     if (error instanceof LockBusyError)
       return "the resume record is held by another run for too long: no report is sent";

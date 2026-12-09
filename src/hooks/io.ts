@@ -40,7 +40,10 @@ export interface HookInput {
    * own background task ids from the session's (`src/hooks/subagent-background.ts`).
    */
   agent_transcript_path?: unknown;
-  /** PreToolUse: the lead's current permission mode (Manual is default). */
+  /**
+   * PreToolUse, UserPromptSubmit, Stop: the session's current permission mode (Manual is
+   * `default`). A SessionStart names none (proved live, 2.1.340).
+   */
   permission_mode?: unknown;
   /** PreToolUse, PostToolUse, PostToolUseFailure. */
   tool_name?: unknown;
@@ -61,7 +64,10 @@ export interface HookInput {
   stop_hook_active?: unknown;
   /** Stop: the last assistant message before stopping, when Claude Code names it. */
   last_assistant_message?: unknown;
-  /** Stop: the background work still running or waiting to wake this session (an array). */
+  /**
+   * Stop, SubagentStop: the background work still running or waiting to wake this session (an
+   * array of `{id, type, status, description, command}`).
+   */
   background_tasks?: unknown;
   /**
    * StopFailure: why the turn ended (`rate_limit` for the plan limit and a short rate limit,

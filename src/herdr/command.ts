@@ -113,6 +113,7 @@ import {
   type ResumeRecord,
   readResumeRecord,
   readResumeRecordNamed,
+  recordWorking,
   removeResumeRecord,
   resumeArgv,
   resumeSupported,
@@ -1096,21 +1097,35 @@ function resumeLaunchArgv(
   record: ResumeRecord,
   restart?: { child: HerdrChildLaunch; permissionMode: string; prompt: string },
 ): string[] {
+  const command = {
+    background: recordWorking(record),
+    mode: record.mode ?? record.child?.mode ?? null,
+  };
   const [program = "env", ...rest] = restart
-    ? resumeArgv(record.sessionId, restart.child, false, restart)
-    : resumeArgv(record.sessionId, record.child, record.agents.length > 0);
+    ? resumeArgv(record.sessionId, restart.child, command, restart)
+    : resumeArgv(record.sessionId, record.child, command);
   return loginShellArgv(program, ...rest);
 }
 /**
- * A child's launch facts for a relaunch, with the new terminal's name and the kit labels it has now:
- * the facts it was first launched with name the lead it had then, and `herdr adopt` gives it another.
+ * A record's child facts for a relaunch, with the new terminal's name and the kit labels it has
+ * now (the facts it was first launched with name the lead it had then, and `herdr adopt` gives it
+ * another) and the permission mode the record last saw, which the relaunched session's own record
+ * starts from.
  */
 function relaunchFacts(
-  child: HerdrChildLaunch | null,
+  record: ResumeRecord,
   name: string,
   labels: Record<string, string>,
 ): HerdrChildLaunch | null {
-  return child === null ? null : { ...child, name, labels: pickLabels(labels, KIT_LABEL_NAMES) };
+  const { child } = record;
+  if (child === null) return null;
+  const mode = record.mode ?? child.mode;
+  return {
+    ...child,
+    ...(mode === undefined ? {} : { mode }),
+    name,
+    labels: pickLabels(labels, KIT_LABEL_NAMES),
+  };
 }
 /** Removes a terminal Herdr left behind: a shell (`running`) is killed first, a finished one only removed. */
 function clearPane(r: HcRunner, address: string, running: boolean): void {
@@ -1452,10 +1467,7 @@ async function resumeChild(
     cwd: record.cwd,
     labels: recordLabelsOf(labels),
   });
-  args.push(
-    "--",
-    ...resumeLaunchArgv({ ...record, child: relaunchFacts(record.child, name, labels) }),
-  );
+  args.push("--", ...resumeLaunchArgv({ ...record, child: relaunchFacts(record, name, labels) }));
   const launched = await launchChild(ctx, r, run, args, (gone) => resumedChildExited(ctx, gone));
   if (!launched.ok) return launched.code;
   const child = launched.child;
@@ -1763,7 +1775,7 @@ async function startChild(
   if (forced !== null)
     launching = resumeLaunchArgv({
       ...forced,
-      child: relaunchFacts(forced.child, terminalName, labels),
+      child: relaunchFacts(forced, terminalName, labels),
     });
   else {
     const file = await writeBrief(
@@ -1795,6 +1807,7 @@ async function startChild(
       addDir: dirname(path),
       model: a.model,
       effort: a.effort,
+      mode: cliModeFlag(a.mode),
       ...(gitRoot && inDefaultFolder(repo, worktree) ? { worktree } : {}),
       name: terminalName,
       labels: pickLabels(labels, KIT_LABEL_NAMES),

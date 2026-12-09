@@ -280,7 +280,13 @@ esac
     ]);
     const bundlesFor = (event: string) =>
       wired.filter(({ event: one }) => one === event).map(({ handler }) => bundleOf(handler));
-    expect(bundlesFor("Stop")).toEqual(["fable-session", "verify-gate", "keep-going", "user-away"]);
+    expect(bundlesFor("Stop")).toEqual([
+      "fable-session",
+      "verify-gate",
+      "keep-going",
+      "user-away",
+      "herdr-resume",
+    ]);
     expect(bundlesFor("SessionStart")).toContain("task-start");
     expect(bundlesFor("SubagentStart")).toEqual(["review-record", "herdr-resume"]);
     expect(bundlesFor("CwdChanged")).toEqual(["herdr-resume"]);
@@ -472,9 +478,9 @@ describe("the hook bundles, built as Claude Code runs them", () => {
     "agent-usage": 39_300,
     "builder-finish": 320_000,
     "fable-session": 330_000,
-    // 52.2 KB measured: the resume contract, the session records, the frame and the record's lock
-    // (`setup/lock.ts`), no parser.
-    "herdr-resume": 55_700,
+    // 56.1 KB measured: the resume contract, the session records, the frame and the record's lock
+    // (`setup/lock.ts`), the permission mode and the background tasks of a Stop, no parser.
+    "herdr-resume": 61_800,
     // job-route holds no zod module: its chain was cut (`jobs/kind-defaults`, `workflow/merge`).
     "job-route": 176_000,
     "keep-going": 350_000,
