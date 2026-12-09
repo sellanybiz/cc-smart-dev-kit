@@ -1132,6 +1132,9 @@ function restorableMode(mode) {
   const flag = mode === "default" ? "manual" : mode;
   return RESTORABLE_MODES.find((one) => one === flag) ?? null;
 }
+function modelToken(value) {
+  return typeof value === "string" && /^[A-Za-z0-9._[\]-]+$/.test(value) ? value : null;
+}
 function resumeArgv(sessionId, child, command, restart) {
   const noted = !command.background && restart === undefined;
   const mode = restorableMode(command.mode);
@@ -1142,7 +1145,7 @@ function resumeArgv(sessionId, child, command, restart) {
     "claude",
     "--resume",
     sessionId,
-    ...child ? restart ? childClaudeFlags(child) : childModelFlags(child) : [],
+    ...child ? restart ? childClaudeFlags(child) : childModelFlags(child) : command.model === null ? [] : ["--model", command.model],
     ...restart ? ["--permission-mode", restart.permissionMode, restart.prompt] : [
       ...mode === null ? [] : ["--permission-mode", mode],
       ...command.background ? [BACKGROUND_NOTE] : []
@@ -1152,12 +1155,20 @@ function resumeArgv(sessionId, child, command, restart) {
 function recordWorking(record) {
   return record.agents.length > 0 || record.tasks > 0;
 }
+function resumeCommandOf(state) {
+  return {
+    background: recordWorking(state),
+    mode: state.mode ?? state.child?.mode ?? null,
+    model: state.child !== null || state.finished ? null : state.model
+  };
+}
 function reportedCommand(command) {
   const kind = command.background ? "background" : "plain";
   const mode = restorableMode(command.mode);
-  return mode === null ? kind : `${kind}:${mode}`;
+  const named = mode === null ? kind : `${kind}:${mode}`;
+  return command.model === null ? named : `${named}+model`;
 }
-var REPORTED_COMMAND = new RegExp(`^(plain|background)(:(${RESTORABLE_MODES.join("|")}))?$`);
+var REPORTED_COMMAND = new RegExp(`^(plain|background)(:(${RESTORABLE_MODES.join("|")}))?(\\+model)?$`);
 function isReportedCommand(value) {
   return typeof value === "string" && REPORTED_COMMAND.test(value);
 }
@@ -1195,8 +1206,10 @@ function resumeRecordOf(text) {
   const reported = isReportedCommand(fields.reported) ? fields.reported : null;
   const tasks = fields.tasks ?? 0;
   const mode = fields.mode ?? null;
+  const model = fields.model ?? null;
+  const finished = fields.finished ?? true;
   const launch = child === null ? null : childLaunchOf(child);
-  if (sessionId === null || cwd === null || typeof at !== "number" || typeof pid !== "number" || socket === null || address === null || name !== null && typeof name !== "string" || !isTextMap(labels) || child !== null && launch === null || !Array.isArray(agents) || !agents.every((one) => typeof one === "string") || typeof tasks !== "number" || mode !== null && typeof mode !== "string")
+  if (sessionId === null || cwd === null || typeof at !== "number" || typeof pid !== "number" || socket === null || address === null || name !== null && typeof name !== "string" || !isTextMap(labels) || child !== null && launch === null || !Array.isArray(agents) || !agents.every((one) => typeof one === "string") || typeof tasks !== "number" || mode !== null && typeof mode !== "string" || model !== null && typeof model !== "string" || typeof finished !== "boolean")
     return null;
   return {
     sessionId,
@@ -1211,6 +1224,8 @@ function resumeRecordOf(text) {
     agents,
     tasks,
     mode,
+    model: modelToken(model),
+    finished,
     reported
   };
 }
@@ -1489,6 +1504,30 @@ function liveMode(event, input) {
   const ofAnAgent = event === "SubagentStart" || event === "SubagentStop" || stringField(input.agent_id) !== null;
   return ofAnAgent ? null : stringField(input.permission_mode);
 }
+function modelAfter(event, input, kept, sameSession) {
+  if (event !== "SessionStart")
+    return kept;
+  const reported = modelToken(stringField(input.model));
+  switch (stringField(input.source)) {
+    case "clear":
+    case "compact":
+      return kept ?? reported;
+    case "resume":
+      return sameSession ? kept ?? reported : reported;
+    default:
+      return reported;
+  }
+}
+function finishedAfter(event, input, before) {
+  if (event === "Stop" && stringField(input.agent_id) === null)
+    return true;
+  if (event !== "SessionStart")
+    return before ?? false;
+  const source = stringField(input.source);
+  if (source === "resume" || source === "compact")
+    return before ?? true;
+  return false;
+}
 function sendReport(terminal, device, facts, report, command) {
   const frame = osc7577Report({
     pid: terminal.pid,
@@ -1536,10 +1575,12 @@ async function recordAndReport(input, event, context, terminal, facts) {
     const agents = agentsAfter(event, known, input);
     const tasks = tasksAfter(event, sameSession ? before.tasks : 0, input);
     const mode = liveMode(event, input) ?? (sameTerminal ? before?.mode : null) ?? child?.mode ?? null;
-    const command = { background: recordWorking({ agents, tasks }), mode };
+    const model = modelAfter(event, input, sameTerminal ? before?.model ?? null : null, sameSession);
+    const finished = finishedAfter(event, input, sameSession ? before.finished : null);
+    const command = resumeCommandOf({ agents, tasks, mode, model, finished, child });
     const wanted = reportedCommand(command);
     const report = cwd !== undefined && (event === "SessionStart" || !sameSession || before.reported !== wanted || before.cwd !== cwd);
-    if (!report && event !== "SessionStart" && sameSession && agents.length === known.length && tasks === before.tasks && mode === before.mode)
+    if (!report && event !== "SessionStart" && sameSession && agents.length === known.length && tasks === before.tasks && mode === before.mode && model === before.model && finished === before.finished)
       return { record: null };
     const record = {
       sessionId,
@@ -1554,6 +1595,8 @@ async function recordAndReport(input, event, context, terminal, facts) {
       agents,
       tasks,
       mode,
+      model,
+      finished,
       reported: report || !sameSession ? null : before.reported
     };
     if (!report || cwd === undefined)
