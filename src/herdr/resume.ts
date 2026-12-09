@@ -188,12 +188,16 @@ export function restorableMode(mode: string | null | undefined): RestorableMode 
   return RESTORABLE_MODES.find((one) => one === flag) ?? null;
 }
 
+const MODEL_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,127}$/;
+
 /**
- * A model id as `claude --model` takes it: a plain token. A lead's id comes from a hook's input
- * and reaches an argv, so anything else (a space, a quote, a `;`) is dropped.
+ * A model id as `claude --model` takes it: a plain token of at most 128 characters that starts
+ * with a letter or a digit. A lead's id comes from a hook's input and reaches an argv, so anything
+ * else is dropped: a space, a quote or a `;`, and a leading dash (`-p`, `--`), which `claude`
+ * could read as a flag. The cap keeps the id from growing the report's frame past what hc takes.
  */
 export function modelToken(value: string | null | undefined): string | null {
-  return typeof value === "string" && /^[A-Za-z0-9._[\]-]+$/.test(value) ? value : null;
+  return typeof value === "string" && MODEL_TOKEN.test(value) ? value : null;
 }
 
 /** What a resume command is for: the work the session had (`background`), its mode and its model. */

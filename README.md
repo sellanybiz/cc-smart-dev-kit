@@ -585,7 +585,11 @@ your first prompt in the session, so a turn cut before it ends still comes back 
 session would start in. A resumed child does not ask you to trust its brief folder again. A lead
 comes back on its own model too: Claude Code restores the model only once a turn has finished, so
 a lead cut in its first turn would come back on the default model. Until its first turn ends, its
-resume command names the model the session started with. Its effort is not known at that point, so
+resume command names the model the session started with, unless a `/model` shows in that turn (then
+it names none: Claude Code saves a `/model` choice as the default for new sessions). A `/clear`
+reports no model, so a lead started with `--model` and cleared, then cut in its first turn, comes
+back on the default model; so does one that `herdr resume` brought back, if it is cut again in that
+same turn. Its effort is not known at that point, so
 such a lead comes back at the model's default effort. After a restart, run `herdr list`: a child shows `coming back`
 (wait), `shell` (run `herdr resume <terminal>`) or is gone (`herdr resume` while its record lasts,
 else `herdr start`; a plan child resumes with `herdr start --plan <slug>`). Never `herdr stop` a

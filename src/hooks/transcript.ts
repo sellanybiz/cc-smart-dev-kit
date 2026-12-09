@@ -2,6 +2,7 @@
  * What the plugin reads from Claude Code's transcript — one home, for the hooks
  * that need it:
  *   - the session's own model (the StopFailure usage-limit alert, the launch judge);
+ *   - whether the person ran `/model` in it (the herdr-resume hook, `modelCommandGiven`);
  *   - the session's name (the notifier names the session in its alert);
  *   - the turn's last answer (the notifier's "finished" message);
  *   - who started the turn (the notifier stays quiet for a turn another session started);
@@ -181,6 +182,35 @@ export function lastClaudeModel(transcriptPath: string): null | string {
     if (typeof model === "string" && model.startsWith("claude-")) return model;
   }
   return null;
+}
+
+/** How much of a transcript's end `modelCommandGiven` reads. */
+export const MODEL_COMMAND_SCAN_BYTES = 4 * 1024 * 1024;
+
+/** How Claude Code writes a `/model` command into a `user` entry's text (proved live, 2.1.340). */
+const MODEL_COMMAND_OPEN = "<command-name>/model</command-name>";
+
+/**
+ * True when the transcript's end holds a `/model` command of the session: a `user` entry whose
+ * text starts with `MODEL_COMMAND_OPEN`. Only such an entry counts, never the words in an
+ * assistant's text or a tool's output; a line is parsed only when it holds the command's words.
+ * Only the last `MODEL_COMMAND_SCAN_BYTES` are read. False when the file cannot be read.
+ */
+export function modelCommandGiven(transcriptPath: string): boolean {
+  const lines = tailLines(transcriptPath, MODEL_COMMAND_SCAN_BYTES);
+  if (lines === null) return false;
+  return lines.some((line) => {
+    if (!line.includes(MODEL_COMMAND_OPEN)) return false;
+    let entry: unknown;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      return false; // the first line may be cut by the tail, the last one half written
+    }
+    if (!isJsonObject(entry) || entry.type !== "user" || !isJsonObject(entry.message)) return false;
+    const { content } = entry.message;
+    return typeof content === "string" && content.startsWith(MODEL_COMMAND_OPEN);
+  });
 }
 
 /**

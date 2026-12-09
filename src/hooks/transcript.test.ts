@@ -13,6 +13,8 @@ import {
   lastAssistantText,
   lastClaudeModel,
   lastCustomTitle,
+  MODEL_COMMAND_SCAN_BYTES,
+  modelCommandGiven,
   runPrompts,
   startedByPeer,
 } from "./transcript";
@@ -67,6 +69,55 @@ describe("lastClaudeModel", () => {
         ]),
       ),
     ).toBeNull();
+  });
+});
+
+describe("modelCommandGiven", () => {
+  const command = "<command-name>/model</command-name>\n<command-args>sonnet</command-args>";
+
+  it("a user entry whose text starts with the /model command", () => {
+    const path = write([
+      { message: { content: "go" }, type: "user" },
+      { message: { content: command }, type: "user" },
+      {
+        message: { content: "<local-command-stdout>Set model to Sonnet</local-command-stdout>" },
+        type: "user",
+      },
+    ]);
+    expect(modelCommandGiven(path)).toBe(true);
+  });
+
+  it("the command's words in anything but such an entry do not count", () => {
+    const path = write([
+      { message: { content: [{ type: "text", text: command }] }, type: "assistant" },
+      { message: { content: `see ${command}` }, type: "user" },
+      { message: { content: [{ type: "text", text: command }] }, type: "user" },
+      { message: { content: "<command-name>/clear</command-name>" }, type: "user" },
+    ]);
+    expect(modelCommandGiven(path)).toBe(false);
+  });
+
+  it("a line cut by the tail is skipped, and a file that cannot be read is false", () => {
+    const folder = tempDir("transcript");
+    const path = join(folder, "session.jsonl");
+    writeFileSync(path, `{"type":"user","message":{"content":"${command}\n{"type":"user"`);
+    expect(modelCommandGiven(path)).toBe(false);
+    expect(modelCommandGiven(join(folder, "none.jsonl"))).toBe(false);
+    expect(modelCommandGiven(folder)).toBe(false);
+  });
+
+  it("reads only the last MODEL_COMMAND_SCAN_BYTES", () => {
+    const filler = JSON.stringify({ message: { content: "x".repeat(1024) }, type: "user" });
+    const lines = Array.from(
+      { length: Math.ceil(MODEL_COMMAND_SCAN_BYTES / filler.length) + 1 },
+      () => filler,
+    );
+    const path = join(tempDir("transcript"), "session.jsonl");
+    writeFileSync(
+      path,
+      `${JSON.stringify({ message: { content: command }, type: "user" })}\n${lines.join("\n")}\n`,
+    );
+    expect(modelCommandGiven(path)).toBe(false);
   });
 });
 
