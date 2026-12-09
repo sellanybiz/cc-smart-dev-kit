@@ -12,19 +12,26 @@ in your own terminal after the update; the user guide is [README.md](README.md).
   the same conversation, the lead and its children alike.
   - A new hook, `herdr-resume`, tells Herdr's core how to resume each session: at every session
     start (so a `/clear` reports the new conversation), and when the session's background agents
-    start or stop (a compaction keeps them), and when the session's folder changes (so a lead that
-    removed the worktree it reported from does not leave Herdr a gone folder). A report that fails
+    start or stop (a compaction keeps them), when a turn ends (so a background shell or another
+    background task counts as work too, and a change of the permission mode is seen), and when the
+    session's folder changes (so a lead that removed the worktree it reported from does not leave
+    Herdr a gone folder). A report that fails
     to send goes out again at the next event, and only a session start can change which session the
     terminal holds. It acts only inside a Herdr terminal, for a session a
     person sees, off Windows. It writes one private record file, under a lock so builders that start
     together all stay in it, and one report to its own terminal; it never asks, and a failure is
     one stderr line. It also empties the terminal's token in the commands Claude runs.
   - **A session that was working continues by itself.** One cut off mid-turn continues that turn
-    (Claude Code's own interrupted-turn resume). A lead whose background agents were running takes
-    one turn to check what they finished and start again what is needed. An idle session comes
-    back idle, with nothing re-run.
-  - `herdr start` now keeps each child it starts (`--keep`), and a child comes back with its model,
-    effort and brief folder.
+    (Claude Code's own interrupted-turn resume). A lead whose background agents or background
+    commands were running takes one turn to check what they finished and start again what is
+    needed. An idle session comes back idle, with nothing re-run.
+  - **A session comes back in the permission mode it was in.** Claude Code starts a resumed session
+    in its default mode, so a lead or child that ran in `auto` stopped on a permission prompt. The
+    resume command now passes `--permission-mode` (`acceptEdits`, `auto`, `manual`, `dontAsk` or
+    `plan`). It never passes `bypassPermissions`: a restart does not grant that again.
+  - `herdr start` now keeps each child it starts (`--keep`), and a child comes back with its model
+    and effort. It does not pass its brief folder again: Claude Code asks you to trust an added
+    folder at every launch, and the conversation already holds the brief.
   - `herdr list` shows two new states: **coming back** (Herdr is restarting it: wait) and
     **shell** (the pane came back without Claude). `herdr send` and `herdr wait` say so and give
     the fix, never `herdr stop`; `wait` goes on waiting for the other children. It also names a

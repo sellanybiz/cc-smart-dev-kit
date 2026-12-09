@@ -71,19 +71,23 @@ export const KIT_HERDR_CHILD = "KIT_HERDR_CHILD";
 
 /**
  * What a child's resume command needs that `claude --resume` does not restore: the folder it was
- * given with `--add-dir`, the launch model and effort (a child killed before its first reply has
- * no recorded model), and its worktree, which the report names as the folder to resume in.
- * Its terminal name and kit labels (`KIT_LABELS`: lead, plan, task) ride along, so the hook writes
- * them into the record at the first report: a record the first `herdr list` has not filled in yet
- * still says what the terminal was called and whose child it is. The permission mode is left out:
- * Claude restores it. The whole value is one argv element of the report, which hc caps at
- * `MAX_FRAME_BYTES` for the frame: the name adds a few dozen bytes.
+ * given with `--add-dir` (a first launch and a start that continues a plan with a new brief pass
+ * it; a resume does not, since the conversation already holds the brief), the launch model and
+ * effort (a child killed before its first reply has no recorded model), and its worktree, which
+ * the report names as the folder to resume in. Its terminal name and kit labels (`KIT_LABELS`:
+ * lead, plan, task) ride along, so the hook writes them into the record at the first report: a
+ * record the first `herdr list` has not filled in yet still says what the terminal was called and
+ * whose child it is. `mode` is the permission mode the child was launched with (in a relaunch,
+ * the one its record last saw): the record keeps it until a hook sees a live one. The whole value
+ * is one argv element of the report, which hc caps at `MAX_FRAME_BYTES` for the frame: the name
+ * adds a few dozen bytes.
  */
 export interface HerdrChildLaunch {
   v: 1;
   addDir: string;
   model: string;
   effort: string;
+  mode?: string;
   worktree?: string;
   name?: string;
   labels?: Record<string, string>;
@@ -105,16 +109,23 @@ function childLaunchOf(value: unknown): HerdrChildLaunch | null {
   const model = stringField(fields.model);
   const effort = stringField(fields.effort);
   if (fields.v !== 1 || addDir === null || model === null || effort === null) return null;
+  const mode = fields.mode === undefined ? undefined : stringField(fields.mode);
   const worktree = fields.worktree === undefined ? undefined : stringField(fields.worktree);
   const name = fields.name === undefined ? undefined : stringField(fields.name);
   const { labels } = fields;
-  if (worktree === null || name === null || (labels !== undefined && !isTextMap(labels)))
+  if (
+    mode === null ||
+    worktree === null ||
+    name === null ||
+    (labels !== undefined && !isTextMap(labels))
+  )
     return null;
   return {
     v: 1,
     addDir,
     model,
     effort,
+    ...(mode === undefined ? {} : { mode }),
     ...(worktree === undefined ? {} : { worktree }),
     ...(name === undefined ? {} : { name }),
     ...(labels === undefined ? {} : { labels }),
@@ -143,27 +154,64 @@ export const RESUME_NOTE =
 export const BACKGROUND_NOTE =
   "This session was resumed after a restart or power cut while its background agents were running; they stopped. Check what they finished (git, your tasks) and start again what is still needed. If nothing was left, say so in one line and wait.";
 
-/** The flags every kit child's `claude` gets, at a first start and at a resume: the one builder. */
+/** The model and effort a kit child's `claude` runs on, at a first start and at a resume. */
+function childModelFlags(child: HerdrChildLaunch): string[] {
+  return ["--model", child.model, "--effort", child.effort];
+}
+
+/**
+ * The flags a kit child's `claude` gets at a first start, and in a start that continues its plan
+ * with a new brief: its brief folder, then `childModelFlags`. A resume leaves the folder out:
+ * Claude Code asks the person to trust an added folder at every launch, and a resumed
+ * conversation already holds the brief.
+ */
 export function childClaudeFlags(child: HerdrChildLaunch): string[] {
-  return ["--add-dir", child.addDir, "--model", child.model, "--effort", child.effort];
+  return ["--add-dir", child.addDir, ...childModelFlags(child)];
+}
+
+/**
+ * The permission modes a resume gives back, as `claude --permission-mode` names them. A hook's
+ * `default` is Manual (`manual` is its flag), which a resume comes back in anyway, so it is not
+ * listed. `bypassPermissions` is never given back: a resume must not grant it again without the
+ * person's yes, so a session that ran in it resumes in the default mode. Any other value is one
+ * this build does not know, and is left out. Similar to `words.ts:HERDR_MODES`; not shared yet:
+ * that list is what `herdr start --mode` accepts (it reads Manual as `default`), and its module
+ * pulls the CLI parser and the model tables into this zod-free hook bundle (code-structure § 5).
+ */
+const RESTORABLE_MODES = ["acceptEdits", "auto", "manual", "dontAsk", "plan"] as const;
+export type RestorableMode = (typeof RESTORABLE_MODES)[number];
+
+/** The mode a resume command passes, or null when the session's mode is not one it gives back. */
+export function restorableMode(mode: string | null | undefined): RestorableMode | null {
+  return RESTORABLE_MODES.find((one) => one === mode) ?? null;
+}
+
+/** What a resume command is for: the work the session had (`background`) and its permission mode. */
+export interface ResumeCommand {
+  /** Background agents or tasks were running: the session takes one turn on `BACKGROUND_NOTE`. */
+  background: boolean;
+  mode: string | null;
 }
 
 /**
  * The command hc runs to bring a session back: bare names only (`env`, `claude`), so a plugin
- * update never breaks a saved command. A kit child also carries its launch facts and flags.
- * Without background agents a session cut off mid-turn continues with `RESUME_NOTE` and an idle
- * one comes back idle; with them it takes one turn on `BACKGROUND_NOTE`, since a finished turn
- * with agents running would not continue by itself. A lead's start that continues the plan's
- * conversation gives `restart` instead: this call's permission mode, and its own first message
- * (the lead's current brief) in place of both notes.
+ * update never breaks a saved command. A kit child also carries its launch facts and its model and
+ * effort. Without background work a session cut off mid-turn continues with `RESUME_NOTE` and an
+ * idle one comes back idle; with it the session takes one turn on `BACKGROUND_NOTE`, since a
+ * finished turn with work running would not continue by itself. The session's permission mode
+ * comes back with it (`restorableMode`): Claude Code starts a resumed session in its default mode.
+ * A lead's start that continues the plan's conversation gives `restart` instead: this call's
+ * permission mode and brief folder, and its own first message (the lead's current brief) in place
+ * of both notes.
  */
 export function resumeArgv(
   sessionId: string,
   child: HerdrChildLaunch | null,
-  background: boolean,
+  command: ResumeCommand,
   restart?: { permissionMode: string; prompt: string },
 ): string[] {
-  const noted = !background && restart === undefined;
+  const noted = !command.background && restart === undefined;
+  const mode = restorableMode(command.mode);
   return [
     "env",
     ...(child ? [childLaunchEnv(child)] : []),
@@ -171,12 +219,13 @@ export function resumeArgv(
     "claude",
     "--resume",
     sessionId,
-    ...(child ? childClaudeFlags(child) : []),
+    ...(child ? (restart ? childClaudeFlags(child) : childModelFlags(child)) : []),
     ...(restart
       ? ["--permission-mode", restart.permissionMode, restart.prompt]
-      : background
-        ? [BACKGROUND_NOTE]
-        : []),
+      : [
+          ...(mode === null ? [] : ["--permission-mode", mode]),
+          ...(command.background ? [BACKGROUND_NOTE] : []),
+        ]),
   ];
 }
 
@@ -203,14 +252,51 @@ export interface ResumeRecord {
   /** The ids of the session's running subagents. */
   agents: string[];
   /**
-   * The command hc was last told for this session: `plain` (no agents running), `background`, or
-   * null when nothing was sent or the last send failed. The next event sends again whenever the
-   * command it wants differs, so a lost report heals at the next event.
+   * How many background tasks of other kinds the session has running (a shell, a workflow, a
+   * teammate), as the last Stop or SubagentStop counted them. A session works while it has agents
+   * or tasks (`recordWorking`).
+   */
+  tasks: number;
+  /**
+   * The permission mode the session was last seen in, as Claude Code names it (`default` for
+   * Manual): a hook's live value, else a child's launch mode, else null. A resume passes it back
+   * when it is one of `RESTORABLE_MODES`.
+   */
+  mode: string | null;
+  /**
+   * The command hc was last told for this session, or null when nothing was sent or the last send
+   * failed. The next event sends again whenever the command it wants differs, so a lost report
+   * heals at the next event, and a change of mode is a new report.
    */
   reported: ReportedCommand | null;
 }
 
-export type ReportedCommand = "plain" | "background";
+/** Whether the session's work stops with a restart: its agents or its background tasks run. */
+export function recordWorking(record: Pick<ResumeRecord, "agents" | "tasks">): boolean {
+  return record.agents.length > 0 || record.tasks > 0;
+}
+
+/**
+ * The command hc was told: `plain` (no background work) or `background`, with `:<mode>` after it
+ * when the command passes a permission mode. Written by `reportedCommand` only.
+ */
+export type ReportedCommand =
+  | "plain"
+  | "background"
+  | `plain:${RestorableMode}`
+  | `background:${RestorableMode}`;
+
+export function reportedCommand(command: ResumeCommand): ReportedCommand {
+  const kind = command.background ? "background" : "plain";
+  const mode = restorableMode(command.mode);
+  return mode === null ? kind : `${kind}:${mode}`;
+}
+
+const REPORTED_COMMAND = new RegExp(`^(plain|background)(:(${RESTORABLE_MODES.join("|")}))?$`);
+
+function isReportedCommand(value: unknown): value is ReportedCommand {
+  return typeof value === "string" && REPORTED_COMMAND.test(value);
+}
 
 /** A record older than this, whose terminal its core no longer lists, is pruned. */
 export const RESUME_RECORD_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -255,6 +341,9 @@ function resumeRecordOf(text: string): ResumeRecord | null {
   const socket = stringField(fields.socket);
   const address = stringField(fields.address);
   const { at, pid, name, labels, child, agents, reported } = fields;
+  // A record a build before `tasks` and `mode` wrote has neither: no tasks, and no mode seen.
+  const tasks = fields.tasks ?? 0;
+  const mode = fields.mode ?? null;
   const launch = child === null ? null : childLaunchOf(child);
   if (
     sessionId === null ||
@@ -268,7 +357,9 @@ function resumeRecordOf(text: string): ResumeRecord | null {
     (child !== null && launch === null) ||
     !Array.isArray(agents) ||
     !agents.every((one) => typeof one === "string") ||
-    (reported !== null && reported !== "plain" && reported !== "background")
+    typeof tasks !== "number" ||
+    (mode !== null && typeof mode !== "string") ||
+    (reported !== null && !isReportedCommand(reported))
   )
     return null;
   return {
@@ -282,6 +373,8 @@ function resumeRecordOf(text: string): ResumeRecord | null {
     labels,
     child: launch,
     agents,
+    tasks,
+    mode,
     reported,
   };
 }

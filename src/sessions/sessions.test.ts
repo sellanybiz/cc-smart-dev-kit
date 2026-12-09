@@ -848,6 +848,8 @@ describe("the sessions command", () => {
     const recordOf = (over: Partial<ResumeRecord> = {}): ResumeRecord => ({
       address: "t7",
       agents: [],
+      tasks: 0,
+      mode: null,
       at: 1,
       child: null,
       cwd: "/work/my-app",

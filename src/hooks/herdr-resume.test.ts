@@ -209,6 +209,8 @@ describe("SessionStart", () => {
       labels: {},
       child: null,
       agents: [],
+      tasks: 0,
+      mode: null,
       reported: "plain",
     });
   });
@@ -312,6 +314,8 @@ describe("SessionStart", () => {
         labels: { "kit.lead": "lead-1" },
         child: null,
         agents: [],
+        tasks: 0,
+        mode: null,
         reported: null,
       });
 
@@ -354,7 +358,7 @@ describe("a kit child", () => {
     };
   }
 
-  test("reports the kit form, in its worktree, and records the launch facts", async () => {
+  test("reports the kit form, in its worktree, with no brief folder, and records the launch facts", async () => {
     const launch = launchFacts();
     const w = world({ env: { [KIT_HERDR_CHILD]: encodeChildLaunch(launch) } });
     await w.run("SessionStart", { source: "startup" });
@@ -366,8 +370,6 @@ describe("a kit child", () => {
       "claude",
       "--resume",
       SESSION,
-      "--add-dir",
-      "/work/lead",
       "--model",
       "opus",
       "--effort",
@@ -499,6 +501,323 @@ describe("background agents", () => {
     await w.run("SubagentStop", { agent_id: "a1", session_id: before });
     expect(w.sent).toHaveLength(1);
     expect(w.record()).toEqual(kept);
+  });
+});
+
+describe("background tasks other than subagents (Stop and SubagentStop carry them)", () => {
+  const task = (over: Record<string, unknown> = {}) => ({
+    id: "bash-1",
+    type: "shell",
+    status: "running",
+    description: "sleep 600",
+    command: "sleep 600",
+    ...over,
+  });
+
+  test("a Stop that lists a running shell makes the session work: the background command goes out", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    expect(await w.run("Stop", { background_tasks: [task()] })).toEqual({});
+    expect(w.sent.at(-1)?.bytes).toBe(report(BACKGROUND_ARGV, w.repo));
+    expect(w.record()).toMatchObject({ agents: [], tasks: 1, reported: "background" });
+  });
+
+  test("the turn the shell's end starts has a Stop with an empty list: the plain command goes back", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    await w.run("Stop", { background_tasks: [task()] });
+    await w.run("Stop", { background_tasks: [] });
+    expect(w.sent.at(-1)?.bytes).toBe(report(RESUME_ARGV, w.repo));
+    expect(w.record()).toMatchObject({ tasks: 0, reported: "plain" });
+  });
+
+  test("any type of task counts when it runs, and one that is not running does not", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    await w.run("Stop", {
+      background_tasks: [
+        task({ id: "w1", type: "workflow" }),
+        task({ id: "t1", type: "teammate" }),
+        task({ id: "s1", status: "completed" }),
+        task({ id: "s2", status: "failed" }),
+      ],
+    });
+    expect(w.record()?.tasks).toBe(2);
+    await w.run("Stop", { background_tasks: [task({ status: "completed" })] });
+    expect(w.record()?.tasks).toBe(0);
+    expect(w.sent.at(-1)?.bytes).toBe(report(RESUME_ARGV, w.repo));
+  });
+
+  test("an entry that is not an object is no task, and a list that is not one changes nothing", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    await w.run("Stop", { background_tasks: [task(), "shell", null, 3] });
+    expect(w.record()?.tasks).toBe(1);
+    await w.run("Stop", { background_tasks: "none" });
+    await w.run("Stop");
+    expect(w.record()?.tasks).toBe(1);
+  });
+
+  test("the same running list at every turn's Stop reports once", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    await w.run("Stop", { background_tasks: [task()] });
+    await w.run("Stop", { background_tasks: [task()] });
+    await w.run("Stop", { background_tasks: [task(), task({ id: "bash-2" })] });
+    expect(w.sent).toHaveLength(2);
+    expect(w.record()?.tasks).toBe(2);
+  });
+
+  test("a Stop that changes nothing reads the record and ends: no lock, no write, no report", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    await w.run("Stop", { background_tasks: [task()] });
+    const kept = w.record();
+    w.clock.now += 5_000;
+    // Another run holds the record's lock: a Stop that needed it would wait and then fail.
+    const stopped = await withLock(resumeLockFolder(w.stateDir, SOCKET, ADDRESS), () =>
+      w.run("Stop", { background_tasks: [task()] }),
+    );
+    expect(stopped).toEqual({});
+    expect(w.record()).toEqual(kept);
+    expect(w.sent).toHaveLength(2);
+  });
+
+  test("a SubagentStop lists the stopping agent itself: it is not a task that keeps the session working", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    await w.run("SubagentStart", { agent_id: "a1" });
+    await w.run("SubagentStop", {
+      agent_id: "a1",
+      background_tasks: [task({ id: "a1", type: "subagent" })],
+    });
+    expect(w.record()).toMatchObject({ agents: [], tasks: 0, reported: "plain" });
+    expect(w.sent.at(-1)?.bytes).toBe(report(RESUME_ARGV, w.repo));
+  });
+
+  test("a SubagentStop that lists the session's shell keeps it working after the last agent ends", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    await w.run("SubagentStart", { agent_id: "a1" });
+    await w.run("SubagentStop", {
+      agent_id: "a1",
+      background_tasks: [task({ id: "a1", type: "subagent" }), task()],
+    });
+    expect(w.record()).toMatchObject({ agents: [], tasks: 1, reported: "background" });
+    expect(w.sent).toHaveLength(2);
+  });
+
+  test("the working flip needs the agents and the tasks both gone", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    await w.run("Stop", { background_tasks: [task()] });
+    await w.run("SubagentStart", { agent_id: "a1" });
+    await w.run("SubagentStop", { agent_id: "a1", background_tasks: [task()] });
+    expect(w.sent).toHaveLength(2);
+    await w.run("Stop", { background_tasks: [] });
+    expect(w.sent.at(-1)?.bytes).toBe(report(RESUME_ARGV, w.repo));
+  });
+
+  test.each(["startup", "resume", "clear"])(
+    "a %s starts with no task running: they died with the process",
+    async (source) => {
+      const w = world();
+      await w.run("SessionStart", { source: "startup" });
+      await w.run("Stop", { background_tasks: [task()] });
+      await w.run("SessionStart", { source });
+      expect(w.record()).toMatchObject({ tasks: 0, reported: "plain" });
+      expect(w.sent.at(-1)?.bytes).toBe(report(RESUME_ARGV, w.repo));
+    },
+  );
+
+  test("a compaction keeps the tasks, as it keeps the agents", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    await w.run("Stop", { background_tasks: [task()] });
+    await w.run("SessionStart", { source: "compact" });
+    expect(w.record()).toMatchObject({ tasks: 1, reported: "background" });
+    expect(w.sent.at(-1)?.bytes).toBe(report(BACKGROUND_ARGV, w.repo));
+  });
+
+  test("a Stop of another session changes nothing", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    await w.run("Stop", { session_id: "another", background_tasks: [task()] });
+    expect(w.record()?.tasks).toBe(0);
+    expect(w.sent).toHaveLength(1);
+  });
+});
+
+describe("the permission mode", () => {
+  /** The plain resume command with `--permission-mode <mode>` at its end. */
+  const withMode = (mode: string) => [...RESUME_ARGV, "--permission-mode", mode];
+
+  test("a session start names none, so the first report has no flag and the record no mode", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    expect(w.sent.map((one) => one.bytes)).toEqual([report(RESUME_ARGV, w.repo)]);
+    expect(w.record()?.mode).toBeNull();
+  });
+
+  test("a Stop that names the mode records it and reports the command with it", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    expect(await w.run("Stop", { permission_mode: "auto" })).toEqual({});
+    expect(w.sent.at(-1)?.bytes).toBe(report(withMode("auto"), w.repo));
+    expect(w.record()).toMatchObject({ mode: "auto", reported: "plain:auto" });
+  });
+
+  test("the same mode at the next Stop sends and writes nothing; a changed mode reports again", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    await w.run("Stop", { permission_mode: "auto" });
+    const kept = w.record();
+    w.clock.now += 5_000;
+    await w.run("Stop", { permission_mode: "auto" });
+    expect(w.record()).toEqual(kept);
+    expect(w.sent).toHaveLength(2);
+    await w.run("Stop", { permission_mode: "plan" });
+    expect(w.sent.at(-1)?.bytes).toBe(report(withMode("plan"), w.repo, process.pid, w.clock.now));
+    expect(w.record()).toMatchObject({ mode: "plan", reported: "plain:plan" });
+  });
+
+  test("a mode that is not given back changes the command only when it takes a flag away", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    // Manual arrives as `default`: the command has no flag, as it had none.
+    await w.run("Stop", { permission_mode: "default" });
+    expect(w.sent).toHaveLength(1);
+    expect(w.record()).toMatchObject({ mode: "default", reported: "plain" });
+    await w.run("Stop", { permission_mode: "auto" });
+    expect(w.sent).toHaveLength(2);
+    // bypassPermissions is never given back: hc is told the command without the flag.
+    await w.run("Stop", { permission_mode: "bypassPermissions" });
+    expect(w.sent.at(-1)?.bytes).toBe(report(RESUME_ARGV, w.repo));
+    expect(w.record()).toMatchObject({ mode: "bypassPermissions", reported: "plain" });
+    // From one such mode to another, hc already holds the right command.
+    await w.run("Stop", { permission_mode: "default" });
+    expect(w.sent).toHaveLength(3);
+  });
+
+  test("a mode and the background work are one command: either changing reports again", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    await w.run("Stop", { permission_mode: "dontAsk" });
+    await w.run("SubagentStart", { agent_id: "a1" });
+    expect(w.sent.at(-1)?.bytes).toBe(
+      report(
+        ["env", "claude", "--resume", SESSION, "--permission-mode", "dontAsk", BACKGROUND_NOTE],
+        w.repo,
+      ),
+    );
+    expect(w.record()?.reported).toBe("background:dontAsk");
+  });
+
+  test("a restart of the same conversation keeps the mode, though a start names none", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    await w.run("Stop", { permission_mode: "auto" });
+    await w.run("SessionStart", { source: "resume" });
+    expect(w.sent.at(-1)?.bytes).toBe(report(withMode("auto"), w.repo));
+    expect(w.record()?.mode).toBe("auto");
+  });
+
+  test("a /clear keeps it too: the new session id is the same terminal", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    await w.run("Stop", { permission_mode: "acceptEdits" });
+    const cleared = "99999999-8888-7777-6666-555555555555";
+    w.writeSession({ sessionId: cleared });
+    await w.run("SessionStart", { source: "clear", session_id: cleared });
+    expect(w.sent.at(-1)?.bytes).toBe(
+      report(
+        [
+          "env",
+          "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1",
+          `CLAUDE_CODE_RESUME_PROMPT=${RESUME_NOTE}`,
+          "claude",
+          "--resume",
+          cleared,
+          "--permission-mode",
+          "acceptEdits",
+        ],
+        w.repo,
+      ),
+    );
+    expect(w.record()?.mode).toBe("acceptEdits");
+  });
+
+  test("a record of another conversation and another process is not this session's: its mode goes", async () => {
+    const w = world();
+    await writeResumeRecord(w.stateDir, {
+      sessionId: "older",
+      cwd: w.repo,
+      at: 1,
+      pid: 1,
+      socket: SOCKET,
+      address: ADDRESS,
+      name: null,
+      labels: {},
+      child: null,
+      agents: [],
+      tasks: 0,
+      mode: "auto",
+      reported: null,
+    });
+    await w.run("SessionStart", { source: "startup" });
+    expect(w.record()?.mode).toBeNull();
+    expect(w.sent.map((one) => one.bytes)).toEqual([report(RESUME_ARGV, w.repo)]);
+  });
+
+  test("a subagent's own mode is not the session's", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    await w.run("Stop", { permission_mode: "auto" });
+    await w.run("SubagentStart", { agent_id: "a1", permission_mode: "bypassPermissions" });
+    await w.run("SubagentStop", { agent_id: "a1", permission_mode: "bypassPermissions" });
+    expect(w.record()?.mode).toBe("auto");
+  });
+
+  describe("a kit child", () => {
+    const launch = (mode: string): HerdrChildLaunch & { worktree: string } => ({
+      v: 1,
+      addDir: "/work/lead",
+      model: "opus",
+      effort: "high",
+      mode,
+      worktree: tempDir("herdr-worktree"),
+    });
+    const argvOf = (child: HerdrChildLaunch, ...tail: string[]) => [
+      "env",
+      `${KIT_HERDR_CHILD}=${encodeChildLaunch(child)}`,
+      `${RESUME_TURN_ENV}=1`,
+      `${RESUME_PROMPT_ENV}=${RESUME_NOTE}`,
+      "claude",
+      "--resume",
+      SESSION,
+      "--model",
+      "opus",
+      "--effort",
+      "high",
+      ...tail,
+    ];
+
+    test("starts from the mode it was launched with, until a hook sees a live one", async () => {
+      const child = launch("auto");
+      const w = world({ env: { [KIT_HERDR_CHILD]: encodeChildLaunch(child) } });
+      await w.run("SessionStart", { source: "startup" });
+      expect(w.sent.map((one) => one.bytes)).toEqual([
+        report(argvOf(child, "--permission-mode", "auto"), child.worktree),
+      ]);
+      expect(w.record()?.mode).toBe("auto");
+      // The person moved it to Manual: that is now the mode, and the flag goes.
+      await w.run("Stop", { permission_mode: "default" });
+      expect(w.sent.at(-1)?.bytes).toBe(report(argvOf(child), child.worktree));
+      // A restart does not bring the launch mode back over the live one.
+      await w.run("SessionStart", { source: "resume" });
+      expect(w.sent.at(-1)?.bytes).toBe(report(argvOf(child), child.worktree));
+      expect(w.record()?.mode).toBe("default");
+    });
   });
 });
 
@@ -1073,7 +1392,7 @@ describe("the hook's time", () => {
       .flatMap((entry) => entry.hooks)
       .filter((hook) => hook.command.includes("herdr-resume.js"))
       .map((hook) => (hook.timeout ?? 0) * 1000);
-    expect(timeouts).toHaveLength(4);
+    expect(timeouts).toHaveLength(herdrResumeSpec().events.length);
     expect(timeouts.every((one) => one === HERDR_RESUME_HOOK_TIMEOUT_MS)).toBe(true);
   });
 });

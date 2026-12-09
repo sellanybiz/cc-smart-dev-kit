@@ -16,6 +16,7 @@ import { tempDir } from "../testing/temp";
 import { type HerdrContext, LOGIN_SHELL_SCRIPT, runHerdr } from "./command";
 import type { HcRunner } from "./hc";
 import {
+  BACKGROUND_NOTE,
   encodeChildLaunch,
   KIT_HERDR_CHILD,
   type ResumeRecord,
@@ -179,6 +180,8 @@ function recordOf(w: World, over: Partial<ResumeRecord> = {}): ResumeRecord {
     labels: {},
     child: LAUNCH,
     agents: [],
+    tasks: 0,
+    mode: null,
     reported: null,
     ...over,
   };
@@ -211,7 +214,7 @@ test("a start on hc 0.1.23 keeps the child and launches it through env with its 
   ]);
   expect(args[at + 3]).toBe("claude");
   const facts = JSON.parse((args[at + 2] ?? "").slice(`${KIT_HERDR_CHILD}=`.length));
-  expect(facts).toMatchObject({ v: 1, model: "sonnet", effort: "high" });
+  expect(facts).toMatchObject({ v: 1, model: "sonnet", effort: "high", mode: "manual" });
   expect(args[at + 2]).toBe(`${KIT_HERDR_CHILD}=${encodeChildLaunch(facts)}`);
   // The kit labels the child is launched with ride in its facts, so the hook's first record has them.
   expect(facts.labels).toEqual({ "kit.lead": "core/t1", "kit.repo": w.ctx.cwd });
@@ -605,11 +608,53 @@ test("resume of a shell kills and removes it, then runs the recorded conversatio
   expect(args).toContain("kit.lead=core/t1");
   // The facts it is relaunched with name the new terminal and the labels it has now.
   const facts = { ...LAUNCH, name: "kit-one", labels: OWNED };
-  const [program, ...rest] = resumeArgv(record.sessionId, facts, true);
+  const [program, ...rest] = resumeArgv(record.sessionId, facts, { background: true, mode: null });
   expect(args.slice(args.indexOf("kit") + 1)).toEqual([program ?? "", ...rest]);
+  // The brief folder is not passed again: Claude Code would stop at its trust prompt, and the
+  // resumed conversation already holds the brief.
+  expect(args).not.toContain("--add-dir");
   // Its record was the old terminal's: the new one starts without one, and the hook writes it.
   expect(readResumeRecord(w.ctx.paths.stateDir, SOCKET, "t2")).toBeNull();
   expect(w.text()).toContain("resumed t2 as t9");
+});
+
+test("resume gives the child back the permission mode its record last saw, and the facts it relaunches with carry it", async () => {
+  const w = world();
+  const record = await gone(w, recordOf(w, { mode: "auto" }));
+  w.rows.t2 = child("t2", { keep: true, pid: 7 });
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
+  const args = launched(w);
+  expect(args[args.indexOf("--permission-mode") + 1]).toBe("auto");
+  const word = args.find((one) => one.startsWith(`${KIT_HERDR_CHILD}=`)) ?? "";
+  expect(JSON.parse(word.slice(KIT_HERDR_CHILD.length + 1))).toMatchObject({ mode: "auto" });
+  expect(args).not.toContain("--add-dir");
+  expect(record.sessionId).toBe(args[args.indexOf("--resume") + 1] ?? "");
+});
+
+test("resume starts from the mode the child was launched with when no hook saw a live one", async () => {
+  const w = world();
+  await gone(w, recordOf(w, { child: { ...LAUNCH, mode: "plan" } }));
+  w.rows.t2 = child("t2", { keep: true, pid: 7 });
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
+  expect(launched(w)[launched(w).indexOf("--permission-mode") + 1]).toBe("plan");
+});
+
+test("resume never gives bypassPermissions back, and a record that saw the default passes no mode", async () => {
+  for (const mode of ["bypassPermissions", "default"]) {
+    const w = world();
+    await gone(w, recordOf(w, { mode, child: { ...LAUNCH, mode: "auto" } }));
+    w.rows.t2 = child("t2", { keep: true, pid: 7 });
+    expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
+    expect(launched(w)).not.toContain("--permission-mode");
+  }
+});
+
+test("resume of a child whose only background work was a shell takes the note's turn", async () => {
+  const w = world();
+  await gone(w, recordOf(w, { tasks: 1 }));
+  w.rows.t2 = child("t2", { keep: true, pid: 7 });
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
+  expect(launched(w)).toContain(BACKGROUND_NOTE);
 });
 
 test("resume of a finished child removes it and runs, without a kill", async () => {

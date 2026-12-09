@@ -2883,6 +2883,8 @@ async function leftConversation(p: ReturnType<typeof planWorld>, record: boolean
       labels: { "kit.lead": "core/t1", "kit.plan": "alpha", "kit.repo": p.ctx.cwd },
       child: { v: 1, addDir: "/briefs/kit-alpha", model: "haiku", effort: "medium" },
       agents: [],
+      tasks: 0,
+      mode: null,
       reported: null,
     });
   p.rows.t3 = {
@@ -2922,6 +2924,7 @@ test("start --plan on a gone child with a resume record continues that conversat
   expect(JSON.parse((tail[1] ?? "").slice("KIT_HERDR_CHILD=".length))).toMatchObject({
     model: "sonnet",
     effort: "high",
+    mode: "manual",
     addDir: dirname(brief),
     // The new pane's first record carries the plan's labels, so the next restart finds it too.
     labels: { "kit.lead": "core/t1", "kit.plan": "alpha", "kit.repo": p.ctx.cwd },

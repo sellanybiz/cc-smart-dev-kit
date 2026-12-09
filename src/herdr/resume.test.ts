@@ -35,7 +35,10 @@ import {
   RecordNoteError,
   type ResumeRecord,
   readResumeRecord,
+  recordWorking,
   removeResumeRecord,
+  reportedCommand,
+  restorableMode,
   resumeArgv,
   resumeLockFolder,
   resumeRecordPath,
@@ -154,7 +157,7 @@ describe("the child's launch facts", () => {
     };
     for (const background of [true, false]) {
       const name = "kit-a-child-name-of-a-fairly-long-length-for-a-test";
-      const argv = resumeArgv("abc", { ...CHILD, name, labels }, background);
+      const argv = resumeArgv("abc", { ...CHILD, name, labels }, { background, mode: "auto" });
       expect(argv.length).toBeLessThanOrEqual(64);
       expect(osc7577Report({ ...BASE, argv, cwd: "/work/app" })).not.toBeNull();
     }
@@ -180,6 +183,27 @@ describe("the child's launch facts", () => {
   });
 });
 
+describe("the child's launch mode", () => {
+  test("rides along as text, and a mode that is not text is no child", () => {
+    const moded = { ...CHILD, mode: "auto" };
+    expect(parseChildLaunch(encodeChildLaunch(moded))).toEqual(moded);
+    expect(parseChildLaunch('{"v":1,"addDir":"/a","model":"m","effort":"e","mode":3}')).toBeNull();
+    expect(parseChildLaunch('{"v":1,"addDir":"/a","model":"m","effort":"e","mode":""}')).toBeNull();
+  });
+});
+
+describe("restorableMode", () => {
+  test("gives back the five modes a resume may pass, and nothing else", () => {
+    for (const mode of ["acceptEdits", "auto", "manual", "dontAsk", "plan"])
+      expect<string | null>(restorableMode(mode)).toBe(mode);
+  });
+
+  test("never gives back bypassPermissions, the default (Manual's hook name) or an unknown mode", () => {
+    for (const mode of ["bypassPermissions", "default", "somethingNew", "", null, undefined])
+      expect(restorableMode(mode)).toBeNull();
+  });
+});
+
 describe("childClaudeFlags", () => {
   test("the flags a kit child's claude gets, in the order a start gives them", () => {
     expect(childClaudeFlags(CHILD)).toEqual([
@@ -195,7 +219,7 @@ describe("childClaudeFlags", () => {
 
 describe("resumeArgv", () => {
   test("a lead that was idle: the resume variables, no prompt, no flags", () => {
-    expect(resumeArgv("abc", null, false)).toEqual([
+    expect(resumeArgv("abc", null, { background: false, mode: null })).toEqual([
       "env",
       "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1",
       `CLAUDE_CODE_RESUME_PROMPT=${RESUME_NOTE}`,
@@ -205,8 +229,8 @@ describe("resumeArgv", () => {
     ]);
   });
 
-  test("a kit child: its facts first, then the flags a resume does not restore", () => {
-    expect(resumeArgv("abc", CHILD, false)).toEqual([
+  test("a kit child: its facts first, then the model and effort a resume does not restore, and no brief folder", () => {
+    expect(resumeArgv("abc", CHILD, { background: false, mode: null })).toEqual([
       "env",
       `${KIT_HERDR_CHILD}=${encodeChildLaunch(CHILD)}`,
       "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1",
@@ -214,8 +238,6 @@ describe("resumeArgv", () => {
       "claude",
       "--resume",
       "abc",
-      "--add-dir",
-      "/work/app",
       "--model",
       "sonnet",
       "--effort",
@@ -224,30 +246,52 @@ describe("resumeArgv", () => {
   });
 
   test("with background agents: no resume variables, the note is the last element", () => {
-    expect(resumeArgv("abc", null, true)).toEqual([
+    expect(resumeArgv("abc", null, { background: true, mode: null })).toEqual([
       "env",
       "claude",
       "--resume",
       "abc",
       BACKGROUND_NOTE,
     ]);
-    const child = resumeArgv("abc", CHILD, true);
+    const child = resumeArgv("abc", CHILD, { background: true, mode: null });
     expect(child.at(-1)).toBe(BACKGROUND_NOTE);
     expect(child.slice(0, 2)).toEqual(["env", `${KIT_HERDR_CHILD}=${encodeChildLaunch(CHILD)}`]);
     expect(child.some((word) => word.startsWith("CLAUDE_CODE_RESUME"))).toBe(false);
-    expect(child.slice(-7, -1)).toEqual([
-      "--add-dir",
-      "/work/app",
+    expect(child.slice(-5, -1)).toEqual(["--model", "sonnet", "--effort", "high"]);
+  });
+
+  test("the session's permission mode comes back, before the note", () => {
+    expect(resumeArgv("abc", null, { background: false, mode: "auto" })).toEqual([
+      "env",
+      "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1",
+      `CLAUDE_CODE_RESUME_PROMPT=${RESUME_NOTE}`,
+      "claude",
+      "--resume",
+      "abc",
+      "--permission-mode",
+      "auto",
+    ]);
+    expect(resumeArgv("abc", CHILD, { background: true, mode: "plan" }).slice(-7)).toEqual([
       "--model",
       "sonnet",
       "--effort",
       "high",
+      "--permission-mode",
+      "plan",
+      BACKGROUND_NOTE,
     ]);
+  });
+
+  test("a mode that is not given back leaves the flag out: bypassPermissions, the default, an unknown one", () => {
+    for (const mode of ["bypassPermissions", "default", "somethingNew", null])
+      expect(resumeArgv("abc", null, { background: false, mode })).not.toContain(
+        "--permission-mode",
+      );
   });
 
   test("a start that continues a plan's conversation: this call's facts and mode, its own prompt, no notes", () => {
     const restart = { permissionMode: "acceptEdits", prompt: "Read your brief at /b and do it." };
-    const argv = resumeArgv("abc", CHILD, false, restart);
+    const argv = resumeArgv("abc", CHILD, { background: false, mode: "auto" }, restart);
     expect(argv).toEqual([
       "env",
       childLaunchEnv(CHILD),
@@ -279,8 +323,32 @@ describe("resumeArgv", () => {
   test("an argv that hc would take", () => {
     for (const background of [false, true])
       expect(
-        osc7577Report({ ...BASE, argv: resumeArgv("abc", CHILD, background), cwd: "/work/app" }),
+        osc7577Report({
+          ...BASE,
+          argv: resumeArgv("abc", CHILD, { background, mode: "auto" }),
+          cwd: "/work/app",
+        }),
       ).not.toBeNull();
+  });
+});
+
+describe("what a resume command is called, and when it works", () => {
+  test("reportedCommand names the work and the mode the command passes", () => {
+    expect(reportedCommand({ background: false, mode: null })).toBe("plain");
+    expect(reportedCommand({ background: true, mode: null })).toBe("background");
+    expect(reportedCommand({ background: false, mode: "auto" })).toBe("plain:auto");
+    expect(reportedCommand({ background: true, mode: "dontAsk" })).toBe("background:dontAsk");
+  });
+
+  test("a mode a resume does not give back is the same command as none", () => {
+    for (const mode of ["bypassPermissions", "default", "somethingNew"])
+      expect(reportedCommand({ background: false, mode })).toBe("plain");
+  });
+
+  test("a session works while it has agents or background tasks", () => {
+    expect(recordWorking({ agents: [], tasks: 0 })).toBe(false);
+    expect(recordWorking({ agents: ["a1"], tasks: 0 })).toBe(true);
+    expect(recordWorking({ agents: [], tasks: 1 })).toBe(true);
   });
 });
 
@@ -326,6 +394,8 @@ describe("the resume record", () => {
     labels: { "kit.lead": "lead-1" },
     child: CHILD,
     agents: ["agent-1"],
+    tasks: 0,
+    mode: null,
     reported: null,
     ...over,
   });
@@ -509,6 +579,34 @@ describe("the resume record", () => {
       const file = resumeRecordPath(state, SOCKET, "t7") ?? "";
       writeFileSync(file, JSON.stringify({ ...record(), reported: "loud" }));
       expect(readResumeRecord(state, SOCKET, "t7")).toBeNull();
+    });
+
+    test("keeps the permission mode, the task count and the reported command with its mode", async () => {
+      const state = tempDir();
+      const held = record({ mode: "bypassPermissions", tasks: 2, reported: "background:auto" });
+      await writeResumeRecord(state, held);
+      expect(readResumeRecord(state, SOCKET, "t7")).toEqual(held);
+    });
+
+    test("a record from before the mode and the tasks were kept has neither", async () => {
+      const state = tempDir();
+      await writeResumeRecord(state, record());
+      const file = resumeRecordPath(state, SOCKET, "t7") ?? "";
+      const { tasks: _tasks, mode: _mode, ...older } = record({ reported: "plain" });
+      writeFileSync(file, JSON.stringify(older));
+      expect(readResumeRecord(state, SOCKET, "t7")).toEqual(
+        record({ tasks: 0, mode: null, reported: "plain" }),
+      );
+    });
+
+    test("a mode or a task count of the wrong kind is no record", async () => {
+      const state = tempDir();
+      await writeResumeRecord(state, record());
+      const file = resumeRecordPath(state, SOCKET, "t7") ?? "";
+      for (const bad of [{ mode: 3 }, { tasks: "1" }, { reported: "plain:bypassPermissions" }]) {
+        writeFileSync(file, JSON.stringify({ ...record(), ...bad }));
+        expect(readResumeRecord(state, SOCKET, "t7")).toBeNull();
+      }
     });
 
     test("a lock folder is not a record, and the lock is free after the change", async () => {
