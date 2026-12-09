@@ -37,8 +37,13 @@ in your own terminal after the update; the user guide is [README.md](README.md).
     session's model only after a turn has finished, so a lead started with `--model haiku` and cut
     in its first turn came back on the default model. Until its first turn ends, the lead's resume
     command carries `--model <id>`, the model its session started with. After that the command
-    leaves it out, so Claude Code's own restore (which follows a `/model` switch) wins. Such a lead
-    still comes back at the model's default effort: the session start does not report one.
+    leaves it out, so Claude Code's own restore (which follows a `/model` switch) wins. A `/model`
+    in the first turn drops it too (the hook finds it in the transcript at the next prompt), and a
+    `/clear` reports no model, so the command names none. The id must be a plain token that starts
+    with a letter or a digit (at most 128 characters). Known limits: such a lead still comes back
+    at the model's default effort (the session start does not report one); a lead started with
+    `--model`, cleared and cut in its first turn comes back on the default model; and
+    `herdr resume` passes `--model` only once.
   - `herdr start` now keeps each child it starts (`--keep`), and a child comes back with its model
     and effort. It does not pass its brief folder again: Claude Code asks you to trust an added
     folder at every launch, and the conversation already holds the brief.

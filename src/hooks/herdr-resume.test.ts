@@ -986,7 +986,20 @@ describe("the model of a lead cut in its first turn", () => {
   });
 
   test("a start that reports no model, or one that is not a plain token, passes none", async () => {
-    for (const model of [undefined, "", "opus; rm -rf x", "a b", "$(whoami)", "x'y", "a\nb"]) {
+    const tooLong = `a${"b".repeat(128)}`;
+    for (const model of [
+      undefined,
+      "",
+      "opus; rm -rf x",
+      "a b",
+      "$(whoami)",
+      "x'y",
+      "a\nb",
+      "-p",
+      "--",
+      "--dangerously-skip-permissions",
+      tooLong,
+    ]) {
       const w = world();
       await w.run("SessionStart", { source: "startup", ...(model === undefined ? {} : { model }) });
       expect(w.record()).toMatchObject({ model: null, reported: "plain" });
@@ -1019,16 +1032,98 @@ describe("the model of a lead cut in its first turn", () => {
     expect(w.record()).toMatchObject({ model: HAIKU, finished: true, reported: "plain" });
   });
 
-  test("a /clear keeps the model the record has, and its new session has finished no turn", async () => {
+  test("a /clear takes the model it reports and never the record's: with none, the command names none", async () => {
     const w = await started();
     await w.run("Stop");
     const cleared = "99999999-8888-7777-6666-555555555555";
     w.writeSession({ sessionId: cleared });
+    await w.run("SessionStart", { source: "clear", session_id: cleared });
+    expect(w.sent.at(-1)?.bytes).toBe(report([...RESUME_ARGV.slice(0, -1), cleared], w.repo));
+    expect(w.record()).toMatchObject({
+      sessionId: cleared,
+      model: null,
+      finished: false,
+      reported: "plain",
+    });
+  });
+
+  test("a /clear that does report a model passes it until a turn has finished", async () => {
+    const w = await started();
+    const cleared = "99999999-8888-7777-6666-555555555555";
+    w.writeSession({ sessionId: cleared });
     await w.run("SessionStart", { source: "clear", session_id: cleared, model: "claude-opus-5-5" });
     expect(w.sent.at(-1)?.bytes).toBe(
-      report([...withModel().slice(0, -3), cleared, "--model", HAIKU], w.repo),
+      report([...RESUME_ARGV.slice(0, -1), cleared, "--model", "claude-opus-5-5"], w.repo),
     );
-    expect(w.record()).toMatchObject({ sessionId: cleared, model: HAIKU, finished: false });
+    expect(w.record()).toMatchObject({ model: "claude-opus-5-5", finished: false });
+  });
+
+  describe("a /model in the first turn", () => {
+    const COMMAND = "<command-name>/model</command-name>\n<command-args>sonnet</command-args>";
+    const transcript = (w: World, lines: Array<Record<string, unknown>>): string => {
+      const path = join(w.repo, "transcript.jsonl");
+      writeFileSync(path, `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+      return path;
+    };
+    const switched = [
+      { type: "user", message: { content: "go" } },
+      { type: "user", message: { content: COMMAND } },
+    ];
+
+    test("drops the model at the next prompt: the command names none and is reported again", async () => {
+      const w = await started();
+      await w.run("UserPromptSubmit", {
+        permission_mode: "auto",
+        transcript_path: transcript(w, switched),
+      });
+      expect(w.sent.at(-1)?.bytes).toBe(
+        report([...RESUME_ARGV, "--permission-mode", "auto"], w.repo),
+      );
+      expect(w.record()).toMatchObject({ model: null, finished: false, reported: "plain:auto" });
+      await w.run("Stop", { permission_mode: "auto" });
+      expect(w.record()).toMatchObject({ model: null, finished: true });
+    });
+
+    test("is found when it came before the first prompt of the session", async () => {
+      const w = await started();
+      await w.run("UserPromptSubmit", { transcript_path: transcript(w, switched) });
+      expect(w.record()).toMatchObject({ model: null, reported: "plain" });
+      expect(w.sent).toHaveLength(2);
+    });
+
+    test("the command's words in an assistant's text, no transcript or an unreadable one keep the model", async () => {
+      const w = await started();
+      const quoted = transcript(w, [
+        { type: "assistant", message: { content: [{ type: "text", text: COMMAND }] } },
+      ]);
+      for (const path of [quoted, join(w.repo, "none.jsonl"), w.repo]) {
+        await w.run("UserPromptSubmit", { transcript_path: path });
+        expect(w.record()).toMatchObject({ model: HAIKU, reported: "plain+model" });
+      }
+      await w.run("UserPromptSubmit", {});
+      expect(w.record()?.model).toBe(HAIKU);
+      expect(w.sent).toHaveLength(1);
+    });
+
+    test("is looked for only while the turn is unfinished and a model is held", async () => {
+      const finished = await started();
+      await finished.run("Stop");
+      const path = transcript(finished, switched);
+      await finished.run("UserPromptSubmit", { transcript_path: path });
+      expect(finished.record()).toMatchObject({ model: HAIKU, finished: true });
+
+      const none = world();
+      await none.run("SessionStart", { source: "startup" });
+      await none.run("UserPromptSubmit", { transcript_path: transcript(none, switched) });
+      expect(none.sent).toHaveLength(1);
+
+      const teammate = await started();
+      await teammate.run("UserPromptSubmit", {
+        agent_id: "a1",
+        transcript_path: transcript(teammate, switched),
+      });
+      expect(teammate.record()?.model).toBe(HAIKU);
+    });
   });
 
   test("a compaction keeps both the model and whether a turn finished", async () => {

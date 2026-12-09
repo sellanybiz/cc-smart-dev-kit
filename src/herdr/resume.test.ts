@@ -415,10 +415,34 @@ describe("what a resume command is called, and when it works", () => {
     );
   });
 
-  test("a model id is a plain token: letters, digits, dot, dash, underscore and brackets", () => {
-    for (const id of ["opus", "claude-haiku-5-5", "claude-opus-5.1_x", "claude-sonnet-5[1m]"])
+  test("a model id is a plain token of at most 128 characters that starts with a letter or digit", () => {
+    for (const id of [
+      "opus",
+      "claude-haiku-5-5",
+      "claude-opus-5.1_x",
+      "claude-sonnet-5[1m]",
+      "5",
+      `a${"b".repeat(127)}`,
+    ])
       expect(modelToken(id)).toBe(id);
-    for (const id of ["", " opus", "a b", "opus;", "$(x)", "a'b", 'a"b', "a`b", "a\nb", "a/b"])
+    for (const id of [
+      "",
+      " opus",
+      "a b",
+      "opus;",
+      "$(x)",
+      "a'b",
+      'a"b',
+      "a`b",
+      "a\nb",
+      "a/b",
+      "-p",
+      "--",
+      "--dangerously-skip-permissions",
+      ".opus",
+      "[1m]",
+      `a${"b".repeat(128)}`,
+    ])
       expect(modelToken(id)).toBeNull();
     expect(modelToken(null)).toBeNull();
     expect(modelToken(undefined)).toBeNull();

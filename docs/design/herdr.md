@@ -600,8 +600,8 @@ report to the terminal tells the core the command that brings it back. The `herd
 every session start, so a `/clear` or a resumed start reports the new id, when the session's
 background work starts or ends (its subagents, and the background tasks of any other kind that a
 `Stop` or `SubagentStop` lists), when the session's permission mode changes (seen at the first
-prompt, then at each prompt and `Stop`), when its first turn finishes (a lead's command drops the
-model it carried until then), and when the session's folder changes (`CwdChanged`: a lead that reported from a worktree and then removed it must not
+prompt, then at each prompt and `Stop`), when its first turn finishes or a `/model` shows in it
+(a lead's command drops the model it carried until then), and when the session's folder changes (`CwdChanged`: a lead that reported from a worktree and then removed it must not
 leave hc a gone folder, for hc opens a shell there). The frame is
 `ESC ] 7577 ; pid=<n>:time=<s>:argv=<base64,…>:cwd=<base64>:mac=<hex> ESC \`
 (`osc7577Report` in `src/herdr/resume.ts`, the one home of the contract). The `mac` is a SHA-256 of
@@ -692,15 +692,30 @@ a lead cut after one finished turn, idle or mid-turn, came back on its model eve
 is not affected: its launch facts carry `--model` and `--effort`. So a lead's record keeps what
 `SessionStart` reports (its `model` input, e.g. `claude-haiku-5-5`) and whether a turn has finished,
 and the command carries `--model <id>` until the session's first `Stop`. After it the command leaves
-`--model` out, so Claude Code's own restore wins and follows a `/model` switch. The id comes from a
-hook's input and reaches an argv, so it must be a plain token (letters, digits, `.`, `-`, `_`, `[`,
-`]`); anything else is dropped. A start of a new process takes the model it reports; a `/clear` and a
-compaction keep the record's, since the session's model carries over; a resume keeps the record's
-when it is the same conversation. A resumed conversation the record does not hold counts as having
-finished a turn, because the hook cannot tell: no model is passed (the price is a first-turn cut of
-such a session coming back on the default model). The first `Stop` of the session itself sets "finished" (a `Stop` that names an agent does
-not), and a `/clear`'s new session starts unfinished. A change in the command is a change of
-`reported`, so it sends again, heals after a failed send, and a `Stop` that changes nothing ends
+`--model` out, so Claude Code's own restore wins and follows a `/model` switch. A blocked first `Stop`
+counts too: Claude Code saves the model at a `Stop` even when a `Stop` hook blocks it (proved live,
+2026-12-09, 2.1.340: a first `Stop` blocked by a hook, cut during the continuation, came back on its
+start model with no `--model`). The id comes from a hook's input and reaches an argv, so it must
+be a plain token: at most 128 characters, starting with a letter or a digit, then letters, digits,
+`.`, `-`, `_`, `[` or `]`. Anything else is dropped, a leading dash (`-p`, `--`) included, which
+`claude` could read as a flag. A start of a new process takes the model it reports; a compaction
+keeps the record's, since it is the same session; a resume keeps the record's when it is the same
+conversation. A `/clear` takes what its `SessionStart` reports, which is no model (proved live,
+2026-12-09, 2.1.340), so a cleared session's command names none. Claude Code saves a `/model` choice
+as the default for new sessions ("Set model to … and saved as your default for new sessions"), so
+after any `/model` a resume without `--model` comes back on the switched model, and a startup model
+passed after it would be the wrong one; with no `/model`, Claude Code's own default is the model the
+session would have had anyway. A resumed conversation the record does not hold counts as having
+finished a turn, because the hook cannot tell: no model is passed. The first `Stop` of the session
+itself sets "finished" (a `Stop` that names an agent does not), and a `/clear`'s new session starts
+unfinished. A `/model` before that first `Stop` is found at the next prompt: while a lead's turn is
+unfinished and its record holds a model, a `UserPromptSubmit` reads the end of the session's
+transcript (`transcript_path`, at most 4 MB; a file that cannot be read keeps the model) for a
+`/model` command entry (a `user` line whose text starts with `<command-name>/model</command-name>`;
+Claude Code writes it with the `<local-command-stdout>Set model to …` line, proved live, 2026-12-09,
+2.1.340), and when it finds one the record drops the model and the command is reported again
+without it. Every other prompt and event answers without a read. A change in the command is a change
+of `reported`, so it sends again, heals after a failed send, and a `Stop` that changes nothing ends
 after the read like any other.
 
 **A known limit: effort.** `SessionStart` does not carry the effort, so a lead cut in its first turn
@@ -873,7 +888,8 @@ then runs `hc run --bg --keep --outlive-parent` with the same name, the record's
 labels a record keeps (the `kit.*` ones, and the space and tab labels), never hc's own (`herdr.seen`,
 `where`), and the record's resume command through the login shell, with the permission mode the
 record last saw (`--permission-mode`, and never `bypassPermissions`) and no `--add-dir`. A lead's
-record whose first turn never finished adds `--model <id>`, as hc's recovery does. The launch
+record whose first turn never finished adds `--model <id>`, as hc's recovery does, but only once:
+the new terminal has no record, so its first event marks it finished (§ Limits). The launch
 facts in that command carry the new terminal's name and the kit labels it has now (the listed ones,
 else the record's) and that mode, so its first record names its lead as of this call, not the lead it
 was first started under, and starts from the mode it ended in. The launch
@@ -947,6 +963,13 @@ stopped core. A session with no record (a machine with no Herdr) is offered as b
   `--effort`, and no `--model` once a turn has finished (Claude Code then restores it). A lead cut
   in its first turn comes back on its model (the command carries it) but at that model's default
   effort: `SessionStart` does not carry the effort, and the hook reads no process arguments.
+- **The model of a lead cut in its first turn** is the one its `SessionStart` reported, with two
+  misses. A lead started with `--model X`, never switched, then `/clear`ed and cut in the first turn
+  of the new session comes back on Claude Code's default model, since a `/clear` reports no model.
+  And `herdr resume` of a lead whose first turn never finished passes `--model` once: the new
+  terminal has no record, so its first event marks it finished, and a second cut in that same turn
+  comes back on the default. A `/model` after the first prompt of a still-unfinished turn is seen at
+  the next prompt only.
 - **tmux, or an editor started from a Herdr pane,** runs a Claude whose terminal is not the pane's:
   hc ignores its report, and the kit's record may point at it.
 - **A child started before this version** has no `--keep` and no record: it is `gone`, and
@@ -1003,7 +1026,7 @@ These are policy checks, not a sandbox; keep that limit explicit.
 | A lead was idle while its background builders ran | One turn on the kit's note: check what the background work finished and start again what is needed. |
 | A lead was idle while a background shell (or another task that is not a subagent) ran | The same one turn: the hook counts every task a `Stop` or `SubagentStop` lists as `running`, not only subagents. When the task ends, its `Stop` lists none, and the plain command goes back. |
 | A lead or child ran in `auto` (or `acceptEdits`, `dontAsk`, `plan`, Manual) | It comes back in that mode: the command passes `--permission-mode <mode>`, so it does not stop on a permission prompt. A change of mode is a new report, seen at the next prompt or `Stop`; a new session's first prompt gives its first mode. |
-| A lead was cut in its first turn | The command carries `--model <id>` (what `SessionStart` reported) until the session's first `Stop`, since Claude Code restores the model only after a finished turn: it comes back on its model, at the model's default effort (a known limit). After the first `Stop` the command leaves `--model` out. |
+| A lead was cut in its first turn | The command carries `--model <id>` (what `SessionStart` reported) until the session's first `Stop`, since Claude Code restores the model only after a finished turn: it comes back on its model, at the model's default effort (a known limit). After the first `Stop` the command leaves `--model` out, as it does after a `/model` seen in the turn and in a `/clear`ed session (a `/clear` reports no model). |
 | A session ran in `bypassPermissions` | It comes back in the mode a new session would start in: a resume never grants that mode again without the person's yes. |
 | A resumed kit child (hc's recovery, `herdr resume`) | The command passes `--model` and `--effort` and not `--add-dir`: Claude Code would stop at its "trust this added folder" prompt, and the conversation already holds its brief. |
 | The person had stopped the turn (Esc) | Not known: the docs do not say whether Claude Code continues it, and it was not run (owed live). |
@@ -1112,7 +1135,13 @@ not live UI behavior.
   every time (four runs). A hook probe showed that `SessionStart` carries `model` (for example
   `claude-haiku-5-5`) and no `permission_mode`, that `UserPromptSubmit` carries neither the model
   nor the effort, and that `Stop` carries `effort` and no model. The command now passes `--model`
-  until a turn has finished; the effort of a first-turn cut stays a known limit.
+  until a turn has finished; the effort of a first-turn cut stays a known limit. Then, with the fix:
+  a first-turn cut came back on its model (`--model claude-haiku-5-5`). Later probes (2026-12-09,
+  2.1.340): a `SessionStart` of a `/clear` carries no `model`; `/model <x>` saves the choice as the
+  default for new sessions and writes a `<command-name>/model</command-name>…` and a
+  `<local-command-stdout>Set model to …` `user` entry to the transcript; a first `Stop` blocked by a
+  `Stop` hook and cut during the continuation came back on its start model with no `--model`, so
+  Claude Code saves the model at a `Stop` even when it is blocked.
 - *Read from the source, not run:* the OSC 7577 frame and hc's recovery rules (spec revision 0.6;
   herdr-core v0.1.23: the report's limits, who may report, recovery at the next core start, a
   shell for a loss within ten seconds). Neither Claude Code nor Herdr's own Claude integration

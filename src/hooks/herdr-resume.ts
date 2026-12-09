@@ -14,7 +14,8 @@
  * start names none, so the first prompt is where a new session's mode first shows, before its
  * first turn can be cut), when a lead's first turn finishes (a resume restores the model only
  * after a finished turn, so until then the lead's command names the one its session started
- * with) and when its folder changes (hc opens a shell when the reported folder
+ * with; a `/model` in that turn drops it, which the first prompt finds in the transcript) and when
+ * its folder changes (hc opens a shell when the reported folder
  * is gone, so a folder that is gone is never reported: the event's own folder stands in, and with
  * none that exists nothing is sent). Only a session start may change which session the record holds: a subagent or a folder
  * change of another session than Claude's own record names is not this terminal's business (a
@@ -87,6 +88,7 @@ import { type HookInput, type HookResult, SILENT, stringField } from "./io";
 import type { HookEnvContext } from "./run";
 import { sessionPid } from "./session-pid";
 import { type SessionRecord, sessionRecordOf } from "./sessions";
+import { modelCommandGiven } from "./transcript";
 
 /**
  * The seconds `plugin/hooks/hooks.json` gives this hook, in milliseconds (a test holds the two
@@ -278,10 +280,13 @@ function liveMode(event: string, input: HookInput): string | null {
 }
 
 /**
- * The model id the record holds after this event. Only a new session's start reports one
- * (`model`, a plain token: `modelToken`), and a start that keeps the conversation keeps what the
- * record had: a compaction, a clear (the session's model carries over) and a resume of the
- * session the record holds. A resume of another conversation takes what it reports.
+ * The model id the record holds after this event. Only a session start reports one (`model`, a
+ * plain token: `modelToken`), and a `clear` reports none (proved live on 2.1.340). A compaction
+ * and a resume of the session the record holds keep what the record has; a resume of another
+ * conversation takes what it reports. A clear takes what it reports and never the record's
+ * model: after a `/model` Claude Code saves the choice as the default for new sessions, so a
+ * resume without `--model` comes back right, and with no `/model` its own default is the model
+ * the session would have had anyway.
  */
 function modelAfter(
   event: string,
@@ -292,7 +297,6 @@ function modelAfter(
   if (event !== "SessionStart") return kept;
   const reported = modelToken(stringField(input.model));
   switch (stringField(input.source)) {
-    case "clear":
     case "compact":
       return kept ?? reported;
     case "resume":
@@ -300,6 +304,19 @@ function modelAfter(
     default:
       return reported;
   }
+}
+
+/**
+ * Whether the person ran `/model` in a lead's first turn: the turn has not finished and the
+ * record holds a model, at a prompt of the session itself. A `/model` is no hook event and no
+ * input names the new model, so the session's transcript is the only place it shows
+ * (`modelCommandGiven`). Every other event answers false without a read.
+ */
+function modelSwitchedInFirstTurn(event: string, input: HookInput, before: ResumeRecord): boolean {
+  if (event !== "UserPromptSubmit" || stringField(input.agent_id) !== null) return false;
+  if (before.finished || before.model === null) return false;
+  const transcript = stringField(input.transcript_path);
+  return transcript !== null && modelCommandGiven(transcript);
 }
 
 /**
@@ -407,12 +424,11 @@ async function recordAndReport(
     // else the one a kit child was launched with.
     const mode =
       liveMode(event, input) ?? (sameTerminal ? before?.mode : null) ?? child?.mode ?? null;
-    const model = modelAfter(
-      event,
-      input,
-      sameTerminal ? (before?.model ?? null) : null,
-      sameSession,
-    );
+    // A /model in the first turn makes the start's model stale: the command names none then.
+    const model =
+      sameSession && modelSwitchedInFirstTurn(event, input, before)
+        ? null
+        : modelAfter(event, input, sameTerminal ? (before?.model ?? null) : null, sameSession);
     const finished = finishedAfter(event, input, sameSession ? before.finished : null);
     const command = resumeCommandOf({ agents, tasks, mode, model, finished, child });
     const wanted = reportedCommand(command);
