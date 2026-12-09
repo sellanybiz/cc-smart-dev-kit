@@ -9020,6 +9020,7 @@ function splitLines(text) {
   return text.split(`
 `).map((line) => line.replace(LEADING_NULS, ""));
 }
+var MODEL_COMMAND_SCAN_BYTES = 4 * 1024 * 1024;
 var BRIEF_HEAD_BYTES = 1024 * 1024;
 function messageText(content) {
   if (typeof content === "string")

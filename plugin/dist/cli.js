@@ -21996,7 +21996,7 @@ function restorableMode(mode) {
   return RESTORABLE_MODES.find((one) => one === flag) ?? null;
 }
 function modelToken(value) {
-  return typeof value === "string" && /^[A-Za-z0-9._[\]-]+$/.test(value) ? value : null;
+  return typeof value === "string" && MODEL_TOKEN.test(value) ? value : null;
 }
 function resumeArgv(sessionId, child, command, restart) {
   const noted = !command.background && restart === undefined;
@@ -22202,13 +22202,14 @@ async function pruneResumeRecords(stateDir, socket, listed, now, maxAgeMs) {
   }
   removeOrphanLockFolders(stateDir, socket, listed);
 }
-var RESUME_HC_VERSION = "0.1.23", MAX_FRAME_BYTES = 8192, MAX_ARGV = 64, CONTROL_CHARACTER, KIT_HERDR_CHILD = "KIT_HERDR_CHILD", RESUME_TURN_ENV = "CLAUDE_CODE_RESUME_INTERRUPTED_TURN", RESUME_PROMPT_ENV = "CLAUDE_CODE_RESUME_PROMPT", RESUME_NOTE = "Continue from where you left off. This session was resumed after a restart or power cut: commands and agents it had running stopped; check their state and start again what is still needed.", BACKGROUND_NOTE = "This session was resumed after a restart or power cut while its background work was running; it stopped. Check what it finished (git, your tasks) and start again what is still needed. If nothing was left, say so in one line and wait.", RESTORABLE_MODES, REPORTED_COMMAND, RESUME_RECORD_MAX_AGE_MS, RECORD_SUFFIX = ".json", RECORD_LOCK_STALE_MS = 30000, RECORD_LOCK_WAIT_MS = 5000, RecordNoteError;
+var RESUME_HC_VERSION = "0.1.23", MAX_FRAME_BYTES = 8192, MAX_ARGV = 64, CONTROL_CHARACTER, KIT_HERDR_CHILD = "KIT_HERDR_CHILD", RESUME_TURN_ENV = "CLAUDE_CODE_RESUME_INTERRUPTED_TURN", RESUME_PROMPT_ENV = "CLAUDE_CODE_RESUME_PROMPT", RESUME_NOTE = "Continue from where you left off. This session was resumed after a restart or power cut: commands and agents it had running stopped; check their state and start again what is still needed.", BACKGROUND_NOTE = "This session was resumed after a restart or power cut while its background work was running; it stopped. Check what it finished (git, your tasks) and start again what is still needed. If nothing was left, say so in one line and wait.", RESTORABLE_MODES, MODEL_TOKEN, REPORTED_COMMAND, RESUME_RECORD_MAX_AGE_MS, RECORD_SUFFIX = ".json", RECORD_LOCK_STALE_MS = 30000, RECORD_LOCK_WAIT_MS = 5000, RecordNoteError;
 var init_resume = __esm(() => {
   init_io();
   init_lock();
   init_brief();
   CONTROL_CHARACTER = /\p{Cc}/u;
   RESTORABLE_MODES = ["acceptEdits", "auto", "manual", "dontAsk", "plan"];
+  MODEL_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,127}$/;
   REPORTED_COMMAND = new RegExp(`^(plain|background)(:(${RESTORABLE_MODES.join("|")}))?(\\+model)?$`);
   RESUME_RECORD_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
   RecordNoteError = class RecordNoteError extends Error {
@@ -52068,6 +52069,27 @@ function lastClaudeModel(transcriptPath) {
   }
   return null;
 }
+var MODEL_COMMAND_SCAN_BYTES = 4 * 1024 * 1024;
+var MODEL_COMMAND_OPEN = "<command-name>/model</command-name>";
+function modelCommandGiven(transcriptPath) {
+  const lines = tailLines(transcriptPath, MODEL_COMMAND_SCAN_BYTES);
+  if (lines === null)
+    return false;
+  return lines.some((line) => {
+    if (!line.includes(MODEL_COMMAND_OPEN))
+      return false;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      return false;
+    }
+    if (!isJsonObject12(entry) || entry.type !== "user" || !isJsonObject12(entry.message))
+      return false;
+    const { content } = entry.message;
+    return typeof content === "string" && content.startsWith(MODEL_COMMAND_OPEN);
+  });
+}
 function lastAssistantText(transcriptPath) {
   const lines = tailLines(transcriptPath);
   if (lines === null)
@@ -52808,7 +52830,6 @@ function modelAfter(event, input, kept, sameSession) {
     return kept;
   const reported = modelToken(stringField(input.model));
   switch (stringField(input.source)) {
-    case "clear":
     case "compact":
       return kept ?? reported;
     case "resume":
@@ -52816,6 +52837,14 @@ function modelAfter(event, input, kept, sameSession) {
     default:
       return reported;
   }
+}
+function modelSwitchedInFirstTurn(event, input, before) {
+  if (event !== "UserPromptSubmit" || stringField(input.agent_id) !== null)
+    return false;
+  if (before.finished || before.model === null)
+    return false;
+  const transcript = stringField(input.transcript_path);
+  return transcript !== null && modelCommandGiven(transcript);
 }
 function finishedAfter(event, input, before) {
   if (event === "Stop" && stringField(input.agent_id) === null)
@@ -52874,7 +52903,7 @@ async function recordAndReport(input, event, context, terminal, facts) {
     const agents = agentsAfter(event, known, input);
     const tasks = tasksAfter(event, sameSession ? before.tasks : 0, input);
     const mode = liveMode(event, input) ?? (sameTerminal ? before?.mode : null) ?? child?.mode ?? null;
-    const model = modelAfter(event, input, sameTerminal ? before?.model ?? null : null, sameSession);
+    const model = sameSession && modelSwitchedInFirstTurn(event, input, before) ? null : modelAfter(event, input, sameTerminal ? before?.model ?? null : null, sameSession);
     const finished = finishedAfter(event, input, sameSession ? before.finished : null);
     const command = resumeCommandOf({ agents, tasks, mode, model, finished, child });
     const wanted = reportedCommand(command);

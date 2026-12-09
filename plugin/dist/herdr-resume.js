@@ -1015,10 +1015,10 @@ async function runHookEntry(spec) {
 import { spawnSync } from "child_process";
 import {
   appendFileSync as appendFileSync3,
-  closeSync as closeSync3,
+  closeSync as closeSync4,
   constants as constants2,
   existsSync as existsSync7,
-  openSync as openSync3,
+  openSync as openSync4,
   readFileSync as readFileSync9,
   readlinkSync as readlinkSync3,
   writeSync as writeSync2
@@ -1132,8 +1132,9 @@ function restorableMode(mode) {
   const flag = mode === "default" ? "manual" : mode;
   return RESTORABLE_MODES.find((one) => one === flag) ?? null;
 }
+var MODEL_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,127}$/;
 function modelToken(value) {
-  return typeof value === "string" && /^[A-Za-z0-9._[\]-]+$/.test(value) ? value : null;
+  return typeof value === "string" && MODEL_TOKEN.test(value) ? value : null;
 }
 function resumeArgv(sessionId, child, command, restart) {
   const noted = !command.background && restart === undefined;
@@ -1396,6 +1397,63 @@ function sessionRecordOf(claudeConfigDir, pid, facts = {}) {
   return record;
 }
 
+// src/hooks/transcript.ts
+import { closeSync as closeSync3, fstatSync, openSync as openSync3, readSync } from "fs";
+var TRANSCRIPT_TAIL_BYTES = 512 * 1024;
+function isJsonObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+var LEADING_NULS = /^\0+/;
+function splitLines(text) {
+  return text.split(`
+`).map((line) => line.replace(LEADING_NULS, ""));
+}
+function tailLines(transcriptPath, bytes = TRANSCRIPT_TAIL_BYTES) {
+  let text;
+  try {
+    const fd = openSync3(transcriptPath, "r");
+    try {
+      const size = fstatSync(fd).size;
+      const length = Math.min(size, bytes);
+      const buffer = Buffer.alloc(length);
+      readSync(fd, buffer, 0, length, size - length);
+      text = buffer.toString("utf8");
+    } finally {
+      closeSync3(fd);
+    }
+  } catch {
+    return null;
+  }
+  return splitLines(text);
+}
+var MODEL_COMMAND_SCAN_BYTES = 4 * 1024 * 1024;
+var MODEL_COMMAND_OPEN = "<command-name>/model</command-name>";
+function modelCommandGiven(transcriptPath) {
+  const lines = tailLines(transcriptPath, MODEL_COMMAND_SCAN_BYTES);
+  if (lines === null)
+    return false;
+  return lines.some((line) => {
+    if (!line.includes(MODEL_COMMAND_OPEN))
+      return false;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      return false;
+    }
+    if (!isJsonObject(entry) || entry.type !== "user" || !isJsonObject(entry.message))
+      return false;
+    const { content } = entry.message;
+    return typeof content === "string" && content.startsWith(MODEL_COMMAND_OPEN);
+  });
+}
+var BRIEF_HEAD_BYTES = 1024 * 1024;
+var PROMPT_SCAN_MAX_BYTES = 16 * 1024 * 1024;
+var NOTICE_HEAD = "<task-notification>\\n<task-id>[^<]*</task-id>\\n<tool-use-id>([^<]*)</tool-use-id>\\n<output-file>[^<]*</output-file>\\n<status>[^<]*</status>\\n";
+var MONITOR_NOTICE_TRAILER = "If this event is something the user would act on now, send a PushNotification\\. Routine or benign output doesn't need one\\.";
+var COMMAND_NOTICE = new RegExp(`^${NOTICE_HEAD}<summary>Background command "[^<]*</summary>\\n</task-notification>$`);
+var MONITOR_NOTICE = new RegExp(`^${NOTICE_HEAD}<summary>Monitor "[^<]*" stream ended</summary>\\n(?:<event>(?:(?!</event>)[\\s\\S])*</event>\\n)?${MONITOR_NOTICE_TRAILER}\\n</task-notification>$`);
+
 // src/hooks/herdr-resume.ts
 var HERDR_RESUME_HOOK_TIMEOUT_MS = 5000;
 var LOCK_WAIT_MS = 2000;
@@ -1444,7 +1502,7 @@ function terminalProbe(runPs, env) {
 }
 var PROBE = terminalProbe(spawnSync, process.env);
 function writeToTerminal(device, bytes) {
-  const fd = openSync3(device, constants2.O_WRONLY | constants2.O_NONBLOCK | constants2.O_NOCTTY);
+  const fd = openSync4(device, constants2.O_WRONLY | constants2.O_NONBLOCK | constants2.O_NOCTTY);
   try {
     const frame = Buffer.from(bytes);
     const written = writeSync2(fd, frame);
@@ -1452,7 +1510,7 @@ function writeToTerminal(device, bytes) {
       throw new Error(`the terminal took ${String(written)} of ${String(frame.length)} bytes`);
     }
   } finally {
-    closeSync3(fd);
+    closeSync4(fd);
   }
 }
 var MACHINE = {
@@ -1509,7 +1567,6 @@ function modelAfter(event, input, kept, sameSession) {
     return kept;
   const reported = modelToken(stringField(input.model));
   switch (stringField(input.source)) {
-    case "clear":
     case "compact":
       return kept ?? reported;
     case "resume":
@@ -1517,6 +1574,14 @@ function modelAfter(event, input, kept, sameSession) {
     default:
       return reported;
   }
+}
+function modelSwitchedInFirstTurn(event, input, before) {
+  if (event !== "UserPromptSubmit" || stringField(input.agent_id) !== null)
+    return false;
+  if (before.finished || before.model === null)
+    return false;
+  const transcript = stringField(input.transcript_path);
+  return transcript !== null && modelCommandGiven(transcript);
 }
 function finishedAfter(event, input, before) {
   if (event === "Stop" && stringField(input.agent_id) === null)
@@ -1575,7 +1640,7 @@ async function recordAndReport(input, event, context, terminal, facts) {
     const agents = agentsAfter(event, known, input);
     const tasks = tasksAfter(event, sameSession ? before.tasks : 0, input);
     const mode = liveMode(event, input) ?? (sameTerminal ? before?.mode : null) ?? child?.mode ?? null;
-    const model = modelAfter(event, input, sameTerminal ? before?.model ?? null : null, sameSession);
+    const model = sameSession && modelSwitchedInFirstTurn(event, input, before) ? null : modelAfter(event, input, sameTerminal ? before?.model ?? null : null, sameSession);
     const finished = finishedAfter(event, input, sameSession ? before.finished : null);
     const command = resumeCommandOf({ agents, tasks, mode, model, finished, child });
     const wanted = reportedCommand(command);

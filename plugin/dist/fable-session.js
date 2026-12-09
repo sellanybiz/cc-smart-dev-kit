@@ -9169,6 +9169,7 @@ function lastClaudeModel(transcriptPath) {
   }
   return null;
 }
+var MODEL_COMMAND_SCAN_BYTES = 4 * 1024 * 1024;
 var BRIEF_HEAD_BYTES = 1024 * 1024;
 var PROMPT_SCAN_MAX_BYTES = 16 * 1024 * 1024;
 var NOTICE_HEAD = "<task-notification>\\n<task-id>[^<]*</task-id>\\n<tool-use-id>([^<]*)</tool-use-id>\\n<output-file>[^<]*</output-file>\\n<status>[^<]*</status>\\n";

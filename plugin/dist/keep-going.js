@@ -9823,6 +9823,7 @@ function* entriesFromEnd(lines) {
       yield entry;
   }
 }
+var MODEL_COMMAND_SCAN_BYTES = 4 * 1024 * 1024;
 function lastAssistantText(transcriptPath) {
   const lines = tailLines(transcriptPath);
   if (lines === null)
