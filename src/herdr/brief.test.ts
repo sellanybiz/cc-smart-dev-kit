@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { readFileSync, statSync } from "node:fs";
-import { dirname } from "node:path";
+import { mkdirSync, readFileSync, statSync, symlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { COMMAND, PLUGIN } from "../build-info/names";
 import { git, tempDir } from "../testing/temp";
 import { followupTrailer, writeBrief } from "./brief";
@@ -17,6 +17,14 @@ test("brief is private, carries task and linked reporting only", async () => {
   expect(readFileSync(file, "utf8")).toContain("never take, update or close the task");
   const independent = await writeBrief(state, "core", "kit-two", "Independent brief", false);
   expect(readFileSync(independent, "utf8")).toBe("Independent brief\n");
+});
+
+test("a brief written through a symlinked state folder is named by its real path", async () => {
+  const root = tempDir();
+  mkdirSync(join(root, "real"));
+  symlinkSync(join(root, "real"), join(root, "link"), "dir");
+  const file = await writeBrief(join(root, "link"), "core", "kit-one", "Do the work.", true);
+  expect(file).toBe(`${root}/real/herdr/briefs/core-kit-one/brief.md`);
 });
 
 test("a plan brief carries the plan trailer in place of the task trailer", async () => {

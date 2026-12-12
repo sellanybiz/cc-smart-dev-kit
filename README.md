@@ -546,8 +546,8 @@ installed command's full usage. A usage mistake exits 2; a refusal or failure ex
 | `machines [list \| allow <name> \| forget <name> \| production <name>]` | Lists or changes remote approval rules. Changes ask you first. |
 
 Remote starts require `--on <machine>` and `--cwd <dir>` on that machine. That machine's
-login shell must find `claude` and the kit. They check both, then its kit version, copy the brief with `hc file write --on`, then launch with `--add-dir` for
-the private per-child brief/report folder. A remote child saves
+login shell must find `claude` and the kit. They check both, then its kit version, copy the brief with `hc file write --on`, then launch with a
+read rule for the private per-child brief folder. A remote child saves
 reports on its own machine; start and wait print `hc exec … find` and `hc file read` lines
 for retrieval. The exec line is for your own terminal: Claude uses the kit's commands for
 writes, not raw hc writes or exec (no hook stops them since 6.0.0). `hc events` must run in
@@ -582,7 +582,10 @@ comes back in the permission mode it was in (`auto`, `plan`, Manual and the othe
 stop on a permission prompt or take a looser `defaultMode` from your settings. The mode is seen at
 your first prompt in the session, so a turn cut before it ends still comes back right.
 `bypassPermissions` is never given back: a session that ran in it comes back in the mode a new
-session would start in. A resumed child does not ask you to trust its brief folder again. A lead
+session would start in. A child never asks you to trust its brief folder, at its start or at a resume. (If your
+settings turn on `permissions.blockReadsOutsideWorkingDirectories`, no rule opens that folder: add
+`~/.claude/cc-smart-dev-kit/herdr/briefs` to `permissions.additionalDirectories` in the user settings
+of the machine the child runs on.) A lead
 comes back on its own model too: Claude Code restores the model only once a turn has finished, so
 a lead cut in its first turn would come back on the default model. Until its first turn ends, its
 resume command names the model the session started with, unless a `/model` shows in that turn (then

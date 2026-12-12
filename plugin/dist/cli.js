@@ -39,7 +39,7 @@ var MIN_BUN = "1.4.3";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.1.0",
+  version: "7.1.1",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -21842,7 +21842,7 @@ var init_words = __esm(() => {
 
 // src/herdr/brief.ts
 import { randomUUID as randomUUID4 } from "crypto";
-import { chmodSync as chmodSync2, mkdirSync as mkdirSync10 } from "fs";
+import { chmodSync as chmodSync2, mkdirSync as mkdirSync10, realpathSync as realpathSync5 } from "fs";
 import { dirname as dirname11, join as join20 } from "path";
 function briefPath(stateDir, core, name) {
   return join20(stateDir, "herdr", "briefs", `${encodeURIComponent(core)}-${encodeURIComponent(name)}`, "brief.md");
@@ -21899,7 +21899,7 @@ save a \`Report:\` note with ${TASK_TOOL.note}; never take, update or close the 
 ${trailer}${linked ? `
 When done or stuck, report with: \`${COMMAND} herdr report "<one paragraph>"\`; write long results to a file and report its path. Start no sessions or agents of your own unless this brief says so. A finding outside your work goes in your report: never ask the person, file an issue or start a session for it.
 ` : ""}`);
-  return file;
+  return realpathSync5(file);
 }
 async function writePrivate(file, text) {
   const folder = dirname11(file);
@@ -21985,11 +21985,20 @@ function parseChildLaunch(value) {
     return null;
   }
 }
-function childModelFlags(child) {
-  return ["--model", child.model, "--effort", child.effort];
+function readFolderSettings(folder) {
+  const path = /^[A-Za-z]:[\\/]/.test(folder) ? `/${folder.charAt(0).toLowerCase()}${folder.slice(2).replaceAll("\\", "/")}` : folder;
+  const literal = path.replace(/[\\[\]*?]/g, "\\$&");
+  return JSON.stringify({ permissions: { allow: [`Read(/${literal}/**)`] } });
 }
 function childClaudeFlags(child) {
-  return ["--add-dir", child.addDir, ...childModelFlags(child)];
+  return [
+    "--settings",
+    readFolderSettings(child.addDir),
+    "--model",
+    child.model,
+    "--effort",
+    child.effort
+  ];
 }
 function restorableMode(mode) {
   const flag = mode === "default" ? "manual" : mode;
@@ -22008,7 +22017,7 @@ function resumeArgv(sessionId, child, command, restart) {
     "claude",
     "--resume",
     sessionId,
-    ...child ? restart ? childClaudeFlags(child) : childModelFlags(child) : command.model === null ? [] : ["--model", command.model],
+    ...child ? childClaudeFlags(child) : command.model === null ? [] : ["--model", command.model],
     ...restart ? ["--permission-mode", restart.permissionMode, restart.prompt] : [
       ...mode === null ? [] : ["--permission-mode", mode],
       ...command.background ? [BACKGROUND_NOTE] : []
@@ -22693,7 +22702,7 @@ function checkedCacheProblem(paths, exists = existsSync23) {
     return `cannot be written${code === undefined ? "" : ` (${code})`}`;
   }
 }
-var PARSER_FINGERPRINT = "241c1f71744a8c81e1e918530c1a7046cea53657648dc4a2545d39e600beecb4", CHECKED_DIR = "checked", CHECKED_CACHE_LIMIT = 64, CHECKED_FILE_MAX_BYTES, CHECKED_TEMP_MAX_AGE_MS = 60000, ENTRY_FORMAT = 1, TEMP_NAME, PARSE;
+var PARSER_FINGERPRINT = "8047bc3012dcf7cf78dfffc30d96db092ab76a545c2160352ad46e95e901b4e6", CHECKED_DIR = "checked", CHECKED_CACHE_LIMIT = 64, CHECKED_FILE_MAX_BYTES, CHECKED_TEMP_MAX_AGE_MS = 60000, ENTRY_FORMAT = 1, TEMP_NAME, PARSE;
 var init_checked_config = __esm(() => {
   init_build_info();
   init_locate();
@@ -23870,7 +23879,7 @@ var init_classify = __esm(() => {
 });
 
 // src/jobs/git-hooks.ts
-import { closeSync as closeSync6, openSync as openSync6, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync12 } from "fs";
+import { closeSync as closeSync6, openSync as openSync6, readSync as readSync2, realpathSync as realpathSync6, statSync as statSync12 } from "fs";
 import { basename as basename6, dirname as dirname13, join as join25, resolve as resolve6 } from "path";
 function hooksPlace(cwd, env = process.env, timeoutMs = GUARD_GIT_TIMEOUT_MS) {
   if (timeoutMs <= 0)
@@ -23892,7 +23901,7 @@ function hooksPlace(cwd, env = process.env, timeoutMs = GUARD_GIT_TIMEOUT_MS) {
 }
 function realFolder2(folder) {
   try {
-    return realpathSync5(folder);
+    return realpathSync6(folder);
   } catch {
     return folder;
   }
@@ -25280,7 +25289,7 @@ import {
   existsSync as existsSync39,
   readdirSync as readdirSync17,
   readFileSync as readFileSync42,
-  realpathSync as realpathSync6
+  realpathSync as realpathSync7
 } from "fs";
 import { dirname as dirname17, join as join36 } from "path";
 function tokenize(text) {
@@ -25415,7 +25424,7 @@ function fromPath(which) {
   if (found === null)
     return null;
   try {
-    const real = realpathSync6(found);
+    const real = realpathSync7(found);
     return packageFolderOf(real, PACKAGE);
   } catch {
     return null;
@@ -28092,7 +28101,7 @@ var init_files = __esm(() => {
 });
 
 // src/tasks/deploy/check.ts
-import { existsSync as existsSync50, realpathSync as realpathSync8 } from "fs";
+import { existsSync as existsSync50, realpathSync as realpathSync9 } from "fs";
 import { basename as basename11, isAbsolute as isAbsolute4, resolve as resolve9 } from "path";
 function twinIsMissing(task, known) {
   return task.twin !== undefined && !known.has(task.twin);
@@ -28114,7 +28123,7 @@ function checkDeployTasks(options) {
   ];
   const known = new Set(tasks.map((task) => task.id));
   const titles = new Map;
-  const root = realpathSync8(checkoutRoot);
+  const root = realpathSync9(checkoutRoot);
   for (const task of tasks) {
     if (task.status !== "open")
       continue;
@@ -28135,7 +28144,7 @@ function checkDeployTasks(options) {
       });
     for (const ref of task.refs ?? []) {
       const target = resolve9(checkoutRoot, ref);
-      if (isAbsolute4(ref) || !isInside(target, checkoutRoot) || !existsSync50(target) || !isInside(realpathSync8(target), root))
+      if (isAbsolute4(ref) || !isInside(target, checkoutRoot) || !existsSync50(target) || !isInside(realpathSync9(target), root))
         findings.push({
           ...common,
           kind: "broken-ref",
@@ -28183,7 +28192,7 @@ __export(exports_context, {
   taskContext: () => taskContext,
   taskWriteRefusal: () => taskWriteRefusal
 });
-import { realpathSync as realpathSync9 } from "fs";
+import { realpathSync as realpathSync10 } from "fs";
 function projectKey2(repo) {
   return repoKey(repo);
 }
@@ -28199,7 +28208,7 @@ function taskContext(cwd, env = process.env, read) {
   return contextOf(checkout, cwd);
 }
 function projectKeyOf(checkout, cwd) {
-  return projectKey2(checkout === null ? realpathSync9(cwd) : checkout.mainCheckout ?? checkout.root);
+  return projectKey2(checkout === null ? realpathSync10(cwd) : checkout.mainCheckout ?? checkout.root);
 }
 function folderProject(cwd, options = {}) {
   return projectKeyOf(locateCheckout(cwd, options), cwd);
@@ -32537,7 +32546,7 @@ var init_windows = __esm(() => {
 });
 
 // src/worktrees/agent-lock.ts
-import { readdirSync as readdirSync23, readFileSync as readFileSync63, realpathSync as realpathSync10 } from "fs";
+import { readdirSync as readdirSync23, readFileSync as readFileSync63, realpathSync as realpathSync11 } from "fs";
 import { join as join67 } from "path";
 function parseClaudeLock(reason) {
   const match = /^claude (agent|session) (.{1,255}) \(pid (\d{1,10})(?: start (.{1,255}))?\)$/.exec(reason);
@@ -32564,7 +32573,7 @@ function agentFinished(agentId, worktreePath, claudeConfigDir) {
   if (claudeConfigDir === undefined || !/^[A-Za-z0-9_-]+$/.test(agentId))
     return false;
   try {
-    const target = realpathSync10(worktreePath);
+    const target = realpathSync11(worktreePath);
     const projects = join67(claudeConfigDir, "projects");
     let found = false;
     for (const project of readdirSync23(projects, { withFileTypes: true })) {
@@ -32584,7 +32593,7 @@ function agentFinished(agentId, worktreePath, claudeConfigDir) {
           return false;
         }
         const parsed = JSON.parse(text);
-        if (parsed === null || typeof parsed !== "object" || !("finished" in parsed) || parsed.finished !== true || !("worktreePath" in parsed) || typeof parsed.worktreePath !== "string" || realpathSync10(parsed.worktreePath) !== target)
+        if (parsed === null || typeof parsed !== "object" || !("finished" in parsed) || parsed.finished !== true || !("worktreePath" in parsed) || typeof parsed.worktreePath !== "string" || realpathSync11(parsed.worktreePath) !== target)
           return false;
         found = true;
       }
@@ -50573,7 +50582,7 @@ import {
   mkdirSync as mkdirSync18,
   mkdtempSync as mkdtempSync3,
   readFileSync as readFileSync49,
-  realpathSync as realpathSync7,
+  realpathSync as realpathSync8,
   rmSync as rmSync11,
   writeFileSync as writeFileSync6
 } from "fs";
@@ -50778,7 +50787,7 @@ function runLiveCheck(paths, env, deps) {
       }
     ];
   }
-  const root = realpathSync7(mkdtempSync3(join46(tmpdir4(), "cc-smart-dev-kit-live-")));
+  const root = realpathSync8(mkdtempSync3(join46(tmpdir4(), "cc-smart-dev-kit-live-")));
   try {
     const gitEnv = { ...env, ...GIT_ID };
     const git = (cwd, ...args) => {
@@ -50834,7 +50843,7 @@ import {
   readdirSync as readdirSync26,
   readFileSync as readFileSync65,
   readSync as readSync6,
-  realpathSync as realpathSync11,
+  realpathSync as realpathSync12,
   statSync as statSync25
 } from "fs";
 import { isAbsolute as isAbsolute6, join as join71, relative as relative5, resolve as resolve18 } from "path";
@@ -55296,12 +55305,12 @@ function lintRestriction(folder, projectFolder) {
   return result;
 }
 function shadcnFolders(root) {
-  const folders = new Map([[realpathSync11(root), root]]);
+  const folders = new Map([[realpathSync12(root), root]]);
   const lines = [];
   const addFolder = (folder) => {
     try {
-      const target = realpathSync11(folder);
-      if (!isInside(target, realpathSync11(root)))
+      const target = realpathSync12(folder);
+      if (!isInside(target, realpathSync12(root)))
         return;
       if (statSync25(folder).isDirectory() && !folders.has(target))
         folders.set(target, folder);
@@ -55322,7 +55331,7 @@ function shadcnFolders(root) {
         if (entry.endsWith("/*") && !entry.slice(0, -2).includes("*")) {
           if (!existsSync67(folder))
             continue;
-          if (!isInside(realpathSync11(folder), realpathSync11(root)))
+          if (!isInside(realpathSync12(folder), realpathSync12(root)))
             continue;
           for (const child of readdirSync26(folder).sort())
             addFolder(join71(folder, child));
@@ -59897,8 +59906,8 @@ function remoteResult(r, machine, args, cwd) {
     stderr: Buffer.from(answer.stderr, "base64").toString("utf8")
   };
 }
-function execRemote(r, machine, args) {
-  const result = remoteResult(r, machine, args);
+function execRemote(r, machine, args, cwd) {
+  const result = remoteResult(r, machine, args, cwd);
   if (result.code !== 0)
     throw new Error(`The remote command failed: ${result.stderr.split(`
 `)[0]}`);
@@ -59980,7 +59989,8 @@ async function remoteBrief(r, ctx, machine, file) {
   if (!answer || typeof answer !== "object" || !("path" in answer) || typeof answer.path !== "string" || !isAbsolute8(answer.path))
     throw new Error("The remote brief write returned no absolute path; no session was started.");
   execRemote(r, machine, ["chmod", "600", answer.path]);
-  return answer.path;
+  const folder = execRemote(r, machine, ["pwd", "-P"], dirname38(answer.path));
+  return join99(folder.replace(/\n$/, ""), basename24(answer.path));
 }
 async function start2(a, ctx, r, resumable, forced = null) {
   const run = { giveBack: null, close: null, launched: false };

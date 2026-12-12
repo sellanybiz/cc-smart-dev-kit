@@ -3,6 +3,23 @@
 What each release changed, newest first. A release's **What to run** steps are the ones to do
 in your own terminal after the update; the user guide is [README.md](README.md).
 
+## 7.1.1
+
+- **A child session no longer stops at "Adding a new directory".** You said: "it should not ask even
+  if i am available or not, and when claude start a child session". Every `herdr start` gave the
+  child its private brief folder with `--add-dir`, and Claude Code (since 2.1.326) asks you to trust
+  such a folder at every launch, so each child waited for your answer. The kit now passes one read
+  rule for that folder instead. The child reads its brief with no prompt, in every permission mode,
+  at a first start, on another machine, when `start --plan` continues a plan, and at a resume. The
+  rule also gives the child less than the flag did: it can read the folder, not edit in it, and
+  nothing in the folder loads as a skill or an agent. A `~/.claude` that is a symlink works too.
+- Two limits. Claude Code still asks once before it works in a project you have never trusted. And if
+  your settings refuse every read outside the project (`permissions.blockReadsOutsideWorkingDirectories`),
+  no rule opens the brief folder: add `~/.claude/cc-smart-dev-kit/herdr/briefs` to
+  `permissions.additionalDirectories` in your user settings, on the machine the child runs on.
+- **What to run:** nothing. A child already waiting at the prompt still needs your answer: choose
+  **Yes, add it**.
+
 ## 7.1.0
 
 - **Herdr sessions come back as the same conversation after a crash, a power cut or a

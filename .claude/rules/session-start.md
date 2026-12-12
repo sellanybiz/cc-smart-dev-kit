@@ -65,8 +65,8 @@ plain `export NAME='value'` lines that empty the token and the resume variables 
 assignment), so a command Claude runs has no token to report with. That is all it stops: Claude's
 own process still holds the token. A compaction keeps the record's list of running agents and its
 count of background tasks. The resume command passes the session's permission mode back, and never
-`bypassPermissions`; a resumed kit child's command leaves out `--add-dir` (Claude Code stops at its
-trust prompt for an added folder). The
+`bypassPermissions`; a kit child's command never holds `--add-dir` (Claude Code stops at its
+trust prompt for an added folder): it passes a read rule for the brief folder. The
 design: `docs/design/herdr.md` § Coming back after a restart.
 
 ## The background self-update

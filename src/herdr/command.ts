@@ -743,8 +743,8 @@ function remoteResult(
     stderr: Buffer.from(answer.stderr, "base64").toString("utf8"),
   };
 }
-function execRemote(r: HcRunner, machine: string, args: string[]): string {
-  const result = remoteResult(r, machine, args);
+function execRemote(r: HcRunner, machine: string, args: string[], cwd?: string): string {
+  const result = remoteResult(r, machine, args, cwd);
   if (result.code !== 0)
     throw new Error(`The remote command failed: ${result.stderr.split("\n")[0]}`);
   return result.stdout;
@@ -881,7 +881,9 @@ async function remoteBrief(
     throw new Error("The remote brief write returned no absolute path; no session was started.");
   // file.write preserves an existing mode: explicitly keep a reused brief private too.
   execRemote(r, machine, ["chmod", "600", answer.path]);
-  return answer.path;
+  // The real path, as `writeBrief` returns it here. Not `realpath`: an old macOS has none.
+  const folder = execRemote(r, machine, ["pwd", "-P"], dirname(answer.path));
+  return join(folder.replace(/\n$/, ""), basename(answer.path));
 }
 /**
  * What a start tells its wrapper: the plan it reserved (to give back when the launch fails), and

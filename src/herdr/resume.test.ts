@@ -217,13 +217,36 @@ describe("restorableMode", () => {
 describe("childClaudeFlags", () => {
   test("the flags a kit child's claude gets, in the order a start gives them", () => {
     expect(childClaudeFlags(CHILD)).toEqual([
-      "--add-dir",
-      "/work/app",
+      "--settings",
+      '{"permissions":{"allow":["Read(//work/app/**)"]}}',
       "--model",
       "sonnet",
       "--effort",
       "high",
     ]);
+  });
+});
+
+describe("the child's read rule for its brief folder", () => {
+  const ruleFor = (addDir: string) =>
+    JSON.parse(childClaudeFlags({ ...CHILD, addDir })[1] ?? "") as unknown;
+
+  test("a folder name with a space, a comma, a quote or a parenthesis stays one rule", () => {
+    expect(ruleFor('/home/a "b", (x) dir/briefs')).toEqual({
+      permissions: { allow: ['Read(//home/a "b", (x) dir/briefs/**)'] },
+    });
+  });
+
+  test("a gitignore pattern character in the folder's name is escaped", () => {
+    expect(ruleFor("/home/a[b]*?\\c/briefs")).toEqual({
+      permissions: { allow: ["Read(//home/a\\[b\\]\\*\\?\\\\c/briefs/**)"] },
+    });
+  });
+
+  test("a Windows folder is named the way Claude Code matches it", () => {
+    expect(ruleFor("C:\\Users\\user\\briefs\\kit-one")).toEqual({
+      permissions: { allow: ["Read(//c/Users/user/briefs/kit-one/**)"] },
+    });
   });
 });
 
@@ -267,7 +290,7 @@ describe("resumeArgv", () => {
     expect(argv).not.toContain("other");
   });
 
-  test("a kit child: its facts first, then the model and effort a resume does not restore, and no brief folder", () => {
+  test("a kit child: its facts first, then what a resume does not restore: its read rule, model and effort", () => {
     expect(resumeArgv("abc", CHILD, { background: false, mode: null, model: null })).toEqual([
       "env",
       `${KIT_HERDR_CHILD}=${encodeChildLaunch(CHILD)}`,
@@ -276,6 +299,8 @@ describe("resumeArgv", () => {
       "claude",
       "--resume",
       "abc",
+      "--settings",
+      '{"permissions":{"allow":["Read(//work/app/**)"]}}',
       "--model",
       "sonnet",
       "--effort",
@@ -349,8 +374,8 @@ describe("resumeArgv", () => {
       "claude",
       "--resume",
       "abc",
-      "--add-dir",
-      "/work/app",
+      "--settings",
+      '{"permissions":{"allow":["Read(//work/app/**)"]}}',
       "--model",
       "sonnet",
       "--effort",
