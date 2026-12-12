@@ -293,8 +293,8 @@ test("linked and independent launch exact argv and private brief", async () => {
       LOGIN_SHELL_SCRIPT,
       "kit",
       "claude",
-      "--add-dir",
-      dirname(file),
+      "--settings",
+      JSON.stringify({ permissions: { allow: [`Read(/${dirname(file)}/**)`] } }),
       "--model",
       "sonnet",
       "--effort",
@@ -342,8 +342,8 @@ test("remote writes brief on stdin before launch and uses returned absolute path
   const run = w.calls.find((c) => c.args[0] === "run")?.args ?? [];
   expect(run.slice(run.indexOf("claude"), run.indexOf("claude") + 3)).toEqual([
     "claude",
-    "--add-dir",
-    "/remote",
+    "--settings",
+    '{"permissions":{"allow":["Read(//remote/**)"]}}',
   ]);
   expect(w.calls).toContainEqual({
     args: [
@@ -2922,7 +2922,8 @@ test("start --plan on a gone child with a resume record continues that conversat
   expect(tail[tail.indexOf("--model") + 1]).toBe("sonnet");
   expect(tail[tail.indexOf("--effort") + 1]).toBe("high");
   expect(tail[tail.indexOf("--permission-mode") + 1]).toBe("manual");
-  expect(tail[tail.indexOf("--add-dir") + 1]).toBe(dirname(brief));
+  expect(tail[tail.indexOf("--settings") + 1]).toContain(`Read(/${dirname(brief)}/**)`);
+  expect(tail).not.toContain("--add-dir");
   expect(JSON.parse((tail[1] ?? "").slice("KIT_HERDR_CHILD=".length))).toMatchObject({
     model: "sonnet",
     effort: "high",

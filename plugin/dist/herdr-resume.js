@@ -727,7 +727,7 @@ import { dirname as dirname3, join as join7 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.1.0",
+  version: "7.1.1",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -744,7 +744,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "241c1f71744a8c81e1e918530c1a7046cea53657648dc4a2545d39e600beecb4";
+var PARSER_FINGERPRINT = "8047bc3012dcf7cf78dfffc30d96db092ab76a545c2160352ad46e95e901b4e6";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -1121,11 +1121,19 @@ var RESUME_TURN_ENV = "CLAUDE_CODE_RESUME_INTERRUPTED_TURN";
 var RESUME_PROMPT_ENV = "CLAUDE_CODE_RESUME_PROMPT";
 var RESUME_NOTE = "Continue from where you left off. This session was resumed after a restart or power cut: commands and agents it had running stopped; check their state and start again what is still needed.";
 var BACKGROUND_NOTE = "This session was resumed after a restart or power cut while its background work was running; it stopped. Check what it finished (git, your tasks) and start again what is still needed. If nothing was left, say so in one line and wait.";
-function childModelFlags(child) {
-  return ["--model", child.model, "--effort", child.effort];
+function readFolderSettings(folder) {
+  const path = /^[A-Za-z]:[\\/]/.test(folder) ? `/${folder.charAt(0).toLowerCase()}${folder.slice(2).replaceAll("\\", "/")}` : folder;
+  return JSON.stringify({ permissions: { allow: [`Read(/${path}/**)`] } });
 }
 function childClaudeFlags(child) {
-  return ["--add-dir", child.addDir, ...childModelFlags(child)];
+  return [
+    "--settings",
+    readFolderSettings(child.addDir),
+    "--model",
+    child.model,
+    "--effort",
+    child.effort
+  ];
 }
 var RESTORABLE_MODES = ["acceptEdits", "auto", "manual", "dontAsk", "plan"];
 function restorableMode(mode) {
@@ -1146,7 +1154,7 @@ function resumeArgv(sessionId, child, command, restart) {
     "claude",
     "--resume",
     sessionId,
-    ...child ? restart ? childClaudeFlags(child) : childModelFlags(child) : command.model === null ? [] : ["--model", command.model],
+    ...child ? childClaudeFlags(child) : command.model === null ? [] : ["--model", command.model],
     ...restart ? ["--permission-mode", restart.permissionMode, restart.prompt] : [
       ...mode === null ? [] : ["--permission-mode", mode],
       ...command.background ? [BACKGROUND_NOTE] : []

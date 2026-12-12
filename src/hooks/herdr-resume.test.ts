@@ -387,7 +387,7 @@ describe("a kit child", () => {
     };
   }
 
-  test("reports the kit form, in its worktree, with no brief folder, and records the launch facts", async () => {
+  test("reports the kit form, in its worktree, with its read rule, and records the launch facts", async () => {
     const launch = launchFacts();
     const w = world({ env: { [KIT_HERDR_CHILD]: encodeChildLaunch(launch) } });
     await w.run("SessionStart", { source: "startup" });
@@ -399,6 +399,8 @@ describe("a kit child", () => {
       "claude",
       "--resume",
       SESSION,
+      "--settings",
+      '{"permissions":{"allow":["Read(//work/lead/**)"]}}',
       "--model",
       "opus",
       "--effort",
@@ -895,6 +897,8 @@ describe("the permission mode", () => {
       "claude",
       "--resume",
       SESSION,
+      "--settings",
+      '{"permissions":{"allow":["Read(//work/lead/**)"]}}',
       "--model",
       "opus",
       "--effort",
@@ -1197,6 +1201,8 @@ describe("the model of a lead cut in its first turn", () => {
       "claude",
       "--resume",
       SESSION,
+      "--settings",
+      '{"permissions":{"allow":["Read(//work/lead/**)"]}}',
       "--model",
       "opus",
       "--effort",

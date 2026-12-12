@@ -224,7 +224,9 @@ test("a start on hc 0.1.23 keeps the child and launches it through env with its 
   expect(facts.name).toBe("kit-one");
   // Outside a git project the worktree is not known, so it is left out.
   expect(facts.worktree).toBeUndefined();
-  expect(args[args.indexOf("--add-dir") + 1]).toBe(facts.addDir);
+  expect(args[args.indexOf("--settings") + 1]).toContain(`Read(/${facts.addDir}/**)`);
+  // An added folder makes Claude Code ask the person to trust it, and the child would wait there.
+  expect(args).not.toContain("--add-dir");
 });
 
 test("hc 0.1.22 still runs every verb and starts a child without --keep and without env", async () => {
@@ -616,8 +618,7 @@ test("resume of a shell kills and removes it, then runs the recorded conversatio
     model: null,
   });
   expect(args.slice(args.indexOf("kit") + 1)).toEqual([program ?? "", ...rest]);
-  // The brief folder is not passed again: Claude Code would stop at its trust prompt, and the
-  // resumed conversation already holds the brief.
+  // Never an added folder: Claude Code would stop at its trust prompt.
   expect(args).not.toContain("--add-dir");
   // Its record was the old terminal's: the new one starts without one, and the hook writes it.
   expect(readResumeRecord(w.ctx.paths.stateDir, SOCKET, "t2")).toBeNull();

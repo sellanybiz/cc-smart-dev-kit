@@ -70,9 +70,9 @@ export function osc7577Report(report: Osc7577Report): string | null {
 export const KIT_HERDR_CHILD = "KIT_HERDR_CHILD";
 
 /**
- * What a child's resume command needs that `claude --resume` does not restore: the folder it was
- * given with `--add-dir` (a first launch and a start that continues a plan with a new brief pass
- * it; a resume does not, since the conversation already holds the brief), the launch model and
+ * What a child's resume command needs that `claude --resume` does not restore: its brief folder
+ * (`addDir`, a name kept from when the launch passed it with `--add-dir`: saved records hold it),
+ * which its `claude` gets a read rule for (`childClaudeFlags`), the launch model and
  * effort (a child killed before its first reply has no recorded model), and its worktree, which
  * the report names as the folder to resume in. Its terminal name and kit labels (`KIT_LABELS`:
  * lead, plan, task) ride along, so the hook writes them into the record at the first report: a
@@ -154,19 +154,32 @@ export const RESUME_NOTE =
 export const BACKGROUND_NOTE =
   "This session was resumed after a restart or power cut while its background work was running; it stopped. Check what it finished (git, your tasks) and start again what is still needed. If nothing was left, say so in one line and wait.";
 
-/** The model and effort a kit child's `claude` runs on, at a first start and at a resume. */
-function childModelFlags(child: HerdrChildLaunch): string[] {
-  return ["--model", child.model, "--effort", child.effort];
+/**
+ * The settings that let a session read one folder with no prompt, and do nothing else there. A
+ * rule names an absolute path with two slashes, and a Windows drive as `//c/`. It goes in
+ * `--settings` and not in `--allowedTools`, which splits a rule at a `)` in the folder's name.
+ */
+function readFolderSettings(folder: string): string {
+  const path = /^[A-Za-z]:[\\/]/.test(folder)
+    ? `/${folder.charAt(0).toLowerCase()}${folder.slice(2).replaceAll("\\", "/")}`
+    : folder;
+  return JSON.stringify({ permissions: { allow: [`Read(/${path}/**)`] } });
 }
 
 /**
- * The flags a kit child's `claude` gets at a first start, and in a start that continues its plan
- * with a new brief: its brief folder, then `childModelFlags`. A resume leaves the folder out:
- * Claude Code asks the person to trust an added folder at every launch, and a resumed
- * conversation already holds the brief.
+ * The flags a kit child's `claude` gets, at a first start and at a resume: read access to its
+ * brief folder, then its model and effort. Never `--add-dir`: Claude Code asks the person to
+ * trust an added folder at every launch, and the child would wait there for an answer.
  */
 export function childClaudeFlags(child: HerdrChildLaunch): string[] {
-  return ["--add-dir", child.addDir, ...childModelFlags(child)];
+  return [
+    "--settings",
+    readFolderSettings(child.addDir),
+    "--model",
+    child.model,
+    "--effort",
+    child.effort,
+  ];
 }
 
 /**
@@ -215,16 +228,15 @@ export interface ResumeCommand {
 
 /**
  * The command hc runs to bring a session back: bare names only (`env`, `claude`), so a plugin
- * update never breaks a saved command. A kit child also carries its launch facts and its model and
- * effort. Without background work a session cut off mid-turn continues with `RESUME_NOTE` and an
- * idle one comes back idle; with it the session takes one turn on `BACKGROUND_NOTE`, since a
- * finished turn with work running would not continue by itself. The session's permission mode
+ * update never breaks a saved command. A kit child also carries its launch facts and the flags it
+ * was started with (`childClaudeFlags`). Without background work a session cut off mid-turn
+ * continues with `RESUME_NOTE` and an idle one comes back idle; with it the session takes one turn
+ * on `BACKGROUND_NOTE`, since a finished turn with work running would not continue by itself. The session's permission mode
  * comes back with it (`restorableMode`): a resume does not always restore the mode it ended in.
  * A lead cut before its first turn finished also names its model (`ResumeCommand.model`): a resume
  * restores the model only after a finished turn.
  * A lead's start that continues the plan's conversation gives `restart` instead: this call's
- * permission mode and brief folder, and its own first message (the lead's current brief) in place
- * of both notes.
+ * permission mode, and its own first message (the lead's current brief) in place of both notes.
  */
 export function resumeArgv(
   sessionId: string,
@@ -241,13 +253,7 @@ export function resumeArgv(
     "claude",
     "--resume",
     sessionId,
-    ...(child
-      ? restart
-        ? childClaudeFlags(child)
-        : childModelFlags(child)
-      : command.model === null
-        ? []
-        : ["--model", command.model]),
+    ...(child ? childClaudeFlags(child) : command.model === null ? [] : ["--model", command.model]),
     ...(restart
       ? ["--permission-mode", restart.permissionMode, restart.prompt]
       : [

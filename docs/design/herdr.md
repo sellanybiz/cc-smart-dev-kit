@@ -152,8 +152,11 @@ the task API. A failed binding warns that the child did start; it is not a launc
 
 Each child gets `<stateDir>/herdr/briefs/<core>-<name>/brief.md` (`cliPaths().stateDir`).
 Its folder is 700 and files are 600, written atomically without the kit-wide lock.
-Claude starts with `--add-dir <that folder>` so even a default-mode child can read its
-brief without a permission prompt. Its first message points to the file inside a lead
+Claude starts with `--settings` holding one rule, `Read(/<that folder>/**)`, so even a default-mode
+child reads its brief without a permission prompt (`childClaudeFlags`, `resume.ts`). It is not
+`--add-dir`: since 2.1.326 Claude Code asks the person to trust an added folder at every launch, and
+the child waited there. The rule gives less than the flag did: no edits, and no skills or agents
+loaded from the folder. It is not `--allowedTools` either, which splits a rule at a `)` in a path. Its first message points to the file inside a lead
 report wrapper; remote starts use the remote absolute folder in both places. Linked briefs add a reporting command and forbid grandchildren
 unless the brief allows them. A task brief adds `Your task: #n` and a Report-note instruction;
 the child does not take, update or close the task.
@@ -651,11 +654,9 @@ It starts a turn, which is not background work, so it leaves the agents and task
 facts that `--resume` does not restore: the command adds `--model <model> --effort <effort>`, and a
 `KIT_HERDR_CHILD` variable (JSON: those two values, its brief folder, its launch permission mode, the
 terminal's name, the kit labels the child was started with, such as its lead, plan and task, and,
-when the start knows it, the worktree). A resume does **not** pass `--add-dir <its brief folder>`:
-Claude Code asks the person to trust an added folder at every launch (it does not remember the
-answer), so a resumed child would stop at that prompt, and a restart would leave it blocked until the
-person answered. The resumed conversation already holds its brief. A first start, and a `start
---plan` that continues a plan's conversation with a new brief, pass the folder.
+when the start knows it, the worktree). It passes the read rule for the brief folder too, as every
+start does (§ Starts, briefs and reports), so a child that reads its brief again after a compaction is not
+asked.
 
 **The permission mode.** A terminal `claude --resume <id>` restores the mode the session was in,
 with exceptions (https://code.claude.com/docs/en/sessions, "Permission mode on resume"): a session
@@ -887,7 +888,7 @@ apply. Any other child: the kit kills and removes a shell (a finished terminal i
 then runs `hc run --bg --keep --outlive-parent` with the same name, the record's folder and only the
 labels a record keeps (the `kit.*` ones, and the space and tab labels), never hc's own (`herdr.seen`,
 `where`), and the record's resume command through the login shell, with the permission mode the
-record last saw (`--permission-mode`, and never `bypassPermissions`) and no `--add-dir`. A lead's
+record last saw (`--permission-mode`, and never `bypassPermissions`). A lead's
 record whose first turn never finished adds `--model <id>`, as hc's recovery does, but only once:
 the new terminal has no record, so its first event marks it finished (§ Limits). The launch
 facts in that command carry the new terminal's name and the kit labels it has now (the listed ones,
@@ -907,12 +908,11 @@ conversation of the plan's last agent terminal when that terminal has a record w
 this plan (a reused address would hold another conversation) and its session is not running. The
 record carries the label once `herdr start` or `herdr list` has copied it from hc. The start is
 still a new start, with this call's facts: the child gets this call's model, effort and mode (in its
-resume command and its `KIT_HERDR_CHILD`) and its new brief folder (`--add-dir`: this start is the
-one resume that passes it, since the brief is new), and the lead's brief goes in as a fresh start's does,
+resume command and its `KIT_HERDR_CHILD`) and the read rule for its brief folder, and the lead's brief goes in as a fresh start's does,
 after one line that says the conversation was resumed after its pane ended and that the brief below
 is the lead's current one. A child that died idle would otherwise come back with nothing to do.
 `herdr resume` of a plan child takes the same path but keeps the recorded launch (with the new
-terminal's name and the current kit labels, as above, the recorded mode, and no `--add-dir`) and
+terminal's name and the current kit labels, and the recorded mode, as above) and
 sends no new brief. The old record goes by
 the same rule: only if the launch check sees the new child run Claude. The start refuses a record whose folder is gone or whose session runs elsewhere, with the
 fix. With no record, or one that names another plan, it starts fresh as before (the resume brief of
@@ -1028,7 +1028,8 @@ These are policy checks, not a sandbox; keep that limit explicit.
 | A lead or child ran in `auto` (or `acceptEdits`, `dontAsk`, `plan`, Manual) | It comes back in that mode: the command passes `--permission-mode <mode>`, so it does not stop on a permission prompt. A change of mode is a new report, seen at the next prompt or `Stop`; a new session's first prompt gives its first mode. |
 | A lead was cut in its first turn | The command carries `--model <id>` (what `SessionStart` reported) until the session's first `Stop`, since Claude Code restores the model only after a finished turn: it comes back on its model, at the model's default effort (a known limit). After the first `Stop` the command leaves `--model` out, as it does after a `/model` seen in the turn and in a `/clear`ed session (a `/clear` reports no model). |
 | A session ran in `bypassPermissions` | It comes back in the mode a new session would start in: a resume never grants that mode again without the person's yes. |
-| A resumed kit child (hc's recovery, `herdr resume`) | The command passes `--model` and `--effort` and not `--add-dir`: Claude Code would stop at its "trust this added folder" prompt, and the conversation already holds its brief. |
+| A kit child starts or resumes | It gets a read rule for its brief folder, never `--add-dir`: Claude Code would stop at its "trust this added folder" prompt. |
+| The person's settings refuse every read outside the working folders (`permissions.blockReadsOutsideWorkingDirectories`), or managed settings allow only managed rules (`allowManagedPermissionRulesOnly`) | The rule cannot open the brief folder: the read is refused, or a Manual child asks. The person adds `<stateDir>/herdr/briefs` to their own `permissions.additionalDirectories`, or has the rule allowed there. |
 | The person had stopped the turn (Esc) | Not known: the docs do not say whether Claude Code continues it, and it was not run (owed live). |
 | A child ran `/clear` | The hook reported the new id at that session start: the post-clear conversation comes back. A background agent of the old session that starts or ends later changes nothing: only a session start moves the session. |
 | A `claude -p` or script in a Bash tool | It has no token (`CLAUDE_ENV_FILE` empties it) and `-p` is unattended: no report, no record. A same-user program that reads Claude's own `/proc/<pid>/environ` still finds the token. |
@@ -1127,6 +1128,11 @@ not live UI behavior.
   brief folder: a resume no longer passes it. The same probe showed that a `SessionStart` input has
   no `permission_mode`, that `UserPromptSubmit` and `Stop` carry it (`auto` was seen), and that a
   `Stop` after the shell ended lists `background_tasks: []`.
+- *Proved live on a separate core* (2026-12-12, Claude Code 2.1.346, Manual mode, Haiku): a session
+  with `--add-dir <brief folder>` stopped at "Adding a new directory"; one with no flag asked before
+  it read the brief; one with the rule in `--settings` read it with no prompt, through Read and
+  through `cat`, in a folder named with a space, a comma and parentheses, and again after a
+  `--resume`. The same rule in `--allowedTools` was split at the `)` and asked.
 - *Proved live on a separate core* (2026-12-09, Claude Code 2.1.340, two runs): a lead started with
   `claude --model haiku` and cut in its first turn came back with `claude --resume <id>
   --permission-mode auto` on the default model and effort (Opus, high), though its own shutdown line
