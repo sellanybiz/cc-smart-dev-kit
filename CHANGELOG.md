@@ -12,11 +12,11 @@ in your own terminal after the update; the user guide is [README.md](README.md).
   rule for that folder instead. The child reads its brief with no prompt, in every permission mode,
   at a first start, on another machine, when `start --plan` continues a plan, and at a resume. The
   rule also gives the child less than the flag did: it can read the folder, not edit in it, and
-  nothing in the folder loads as a skill or an agent.
+  nothing in the folder loads as a skill or an agent. A `~/.claude` that is a symlink works too.
 - Two limits. Claude Code still asks once before it works in a project you have never trusted. And if
   your settings refuse every read outside the project (`permissions.blockReadsOutsideWorkingDirectories`),
   no rule opens the brief folder: add `~/.claude/cc-smart-dev-kit/herdr/briefs` to
-  `permissions.additionalDirectories` in your user settings.
+  `permissions.additionalDirectories` in your user settings, on the machine the child runs on.
 - **What to run:** nothing. A child already waiting at the prompt still needs your answer: choose
   **Yes, add it**.
 

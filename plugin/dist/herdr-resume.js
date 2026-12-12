@@ -1030,7 +1030,7 @@ import { existsSync as existsSync5, mkdirSync as mkdirSync6, readdirSync as read
 import { isAbsolute, join as join9 } from "path";
 
 // src/herdr/brief.ts
-import { chmodSync as chmodSync2, mkdirSync as mkdirSync5 } from "fs";
+import { chmodSync as chmodSync2, mkdirSync as mkdirSync5, realpathSync as realpathSync3 } from "fs";
 import { dirname as dirname4, join as join8 } from "path";
 
 // src/mcp/task-server-name.ts
@@ -1123,7 +1123,8 @@ var RESUME_NOTE = "Continue from where you left off. This session was resumed af
 var BACKGROUND_NOTE = "This session was resumed after a restart or power cut while its background work was running; it stopped. Check what it finished (git, your tasks) and start again what is still needed. If nothing was left, say so in one line and wait.";
 function readFolderSettings(folder) {
   const path = /^[A-Za-z]:[\\/]/.test(folder) ? `/${folder.charAt(0).toLowerCase()}${folder.slice(2).replaceAll("\\", "/")}` : folder;
-  return JSON.stringify({ permissions: { allow: [`Read(/${path}/**)`] } });
+  const literal = path.replace(/[\\[\]*?]/g, "\\$&");
+  return JSON.stringify({ permissions: { allow: [`Read(/${literal}/**)`] } });
 }
 function childClaudeFlags(child) {
   return [

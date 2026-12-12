@@ -237,6 +237,12 @@ describe("the child's read rule for its brief folder", () => {
     });
   });
 
+  test("a gitignore pattern character in the folder's name is escaped", () => {
+    expect(ruleFor("/home/a[b]*?\\c/briefs")).toEqual({
+      permissions: { allow: ["Read(//home/a\\[b\\]\\*\\?\\\\c/briefs/**)"] },
+    });
+  });
+
   test("a Windows folder is named the way Claude Code matches it", () => {
     expect(ruleFor("C:\\Users\\user\\briefs\\kit-one")).toEqual({
       permissions: { allow: ["Read(//c/Users/user/briefs/kit-one/**)"] },

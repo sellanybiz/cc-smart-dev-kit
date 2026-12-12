@@ -156,14 +156,16 @@ export const BACKGROUND_NOTE =
 
 /**
  * The settings that let a session read one folder with no prompt, and do nothing else there. A
- * rule names an absolute path with two slashes, and a Windows drive as `//c/`. It goes in
- * `--settings` and not in `--allowedTools`, which splits a rule at a `)` in the folder's name.
+ * rule names an absolute path with two slashes, and a Windows drive as `//c/`; it is a gitignore
+ * pattern, so a pattern character in the folder's name is escaped. It goes in `--settings` and not
+ * in `--allowedTools`, which splits a rule at a `)` in the folder's name.
  */
 function readFolderSettings(folder: string): string {
   const path = /^[A-Za-z]:[\\/]/.test(folder)
     ? `/${folder.charAt(0).toLowerCase()}${folder.slice(2).replaceAll("\\", "/")}`
     : folder;
-  return JSON.stringify({ permissions: { allow: [`Read(/${path}/**)`] } });
+  const literal = path.replace(/[\\[\]*?]/g, "\\$&");
+  return JSON.stringify({ permissions: { allow: [`Read(/${literal}/**)`] } });
 }
 
 /**

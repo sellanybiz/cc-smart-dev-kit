@@ -125,7 +125,15 @@ function world() {
             stdout: "",
             stderr: Buffer.from("fatal: not a git repository").toString("base64"),
           }
-        : { code: 0, stdout: Buffer.from(`${COMMAND} ${VERSION}`).toString("base64"), stderr: "" };
+        : {
+            code: 0,
+            stdout: Buffer.from(
+              args.includes("pwd")
+                ? `${args[args.indexOf("--cwd") + 1]}\n`
+                : `${COMMAND} ${VERSION}`,
+            ).toString("base64"),
+            stderr: "",
+          };
     if (args[0] === "file") data = { path: "/remote/brief.md", bytes: 42 };
     const answer = response?.(args) ?? data;
     if (args[0] === "run" && !args.includes("--on")) {
@@ -309,6 +317,26 @@ test("linked and independent launch exact argv and private brief", async () => {
     expect(w.lines.join("\n")).not.toContain("Private work");
   }
 });
+test("a remote brief is named by its real path on that machine, in the message and in the read rule", async () => {
+  const w = world();
+  w.setResponse((a) =>
+    a[0] === "exec" && a.includes("pwd")
+      ? { code: 0, stdout: Buffer.from("/data/real\n").toString("base64"), stderr: "" }
+      : undefined,
+  );
+  expect(
+    await runHerdr([...launch, "--on", "remote", "--asked", "--cwd", "/repo", "--", "work"], w.ctx),
+  ).toBe(0);
+  expect(w.calls).toContainEqual({
+    args: ["exec", "--on", "remote", "--json", "--cwd", "/remote", "--", "pwd", "-P"],
+  });
+  const run = w.calls.find((c) => c.args[0] === "run")?.args ?? [];
+  expect(run[run.indexOf("--settings") + 1]).toBe(
+    '{"permissions":{"allow":["Read(//data/real/**)"]}}',
+  );
+  expect(run.at(-1)).toContain("Read your brief at /data/real/brief.md and do it.");
+});
+
 test("remote writes brief on stdin before launch and uses returned absolute path", async () => {
   const w = world();
   expect(

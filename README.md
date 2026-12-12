@@ -582,7 +582,10 @@ comes back in the permission mode it was in (`auto`, `plan`, Manual and the othe
 stop on a permission prompt or take a looser `defaultMode` from your settings. The mode is seen at
 your first prompt in the session, so a turn cut before it ends still comes back right.
 `bypassPermissions` is never given back: a session that ran in it comes back in the mode a new
-session would start in. A child never asks you to trust its brief folder, at its start or at a resume. A lead
+session would start in. A child never asks you to trust its brief folder, at its start or at a resume. (If your
+settings turn on `permissions.blockReadsOutsideWorkingDirectories`, no rule opens that folder: add
+`~/.claude/cc-smart-dev-kit/herdr/briefs` to `permissions.additionalDirectories` in the user settings
+of the machine the child runs on.) A lead
 comes back on its own model too: Claude Code restores the model only once a turn has finished, so
 a lead cut in its first turn would come back on the default model. Until its first turn ends, its
 resume command names the model the session started with, unless a `/model` shows in that turn (then

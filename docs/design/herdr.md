@@ -156,7 +156,11 @@ Claude starts with `--settings` holding one rule, `Read(/<that folder>/**)`, so 
 child reads its brief without a permission prompt (`childClaudeFlags`, `resume.ts`). It is not
 `--add-dir`: since 2.1.326 Claude Code asks the person to trust an added folder at every launch, and
 the child waited there. The rule gives less than the flag did: no edits, and no skills or agents
-loaded from the folder. It is not `--allowedTools` either, which splits a rule at a `)` in a path. Its first message points to the file inside a lead
+loaded from the folder. It is not `--allowedTools` either, which splits a rule at a `)` in a path.
+The rule and the first message both name the brief's real path, here (`writeBrief`) and on another
+machine (`remoteBrief`): Claude Code applies an allow rule only when the path asked for and the file
+it resolves to both match, so a symlinked config folder would bring a prompt back. A gitignore
+pattern character in the path is escaped. Its first message points to the file inside a lead
 report wrapper; remote starts use the remote absolute folder in both places. Linked briefs add a reporting command and forbid grandchildren
 unless the brief allows them. A task brief adds `Your task: #n` and a Report-note instruction;
 the child does not take, update or close the task.
@@ -1029,7 +1033,8 @@ These are policy checks, not a sandbox; keep that limit explicit.
 | A lead was cut in its first turn | The command carries `--model <id>` (what `SessionStart` reported) until the session's first `Stop`, since Claude Code restores the model only after a finished turn: it comes back on its model, at the model's default effort (a known limit). After the first `Stop` the command leaves `--model` out, as it does after a `/model` seen in the turn and in a `/clear`ed session (a `/clear` reports no model). |
 | A session ran in `bypassPermissions` | It comes back in the mode a new session would start in: a resume never grants that mode again without the person's yes. |
 | A kit child starts or resumes | It gets a read rule for its brief folder, never `--add-dir`: Claude Code would stop at its "trust this added folder" prompt. |
-| The person's settings refuse every read outside the working folders (`permissions.blockReadsOutsideWorkingDirectories`), or managed settings allow only managed rules (`allowManagedPermissionRulesOnly`) | The rule cannot open the brief folder: the read is refused, or a Manual child asks. The person adds `<stateDir>/herdr/briefs` to their own `permissions.additionalDirectories`, or has the rule allowed there. |
+| The person's settings refuse every read outside the working folders (`permissions.blockReadsOutsideWorkingDirectories`), or managed settings allow only managed rules (`allowManagedPermissionRulesOnly`) | The rule cannot open the brief folder: the read is refused, or a Manual child asks. The person adds `<stateDir>/herdr/briefs` to their own `permissions.additionalDirectories`, or has the rule allowed there; for a child on another machine, in the user settings of that machine. |
+| A sandboxed child's `herdr report` falls back to a file | The sandbox lets a command write in `--add-dir` folders, and a read rule gives no write: the fallback file in the brief folder is refused, or asks. The person adds `<stateDir>/herdr/briefs` to `sandbox.filesystem.allowWrite`. From the docs, not run. |
 | The person had stopped the turn (Esc) | Not known: the docs do not say whether Claude Code continues it, and it was not run (owed live). |
 | A child ran `/clear` | The hook reported the new id at that session start: the post-clear conversation comes back. A background agent of the old session that starts or ends later changes nothing: only a session start moves the session. |
 | A `claude -p` or script in a Bash tool | It has no token (`CLAUDE_ENV_FILE` empties it) and `-p` is unattended: no report, no record. A same-user program that reads Claude's own `/proc/<pid>/environ` still finds the token. |
@@ -1132,7 +1137,10 @@ not live UI behavior.
   with `--add-dir <brief folder>` stopped at "Adding a new directory"; one with no flag asked before
   it read the brief; one with the rule in `--settings` read it with no prompt, through Read and
   through `cat`, in a folder named with a space, a comma and parentheses, and again after a
-  `--resume`. The same rule in `--allowedTools` was split at the `)` and asked.
+  `--resume`. The same rule in `--allowedTools` was split at the `)` and asked. A rule and a path that
+  went through a symlink asked, and the real path in both did not; a folder named with `[b]` asked
+  until the brackets were escaped. `herdr start` of this build then started a Manual child in a
+  worktree: it read its brief and answered with no prompt of any kind.
 - *Proved live on a separate core* (2026-12-09, Claude Code 2.1.340, two runs): a lead started with
   `claude --model haiku` and cut in its first turn came back with `claude --resume <id>
   --permission-mode auto` on the default model and effort (Opus, high), though its own shutdown line
