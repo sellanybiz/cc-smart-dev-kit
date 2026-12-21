@@ -1446,7 +1446,15 @@ const WRAPPERS: Record<string, WrapperSpec> = {
 };
 
 /** The shells whose script this module reads (`-c`, a here-doc, a here-string, a pipe). */
-const SHELLS = new Set(["bash", "dash", "fish", "ksh", "mksh", "sh", "zsh"]);
+export const SHELLS: ReadonlySet<string> = new Set([
+  "bash",
+  "dash",
+  "fish",
+  "ksh",
+  "mksh",
+  "sh",
+  "zsh",
+]);
 
 /** A package whose binary is Claude Code's own `claude` (`@anthropic-ai/claude-code@2.1.3`). */
 const CLAUDE_PACKAGE = /^@anthropic-ai\/claude-code(?:@[^/]*)?$/;
