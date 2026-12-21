@@ -363,23 +363,35 @@ fix and retries, so nothing is parked. These lines are no mix, and stay as they 
   which has its own refusal (below); and a line with a `git` command and no heavy run of its
   own, which gets the hooks prefix (`routeGitHooks`, § Git hooks).
 
-**A heavy run handed to a script file is refused, with the queued line named, never
+**A heavy run handed to a script file is refused, with the line to send named, never
 rewritten.** `bash scripts/ci/peak.sh bun run lint:typed` and `./wrap.sh tsc` run a script, and
-the script runs the command it is given (§ The classifier). Queued by a rewrite, the line would
-sit in the queue's shell string and the script would hide from the person's own `Bash(…)` rules;
-raw, the heavy part would not wait for a slot. A wrapper cannot be split from the work it runs
-either, so it has no fix like the mixed line's. The hook denies the call in **every mode**
-(`wrappedLineDenial`, `src/hooks/job-route.ts`; the finder is `wrappedHeavyLine`). The reason
-names the heavy kind and the wrapper step, says why the route does not rewrite it, and gives the
-exact line to send (the queue's command, built by the same function as the rewrite's, with the
-read-only filters after it, outside), and the Bash tool's longest `timeout` when the call set
-none. The session sends that line; it runs `job run`, so the route leaves it alone. The line is
-asked after the rewrite and before the mixed-line refusal. It must be a line the queue could take
-whole if the script were a heavy command: every other command in it is heavy, a `cd`, an
-assignment or glue. Beside another command (`bash x.sh tsc && git status`) it is the mixed
-refusal, and it names `git status`, never the wrapper. A script whose own text runs `job run`
-queues itself and is left alone. A wrapper in a package script's body is the script's: `bun run
-lint:mem` is queued whole, as any package script is.
+the script runs the command it is given (§ The classifier). Queued by a rewrite, the whole line
+would sit in the queue's shell string; raw, the heavy part would not wait for a slot. A wrapper
+cannot be split from the work it runs either, so it has no fix like the mixed line's. The hook
+denies the call in **every mode** (`wrappedLineDenial`, `src/hooks/job-route.ts`; the finder is
+`wrappedHeavyLine`). The reason names the heavy kind and the wrapper step, and gives the line to
+send: **the line as written, with the kit's `job run --kind <kind> --` words put just before the
+script's first argument** (`bash scripts/ci/peak.sh "$HOME/.local/bin/cc-smart-dev-kit" job run
+--kind lint:typed -- bun run lint:typed`; the words come from the same function as the rewrite's).
+Prefixes (`/usr/bin/time -v`, `cd x &&`), redirections and the read-only filters stay where they
+were. The script stays the line's first program, so a Bash rule written for it (`deny`, `ask` or
+`allow`) matches the line as it matched the raw one, and only the heavy words wait for a slot. A
+rule that spells out the whole raw line, arguments and all, no longer matches it: the queue's
+words sit in between. The reason adds the Bash tool's longest `timeout` when the call set none.
+The session sends that line; it runs `job run`, so the route leaves it alone. When the line does
+not show where the first argument is (the wrapper sits in a shell string, `bash -c '…'`, or the
+reader rewrote its words, `env -S './x.sh tsc'`), the reason names the whole line in the queue's
+command instead (`job run --kind <kind> -- <shell> -c '…'`), as for any line.
+
+The line is asked after the rewrite and before the mixed-line refusal. It must be a line the queue
+could take whole if the script were a heavy command: every other command in it is heavy, a `cd`,
+an assignment or glue. Beside another command (`bash x.sh tsc && git status`) it is the mixed
+refusal, and it names `git status`, never the wrapper. When the wrapper's own words cannot be
+queued, their verdict is the line's, as if they were the line: `./x.sh sudo tsc` (work as another
+user) runs raw, and `./x.sh bash -c 'tsc && rm x'` is a mixed refusal that names `rm x`. A script
+whose own text runs `job run` queues itself and is left alone (§ The classifier). A wrapper in a
+package script's body is the script's: `bun run lint:mem` is queued whole, as any package script
+is.
 
 **One heavy command piped into read-only filters is queued too** (`routableLine`): `bunx tsc
 --noEmit 2>&1 | tail -20` becomes `… job run --kind tsc -- <shell> -c 'bunx tsc --noEmit 2>&1'
@@ -422,8 +434,8 @@ the PowerShell tool cannot run, so a heavy command run there would not wait for 
 hook denies it and names the Bash tool with the exact Bash line to run when the line is one
 plain command. It does so only where the Bash tool can exist — always off Windows, and on
 Windows only when Git Bash is found (`src/cli/git-bash.ts`). A heavy script wrapper
-(`bash x.sh tsc`) read from a PowerShell line is refused the same way; the Bash tool then refuses
-it again with the queued line. A light PowerShell line, a
+(`bash x.sh tsc`) read from a PowerShell line is refused the same way, and the reason names the
+line to send in Bash (the one above), which the Bash tool leaves alone. A light PowerShell line, a
 print-only one, and every PowerShell line with the route off are left as written.
 
 **The folder.** The rewritten command runs in the Bash tool's own shell, so it starts in the
@@ -504,8 +516,9 @@ the top of the work tree, where git runs the hook, whatever folder the commit wa
 hook that already queues itself (it runs `cc-smart-dev-kit job run …`, directly or through a
 script it calls, a package script or a wrapper file) runs as it is: queued again, it would wait
 for the slot its own job holds. A hook that hands heavy words to a wrapper script
-(`bash scripts/wrap.sh bun run tsc`) is heavy, as the classifier reads the words (§ The
-classifier); the wrapper file is read from the top of the work tree, where git runs the hook. A
+(`bash scripts/wrap.sh bun run tsc`) is heavy when the script runs its words, as the classifier
+reads them (§ The classifier); the wrapper file is read from the top of the work tree, where git
+runs the hook, and a `~/` in its path from the `HOME` the hook runs with. A
 hook that only starts a
 manager is queued only when a kind of the project matches a command in that hook's text. The
 hook lefthook writes (`lefthook install`) ends with `call_lefthook run "pre-push" "$@"`, a shell
@@ -895,9 +908,11 @@ one walk of the line:
   takes no slot, and for a line whose non-glue command sits in a package script's body or in
   shells nested too deep.
 - **`wrappedHeavyLine`**: a line that hands heavy work to a script file (§ The route), with the
-  kind, the part to queue, its read-only filters and the wrapper step. It is a `routableLine`
-  but for the script, and runs heavy by `runWeight`. A line the queue holds already, and a line
-  with another command that is not glue (the mixed refusal's), give null.
+  kind of the wrapper's own run, the part to queue, its read-only filters, the wrapper step and
+  where in the line the queue's words go (before the script's first argument; null when the line
+  does not show it). It is a `routableLine` but for the script, and runs heavy by `runWeight`. A
+  line the queue holds already, and a line with another command that is not glue (the mixed
+  refusal's), give null.
 - **`runWeight(line, kinds, source)`**: how heavy is the run? `{ weight: "light" }` (it only
   prints, or names only existing files), `{ weight: "heavy", kind }` (it waits for a slot), or
   `{ weight: "none" }` (no heavy command in the line, a watch run, or a line that queues
@@ -921,31 +936,41 @@ shell; and behind a name the shell resolves first (`b\unx`, `$'bunx'`). `cross-e
 jest` is a `jest` run: its `VAR=x` words are stepped over. The reader's cases are pinned in
 `src/jobs/shell-parity.test.ts`.
 
-**A script file's words are the command it is given.** `bash scripts/ci/peak.sh bun run
-lint:typed` runs the script, and the script runs what it is given. The classifier reads the words
-after the file as a command (`readWrapper`), when the step is no heavy command by itself:
+**A script file's words are the command it is given, when the script runs them.** `bash
+scripts/ci/peak.sh bun run lint:typed` runs the script, and a script such as `exec /usr/bin/time
+-v "$@"` runs what it is given. The classifier reads the file's own text through an injected
+reader (`scriptText`; the real one is `readScriptIn`, `src/jobs/script-file.ts`, the same reader a
+git hook uses, capped at 256 KB, a NUL byte means binary). Only when a step of that text has `"$@"`,
+`$@`, `"${@}"`, `$*` or `"$*"` as its command word (past `exec`, `time -v`, `env X=1` and the other
+prefixes the reader steps over) are the words after the file read as a command (`readWrapper`).
+A script that takes its words as modes (`./release.sh vitest`), a program that is no script
+(`/usr/bin/pkill vitest`, `/bin/echo tsc`: a binary has no text), a file that is missing or too
+large, and a line that moved to a folder the reader does not know are **not read**: the words are
+no command, and the line is judged as it was before. The step must be:
 
-- the step is a **shell** (`bash`, `sh`, `zsh`, …) with no `-c` and no script on standard input,
-  and the first word after its own options is the file (`-e`, `-o pipefail`, `-O extglob`,
-  `+o x`, `--rcfile x`, `--init-file x` are stepped over; `--` ends them); or
-- the step is a **program written with a `/`** (`./wrap.sh`, `scripts/x.sh`, `/opt/ci/x`),
-  read from the word as written.
+- a **shell** (`bash`, `sh`, `zsh`, …) with no `-c` and no script on standard input, whose first
+  word after its own options is the file (`-e`, `-o pipefail`, `-O extglob`, `+o x`,
+  `--rcfile x`, `--init-file x` are stepped over; `--` ends them); or
+- a **program written with a `/`** (`./wrap.sh`, `scripts/x.sh`, `/opt/ci/x`), read from the word
+  as written, also behind `env -S './x.sh tsc'`.
 
 Each word after the file stays **one word**, as the script's `"$@"` runs it: `bash x.sh "npx tsc
---noEmit"` runs no tsc, and `bash x.sh npx tsc --noEmit` is a tsc run. A word that is a tool's
-name is read as that tool (`./release.sh vitest` is a test run): the cost is a refusal that names
-the queued line. A run found there is **never light**, even on a file that exists: the script
-may do more than the run it is given, so `./x.sh vitest run a.test.ts` waits for a slot. A
-project's own rule that names the shell or the program (`{ "tool": "bash", "sub": ["scripts/e2e.sh"] }`)
-is matched first and keeps its kind.
+--noEmit"` runs no tsc, and `bash x.sh npx tsc --noEmit` is a tsc run. One leading `--` is the
+wrapper's own and is dropped (`./w.sh -- bun run lint:typed`). A reserved word first (`./w.sh if
+tsc`) is no program a script's `"$@"` can run, so it is not read. A run found there is **never
+light and never print-only**, even on a file that exists (`./x.sh vitest run a.test.ts`, `./w.sh
+tsc --version`): the script may do more than the run it is given, so it waits for a slot, in the
+route and in `job run` alike. A project's own rule that names the shell or the program (`{
+"tool": "bash", "sub": ["scripts/e2e.sh"] }`) is matched first and keeps its kind.
 
-**A wrapper that queues itself is queued once.** The file's text is read through an injected
-reader (`scriptText`; the real one is `readScriptIn`, `src/jobs/script-file.ts`, the same
-reader a git hook uses, capped at 256 KB, a NUL byte means binary). When the text runs `job run`
-(`scripts/ci/run-queued.sh tsc -- bun run tsc` whose body is `exec cc-smart-dev-kit job run --kind
-"$1" -- "$@"`), the line counts as queued: no refusal, no hook queue, no nesting. A file that is
-missing, binary or too large does not queue itself, so its words are read. The path is read from
-the folder the line runs in, after a `cd`.
+**A wrapper that queues itself is queued once.** The text is read before the words. When it runs
+`job run` (`scripts/ci/run-queued.sh` whose body is `cc-smart-dev-kit job run --kind "$1" -- "$@"
+|| "$@"`) under any spelling the kit's recogniser knows, through a variable (`"$KIT" job run …`),
+or by forwarding its words to a script that does (to the depth `MAX_NESTING` allows), the step
+queues itself: no refusal, no hook queue, no nesting. The mark belongs to that step, never to the
+rest of the line: `./q.sh tsc && bun test` is still a mix, and names `bun test` as the heavy run.
+The path is read from the folder the line runs in, after a `cd`; a `~/` is filled in from the
+home of the hook (or of `job run`). A script's text is read once for each route call.
 
 **A script is a script, not the tool of the same name.** To tell a script from a tool, the
 classifier reads the project's `package.json` in the folder the line runs in, through an
@@ -1038,14 +1063,27 @@ Since 2.1, `job set max` chooses the heavy-job count, and since the limits, `job
 - **A heavy command in `bash <(…)` or over `ssh` is never queued.** The route reads the line's
   own commands, and what a process substitution produces or what runs on another machine is not
   one of them. Put `job run` inside the script, or on the other machine, to queue it there.
-- **A script file is read by its arguments and its first text only.** The words after a wrapper
-  are read as a command, and the file's own text is read only to see whether it runs `job run`.
-  A heavy command the script runs by itself (`bash scripts/ci/lint.sh` with no words) is not
-  seen. `source x.sh tsc`, `. x.sh tsc` and an interpreter (`node x.js tsc`, `python x.py tsc`,
-  `bun x.ts tsc`) are not read, and a wrapper on `PATH` written with no `/` (`peak.sh tsc`) is not
-  either. Give such a script a kind (`{ "tool": "bash", "sub": ["scripts/x.sh"] }`) or run it
-  through `job run`. A wrapper in the fourth nested shell is not read (`MAX_NESTING`), and a
-  Windows path with `\` is no `/` word.
+- **A script file is read by its text and its arguments only.** The words after a wrapper are
+  read as a command only when the script's text runs them as one (`"$@"` and its spellings as a
+  command word). A heavy command the script runs by itself (`bash scripts/ci/lint.sh` with no
+  words) is not seen. A script that shifts a mode word off first (`./x.sh fast tsc`), runs its
+  words through `eval` or `bash -c "$*"`, or forwards them to another script that runs them, is
+  not read: that is a miss, and the line runs raw. `source x.sh tsc`, `. x.sh tsc` and an
+  interpreter (`node x.js tsc`, `python x.py tsc`, `bun x.ts tsc`) are not read, and a script
+  found only on `PATH` (`peak.sh tsc`, no `/`) or under a folder the reader does not know
+  (`cd "$X" && ./run.sh tsc`) is not read either. Give such a script a kind (`{ "tool": "bash",
+  "sub": ["scripts/x.sh"] }`) or run it through `job run`. A wrapper in the fourth nested shell is
+  not read (`MAX_NESTING`), and a Windows path with `\` is no `/` word.
+- **A wrapper that queues itself is seen by its text, in the spellings the reader knows.** The
+  kit's name, a path to its launcher, `bunx`, `sh <launcher>`, a computed program followed by `job
+  run` (`"$KIT" job run`), and a forward to a script that does (to the nesting depth). A `job run`
+  in a branch the script never takes still counts: the line is then left to run raw, as it was
+  before. A wrapper that queues itself in a way the reader does not see (`$QUEUE_CMD` holding
+  the whole command, a `job run` built by `eval`), or one the reader cannot reach (found on
+  `PATH`, under an unknown folder), is read by its words, and the line to send then holds a second
+  `job run`. On Linux the kit finds a nested job and it runs through; **off Linux the inner job
+  waits for the slot its own parent holds**, which is for ever with one slot. Put the queue in
+  the wrapper's own text, under one of the spellings above, or give the script a kind.
 - **Watch runs are never queued by the route**, and a run the judge cannot read is never
   called light: it keeps its slot. A `job run` you type holds a slot for a watch run too.
 - **A package script's own body is never refused as a mix.** The route refuses a mixed line the
