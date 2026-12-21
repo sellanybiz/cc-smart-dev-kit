@@ -13,7 +13,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { GIT_TIMED_OUT, GUARD_GIT_TIMEOUT_MS, runGit } from "../hooks/git";
 import { classifyUnqueuedHeavy, type ScriptsOf } from "./classify";
 import type { Kinds } from "./kinds";
-import { readScriptText } from "./script-file";
+import { readScriptIn, readScriptText } from "./script-file";
 
 /**
  * The hook names the kit's folder holds a script for: every client-side hook in `git help
@@ -161,7 +161,9 @@ function isFile(file: string): boolean {
  *   asked: no answer about the hook, which is not the same as no hook.
  * - `direct`: anything else, a hook it cannot read included: a broken guess never blocks a
  *   commit, it only skips the queue. A hook that already runs `job run` (itself, or through a
- *   script's body) is one too: it is queued already, and `job run --hook` around it would nest.
+ *   script's body, or a wrapper script whose own text runs it) is one too: it is queued already,
+ *   and `job run --hook` around it would nest. A hook that hands heavy words to a wrapper script
+ *   (`bash wrap.sh bun run tsc`) is heavy: the classifier reads the words (`classify.ts`).
  *
  * For husky v9 the executable file git runs is the stub in `.husky/_/`, and the person's
  * commands are in `.husky/<name>`, so that is the file read.
@@ -183,6 +185,10 @@ export function hookDecision(
   if (!isFile(file)) return "none";
   const text = readScriptText(file);
   if (text === null) return "direct";
-  const kind = classifyUnqueuedHeavy(text, kinds, { folder: top, scriptsIn });
+  const kind = classifyUnqueuedHeavy(text, kinds, {
+    folder: top,
+    scriptsIn,
+    scriptText: readScriptIn,
+  });
   return kind === null ? "direct" : { queue: kind };
 }

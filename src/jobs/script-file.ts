@@ -4,6 +4,7 @@
  */
 
 import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { resolve } from "node:path";
 import { type Invocation, SHELLS, shellTakesStdin, withoutRedirections } from "../shell/command";
 import { programName } from "../shell/program-name";
 
@@ -32,6 +33,11 @@ export function readScriptText(file: string): string | null {
   } finally {
     if (fd !== null) closeSync(fd);
   }
+}
+
+/** `readScriptText` of a script as a line wrote it (`./wrap.sh`), read from the folder it runs in. */
+export function readScriptIn(folder: string, path: string): string | null {
+  return readScriptText(resolve(folder, path));
 }
 
 /** A step that hands words to a script file: the file, and the words after it, as written. */
