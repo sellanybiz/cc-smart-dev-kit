@@ -3,11 +3,18 @@
  * hand.
  */
 import { describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { invocationOf, wordsOf } from "../shell/command";
 import { tempDir } from "../testing/temp";
-import { MAX_SCRIPT_BYTES, readScriptIn, readScriptText, scriptRunOf } from "./script-file";
+import {
+  firstArgumentAt,
+  MAX_SCRIPT_BYTES,
+  readScriptIn,
+  readScriptText,
+  runsItsArguments,
+  scriptRunOf,
+} from "./script-file";
 
 describe("readScriptText", () => {
   test("gives the text of a plain file", () => {
@@ -45,18 +52,33 @@ describe("readScriptIn", () => {
   test("reads a path as a line wrote it, from the folder the line runs in", () => {
     const dir = tempDir("script-file");
     writeFileSync(join(dir, "wrap.sh"), 'exec "$@"\n');
-    expect(readScriptIn(dir, "./wrap.sh")).toBe('exec "$@"\n');
-    expect(readScriptIn(dir, "wrap.sh")).toBe('exec "$@"\n');
-    expect(readScriptIn(dir, join(dir, "wrap.sh"))).toBe('exec "$@"\n');
-    expect(readScriptIn(join(dir, "elsewhere"), "./wrap.sh")).toBeNull();
+    expect(readScriptIn(dir, "./wrap.sh", undefined)).toBe('exec "$@"\n');
+    expect(readScriptIn(dir, "wrap.sh", undefined)).toBe('exec "$@"\n');
+    expect(readScriptIn(dir, join(dir, "wrap.sh"), undefined)).toBe('exec "$@"\n');
+    expect(readScriptIn(join(dir, "elsewhere"), "./wrap.sh", undefined)).toBeNull();
+  });
+
+  test("a path that starts with ~/ is read from the home folder it is given, never the folder", () => {
+    const home = tempDir("script-file-home");
+    const dir = tempDir("script-file");
+    mkdirSync(join(home, "bin"));
+    writeFileSync(join(home, "bin", "q.sh"), "from home\n");
+    mkdirSync(join(dir, "~"));
+    mkdirSync(join(dir, "~", "bin"));
+    writeFileSync(join(dir, "~", "bin", "q.sh"), "from the folder\n");
+    expect(readScriptIn(dir, "~/bin/q.sh", home)).toBe("from home\n");
+    // No home to read from: nothing is read, not a folder named `~`.
+    expect(readScriptIn(dir, "~/bin/q.sh", undefined)).toBeNull();
+    // Only a leading `~/`: another user's home, or a `~` inside the path, is a plain name.
+    expect(readScriptIn(dir, "~other/bin/q.sh", home)).toBeNull();
+    expect(readScriptIn(dir, "./~/bin/q.sh", home)).toBe("from the folder\n");
   });
 });
 
 describe("scriptRunOf", () => {
   const runOf = (line: string) => {
-    const words = wordsOf(line);
-    const invocation = invocationOf(words);
-    return invocation === undefined ? undefined : scriptRunOf(words, invocation);
+    const invocation = invocationOf(wordsOf(line));
+    return invocation === undefined ? undefined : scriptRunOf(invocation);
   };
 
   test.each([
@@ -76,6 +98,12 @@ describe("scriptRunOf", () => {
     ["scripts/ci/x.sh a", { args: ["a"], file: "scripts/ci/x.sh" }],
     ["FOO=1 /opt/x a", { args: ["a"], file: "/opt/x" }],
     ["timeout 5 ./x.sh a", { args: ["a"], file: "./x.sh" }],
+    ["env -S './x.sh a b'", { args: ["a", "b"], file: "./x.sh" }],
+    ["./x.sh -- a", { args: ["a"], file: "./x.sh" }],
+    ["bash x.sh -- a -- b", { args: ["a", "--", "b"], file: "x.sh" }],
+    ["./x.sh --", { args: [], file: "./x.sh" }],
+    ["./x.sh -- -- a", { args: ["--", "a"], file: "./x.sh" }],
+    ["./x.sh >log a", { args: ["a"], file: "./x.sh" }],
   ])("%s", (line, expected) => {
     expect(runOf(line)).toEqual(expected);
   });
@@ -96,5 +124,66 @@ describe("scriptRunOf", () => {
     "$(which bash) x.sh a",
   ])("%s runs no script file", (line) => {
     expect(runOf(line)).toBeUndefined();
+  });
+});
+
+describe("runsItsArguments", () => {
+  /** The start of a braced expansion, written apart so no plain string holds a placeholder. */
+  const BRACE = "${";
+
+  test.each([
+    '"$@"',
+    "$@",
+    `"${BRACE}@}"`,
+    "$*",
+    '"$*"',
+    'exec "$@"',
+    '#!/bin/sh\nset -e\n/usr/bin/time -v "$@"\n',
+    'nice -n 5 "$@" --extra',
+    'env CI=1 "$@"',
+    'echo start\n"$@"\necho done',
+    'if "$@"; then echo ok; fi',
+    'x=$("$@")',
+  ])("%j runs the words it is given", (text) => {
+    expect(runsItsArguments(text)).toBe(true);
+  });
+
+  test.each([
+    "",
+    'echo "$@"',
+    'case "$1" in vitest) bunx vitest run;; esac',
+    'mode="$1"; shift; ./deploy "$mode"',
+    '# "$@" would run them',
+    "echo '\"$@\"'",
+    'bash -c "$@"',
+    'eval "$@"',
+    'cmd "$@"',
+    '"$1" "$@"',
+  ])("%j does not run them as a command", (text) => {
+    expect(runsItsArguments(text)).toBe(false);
+  });
+});
+
+describe("firstArgumentAt", () => {
+  test.each([
+    ["bash x.sh tsc", ["tsc"], 10],
+    ["bash x.sh tsc --noEmit", ["tsc", "--noEmit"], 10],
+    ["  bash x.sh tsc", ["tsc"], 12],
+    ["bash 'my x.sh' tsc", ["tsc"], 15],
+    ['bash "x.sh" "a b" c', ["a b", "c"], 12],
+    ["bash x.sh >log tsc", ["tsc"], 15],
+    ["bash x.sh > log tsc", ["tsc"], 16],
+    ["bash x.sh tsc 2>&1", ["tsc"], 10],
+    ["./w.sh -- tsc", ["tsc"], 10],
+    ["time -v ./x.sh $'it\\'s' b", ["it's", "b"], 15],
+  ])("%s", (step, args, expected) => {
+    expect(firstArgumentAt(step, args)).toBe(expected);
+  });
+
+  test("a step that does not end in the words: rewritten by the reader, or none", () => {
+    expect(firstArgumentAt("env -S './x.sh tsc'", ["tsc"])).toBeNull();
+    expect(firstArgumentAt("bash x.sh tsc", [])).toBeNull();
+    expect(firstArgumentAt("bash x.sh tsc", ["tsc", "more"])).toBeNull();
+    expect(firstArgumentAt("bash x.sh tsc", ["other"])).toBeNull();
   });
 });
