@@ -13,14 +13,17 @@ import {
   isComputedWord,
   nestedCommand,
   nestedDialect,
+  nonRedirectionIndices,
   programsOf,
   readingsOf,
   redirectionTargets,
   runsCommandString,
+  shellArgsOf,
   shellSegments,
   shellSteps,
   shortFlags,
   withoutRedirections,
+  wordStarts,
   wordsOf,
   wordsWithFill,
 } from "./command";
@@ -592,6 +595,7 @@ describe("invocationOf", () => {
   test("append assignments keep the following program", () => {
     expect(invocationOf(["A+=1", "git", "push", "--force"])).toEqual({
       program: "git",
+      word: "git",
       args: ["push", "--force"],
       computed: false,
       prefix: ["A+=1"],
@@ -605,6 +609,7 @@ describe("invocationOf", () => {
       computed: false,
       prefix: ["CI=1", "sudo"],
       program: "gh",
+      word: "/usr/bin/gh.exe",
     });
     expect(invocationOf(["A=1"])).toBeUndefined();
     expect(invocationOf(["command", "-v", "git"])).toBeUndefined();
@@ -635,6 +640,7 @@ describe("invocationOf", () => {
       computed: false,
       prefix: ["cross-env", "NODE_ENV=test", "CI=1"],
       program: "git",
+      word: "git",
     });
     expect(invocationOf(["./node_modules/.bin/cross-env", "A=1", "jest"])?.program).toBe("jest");
     expect(invocationOf(["CI=1", "cross-env.cmd", "A=1", "sudo", "git", "push"])?.program).toBe(
@@ -651,6 +657,7 @@ describe("invocationOf", () => {
       computed: false,
       prefix: ["env"],
       program: "git",
+      word: "git",
     });
     expect(invocationOf(["env", "-S-i FOO=1 git push"])?.args).toEqual(["push"]);
     expect(invocationOf(["env", "-iS", "git push"])?.prefix).toEqual(["env", "-i"]);
@@ -679,12 +686,14 @@ describe("invocationOf", () => {
       computed: false,
       prefix: ["script"],
       program: "git",
+      word: "git",
     });
     expect(invocationOf(["flock", "/tmp/l", "-c", "git push -f"])).toEqual({
       args: ["push", "-f"],
       computed: false,
       prefix: ["flock", "/tmp/l"],
       program: "git",
+      word: "git",
     });
     expect(invocationOf(["script", "/tmp/log", "git", "push"])?.program).toBe("git");
     expect(invocationOf(["busybox", "sh", "-c", "git push -f"])?.program).toBe("sh");
@@ -704,6 +713,7 @@ describe("invocationOf", () => {
       computed: false,
       prefix: [],
       program: "claude",
+      word: "npx",
     });
     expect(invocationOf(["npx", "-y", "@anthropic-ai/claude-code", "--bg"])?.program).toBe(
       "claude",
@@ -717,6 +727,7 @@ describe("invocationOf", () => {
       computed: false,
       prefix: [],
       program: "claude",
+      word: "npx",
     });
     // Any other package is the runner's own: the reader does not guess at what it runs.
     expect(invocationOf(["npx", "tsc", "--noEmit"])?.program).toBe("npx");
@@ -728,6 +739,7 @@ describe("invocationOf", () => {
       computed: true,
       prefix: [],
       program: "$git",
+      word: "$GIT",
     });
     expect(invocationOf(wordsOf("$(which git) push --force"))?.computed).toBe(true);
     expect(invocationOf(wordsOf(`\${GIT} push`))?.computed).toBe(true);
@@ -763,18 +775,21 @@ describe("invocationOf", () => {
       computed: false,
       prefix: [],
       program: "git",
+      word: "Start-Process",
     });
     expect(one("Start-Process git 'push -f origin main'")).toEqual({
       args: ["push", "-f", "origin", "main"],
       computed: false,
       prefix: [],
       program: "git",
+      word: "Start-Process",
     });
     expect(one("Start-Process cc-smart-dev-kit -ArgumentList portal -UseNewEnvironment")).toEqual({
       args: ["portal"],
       computed: false,
       prefix: ["start-process", "-UseNewEnvironment"],
       program: "cc-smart-dev-kit",
+      word: "Start-Process",
     });
   });
 });
@@ -835,6 +850,7 @@ describe("Start-Process -ArgumentList is the whole comma-separated array, howeve
       computed: false,
       prefix: ["start-process", "-UseNewEnvironment"],
       program: "git",
+      word: "Start-Process",
     });
   });
 });
@@ -1383,5 +1399,127 @@ describe("runsCommandString: a shell given a command string", () => {
     expect(runsCommandString("zsh", ["-lic"])).toBe(false);
     // Not a shell: its -c is its own.
     expect(runsCommandString("python3", ["-c", "print(1)"])).toBe(false);
+  });
+});
+
+describe("shellArgsOf: the one walk over a shell's own words", () => {
+  test.each([
+    // operand: the script file, past every option and the value an option takes.
+    [["x.sh", "tsc"], { command: false, operand: 0, stdin: false }],
+    [["-e", "x.sh"], { command: false, operand: 1, stdin: false }],
+    [["-eo", "pipefail", "x.sh"], { command: false, operand: 2, stdin: false }],
+    [["-e", "-o", "pipefail", "x.sh"], { command: false, operand: 3, stdin: false }],
+    [["+o", "pipefail", "x.sh"], { command: false, operand: 2, stdin: false }],
+    [["-O", "extglob", "x.sh"], { command: false, operand: 2, stdin: false }],
+    [["--rcfile", "x", "y.sh"], { command: false, operand: 2, stdin: false }],
+    [["--init-file", "x", "y.sh"], { command: false, operand: 2, stdin: false }],
+    [["--norc", "--login", "x.sh"], { command: false, operand: 2, stdin: false }],
+    [["2>/dev/null", "x.sh"], { command: false, operand: 1, stdin: false }],
+    [["2>", "log", "x.sh"], { command: false, operand: 2, stdin: false }],
+    // `--` ends the options: what follows is the operand, even when it looks like one.
+    [["--", "x.sh", "-c"], { command: false, operand: 1, stdin: false }],
+    [["-e", "--", "-x.sh"], { command: false, operand: 2, stdin: false }],
+    // The words after the operand are the script's own: its `-c` and `-s` are not the shell's.
+    [["x.sh", "-c", "y"], { command: false, operand: 0, stdin: false }],
+    [["x.sh", "-s"], { command: false, operand: 0, stdin: false }],
+    // `-c`: the operand is the command string, wherever `-c` stands among the options.
+    [["-c", "tsc"], { command: true, operand: 1, stdin: false }],
+    [["-ec", "tsc"], { command: true, operand: 1, stdin: false }],
+    [["-O", "extglob", "-c", "tsc"], { command: true, operand: 3, stdin: false }],
+    [["-c", "--", "tsc"], { command: true, operand: 2, stdin: false }],
+    [["-c"], { command: true, operand: undefined, stdin: false }],
+    // Standard input: `-s`, a bare `-`, a here-doc.
+    [["-s", "tsc"], { command: false, operand: 1, stdin: true }],
+    [["-"], { command: false, operand: undefined, stdin: true }],
+    [["-", "tsc"], { command: false, operand: 1, stdin: true }],
+    [["--"], { command: false, operand: undefined, stdin: false }],
+    [["<<EOF"], { command: false, operand: undefined, stdin: true }],
+    [["x.sh", "<<EOF"], { command: false, operand: 0, stdin: true }],
+    [["<<<", "tsc"], { command: false, operand: undefined, stdin: true }],
+    [[], { command: false, operand: undefined, stdin: false }],
+  ])("%j", (args, expected) => {
+    expect(shellArgsOf(args)).toEqual(expected);
+  });
+});
+
+describe("a shell fed by a pipe: its options are read as shellArgsOf reads them", () => {
+  const written = "printf 'tsc --noEmit'";
+  test.each([
+    ["bash", ["-eo", "pipefail"]],
+    ["bash", ["-O", "extglob"]],
+    ["bash", ["--rcfile", "my.rc"]],
+    ["bash", ["--norc", "-"]],
+    ["bash", ["-s"]],
+    ["sh", []],
+  ])("%s %j reads the text piped into it", (program, args) => {
+    expect(nestedCommand(program, args, written)).toBe("tsc --noEmit");
+  });
+
+  test.each([
+    ["bash", ["x.sh"]],
+    ["bash", ["-eo", "pipefail", "x.sh"]],
+    ["bash", ["-O", "extglob", "x.sh"]],
+    ["bash", ["--", "x.sh"]],
+    ["bash", ["x.sh", "-s"]],
+  ])("%s %j runs a file: the pipe is its standard input, not its script", (program, args) => {
+    expect(nestedCommand(program, args, written)).toBeUndefined();
+  });
+});
+
+describe("wordStarts: where each word of a command starts", () => {
+  test.each([
+    ["bash x.sh tsc", [0, 5, 10]],
+    ["  a   b  ", [2, 6]],
+    ["a 'b c' \"d e\" f", [0, 2, 8, 14]],
+    ['tool "x y"z w', [0, 5, 12]],
+    ["a\\ b c", [0, 5]],
+    ["a $'x y' b", [0, 2, 9]],
+    ['a $"x y" b', [0, 2, 9]],
+    ["main>log x", [0, 4, 9]],
+    ["cmd 2>&1 x", [0, 4, 9]],
+    ["cmd x&>out y", [0, 4, 5, 11]],
+    ["a $(echo b c) d", [0, 2, 14]],
+    ["a '' b", [0, 2, 5]],
+    ["a\\\nb c", [0, 5]],
+  ])("%j starts at %j", (segment, expected) => {
+    expect(wordStarts(segment)).toEqual(expected);
+    expect(wordStarts(segment)).toHaveLength(wordsWithFill(segment).length);
+  });
+
+  test("a PowerShell line is read in its own dialect", () => {
+    expect(wordStarts("a 'it''s' b", "powershell")).toEqual([0, 2, 10]);
+  });
+});
+
+describe("nonRedirectionIndices: the words the program is given", () => {
+  test.each([
+    [
+      ["a", ">log", "b", "2>&1"],
+      [0, 2],
+    ],
+    [
+      ["a", ">", "log", "b"],
+      [0, 3],
+    ],
+    [["<<<", "text", "a"], [2]],
+    [
+      ["a", "b"],
+      [0, 1],
+    ],
+    [[], []],
+  ])("%j keeps %j", (words, expected) => {
+    expect(nonRedirectionIndices(words)).toEqual(expected);
+  });
+});
+
+describe("invocationOf names the program's own word", () => {
+  test.each([
+    [["./x.sh", "tsc"], "./x.sh"],
+    [["timeout", "5", "/usr/bin/git", "push"], "/usr/bin/git"],
+    [["CI=1", "env", "-S", "./x.sh tsc"], "./x.sh"],
+    [["sudo", "-u", "me", "scripts/x.sh"], "scripts/x.sh"],
+    [["$KIT", "job", "run"], "$KIT"],
+  ])("%j runs the word %s", (words, word) => {
+    expect(invocationOf(words)?.word).toBe(word);
   });
 });

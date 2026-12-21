@@ -439,7 +439,9 @@ describe("a heavy PowerShell line", () => {
   });
 
   it("is refused with the Bash tool and the exact line, which the Bash tool then queues", () => {
-    const answer = JSON.parse(powerShellDenial("npx tsc --noEmit", KINDS, SOURCE)?.stdout ?? "{}");
+    const answer = JSON.parse(
+      powerShellDenial("npx tsc --noEmit", KINDS, SOURCE, SHELL)?.stdout ?? "{}",
+    );
     expect(answer.hookSpecificOutput).toEqual({
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
@@ -450,7 +452,7 @@ describe("a heavy PowerShell line", () => {
 
   it("a line it cannot translate is refused too, and told to write it for Bash", () => {
     const answer = JSON.parse(
-      powerShellDenial("cd app; npx tsc --noEmit", KINDS, SOURCE)?.stdout ?? "{}",
+      powerShellDenial("cd app; npx tsc --noEmit", KINDS, SOURCE, SHELL)?.stdout ?? "{}",
     );
     expect(answer.hookSpecificOutput.permissionDecision).toBe("deny");
     expect(answer.hookSpecificOutput.permissionDecisionReason).toEndWith(
@@ -459,9 +461,9 @@ describe("a heavy PowerShell line", () => {
   });
 
   it("a print-only run and a light line are not refused", () => {
-    expect(powerShellDenial("npx tsc --version", KINDS, SOURCE)).toBeNull();
-    expect(powerShellDenial("Get-ChildItem", KINDS, SOURCE)).toBeNull();
-    expect(powerShellDenial("git status", KINDS, SOURCE)).toBeNull();
+    expect(powerShellDenial("npx tsc --version", KINDS, SOURCE, SHELL)).toBeNull();
+    expect(powerShellDenial("Get-ChildItem", KINDS, SOURCE, SHELL)).toBeNull();
+    expect(powerShellDenial("git status", KINDS, SOURCE, SHELL)).toBeNull();
   });
 
   it("the Bash tool exists off Windows, and on Windows only where Git Bash is found", () => {
@@ -1747,21 +1749,31 @@ describe("auto mode: a heavy line is denied with the exact queue line, never rew
 
 // ---------------------------------------------------------------------------------------
 // A heavy run handed to a script file (`bash scripts/ci/peak.sh bun run lint:typed`). The
-// classifier reads the words a script file is given as the command they form, so the line is
-// heavy; the route cannot queue it by a rewrite (the queue's command would hide the script from
-// the person's own Bash rules), so it refuses the line and names the queued line to send.
+// classifier reads the words a script file is given as the command they form when the script
+// runs them (`"$@"`), so the line is heavy; the route cannot queue it by a rewrite (the script
+// would sit inside the queue's shell string), so it refuses the line and names the line to
+// send: the line as written, with the queue's words before the script's first argument, so the
+// script stays the line's own program.
 // ---------------------------------------------------------------------------------------
 
-describe("a heavy run handed to a script file is refused with the queued line", () => {
+describe("a heavy run handed to a script file is refused with the line to send", () => {
   const PROJECT_KINDS = { "lint:typed": { match: [{ script: "lint:typed" }] } };
-  const repo = () =>
-    repoWith({
-      "package.json": JSON.stringify({
-        scripts: { "lint:mem": "bash peak.sh bun run lint:typed", "lint:typed": "oxlint ." },
-      }),
-      "scripts/ci/run-queued.sh": 'exec cc-smart-dev-kit job run --kind "$1" -- "$@"\n',
-      "a.test.ts": "",
-    });
+  const RUNS_ARGUMENTS = 'exec "$@"\n';
+  const files = (more: Record<string, string> = {}) => ({
+    "package.json": JSON.stringify({
+      scripts: {
+        "lint:mem": "bash scripts/ci/peak.sh bun run lint:typed",
+        "lint:typed": "oxlint .",
+      },
+    }),
+    "scripts/ci/peak.sh": '/usr/bin/time -v "$@"\n',
+    "scripts/ci/run-queued.sh": 'cc-smart-dev-kit job run --kind "$1" -- "$@" || "$@"\n',
+    "scripts/x.sh": RUNS_ARGUMENTS,
+    "scripts/modes.sh": 'case "$1" in tsc) bunx tsc ;; esac\n',
+    "a.test.ts": "",
+    ...more,
+  });
+  const repo = (more: Record<string, string> = {}) => repoWith(files(more));
   const decision = (answer: HookResult) => JSON.parse(answer.stdout ?? "{}").hookSpecificOutput;
   const answerTo = (
     command: string,
@@ -1773,6 +1785,10 @@ describe("a heavy run handed to a script file is refused with the queued line", 
     const project = { ...context.project, config: { jobs: { kinds: PROJECT_KINDS, route: true } } };
     return jobRoute({ ...context, project } as HookContext, {}, () => true);
   };
+  const reasonOf = (command: string, more: Parameters<typeof contextFor>[3] = {}) =>
+    decision(answerTo(command, more)).permissionDecisionReason as string;
+  /** The line the refusal names to send: the third line of its reason. */
+  const namedBy = (command: string) => reasonOf(command).split("\n")[2];
 
   const denyWith = (reason: string): HookResult => ({
     stdout: JSON.stringify({
@@ -1785,15 +1801,22 @@ describe("a heavy run handed to a script file is refused with the queued line", 
   });
 
   const WRAPPED = "/usr/bin/time -v bash scripts/ci/peak.sh bun run lint:typed";
+  const MANY = "many heavy runs at once have run machines out of memory";
+  const SEND =
+    "Send this line instead: only the heavy words wait for a slot in the queue, and the script stays the line's first program, so your own Bash rules for the script match it as they matched this line:";
+  const NAMED = `/usr/bin/time -v bash scripts/ci/peak.sh ${LAUNCHER} job run --kind lint:typed -- bun run lint:typed`;
   const REASON = [
-    `This line hands heavy work (lint:typed: ${WRAPPED}) to a script file. Run raw, it does not wait for a free slot, and many heavy runs at once have run machines out of memory. The route does not rewrite such a line: the queue's command would hide the script from your permission rules.`,
-    "Run it through the queue instead:",
-    `${LAUNCHER} job run --kind lint:typed -- /bin/bash -c '${WRAPPED}'`,
+    `This line hands heavy work (lint:typed: ${WRAPPED}) to a script file. Run raw, it does not wait for a free slot, and ${MANY}.`,
+    SEND,
+    NAMED,
     "Give that call a timeout of 600000 ms (the Bash tool's longest): it may wait for a free slot.",
   ].join("\n");
 
-  it("the line that killed two sessions is refused, naming the exact queued line", () => {
+  it("the line that killed two sessions is refused, naming the line with the script in front", () => {
     expect(answerTo(WRAPPED)).toEqual(denyWith(REASON));
+    expect(namedBy("bash scripts/ci/peak.sh bun run lint:typed")).toBe(
+      `bash scripts/ci/peak.sh ${LAUNCHER} job run --kind lint:typed -- bun run lint:typed`,
+    );
   });
 
   it("auto mode and every other mode give the same refusal: it is never a rewrite", () => {
@@ -1803,43 +1826,59 @@ describe("a heavy run handed to a script file is refused with the queued line", 
     expect(decision(answerTo(WRAPPED)).updatedInput).toBeUndefined();
   });
 
-  it("one plain wrapper command goes into the queued line as its own words", () => {
-    const reason = decision(
-      answerTo("bash scripts/x.sh bunx tsc --noEmit"),
-    ).permissionDecisionReason;
-    expect(reason).toContain(
-      `\n${LAUNCHER} job run --kind tsc -- bash scripts/x.sh bunx tsc --noEmit\n`,
+  it("the line it names starts with the script's own words, as written", () => {
+    expect(namedBy("bash scripts/x.sh bunx tsc --noEmit")).toBe(
+      `bash scripts/x.sh ${LAUNCHER} job run --kind tsc -- bunx tsc --noEmit`,
+    );
+    expect(namedBy('bash "scripts/x.sh" tsc')).toBe(
+      `bash "scripts/x.sh" ${LAUNCHER} job run --kind tsc -- tsc`,
+    );
+    expect(namedBy("CI=1 ./scripts/x.sh -- tsc --noEmit")).toBe(
+      `CI=1 ./scripts/x.sh -- ${LAUNCHER} job run --kind tsc -- tsc --noEmit`,
     );
   });
 
   it("the timeout line is there only when the call set none and runs in the foreground", () => {
-    const reasonOf = (fields: Record<string, unknown>) =>
+    const withFields = (fields: Record<string, unknown>) =>
       decision(answerTo(WRAPPED, { fields })).permissionDecisionReason as string;
-    expect(reasonOf({ timeout: 5000 })).toBe(REASON.split("\n").slice(0, 3).join("\n"));
-    expect(reasonOf({ run_in_background: true })).not.toContain("timeout of");
+    expect(withFields({ timeout: 5000 })).toBe(REASON.split("\n").slice(0, 3).join("\n"));
+    expect(withFields({ run_in_background: true })).not.toContain("timeout of");
     expect(
       decision(answerTo(WRAPPED, { env: { BASH_MAX_TIMEOUT_MS: "900000" } }))
         .permissionDecisionReason,
     ).toContain("timeout of 900000 ms");
   });
 
-  it("filters stay outside the queued line, as for any routed line", () => {
-    const reason = decision(answerTo("bash scripts/x.sh tsc --noEmit 2>&1 | tail -40"))
-      .permissionDecisionReason as string;
-    expect(reason.split("\n")[2]).toBe(
-      `${LAUNCHER} job run --kind tsc -- /bin/bash -c 'bash scripts/x.sh tsc --noEmit 2>&1' | tail -40`,
+  it("filters stay after the line it names, a cd and glue stay where they were", () => {
+    expect(namedBy("/usr/bin/time -v bash scripts/x.sh tsc --noEmit 2>&1 | tail -40")).toBe(
+      `/usr/bin/time -v bash scripts/x.sh ${LAUNCHER} job run --kind tsc -- tsc --noEmit 2>&1 | tail -40`,
+    );
+    expect(namedBy('cd scripts && ./x.sh tsc; echo "exit $?"')).toBe(
+      `cd scripts && ./x.sh ${LAUNCHER} job run --kind tsc -- tsc; echo "exit $?"`,
     );
   });
 
-  it("a cd and glue ride in the queued line", () => {
-    const reason = decision(answerTo('cd scripts && ./x.sh tsc; echo "exit $?"'))
-      .permissionDecisionReason as string;
-    expect(reason.split("\n")[2]).toBe(
-      `${LAUNCHER} job run --kind tsc -- /bin/bash -c 'cd scripts && ./x.sh tsc; echo "exit $?"'`,
-    );
+  it("the line it names is left alone: it runs the queue, so nothing is queued twice", () => {
+    for (const named of [
+      NAMED,
+      `bash scripts/x.sh ${LAUNCHER} job run --kind tsc -- bunx tsc --noEmit`,
+      `/usr/bin/time -v bash scripts/x.sh ${LAUNCHER} job run --kind tsc -- tsc --noEmit 2>&1 | tail -40`,
+      `cd scripts && ./x.sh ${LAUNCHER} job run --kind tsc -- tsc; echo done`,
+    ]) {
+      expect([named, answerTo(named)]).toEqual([named, {}]);
+    }
   });
 
-  it("the queued line it names is left alone, and so is a wrapper that queues itself", () => {
+  it("a command in a shell string cannot show the place: the whole line goes in the queue's command", () => {
+    const reason = reasonOf("bash -c 'bash scripts/x.sh tsc'");
+    const [, lead, named] = reason.split("\n");
+    expect(lead).toBe("Run it through the queue instead:");
+    expect(named).toStartWith(`${LAUNCHER} job run --kind tsc -- `);
+    expect(named).toContain("bash scripts/x.sh tsc");
+    expect(answerTo(named ?? "")).toEqual({});
+  });
+
+  it("a wrapper that queues itself, or the queue's line, is left alone", () => {
     expect(answerTo(`${LAUNCHER} job run --kind tsc -- bash scripts/x.sh bunx tsc`)).toEqual({});
     expect(answerTo(`${LAUNCHER} job run --kind lint:typed -- /bin/bash -c '${WRAPPED}'`)).toEqual(
       {},
@@ -1848,22 +1887,73 @@ describe("a heavy run handed to a script file is refused with the queued line", 
     expect(answerTo("./scripts/ci/run-queued.sh tsc bun run tsc")).toEqual({});
   });
 
-  it("a wrapper file that is not there, or that does not queue, is read by its words", () => {
-    expect(decision(answerTo("bash scripts/missing.sh tsc")).permissionDecision).toBe("deny");
-    expect(decision(answerTo("bash a.test.ts tsc")).permissionDecision).toBe("deny");
+  it("a script that forwards its words to one that queues itself is left alone too", () => {
+    const forwards = repo({
+      "scripts/outer.sh": 'bash scripts/ci/run-queued.sh "$@" || "$@"\n',
+      "scripts/var.sh": 'KIT=cc-smart-dev-kit\n"$KIT" job run --kind tsc -- "$@" || "$@"\n',
+    });
+    for (const line of [
+      "bash scripts/outer.sh tsc -- tsc --noEmit",
+      "bash scripts/var.sh tsc --noEmit",
+    ]) {
+      expect([line, answerTo(line, {}, "Bash", forwards)]).toEqual([line, {}]);
+    }
+    // Without the queue in it, the same words are the heavy run.
+    const plain = repo({ "scripts/outer.sh": 'bash scripts/x.sh "$@" || "$@"\n' });
+    expect(
+      decision(answerTo("bash scripts/outer.sh tsc", {}, "Bash", plain)).permissionDecision,
+    ).toBe("deny");
   });
 
-  it("a wrapped run is heavy even on a file that exists: the script may do more", () => {
-    expect(decision(answerTo("./x.sh bunx vitest run a.test.ts")).permissionDecision).toBe("deny");
+  it("a wrapper under ~/ is read from the home the hook was given", () => {
+    const home = repoWith({ "bin/q.sh": 'cc-smart-dev-kit job run -- "$@" || "$@"\n' });
+    const context = contextFor(repo(), "~/bin/q.sh tsc --noEmit", "Bash", { env: { HOME: home } });
+    const project = { ...context.project, config: { jobs: { kinds: PROJECT_KINDS, route: true } } };
+    const asked = () => jobRoute({ ...context, project } as HookContext, {}, () => true);
+    expect(asked()).toEqual({});
+    writeFileSync(join(home, "bin", "q.sh"), RUNS_ARGUMENTS);
+    expect(decision(asked()).permissionDecision).toBe("deny");
+  });
+
+  it("a script that does not run its words, or is not there, is read as before: silent", () => {
+    for (const line of [
+      "bash scripts/modes.sh tsc",
+      "./scripts/modes.sh tsc",
+      "bash scripts/missing.sh tsc",
+      "bash a.test.ts tsc",
+      "/usr/bin/pkill vitest",
+      "/bin/echo tsc",
+    ]) {
+      expect([line, answerTo(line)]).toEqual([line, {}]);
+    }
+  });
+
+  it("a wrapped run is heavy even on a file that exists, and a print-only one is a run of the script", () => {
+    expect(decision(answerTo("./scripts/x.sh bunx vitest run a.test.ts")).permissionDecision).toBe(
+      "deny",
+    );
+    expect(decision(answerTo("./scripts/x.sh tsc --version")).permissionDecision).toBe("deny");
     expect(answerTo("bunx vitest run a.test.ts")).toEqual({});
   });
 
   it("beside another command it is the mixed refusal, naming that command, not the wrapper", () => {
-    const reason = decision(answerTo("bash scripts/x.sh tsc && git status"))
-      .permissionDecisionReason as string;
+    const reason = reasonOf("bash scripts/x.sh tsc && git status");
     expect(reason).toContain(
       "heavy work (tsc: bash scripts/x.sh tsc) beside other commands (git status)",
     );
+    expect(reason).not.toContain("hands heavy work");
+  });
+
+  it("a wrapper that queues itself beside other heavy work is refused as at base", () => {
+    expect(reasonOf("./scripts/ci/run-queued.sh tsc -- tsc --noEmit && bun test")).toContain(
+      "heavy work (test:run: bun test) beside other commands (./scripts/ci/run-queued.sh tsc -- tsc --noEmit)",
+    );
+  });
+
+  it("words the queue cannot take name their own command, never the wrapper", () => {
+    expect(answerTo("./scripts/x.sh sudo tsc")).toEqual({});
+    const reason = reasonOf("./scripts/x.sh bash -c 'tsc && rm x'");
+    expect(reason).toContain("beside other commands (rm x)");
     expect(reason).not.toContain("hands heavy work");
   });
 
@@ -1885,9 +1975,9 @@ describe("a heavy run handed to a script file is refused with the queued line", 
   });
 
   it("another user's wrapper runs raw, and a runner's is the runner's refusal, as for any command", () => {
-    expect(answerTo("sudo ./x.sh tsc")).toEqual({});
-    const reason = decision(answerTo("watch ./x.sh tsc")).permissionDecisionReason as string;
-    expect(reason).toContain("beside other commands (watch ./x.sh tsc)");
+    expect(answerTo("sudo ./scripts/x.sh tsc")).toEqual({});
+    const reason = reasonOf("watch ./scripts/x.sh tsc");
+    expect(reason).toContain("beside other commands (watch ./scripts/x.sh tsc)");
     expect(reason).not.toContain("hands heavy work");
     expect(decision(answerTo("watch tsc")).permissionDecisionReason).toContain(
       "beside other commands (watch tsc)",
@@ -1900,10 +1990,24 @@ describe("a heavy run handed to a script file is refused with the queued line", 
     expect(jobRoute(off as HookContext, {})).toEqual({});
   });
 
-  it("a PowerShell line that runs a wrapper is refused as any heavy PowerShell line is", () => {
+  it("a PowerShell line that runs a wrapper is refused, naming the line to send in Bash", () => {
     const refused = decision(answerTo("bash scripts/x.sh bunx tsc --noEmit", {}, "PowerShell"));
     expect(refused.permissionDecision).toBe("deny");
-    expect(String(refused.permissionDecisionReason)).toContain("This is a heavy command (tsc)");
-    expect(answerTo("bash scripts/x.sh bunx tsc --version", {}, "PowerShell")).toEqual({});
+    expect(refused.permissionDecisionReason).toBe(
+      [
+        `This is a heavy command (tsc), and the job queue takes Bash lines only: run in PowerShell it would not wait for a free slot, and ${MANY}.`,
+        "Run it with the Bash tool instead, where it waits for a slot in the queue:",
+        `bash scripts/x.sh ${LAUNCHER} job run --kind tsc -- bunx tsc --noEmit`,
+      ].join("\n"),
+    );
+    // The line it names is left alone in Bash.
+    expect(
+      answerTo(`bash scripts/x.sh ${LAUNCHER} job run --kind tsc -- bunx tsc --noEmit`),
+    ).toEqual({});
+    // A print-only run is a run of the script, here as in Bash.
+    expect(
+      decision(answerTo("bash scripts/x.sh bunx tsc --version", {}, "PowerShell"))
+        .permissionDecision,
+    ).toBe("deny");
   });
 });

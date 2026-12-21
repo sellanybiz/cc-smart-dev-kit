@@ -1002,6 +1002,23 @@ const EXPANDS: Record<Dialect, RegExp> = {
  * quotes are gone from `wordsOf`'s words: `'$n'` and `"$n"` read alike there.
  */
 export function wordsWithFill(segment: string, dialect: Dialect = "bash"): ShellWord[] {
+  return readWords(segment, dialect);
+}
+
+/**
+ * The offset in `segment` where each word of `wordsWithFill(segment, dialect)` starts, in the
+ * same order: the first character of the word as written, its opening quote or escape included.
+ * For a caller that edits the line at a word (the queue's words put in front of a script's
+ * first argument).
+ */
+export function wordStarts(segment: string, dialect: Dialect = "bash"): number[] {
+  const starts: number[] = [];
+  readWords(segment, dialect, starts);
+  return starts;
+}
+
+/** The one lexer of `wordsWithFill`; `starts` takes the offset each word starts at. */
+function readWords(segment: string, dialect: Dialect, starts?: number[]): ShellWord[] {
   const bash = dialect === "bash";
   const escaper = ESCAPE[dialect];
   const single = SINGLE[dialect];
@@ -1010,20 +1027,30 @@ export function wordsWithFill(segment: string, dialect: Dialect = "bash"): Shell
   const words: ShellWord[] = [];
   let word = "";
   let inWord = false;
+  /** The offset of the character the loop is at, and where the word so far started. */
+  let at = 0;
+  let wordStart = 0;
   /** The word so far has a quote or an escape: it cannot be a redirection's file number. */
   let quoted = false;
   /** The word so far holds an expansion. */
   let filled = false;
   const end = () => {
-    if (inWord) words.push({ text: word, filled });
+    if (inWord) {
+      words.push({ text: word, filled });
+      starts?.push(wordStart);
+    }
     word = "";
     inWord = false;
     quoted = false;
     filled = false;
   };
+  const begin = () => {
+    if (!inWord) wordStart = at;
+    inWord = true;
+  };
   const add = (piece: string) => {
     word += piece;
-    inWord = true;
+    begin();
   };
   /**
    * A `$` that may expand: one before an expansion's first character, or one the line reader cut
@@ -1071,6 +1098,7 @@ export function wordsWithFill(segment: string, dialect: Dialect = "bash"): Shell
   };
   let i = 0;
   while (i < segment.length) {
+    at = i;
     const char = segment.charAt(i);
     const next = segment.charAt(i + 1);
     if (/\s/.test(char)) {
@@ -1134,10 +1162,11 @@ export function wordsWithFill(segment: string, dialect: Dialect = "bash"): Shell
       quoted = true;
       i = close + 1;
     } else if (bash && char === "$" && next === '"') {
+      begin();
       i++; // `$"…"` is a double-quoted string, translated: the same words
     } else if (oneOf(single, char)) {
       quoted = true;
-      inWord = true;
+      begin();
       i++;
       while (i < segment.length) {
         const inside = segment.charAt(i);
@@ -1153,7 +1182,7 @@ export function wordsWithFill(segment: string, dialect: Dialect = "bash"): Shell
       i++;
     } else if (oneOf(double, char)) {
       quoted = true;
-      inWord = true;
+      begin();
       i++;
       while (i < segment.length) {
         const inside = segment.charAt(i);
@@ -1280,7 +1309,18 @@ function powershellParenClose(text: string, open: number): number {
 }
 
 /** Text that is data, not a command: skipped over when a segment is read for its program. */
-const KEYWORDS = new Set(["!", "do", "done", "elif", "else", "fi", "if", "then", "until", "while"]);
+export const KEYWORDS = new Set([
+  "!",
+  "do",
+  "done",
+  "elif",
+  "else",
+  "fi",
+  "if",
+  "then",
+  "until",
+  "while",
+]);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 
 /**
@@ -1541,6 +1581,11 @@ export function isShort(arg: string): boolean {
 export interface Invocation {
   /** The program: no folder, no `.exe`, lower case. */
   program: string;
+  /**
+   * The word that names the program, as the line wrote it (`./x.sh`, `/usr/bin/git`), after the
+   * wrappers are stepped over and an `env -S` string is split. Not the folder-less `program`.
+   */
+  word: string;
   args: string[];
   /** The words before the program that start nothing of their own: `CI=1`, `sudo -u me`, `env`. */
   prefix: string[];
@@ -1682,6 +1727,7 @@ export function invocationOf(words: readonly string[]): Invocation | undefined {
     computed: isComputedWord(first),
     prefix: [...list.slice(0, index), ...(started?.prefix ?? [])],
     program: command?.program ?? program,
+    word: first,
   };
 }
 
@@ -1854,17 +1900,25 @@ function startProcess(
 export const START_PROCESS = "start-process";
 
 /**
+ * The indices of the words that are no redirection and no redirection's own target (`>` `log`):
+ * the words the program is given.
+ */
+export function nonRedirectionIndices(args: readonly string[]): number[] {
+  const kept: number[] = [];
+  for (let index = 0; index < args.length; index++) {
+    const redirection = REDIRECTION.exec(args[index] ?? "");
+    if (redirection === null) kept.push(index);
+    else if ((redirection[2] ?? "") === "") index++; // its target is the next word
+  }
+  return kept;
+}
+
+/**
  * A command's arguments without its redirections (`git push origin >log 2>&1` gives `push`,
  * `origin`): the program never sees them, so a check that reads its arguments must not.
  */
 export function withoutRedirections(args: readonly string[]): string[] {
-  const kept: string[] = [];
-  for (let index = 0; index < args.length; index++) {
-    const redirection = REDIRECTION.exec(args[index] ?? "");
-    if (redirection === null) kept.push(args[index] ?? "");
-    else if ((redirection[2] ?? "") === "") index++; // its target is the next word
-  }
-  return kept;
+  return nonRedirectionIndices(args).map((index) => args[index] ?? "");
 }
 
 /** The redirection operators that open their target for writing (`<>` reads and writes). */
@@ -1904,14 +1958,36 @@ export function redirectionTargets(words: readonly (string | ShellWord)[]): stri
   return targets;
 }
 
+/** A shell's short options that take the next word as their value (`-o pipefail`, `-O extglob`). */
+const VALUED_SHELL_OPTION = /^[-+][A-Za-z]*[oO]$/;
+
+/** A shell's long options that take the next word as their value. */
+const VALUED_SHELL_LONG_OPTIONS: ReadonlySet<string> = new Set(["--init-file", "--rcfile"]);
+
+/** What a shell's own words say about where its script comes from (`shellArgsOf`). */
+export interface ShellArgs {
+  /**
+   * The index of the first word that is no option and no redirection: the script file, or with
+   * `-c` the command string. Undefined when there is none.
+   */
+  operand: number | undefined;
+  /** `-c` is among the options: the operand is a command string. */
+  command: boolean;
+  /** `-s`, a bare `-` or a here-doc redirection says the script is read from standard input. */
+  stdin: boolean;
+}
+
 /**
- * True when a shell takes its script from standard input: no `-c` (its script is the word
- * after that), no script file (`bash script.sh`). `-s` says it outright; a here-doc, a
- * here-string or a pipe then feeds it.
+ * The one walk over a shell's arguments (`bash -eo pipefail x.sh tsc`): its options, the ones
+ * that take a value (`-o x`, `-O x`, `--rcfile x`, `--init-file x`) stepped over, `--` and a bare
+ * `-` ending them, and its redirections set apart. Every word after the operand is the script's
+ * own, except a here-doc redirection, which still feeds the shell.
  */
-export function shellTakesStdin(args: string[]): boolean {
+export function shellArgsOf(args: readonly string[]): ShellArgs {
+  let command = false;
   let stdin = false;
-  let scriptFile = false;
+  let optionsEnded = false;
+  let operand: number | undefined;
   for (let index = 0; index < args.length; index++) {
     const arg = args[index] ?? "";
     const redirection = REDIRECTION.exec(arg);
@@ -1920,25 +1996,33 @@ export function shellTakesStdin(args: string[]): boolean {
       if ((redirection[1] ?? "").startsWith("<<")) stdin = true;
       continue;
     }
-    if (arg === "-") {
-      stdin = true;
-      continue;
+    if (operand !== undefined) continue;
+    if (!optionsEnded && (arg === "--" || arg === "-")) {
+      stdin ||= arg === "-";
+      optionsEnded = true;
+    } else if (!optionsEnded && arg.startsWith("--")) {
+      if (VALUED_SHELL_LONG_OPTIONS.has(arg)) index++;
+    } else if (!optionsEnded && /^[-+]./.test(arg)) {
+      if (arg.startsWith("-")) {
+        command ||= arg.includes("c");
+        stdin ||= arg.includes("s");
+      }
+      if (VALUED_SHELL_OPTION.test(arg)) index++;
+    } else {
+      operand = index;
     }
-    if (arg.startsWith("--")) {
-      if (arg === "--init-file" || arg === "--rcfile") index++; // the next word is its value
-      continue;
-    }
-    if (isShort(arg) || arg.startsWith("+")) {
-      const letters = arg.replace(/^[-+]+/, "");
-      if (letters.includes("c")) return false;
-      if (letters.includes("s")) stdin = true;
-      if (letters === "o") index++; // `-o option-name`
-      continue;
-    }
-    // A script file (`bash script.sh`), or with `-s` a positional word: either way not stdin.
-    scriptFile = true;
   }
-  return stdin || !scriptFile;
+  return { command, operand, stdin };
+}
+
+/**
+ * True when a shell takes its script from standard input: no `-c` (its script is the word
+ * after that), no script file (`bash script.sh`). `-s` says it outright; a here-doc, a
+ * here-string or a pipe then feeds it.
+ */
+function shellTakesStdin(args: readonly string[]): boolean {
+  const { command, operand, stdin } = shellArgsOf(args);
+  return !command && (stdin || operand === undefined);
 }
 
 /**
@@ -1947,28 +2031,8 @@ export function shellTakesStdin(args: string[]): boolean {
  * Undefined without `-c`.
  */
 function shellCommandString(args: readonly string[]): string | undefined {
-  let commandMode = false;
-  for (let index = 0; index < args.length; index++) {
-    const arg = args[index] ?? "";
-    if (arg === "--") return commandMode ? args[index + 1] : undefined;
-    const redirection = REDIRECTION.exec(arg);
-    if (redirection !== null) {
-      if ((redirection[2] ?? "") === "") index++;
-      continue;
-    }
-    if (arg.startsWith("--")) {
-      if (arg === "--init-file" || arg === "--rcfile") index++;
-      continue;
-    }
-    if (/^[-+][A-Za-z]+$/.test(arg)) {
-      const letters = arg.slice(1);
-      if (arg.startsWith("-") && letters.includes("c")) commandMode = true;
-      if (/[oO]$/.test(letters)) index++; // `-o pipefail`, `-O extglob`: the option's name
-      continue;
-    }
-    return commandMode ? arg : undefined;
-  }
-  return undefined;
+  const { command, operand } = shellArgsOf(args);
+  return command && operand !== undefined ? args[operand] : undefined;
 }
 
 /**

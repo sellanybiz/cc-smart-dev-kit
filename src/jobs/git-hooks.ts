@@ -188,7 +188,7 @@ export function hookDecision(
   const kind = classifyUnqueuedHeavy(text, kinds, {
     folder: top,
     scriptsIn,
-    scriptText: readScriptIn,
+    scriptText: (from, path) => readScriptIn(from, path, env.HOME),
   });
   return kind === null ? "direct" : { queue: kind };
 }
