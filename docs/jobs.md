@@ -619,6 +619,19 @@ the same files, so:
   `populated 0`, or when its folder is gone. The queue never stops a running job with
   `systemctl stop`, which waits up to 90 seconds for the unit: it signals the job.
   (`release()` uses `stop --no-block` only on a scope that is already empty.)
+- **A member that left the slice.** A process of the job can start a systemd scope of its own,
+  and so leave the memory cap: a wrapper that runs `systemd-run --user --scope <command>` with no
+  `--slice` puts the command in a new scope under `app.slice`, beside the jobs' slice, where no
+  `MemoryMax`, no CPU quota and no kill mark holds it. The process stays in the job's process
+  group, so `job run` finds it. On Linux, with the limits on, it looks every 2 seconds
+  (`ESCAPE_CHECK_MS` in `src/jobs/launch.ts`) at the processes whose group is the job's
+  (`/proc/<pid>/stat`) and reads each one's cgroup (`/proc/<pid>/cgroup`, the `0::` line). A
+  member whose path has no segment equal to the jobs' slice is outside it; a sub-scope under the
+  slice is inside. The first one found gets **one warning line** for the job (the process id, its
+  name, the unit it runs in, why it matters and the fix), and the look stops. **Nothing is killed
+  or moved while the job runs.** When the job is over, the leftover stop signals the group
+  (above), which reaches the process in its own scope: it ends with the job. The check is off
+  where there is no scope (limits off, macOS, Windows) and never reads a file there.
 - **Windows** has no signals and no process groups to signal, so stopping a job (Ctrl+C at
   `job run`, or `job run` ended) ends its whole process tree with `taskkill /PID <pid> /T /F`
   (`windows-jobs.md`).
@@ -847,7 +860,9 @@ CC_SMART_DEV_KIT_LIVE_SYSTEMD=1 bun test src/jobs/live-systemd.test.ts
 It starts throwaway units in a throwaway slice (never the real one), and the run fails when it
 leaves anything behind. It proves that the properties reach the kernel's files, that a CPU
 burner is held to its quota, that a job over the cap ends with exit 137 and its line, that exit
-codes pass through, and that one SIGINT reaches the job once. Its **stall case** sets a
+codes pass through, that one SIGINT reaches the job once, and that a process the job puts in a
+scope of its own (`systemd-run --user --scope`, no `--slice`) is warned about once and ends with
+the job. Its **stall case** sets a
 test-only `MemoryHigh` below `MemoryMax` on the throwaway slice, because a job under the real
 limits is killed at the cap and never stalls. It needs `python3`, and it is skipped without it:
 systemd-oomd picks its victim by page-scanning activity, so the eater must keep touching its
@@ -1000,6 +1015,14 @@ Since 2.1, `job set max` chooses the heavy-job count, and since the limits, `job
 - **The job has no controlling terminal** (its own session): a job that asks a question on
   `/dev/tty` cannot, and Ctrl+Z stops `job run` only, not the job. Heavy jobs are builds and
   checks that ask nothing.
+- **A process that starts its own systemd scope runs with no cap until the job ends.** A wrapper
+  that runs `systemd-run --user --scope <command>` with no `--slice` puts the command outside the
+  jobs' slice: no memory cap, no CPU quota, no kill mark. `job run` warns once (§ The job's own
+  process group) and does not stop or move it while the job runs. The right wrapper form passes
+  `--slice=<the jobs' slice>` (the warning names it),
+  and, when the wrapper must end with the job, `-p BindsTo=<the caller's unit>`; or it starts no
+  scope of its own. A process that leaves the group (`setsid`, a daemon) and also leaves the
+  slice is not seen: the look is by process group.
 - **A hung job holds the slot for ever:** there is no timeout. Every waiting line names it.
 - **Nesting is found on Linux only** (unchanged by the git hooks). On macOS and Windows, a heavy
   job must not start another one through `job run`.
