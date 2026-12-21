@@ -1635,6 +1635,17 @@ function isGlueCommand(step: ShellStep): boolean {
 }
 
 /**
+ * `text` without the blanks and line breaks at its end, but with the one a backslash escapes: that
+ * one is part of the last word (`tsc \ `), or joins the next line, and a lone backslash is neither.
+ */
+function trimLineEnd(text: string): string {
+  const trimmed = text.trimEnd();
+  let slashes = 0;
+  while (trimmed.at(-1 - slashes) === "\\") slashes++;
+  return slashes % 2 === 1 ? text.slice(0, trimmed.length + 1) : trimmed;
+}
+
+/**
  * The line cut where its trailing read-only filters start: `tsc 2>&1 | tail -20` gives
  * `tsc 2>&1` and `| tail -20`. Null when the line ends in no filter, or when the cut cannot be
  * found in the text exactly as the reader split it (a comment, a joined line, a substitution):
@@ -1654,7 +1665,7 @@ function splitAtFilters(line: string): { heavy: string; filters: string } | null
     end = start - 1;
     found++;
   }
-  return found === 0 ? null : { heavy: line.slice(0, end).trimEnd(), filters: line.slice(end) };
+  return found === 0 ? null : { heavy: trimLineEnd(line.slice(0, end)), filters: line.slice(end) };
 }
 
 /**
@@ -1683,7 +1694,7 @@ function feedsFiltersAlone(heavy: string): boolean {
  * the first part; the weight understands it, and the filters are read-only by their own list.
  */
 function cutAtFilters(line: string): { heavy: string; filters: string } {
-  const split = splitAtFilters(line.trim());
+  const split = splitAtFilters(trimLineEnd(line.trimStart()));
   return split !== null && feedsFiltersAlone(split.heavy) ? split : { heavy: line, filters: "" };
 }
 

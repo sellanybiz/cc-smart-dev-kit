@@ -2972,15 +2972,15 @@ describe("a script file is a wrapper only when it hands its words on unchanged",
   test("a wrapper step over two lines is placed in the one-line form", () => {
     expect(wrapped("./scripts/x.sh \\\n  tsc --noEmit")).toEqual({
       filters: "",
-      heavy: "./scripts/x.sh    tsc --noEmit",
-      insertAt: 18,
+      heavy: "./scripts/x.sh   tsc --noEmit",
+      insertAt: 17,
       joined: true,
       kind: "tsc",
-      wrapper: "./scripts/x.sh    tsc --noEmit",
+      wrapper: "./scripts/x.sh   tsc --noEmit",
     });
     expect(wrapped("./x.sh tsc --noEmit \\\n 2>&1 | tail -40")).toMatchObject({
       filters: "| tail -40",
-      heavy: "./x.sh tsc --noEmit   2>&1",
+      heavy: "./x.sh tsc --noEmit  2>&1",
       insertAt: 7,
       joined: true,
     });

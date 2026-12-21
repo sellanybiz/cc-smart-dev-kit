@@ -88,9 +88,13 @@ const DOUBLE: Record<Dialect, string> = { bash: '"', powershell: '"\u201C\u201D\
 /** True when `char` is one of `chars`. Past the end of the text `char` is "", which is none. */
 const oneOf = (chars: string, char: string) => char !== "" && chars.includes(char);
 
-/** The escape character at the end of a line: the line goes on in the next. */
+/**
+ * The escape character at the end of a line: the line goes on in the next. In Bash only a
+ * backslash right before the line break does that: before a blank it escapes the blank, and the
+ * line break then ends the command.
+ */
 const CONTINUATION: Record<Dialect, RegExp> = {
-  bash: /\\[ \t]*\r?\n/y,
+  bash: /\\\r?\n/y,
   powershell: /`[ \t]*\r?\n/y,
 };
 
@@ -614,7 +618,8 @@ function lex(text: string, options: LexOptions): Lexed {
         continuation.lastIndex = at;
         if (continuation.test(text)) {
           joins.push([at, continuation.lastIndex]);
-          take(" ", true);
+          // Bash takes the backslash and the break out, and the word goes on (`src/a\<newline>b`).
+          if (!bash) take(" ", true);
           at = continuation.lastIndex;
           continue;
         }
@@ -928,8 +933,8 @@ export function shellSteps(
 }
 
 /**
- * The Bash line on one line: each escaped line break the reading glues (`joinLines`) replaced by
- * the blank it reads there, so a caller can place an offset in the text. A break inside quotes or
+ * The Bash line on one line: each escaped line break the reading glues (`joinLines`) taken out, as
+ * the reading takes it out, so a caller can place an offset in the text. A break inside quotes or
  * a comment stays, and so does one in a here-doc body or a backtick, which are texts of their own.
  */
 export function joinEscapedLines(command: string): string {
@@ -937,7 +942,7 @@ export function joinEscapedLines(command: string): string {
   let joined = command;
   // From the last break to the first, so an earlier offset is still where it was.
   for (const [from, to] of joins.toReversed()) {
-    joined = `${joined.slice(0, from)} ${joined.slice(to)}`;
+    joined = joined.slice(0, from) + joined.slice(to);
   }
   return joined;
 }
@@ -1076,8 +1081,8 @@ function readWords(segment: string, dialect: Dialect, starts?: number[]): ShellW
   };
   /**
    * A `$` that may expand: one before an expansion's first character, or one the line reader cut
-   * off from what follows (`$\<newline>P` is joined into `$ P`, PowerShell's `${x}` is cut at
-   * its brace), so the word ends in a lone `$` before a space, an escape, a closing quote or
+   * off from what follows (PowerShell joins `` $`<newline>P `` into `$ P`, and its `${x}` is cut
+   * at its brace), so the word ends in a lone `$` before a space, an escape, a closing quote or
    * the end. A lone `$` can become anything, so it counts: the guards read it as filled.
    */
   const startsExpansion = (after: string) =>
@@ -1488,7 +1493,9 @@ const WRAPPERS: Record<string, WrapperSpec> = {
     short: "ughpCDRTU",
   },
   taskset: { long: ["--cpu-list"], short: "c", skip: CPU_MASK },
-  time: { long: [], short: "" },
+  // GNU time's, which Bash's own `time` (it takes only `-p`) shares: `\time -o x tsc` runs GNU
+  // time and reads the same here, and Bash's `time -o x tsc` runs nothing at all.
+  time: { long: ["--format", "--output"], short: "fo" },
   timeout: { long: ["--signal", "--kill-after"], short: "sk", skip: DURATION },
   unbuffer: { long: [], short: "" },
   xargs: {

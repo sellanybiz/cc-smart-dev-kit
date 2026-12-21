@@ -250,10 +250,37 @@ describe("shellSegments — a quote that never closes", () => {
 describe("shellSegments — a line that goes on", () => {
   test("is cut at the line break unless the lines are joined, by each dialect's escape", () => {
     expect(shellSegments("a \\\n b")).toEqual(["a \\", " b"]);
-    expect(shellSegments("a \\\n b", { joinLines: true })).toEqual(["a   b"]);
-    expect(shellSegments("a \\  \r\n b", { joinLines: true })).toEqual(["a   b"]);
+    expect(shellSegments("a \\\n b", { joinLines: true })).toEqual(["a  b"]);
+    expect(shellSegments("a \\\r\n b", { joinLines: true })).toEqual(["a  b"]);
     expect(shellSegments("a `\n b", { ...ps, joinLines: true })).toEqual(["a   b"]);
     expect(shellSegments("a \\\n b", { ...ps, joinLines: true })).toEqual(["a \\", " b"]);
+  });
+
+  test("a joined bash line leaves nothing in the break's place: the word goes on", () => {
+    const joined = (line: string) => shellSegments(line, { joinLines: true });
+    expect(joined("bun test src/a\\\nb.test.ts")).toEqual(["bun test src/ab.test.ts"]);
+    expect(joined("t\\\nsc --no\\\n\\\nEmit")).toEqual(["tsc --noEmit"]);
+    // A `#` right after the break is inside the word, not a comment.
+    expect(joined("echo a\\\n#b; ls")).toEqual(["echo a#b", " ls"]);
+    expect(joined("echo a \\\n#b; ls")).toEqual(["echo a "]);
+    expect(joined("tsc 2>\\\n&1; ls")).toEqual(["tsc 2>&1", " ls"]);
+    expect(joined("echo $(rm\\\n -rf x)")).toEqual(["rm -rf x", "echo $(rm -rf x)"]);
+  });
+
+  // Bash escapes the blank, and the line break then ends the command: `rm` is one of its own.
+  test("a blank after the backslash is escaped, so the line break ends the command", () => {
+    for (const joinLines of [false, true]) {
+      expect(shellSegments("tsc --noEmit \\ \nrm -rf x", { joinLines })).toEqual([
+        "tsc --noEmit \\ ",
+        "rm -rf x",
+      ]);
+      expect(shellSegments("a \\\t\nb", { joinLines })).toEqual(["a \\\t", "b"]);
+      expect(shellSegments("a \\  \r\n b", { joinLines })).toEqual(["a \\  ", "", " b"]);
+    }
+    expect(readingsOf("a \\ \n b", "bash")).toEqual([{ dialect: "bash", joinLines: false }]);
+    expect(wordsOf("tsc --noEmit \\ ")).toEqual(["tsc", "--noEmit", " "]);
+    // PowerShell's backtick is as it was.
+    expect(shellSegments("a ` \n b", { ...ps, joinLines: true })).toEqual(["a   b"]);
   });
 
   test("readingsOf: each dialect, and joined as well when a line ends in its escape", () => {
@@ -633,6 +660,26 @@ describe("invocationOf", () => {
     ]) {
       expect({ words, program: invocationOf(words)?.program }).toEqual({ words, program: "git" });
     }
+  });
+
+  // GNU time (`/usr/bin/time`): its format and its output file are values, never the command.
+  test.each([
+    [["/usr/bin/time", "-o", "out.txt", "git", "x"]],
+    [["/usr/bin/time", "-oout.txt", "git", "x"]],
+    [["/usr/bin/time", "-f", "%M KB", "git", "x"]],
+    [["/usr/bin/time", "-f", "%M", "-o", "$out", "git", "x"]],
+    [["/usr/bin/time", "--output=x", "git", "x"]],
+    [["/usr/bin/time", "--output", "x", "git", "x"]],
+    [["/usr/bin/time", "--format", "x", "git", "x"]],
+    [["/usr/bin/time", "--format=x", "--append", "git", "x"]],
+    [["/usr/bin/time", "-a", "-v", "-p", "git", "x"]],
+    [["/usr/bin/time", "-avo", "out.txt", "git", "x"]],
+    [["/usr/bin/time", "-vf", "%M", "--", "git", "x"]],
+    [["env", "time", "-o", "out.txt", "git", "x"]],
+    [["time", "git", "x"]],
+    [["time", "-p", "git", "x"]],
+  ])("time's options and their values are stepped over: %j", (words) => {
+    expect(invocationOf(words)).toMatchObject({ args: ["x"], program: "git" });
   });
 
   test("`cross-env` runs the program after its VAR=x words, like env does", () => {
@@ -1314,7 +1361,7 @@ describe("wordsWithFill — which words the shell fills in (IX3)", () => {
   });
 
   test("a `$` the line reader cut off from what follows is filled: it may expand into anything", () => {
-    // The line reader joins `$\<newline>P` into `$ P` and cuts PowerShell's `${env:P}` at its
+    // In PowerShell the line reader joins `` $`<newline>P `` into `$ P` and cuts `${env:P}` at its
     // brace, so the word ends in a lone `$`. A lone `$` is never a word to trust as text.
     expect(filledOf("a repos/o/r/$ P")).toEqual([false, true, false]);
     expect(filledOf('a "repos/o/r/$" b')).toEqual([false, true, false]);
@@ -1530,12 +1577,16 @@ describe("invocationOf names the program's own word", () => {
 
 describe("joinEscapedLines: the line on one line, as the joining reading splits it", () => {
   test.each([
-    ["./x.sh \\\n  tsc", "./x.sh    tsc"],
-    ["a \\ \t\r\nb", "a  b"],
-    ["echo '\\\n' \\\nx", "echo '\\\n'  x"],
+    ["./x.sh \\\n  tsc", "./x.sh   tsc"],
+    ["a \\\r\nb", "a b"],
+    ["a\\\nb", "ab"],
+    ["a \\ \nb", "a \\ \nb"],
+    ["a \\ \t\r\nb", "a \\ \t\r\nb"],
+    ["a \\\n\\\nb c\\\n", "a b c"],
+    ["echo '\\\n' \\\nx", "echo '\\\n' x"],
     ['echo "a \\\nb"', 'echo "a \\\nb"'],
     ["echo # c \\\ntsc", "echo # c \\\ntsc"],
-    ["echo $(a \\\nb)", "echo $(a  b)"],
+    ["echo $(a \\\nb)", "echo $(a b)"],
     ["a \\\\\nb", "a \\\\\nb"],
     ["plain line", "plain line"],
   ])("%j", (line, joined) => {

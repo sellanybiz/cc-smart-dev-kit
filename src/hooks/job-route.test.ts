@@ -1975,16 +1975,73 @@ describe("a heavy run handed to a script file is refused with the line to send",
 
   it("a wrapper step over two lines is named as one line with the script in front", () => {
     expect(namedBy("./scripts/x.sh \\\n  tsc --noEmit")).toBe(
-      `./scripts/x.sh    ${LAUNCHER} job run --kind tsc -- tsc --noEmit`,
+      `./scripts/x.sh   ${LAUNCHER} job run --kind tsc -- tsc --noEmit`,
     );
     expect(namedBy("/usr/bin/time -v bash scripts/ci/peak.sh \\\n  bun run lint:typed")).toBe(
-      `/usr/bin/time -v bash scripts/ci/peak.sh    ${LAUNCHER} job run --kind lint:typed -- bun run lint:typed`,
+      `/usr/bin/time -v bash scripts/ci/peak.sh   ${LAUNCHER} job run --kind lint:typed -- bun run lint:typed`,
     );
     const named = namedBy("./scripts/x.sh tsc --noEmit \\\n 2>&1 | tail -40");
     expect(named).toBe(
-      `./scripts/x.sh ${LAUNCHER} job run --kind tsc -- tsc --noEmit   2>&1 | tail -40`,
+      `./scripts/x.sh ${LAUNCHER} job run --kind tsc -- tsc --noEmit  2>&1 | tail -40`,
     );
     expect(answerTo(named ?? "")).toEqual({});
+  });
+
+  it("a break inside a word is taken out, as bash reads it", () => {
+    expect(namedBy("./scripts/x.sh bun test src/a\\\nb.test.ts")).toBe(
+      `./scripts/x.sh ${LAUNCHER} job run --kind test:run -- bun test src/ab.test.ts`,
+    );
+    expect(namedBy("./scripts\\\n/x.sh t\\\nsc --noEmit")).toBe(
+      `./scripts/x.sh ${LAUNCHER} job run --kind tsc -- tsc --noEmit`,
+    );
+  });
+
+  // Bash runs the second line as a command of its own: queued whole, the first line's shell
+  // string would hide it from a deny rule.
+  it("a blank after the backslash ends the command at the line break: two commands, a mix", () => {
+    for (const [line, other] of [
+      ["tsc --noEmit \\ \nrm -rf x", "rm -rf x"],
+      ["tsc --noEmit \\\t\nrm -rf x", "rm -rf x"],
+      ["bash scripts/x.sh tsc --noEmit \\ \ngit push --force", "git push --force"],
+    ] as const) {
+      const answer = decision(answerTo(line));
+      expect([line, answer.permissionDecision]).toEqual([line, "deny"]);
+      expect(answer.permissionDecisionReason).toContain(`beside other commands (${other})`);
+      expect(answer.updatedInput).toBeUndefined();
+    }
+  });
+
+  it("a last word that is an escaped blank stays in the line it names, and in a queued one", () => {
+    expect(namedBy("./scripts/x.sh tsc --noEmit \\ ")).toBe(
+      `./scripts/x.sh ${LAUNCHER} job run --kind tsc -- tsc --noEmit \\ `,
+    );
+    expect(namedBy("./scripts/x.sh tsc --noEmit \\  | tail -5")).toBe(
+      `./scripts/x.sh ${LAUNCHER} job run --kind tsc -- tsc --noEmit \\  | tail -5`,
+    );
+    const queued = (line: string) => decision(answerTo(line)).updatedInput.command as string;
+    expect(queued("tsc --noEmit \\  | tail -5")).toEndWith(" -- tsc --noEmit ' ' | tail -5");
+    // A break before the pipe joins the lines: no lone backslash reaches the command.
+    expect(queued("tsc --noEmit \\\n  | tail -5")).toEndWith(" -c 'tsc --noEmit \\\n' | tail -5");
+  });
+
+  it("GNU time's format and output file are its own: the command after them is read", () => {
+    for (const line of [
+      "/usr/bin/time -o out.txt tsc --noEmit",
+      "/usr/bin/time -f '%M KB' tsc --noEmit",
+      "/usr/bin/time --format x --output=x -a tsc --noEmit",
+    ]) {
+      const { command } = decision(answerTo(line)).updatedInput ?? {};
+      expect([line, command]).toEqual([
+        line,
+        expect.stringContaining(`${LAUNCHER} job run --kind tsc -- `),
+      ]);
+    }
+    expect(namedBy("/usr/bin/time -vo out.txt ./scripts/x.sh tsc")).toBe(
+      `/usr/bin/time -vo out.txt ./scripts/x.sh ${LAUNCHER} job run --kind tsc -- tsc`,
+    );
+    const measures = repo({ "scripts/mem.sh": '/usr/bin/time -f %M -o "$out" "$@"\n' });
+    const answer = decision(answerTo("./scripts/mem.sh tsc --noEmit", {}, "Bash", measures));
+    expect(answer.permissionDecisionReason).toContain("hands heavy work");
   });
 
   it("over several lines with no place to name, it asks for one line and names no queue line", () => {
