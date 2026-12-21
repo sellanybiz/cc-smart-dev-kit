@@ -611,27 +611,35 @@ the same files, so:
   hangs on them: when some still run 5 seconds after SIGKILL, it says so, and the slot is given
   back anyway.
 - **The scope.** With the limits on, the job's processes are also in a systemd scope (§ CPU and
-  memory limits). A signal then goes through the scope, with `systemctl --user kill
-  --signal=<signal> <unit>`, which reaches a worker that left the group. Every member of the
-  group is in the scope, so the signal goes to the group only when systemd did not answer: the
-  job gets each signal once. The leftover stop (above) signals both. The job is over only when
-  the group and the scope are both empty. The scope is empty when its `cgroup.events` says
+  memory limits). The signals `job run` catches go to the process group only: the scope holds
+  the same processes, and a nested `job run` in it has a group of its own that its own wrapper
+  signals, so a signal through the scope too would reach a nested job twice. The leftover stop
+  (above) signals both, with `systemctl --user kill --signal=<signal> <unit>` for the scope,
+  which reaches a worker that left the group. The job is over only when the group and the scope
+  are both empty. The scope is empty when its `cgroup.events` says
   `populated 0`, or when its folder is gone. The queue never stops a running job with
   `systemctl stop`, which waits up to 90 seconds for the unit: it signals the job.
   (`release()` uses `stop --no-block` only on a scope that is already empty.)
 - **A member that left the slice.** A process of the job can start a systemd scope of its own,
   and so leave the memory cap: a wrapper that runs `systemd-run --user --scope <command>` with no
-  `--slice` puts the command in a new scope under `app.slice`, beside the jobs' slice, where no
-  `MemoryMax`, no CPU quota and no kill mark holds it. The process stays in the job's process
-  group, so `job run` finds it. On Linux, with the limits on, it looks every 2 seconds
-  (`ESCAPE_CHECK_MS` in `src/jobs/launch.ts`) at the processes whose group is the job's
-  (`/proc/<pid>/stat`) and reads each one's cgroup (`/proc/<pid>/cgroup`, the `0::` line). A
-  member whose path has no segment equal to the jobs' slice is outside it; a sub-scope under the
-  slice is inside. The first one found gets **one warning line** for the job (the process id, its
-  name, the unit it runs in, why it matters and the fix), and the look stops. **Nothing is killed
-  or moved while the job runs.** When the job is over, the leftover stop signals the group
-  (above), which reaches the process in its own scope: it ends with the job. The check is off
-  where there is no scope (limits off, macOS, Windows) and never reads a file there.
+  `--slice` puts the command in a new scope under `app.slice`, beside the jobs' slice. There no
+  `MemoryMax`, no CPU quota, no `OOMPolicy=kill` of the job's scope and no watchdog of the slice
+  (systemd-oomd) holds it. It keeps the kill mark: `choom` set it on the job's first process, and
+  every child inherits it, so the kernel still picks it first when the machine runs out of
+  memory. The process stays in the job's process group, so `job run` finds it. On Linux, with
+  the limits on, it looks every 2 seconds (`ESCAPE_CHECK_MS` in `src/jobs/launch.ts`) at the
+  processes whose group is the job's (`/proc/<pid>/stat`) and reads each one's cgroup
+  (`/proc/<pid>/cgroup`, the `0::` line). A member whose path has no segment equal to the jobs'
+  slice is outside it; a sub-scope under the slice is inside, and so is a member still in the
+  cgroup `job run` itself runs in: the job's first process is there until `systemd-run` has put
+  it in the scope. The first one found gets **one warning line** for the job (the process id,
+  its name, the unit it runs in, why it matters and the fix), and the look stops. **Nothing is
+  killed or moved while the job runs.** When the job is over, the leftover stop signals the
+  group (above), which reaches the process in its own scope: it ends with the job. A nested job
+  (§ How a job runs) makes no scope of its own, but the look is made all the same when `job run`
+  itself runs in the jobs' slice: its outer job's scope holds it, and a member that leaves that
+  scope escapes just the same. The check is off where `job run` neither made a scope nor runs in
+  the slice (limits off, macOS, Windows) and reads no other process's files there.
 - **Windows** has no signals and no process groups to signal, so stopping a job (Ctrl+C at
   `job run`, or `job run` ended) ends its whole process tree with `taskkill /PID <pid> /T /F`
   (`windows-jobs.md`).
@@ -1017,7 +1025,8 @@ Since 2.1, `job set max` chooses the heavy-job count, and since the limits, `job
   checks that ask nothing.
 - **A process that starts its own systemd scope runs with no cap until the job ends.** A wrapper
   that runs `systemd-run --user --scope <command>` with no `--slice` puts the command outside the
-  jobs' slice: no memory cap, no CPU quota, no kill mark. `job run` warns once (§ The job's own
+  jobs' slice: no memory cap, no CPU quota, no scope kill policy and no slice watchdog (it keeps
+  the kill mark, which its children inherit). `job run` warns once (§ The job's own
   process group) and does not stop or move it while the job runs. The right wrapper form passes
   `--slice=<the jobs' slice>` (the warning names it),
   and, when the wrapper must end with the job, `-p BindsTo=<the caller's unit>`; or it starts no
