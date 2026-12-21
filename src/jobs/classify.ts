@@ -22,7 +22,7 @@
  * learns the scripts and the files through injected readers (`ScriptSource`, `WeightSource`,
  * `package-scripts.ts`); it reads no file itself.
  *
- * Five questions, one walk of the line (`scan`):
+ * Six questions, one walk of the line (`scan`):
  * - `classifyHeavyCommand`: the first heavy kind the line runs (any command of it), also inside
  *   a `job run` it already holds.
  * - `classifyUnqueuedHeavy`: the same, but none for a line that already runs `job run`: what
@@ -34,6 +34,12 @@
  *   (with its kind) or none (nothing heavy, a watch run that never ends, or already queued).
  * - `mixedHeavyLine`: heavy work that takes a slot beside a command that is not glue: the line
  *   the route cannot queue and refuses.
+ * - `wrappedHeavyLine`: heavy work handed to a script file: the line the route cannot queue
+ *   either, and refuses with the queued line to send.
+ *
+ * A script file given words (`bash peak.sh bun run lint:typed`, `./wrap.sh tsc`) runs them as the
+ * command they form (`readWrapper`): each word one word, never a light run, and a script whose
+ * own text runs `job run` is queued already.
  *
  * Pure: no file, no environment — the readers are the caller's, and the script reader is asked
  * at most once per folder in a run.
@@ -1629,8 +1635,48 @@ export function mixedHeavyLine(line: string, kinds: Kinds, source: WeightSource)
   const slot = slotRun(heavy, kinds, source);
   if (slot === "none" || slot === "light") return null;
   const rule = newScan();
-  scan(line, kinds, "bash", 0, runOf(source), true, rule);
+  // A script file given a heavy command is the heavy run here, so the other command is the real one.
+  scan(line, kinds, "bash", 0, { ...runOf(source), wrapperOk: true }, true, rule);
   return rule.stray === null ? null : { kind: slot.kind, other: rule.stray, run: slot.text };
+}
+
+/**
+ * A heavy run handed to a script file (`bash scripts/ci/peak.sh bun run lint:typed`): the line the
+ * route refuses, and the line it names for the session to send instead.
+ */
+export interface WrappedLine {
+  /** The kind of the run that takes a slot. */
+  kind: string;
+  /** What goes into the queue: the line before its filters. */
+  heavy: string;
+  /** The read-only filters the heavy part's output is piped into, from the first `|`; "" when none. */
+  filters: string;
+  /** The first command of the line that is a script file given a heavy command, as written. */
+  wrapper: string;
+}
+
+/**
+ * The wrapped line the route refuses, or null. A line is one when every command in it is heavy, a
+ * `cd`, an assignment or glue (as `routableLine` asks), one of them is a script file given a
+ * heavy command (`readWrapper`), it takes a slot (`runWeight`), and it is not queued already.
+ * `routableLine` is null for it by its own rule: a rewrite would hide the script from the
+ * person's own Bash rules, so the route names the queued line instead of writing it.
+ */
+export function wrappedHeavyLine(
+  line: string,
+  kinds: Kinds,
+  source: WeightSource,
+): WrappedLine | null {
+  const { heavy, filters } = cutAtFilters(line);
+  const out = newScan();
+  const run: Run = { ...runOf(source), wrapperOk: true };
+  if (!scan(heavy, kinds, "bash", 0, run, true, out) || out.queued || out.wrapper === null) {
+    return null;
+  }
+  const weight = runWeight(heavy, kinds, source);
+  return weight.weight === "heavy"
+    ? { filters, heavy, kind: weight.kind, wrapper: out.wrapper }
+    : null;
 }
 
 /** `routableLine`'s kind alone: the heavy-job kind to queue a Bash line under, or null. */

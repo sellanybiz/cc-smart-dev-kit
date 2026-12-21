@@ -17,6 +17,7 @@ import {
   type ScriptSource,
   sedScriptReadsOnly,
   type WeightSource,
+  wrappedHeavyLine,
 } from "./classify";
 import { DEFAULT_KINDS, mergeKinds } from "./kinds";
 
@@ -2448,5 +2449,124 @@ describe("mixedHeavyLine: heavy work beside commands that are not glue", () => {
     // Alone, it holds no heavy work: nothing to refuse.
     expect(mixed("bun run lint", lint)).toBeNull();
     expect(mixed("bun run lint && git status", lint)).toBeNull();
+  });
+});
+
+describe("wrappedHeavyLine: heavy work handed to a script file", () => {
+  const PROJECT = mergeKinds({ "lint:typed": { match: [{ script: "lint:typed" }] } });
+  const source = (files: readonly string[] = [], texts: Record<string, string> = {}) =>
+    weightSourceOf(
+      {
+        "/repo": {
+          "lint:typed": "oxlint --type-aware",
+          "lint:mem": "bash peak.sh bun run lint:typed",
+        },
+      },
+      files,
+      { texts },
+    );
+  const wrapped = (line: string, s: WeightSource = source()) => wrappedHeavyLine(line, PROJECT, s);
+
+  test("the line that killed two sessions: the kind, the line to queue, the wrapper", () => {
+    expect(wrapped("/usr/bin/time -v bash scripts/ci/peak.sh bun run lint:typed")).toEqual({
+      filters: "",
+      heavy: "/usr/bin/time -v bash scripts/ci/peak.sh bun run lint:typed",
+      kind: "lint:typed",
+      wrapper: "/usr/bin/time -v bash scripts/ci/peak.sh bun run lint:typed",
+    });
+    expect(wrapped("./wrap.sh npx tsc --noEmit")?.kind).toBe("tsc");
+  });
+
+  test("the rewrite never takes such a line: routableLine and the weight's walk see a command", () => {
+    const line = "bash scripts/ci/peak.sh bun run lint:typed";
+    expect(routableLine(line, PROJECT, source())).toBeNull();
+    expect(runWeight(line, PROJECT, source())).toEqual({ kind: "lint:typed", weight: "heavy" });
+    expect(classifyRoutableLine("./wrap.sh tsc", DEFAULT_KINDS)).toBeNull();
+  });
+
+  test("filters stay outside the line to queue, glue and a cd ride in it", () => {
+    expect(wrapped("bash x.sh tsc --noEmit 2>&1 | tail -40")).toEqual({
+      filters: "| tail -40",
+      heavy: "bash x.sh tsc --noEmit 2>&1",
+      kind: "tsc",
+      wrapper: "bash x.sh tsc --noEmit 2>&1",
+    });
+    expect(wrapped("cd app && ./x.sh tsc; echo done")).toEqual({
+      filters: "",
+      heavy: "cd app && ./x.sh tsc; echo done",
+      kind: "tsc",
+      wrapper: "./x.sh tsc",
+    });
+    expect(wrapped("bash x.sh tsc && bun test")?.kind).toBe("tsc");
+  });
+
+  test("the first command of the line that is a wrapper is named, in a shell string too", () => {
+    expect(wrapped("bash -c 'bash x.sh tsc'")?.wrapper).toBe("bash x.sh tsc");
+    expect(wrapped("echo go && timeout 5 ./x.sh tsc")?.wrapper).toBe("timeout 5 ./x.sh tsc");
+  });
+
+  test("not a wrapped line: nothing handed to a script, or a command beside it that is not glue", () => {
+    for (const line of [
+      "tsc --noEmit",
+      "bash x.sh",
+      "bash x.sh build prod",
+      'bash x.sh "npx tsc"',
+      "echo hi",
+      "bash x.sh tsc && git status",
+      "git status; ./x.sh tsc",
+      "bash x.sh tsc | grep error | wc -l > out.txt",
+      "bash -c 'bash x.sh tsc && rm y'",
+    ]) {
+      expect([line, wrapped(line)]).toEqual([line, null]);
+    }
+  });
+
+  test("a run that takes no slot, and a line queued already, are not refused", () => {
+    expect(wrapped("bash x.sh vitest --watch")).toBeNull();
+    expect(wrapped("bash x.sh bunx tsc --version")).toBeNull();
+    expect(
+      wrapped("cc-smart-dev-kit job run --kind lint:typed -- bash peak.sh bun run lint:typed"),
+    ).toBeNull();
+    const texts = { "/repo/scripts/q.sh": 'exec cc-smart-dev-kit job run --kind "$1" -- "$@"\n' };
+    expect(wrapped("bash scripts/q.sh tsc -- bun run tsc", source([], texts))).toBeNull();
+  });
+
+  test("a wrapper run as another user, or behind a runner, is left raw", () => {
+    expect(wrapped("sudo ./x.sh tsc")).toBeNull();
+    expect(wrapped("sudo -u me bash x.sh tsc")).toBeNull();
+    expect(wrapped("watch ./x.sh tsc")).toBeNull();
+    expect(wrapped("find . -exec ./x.sh tsc {} \\;")).toBeNull();
+  });
+
+  test("a wrapper in a package script's body is the script's: its call is queued whole as before", () => {
+    const line = "bun run lint:mem";
+    expect(routableLine(line, PROJECT, source())?.kind).toBe("lint:typed");
+    expect(wrapped(line)).toBeNull();
+  });
+
+  test("a wrapped run is judged heavy even when it names files that exist", () => {
+    const files = source(["/repo/a.test.ts"]);
+    expect(wrapped("./x.sh vitest run a.test.ts", files)?.kind).toBe("test:run");
+  });
+});
+
+describe("mixedHeavyLine: a wrapper script beside other commands", () => {
+  const source = weightSourceOf({ "/repo": {} });
+  const mixed = (command: string) => mixedHeavyLine(command, DEFAULT_KINDS, source);
+
+  test("names the real other command, never the wrapper", () => {
+    expect(mixed("bash x.sh tsc && git status")).toEqual({
+      kind: "tsc",
+      other: "git status",
+      run: "bash x.sh tsc",
+    });
+    expect(mixed("git status; ./x.sh bunx vitest run")?.other).toBe("git status");
+    expect(mixed("bash -c 'bash x.sh tsc && rm y'")?.other).toBe("rm y");
+  });
+
+  test("a wrapper alone is no mix: it is the wrapped refusal's, not a split", () => {
+    expect(mixed("bash x.sh tsc")).toBeNull();
+    expect(mixed("bash x.sh tsc 2>&1 | tail -5")).toBeNull();
+    expect(mixed("bash x.sh build prod && git status")).toBeNull();
   });
 });
