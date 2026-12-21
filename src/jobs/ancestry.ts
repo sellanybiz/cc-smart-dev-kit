@@ -18,11 +18,14 @@
  * through `cc-smart-dev-kit job run` (docs/jobs.md § Limits).
  */
 
-import { readdirSync, readFileSync } from "node:fs";
-import { type RunningProgram, runningPrograms } from "../worktrees/machine-facts";
+import { readFileSync } from "node:fs";
+import { procPids, type RunningProgram, runningPrograms } from "../worktrees/machine-facts";
 
 /** The text of `/proc/<pid>/stat`, or null when that process is gone or unreadable. */
 export type StatReader = (pid: number) => string | null;
+
+/** Where the start time sits in the fields after the command name: field 22, after 3 before them. */
+const START_TIME_INDEX = 22 - 3;
 
 /** A parent chain longer than this is a loop in bad data, not a real process tree. */
 export const MAX_DEPTH = 128;
@@ -55,6 +58,15 @@ export function parentPidFromStat(stat: string): number | null {
 /** The process group in a `/proc/<pid>/stat` line: `pid (comm) state ppid pgrp …`. */
 export function processGroupFromStat(stat: string): number | null {
   return numberAfterName(stat, 2);
+}
+
+/**
+ * The start time in a `/proc/<pid>/stat` line: field 22, in clock ticks after boot. It is the
+ * same for one process and differs when its pid was reused. Null when the line has none.
+ */
+export function startTimeFromStat(stat: string): string | null {
+  const field = fieldsAfterName(stat)?.[START_TIME_INDEX];
+  return field !== undefined && /^\d+$/.test(field) ? field : null;
 }
 
 /** The command name in a `/proc/<pid>/stat` line: what is between the first `(` and the last `)`. */
@@ -128,34 +140,21 @@ export async function isInsideHeavyJob(facts: NestingFacts): Promise<boolean> {
   return ancestors.some((ancestor) => holders.has(ancestor));
 }
 
-/** The real reader. A process that has ended has no file: null. */
-export function readProcStat(pid: number): string | null {
+/**
+ * The text of `/proc/<pid>/<name>` (`stat`, `cgroup`), or null when that process is gone or not
+ * ours to read: a parent chain stops there, which reads as "not nested", and a member that ended
+ * between the list and the read is not judged.
+ */
+export function readProcFile(pid: number, name: "stat" | "cgroup"): string | null {
   try {
-    return readFileSync(`/proc/${String(pid)}/stat`, "utf8");
+    return readFileSync(`/proc/${String(pid)}/${name}`, "utf8");
   } catch {
-    return null; // gone, or not ours to read: the chain stops, which reads as "not nested"
+    return null;
   }
 }
 
-/** The text of `/proc/<pid>/cgroup`, or null when that process is gone or unreadable. */
-export function readProcCgroup(pid: number): string | null {
-  try {
-    return readFileSync(`/proc/${String(pid)}/cgroup`, "utf8");
-  } catch {
-    return null; // gone between the list and the read, or not ours to read
-  }
-}
-
-/** Every process id in `/proc`; none when it cannot be listed. */
-export function procPids(): number[] {
-  try {
-    return readdirSync("/proc")
-      .filter((name) => /^\d+$/.test(name))
-      .map(Number);
-  } catch {
-    return [];
-  }
-}
+/** The real `StatReader`: the text of `/proc/<pid>/stat`. */
+export const readProcStat: StatReader = (pid) => readProcFile(pid, "stat");
 
 /**
  * The cgroup (v2) path in the text of `/proc/<pid>/cgroup`: the `0::<path>` line. Null with no
@@ -178,7 +177,7 @@ export interface ProcFacts {
 
 export const realProcFacts: ProcFacts = {
   pids: procPids,
-  readCgroup: readProcCgroup,
+  readCgroup: (pid) => readProcFile(pid, "cgroup"),
   readStat: readProcStat,
 };
 

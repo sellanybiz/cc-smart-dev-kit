@@ -451,8 +451,8 @@ function cwdOf(pid: number): string | undefined {
   }
 }
 
-/** The pids under `/proc`, as numbers. */
-function procPids(): number[] {
+/** The pids under `/proc`, as numbers; none when it cannot be listed. */
+export function procPids(): number[] {
   try {
     return readdirSync("/proc")
       .filter((name) => /^\d+$/.test(name))
