@@ -1904,14 +1904,36 @@ export function redirectionTargets(words: readonly (string | ShellWord)[]): stri
   return targets;
 }
 
+/** A shell's short options that take the next word as their value (`-o pipefail`, `-O extglob`). */
+const VALUED_SHELL_OPTION = /^[-+][A-Za-z]*[oO]$/;
+
+/** A shell's long options that take the next word as their value. */
+const VALUED_SHELL_LONG_OPTIONS: ReadonlySet<string> = new Set(["--init-file", "--rcfile"]);
+
+/** What a shell's own words say about where its script comes from (`shellArgsOf`). */
+export interface ShellArgs {
+  /**
+   * The index of the first word that is no option and no redirection: the script file, or with
+   * `-c` the command string. Undefined when there is none.
+   */
+  operand: number | undefined;
+  /** `-c` is among the options: the operand is a command string. */
+  command: boolean;
+  /** `-s`, a bare `-` or a here-doc redirection says the script is read from standard input. */
+  stdin: boolean;
+}
+
 /**
- * True when a shell takes its script from standard input: no `-c` (its script is the word
- * after that), no script file (`bash script.sh`). `-s` says it outright; a here-doc, a
- * here-string or a pipe then feeds it.
+ * The one walk over a shell's arguments (`bash -eo pipefail x.sh tsc`): its options, the ones
+ * that take a value (`-o x`, `-O x`, `--rcfile x`, `--init-file x`) stepped over, `--` and a bare
+ * `-` ending them, and its redirections set apart. Every word after the operand is the script's
+ * own, except a here-doc redirection, which still feeds the shell.
  */
-export function shellTakesStdin(args: string[]): boolean {
+export function shellArgsOf(args: readonly string[]): ShellArgs {
+  let command = false;
   let stdin = false;
-  let scriptFile = false;
+  let optionsEnded = false;
+  let operand: number | undefined;
   for (let index = 0; index < args.length; index++) {
     const arg = args[index] ?? "";
     const redirection = REDIRECTION.exec(arg);
@@ -1920,25 +1942,33 @@ export function shellTakesStdin(args: string[]): boolean {
       if ((redirection[1] ?? "").startsWith("<<")) stdin = true;
       continue;
     }
-    if (arg === "-") {
-      stdin = true;
-      continue;
+    if (operand !== undefined) continue;
+    if (!optionsEnded && (arg === "--" || arg === "-")) {
+      stdin ||= arg === "-";
+      optionsEnded = true;
+    } else if (!optionsEnded && arg.startsWith("--")) {
+      if (VALUED_SHELL_LONG_OPTIONS.has(arg)) index++;
+    } else if (!optionsEnded && /^[-+]./.test(arg)) {
+      if (arg.startsWith("-")) {
+        command ||= arg.includes("c");
+        stdin ||= arg.includes("s");
+      }
+      if (VALUED_SHELL_OPTION.test(arg)) index++;
+    } else {
+      operand = index;
     }
-    if (arg.startsWith("--")) {
-      if (arg === "--init-file" || arg === "--rcfile") index++; // the next word is its value
-      continue;
-    }
-    if (isShort(arg) || arg.startsWith("+")) {
-      const letters = arg.replace(/^[-+]+/, "");
-      if (letters.includes("c")) return false;
-      if (letters.includes("s")) stdin = true;
-      if (letters === "o") index++; // `-o option-name`
-      continue;
-    }
-    // A script file (`bash script.sh`), or with `-s` a positional word: either way not stdin.
-    scriptFile = true;
   }
-  return stdin || !scriptFile;
+  return { command, operand, stdin };
+}
+
+/**
+ * True when a shell takes its script from standard input: no `-c` (its script is the word
+ * after that), no script file (`bash script.sh`). `-s` says it outright; a here-doc, a
+ * here-string or a pipe then feeds it.
+ */
+function shellTakesStdin(args: readonly string[]): boolean {
+  const { command, operand, stdin } = shellArgsOf(args);
+  return !command && (stdin || operand === undefined);
 }
 
 /**
@@ -1947,28 +1977,8 @@ export function shellTakesStdin(args: string[]): boolean {
  * Undefined without `-c`.
  */
 function shellCommandString(args: readonly string[]): string | undefined {
-  let commandMode = false;
-  for (let index = 0; index < args.length; index++) {
-    const arg = args[index] ?? "";
-    if (arg === "--") return commandMode ? args[index + 1] : undefined;
-    const redirection = REDIRECTION.exec(arg);
-    if (redirection !== null) {
-      if ((redirection[2] ?? "") === "") index++;
-      continue;
-    }
-    if (arg.startsWith("--")) {
-      if (arg === "--init-file" || arg === "--rcfile") index++;
-      continue;
-    }
-    if (/^[-+][A-Za-z]+$/.test(arg)) {
-      const letters = arg.slice(1);
-      if (arg.startsWith("-") && letters.includes("c")) commandMode = true;
-      if (/[oO]$/.test(letters)) index++; // `-o pipefail`, `-O extglob`: the option's name
-      continue;
-    }
-    return commandMode ? arg : undefined;
-  }
-  return undefined;
+  const { command, operand } = shellArgsOf(args);
+  return command && operand !== undefined ? args[operand] : undefined;
 }
 
 /**

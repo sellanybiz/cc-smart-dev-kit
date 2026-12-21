@@ -5,7 +5,7 @@
 
 import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { resolve } from "node:path";
-import { type Invocation, SHELLS, shellTakesStdin, withoutRedirections } from "../shell/command";
+import { type Invocation, SHELLS, shellArgsOf, withoutRedirections } from "../shell/command";
 import { programName } from "../shell/program-name";
 
 /**
@@ -46,28 +46,11 @@ export interface ScriptRun {
   args: string[];
 }
 
-/** A shell's own options that take the next word as their value (`-o pipefail`, `-O extglob`). */
-const VALUED_SHELL_OPTION = /^[-+][A-Za-z]*[oO]$/;
-
-/** A shell's long options that take the next word as their value. */
-const VALUED_LONG_OPTIONS: ReadonlySet<string> = new Set(["--init-file", "--rcfile"]);
-
 /** The file a shell is given, and the words after it; undefined when it runs no file. */
 function shellScript(args: readonly string[]): ScriptRun | undefined {
-  const plain = withoutRedirections(args);
-  for (let index = 0; index < plain.length; index++) {
-    const arg = plain[index] ?? "";
-    if (arg === "--") {
-      const file = plain[index + 1];
-      return file === undefined ? undefined : { args: plain.slice(index + 2), file };
-    }
-    if (/^-[A-Za-z]*c/.test(arg)) return undefined;
-    if (VALUED_SHELL_OPTION.test(arg) || VALUED_LONG_OPTIONS.has(arg)) index++;
-    else if (!arg.startsWith("-") && !arg.startsWith("+")) {
-      return { args: plain.slice(index + 1), file: arg };
-    }
-  }
-  return undefined;
+  const { command, operand, stdin } = shellArgsOf(args);
+  if (command || stdin || operand === undefined) return undefined;
+  return { args: withoutRedirections(args.slice(operand + 1)), file: args[operand] ?? "" };
 }
 
 /**
@@ -84,7 +67,7 @@ export function scriptRunOf(
 ): ScriptRun | undefined {
   if (invocation.computed) return undefined;
   if (SHELLS.has(invocation.program)) {
-    return shellTakesStdin(invocation.args) ? undefined : shellScript(invocation.args);
+    return shellScript(invocation.args);
   }
   const written = words[invocation.prefix.length];
   if (written === undefined || !written.includes("/")) return undefined;

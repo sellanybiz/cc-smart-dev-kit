@@ -17,6 +17,7 @@ import {
   readingsOf,
   redirectionTargets,
   runsCommandString,
+  shellArgsOf,
   shellSegments,
   shellSteps,
   shortFlags,
@@ -1383,5 +1384,69 @@ describe("runsCommandString: a shell given a command string", () => {
     expect(runsCommandString("zsh", ["-lic"])).toBe(false);
     // Not a shell: its -c is its own.
     expect(runsCommandString("python3", ["-c", "print(1)"])).toBe(false);
+  });
+});
+
+describe("shellArgsOf: the one walk over a shell's own words", () => {
+  test.each([
+    // operand: the script file, past every option and the value an option takes.
+    [["x.sh", "tsc"], { command: false, operand: 0, stdin: false }],
+    [["-e", "x.sh"], { command: false, operand: 1, stdin: false }],
+    [["-eo", "pipefail", "x.sh"], { command: false, operand: 2, stdin: false }],
+    [["-e", "-o", "pipefail", "x.sh"], { command: false, operand: 3, stdin: false }],
+    [["+o", "pipefail", "x.sh"], { command: false, operand: 2, stdin: false }],
+    [["-O", "extglob", "x.sh"], { command: false, operand: 2, stdin: false }],
+    [["--rcfile", "x", "y.sh"], { command: false, operand: 2, stdin: false }],
+    [["--init-file", "x", "y.sh"], { command: false, operand: 2, stdin: false }],
+    [["--norc", "--login", "x.sh"], { command: false, operand: 2, stdin: false }],
+    [["2>/dev/null", "x.sh"], { command: false, operand: 1, stdin: false }],
+    [["2>", "log", "x.sh"], { command: false, operand: 2, stdin: false }],
+    // `--` ends the options: what follows is the operand, even when it looks like one.
+    [["--", "x.sh", "-c"], { command: false, operand: 1, stdin: false }],
+    [["-e", "--", "-x.sh"], { command: false, operand: 2, stdin: false }],
+    // The words after the operand are the script's own: its `-c` and `-s` are not the shell's.
+    [["x.sh", "-c", "y"], { command: false, operand: 0, stdin: false }],
+    [["x.sh", "-s"], { command: false, operand: 0, stdin: false }],
+    // `-c`: the operand is the command string, wherever `-c` stands among the options.
+    [["-c", "tsc"], { command: true, operand: 1, stdin: false }],
+    [["-ec", "tsc"], { command: true, operand: 1, stdin: false }],
+    [["-O", "extglob", "-c", "tsc"], { command: true, operand: 3, stdin: false }],
+    [["-c", "--", "tsc"], { command: true, operand: 2, stdin: false }],
+    [["-c"], { command: true, operand: undefined, stdin: false }],
+    // Standard input: `-s`, a bare `-`, a here-doc.
+    [["-s", "tsc"], { command: false, operand: 1, stdin: true }],
+    [["-"], { command: false, operand: undefined, stdin: true }],
+    [["-", "tsc"], { command: false, operand: 1, stdin: true }],
+    [["--"], { command: false, operand: undefined, stdin: false }],
+    [["<<EOF"], { command: false, operand: undefined, stdin: true }],
+    [["x.sh", "<<EOF"], { command: false, operand: 0, stdin: true }],
+    [["<<<", "tsc"], { command: false, operand: undefined, stdin: true }],
+    [[], { command: false, operand: undefined, stdin: false }],
+  ])("%j", (args, expected) => {
+    expect(shellArgsOf(args)).toEqual(expected);
+  });
+});
+
+describe("a shell fed by a pipe: its options are read as shellArgsOf reads them", () => {
+  const written = "printf 'tsc --noEmit'";
+  test.each([
+    ["bash", ["-eo", "pipefail"]],
+    ["bash", ["-O", "extglob"]],
+    ["bash", ["--rcfile", "my.rc"]],
+    ["bash", ["--norc", "-"]],
+    ["bash", ["-s"]],
+    ["sh", []],
+  ])("%s %j reads the text piped into it", (program, args) => {
+    expect(nestedCommand(program, args, written)).toBe("tsc --noEmit");
+  });
+
+  test.each([
+    ["bash", ["x.sh"]],
+    ["bash", ["-eo", "pipefail", "x.sh"]],
+    ["bash", ["-O", "extglob", "x.sh"]],
+    ["bash", ["--", "x.sh"]],
+    ["bash", ["x.sh", "-s"]],
+  ])("%s %j runs a file: the pipe is its standard input, not its script", (program, args) => {
+    expect(nestedCommand(program, args, written)).toBeUndefined();
   });
 });
