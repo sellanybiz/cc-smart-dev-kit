@@ -1546,17 +1546,19 @@ hold for** (`CLAUDE_TARGET_RULES`; the version read from the id by `claudeVersio
 A target gets the row of its family with the highest version at or below its own, so a
 newer version gets the newest rules with no change here. A version below every row, an id
 with no version, and a family with no row get the body with only `model` changed. The rows
-come from Anthropic's docs, read 2026-10-17: the per-model table in
-platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting, the extended
-thinking page ("Claude 4.7 and later models … reject" a budget; 4.5 and earlier refuse
-`adaptive`), and the migration guides of Sonnet 5.5, Opus 5.5, Haiku 5.5 and Fable 5.1. Fable 5.2's [migration guide](https://platform.claude.com/docs/en/models/fable-5-2/migration-guide), read 2026-11-11, adds its sampling row. The
-[Sonnet 5.6](https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide) and
-[Opus 5.6](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide) migration
-guides and the [turn-off thinking page](https://platform.claude.com/docs/en/build-with-claude/thinking/turn-off)
-(`between_tools` is Sonnet 5.5's alone), read 2026-12-22, add Sonnet 5.6's row: it always
-thinks. Opus 5.6 has no row of its own, since its thinking and tool-choice rules are Opus
-5.5's. A newer version that changes a rule shows in the WARN line with Anthropic's reason,
-and its row changes then.
+come from Anthropic's docs. Which `thinking.type` each model refuses is the per-model
+table in platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration,
+read 2026-12-22 (`between_tools` is Sonnet 5.5's alone). The rest was read 2026-10-17: the
+extended thinking page ("Claude 4.7 and later models … reject" a budget; 4.5 and earlier
+refuse `adaptive`), and the migration guides of Sonnet 5.5, Opus 5.5, Haiku 5.5 and Fable
+5.1. Fable 5.2's [migration
+guide](https://platform.claude.com/docs/en/models/fable-5-2/migration-guide), read
+2026-11-11, adds its sampling row. The [Sonnet
+5.6](https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide) and [Opus
+5.6](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide) migration
+guides, read 2026-12-22, add Sonnet 5.6's row: it always thinks. Opus 5.6 has no row of
+its own, since its thinking and tool-choice rules are Opus 5.5's. A newer version that
+changes a rule shows in the WARN line with Anthropic's reason, and its row changes then.
 
 | Field as sent | changed for | becomes |
 |---|---|---|

@@ -772,10 +772,11 @@ interface ClaudeTargetRules {
  * family with the highest `since` at or below its own version, so a newer version needs no
  * change here; a version below every row of its family, an id with no version, and a family
  * with no row get the body as Claude Code built it (only `model` changes). Only what
- * Anthropic's docs state is here. Sources, read 2026-10-17:
- *   - platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting (the per-model
- *     table: which `thinking.type` each model refuses; `between_tools` on Sonnet 5.5 only;
- *     `disabled` on Opus 5 and Haiku 5.5 only at effort `high` or below);
+ * Anthropic's docs state is here. Which `thinking.type` each model refuses, read 2026-12-22
+ * (`between_tools` is Sonnet 5.5's alone; Opus 5 and Haiku 5.5 take `disabled` only at effort
+ * `high` or below):
+ * https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration
+ * Sources, read 2026-10-17:
  *   - platform.claude.com/docs/en/build-with-claude/extended-thinking ("Claude 4.7 and later
  *     models ... reject" a budget; 4.5 and earlier refuse `adaptive`, so a budget stays there);
  *   - the migration guides of Sonnet 5.5, Opus 5.5 and Haiku 5.5 (the sampling fields; a
@@ -786,8 +787,6 @@ interface ClaudeTargetRules {
  * Sonnet 5.6 always thinks; Opus 5.6 keeps Opus 5.5's rules (read 2026-12-22):
  * https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide
  * https://platform.claude.com/docs/en/models/opus-5-6/migration-guide
- * `between_tools` is still Sonnet 5.5's alone (read 2026-12-22):
- * https://platform.claude.com/docs/en/build-with-claude/thinking/turn-off
  * A rule a newer version changes shows in the WARN line with Anthropic's reason; its row
  * changes then.
  */
