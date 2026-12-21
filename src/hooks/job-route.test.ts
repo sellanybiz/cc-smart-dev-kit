@@ -1950,6 +1950,49 @@ describe("a heavy run handed to a script file is refused with the line to send",
     );
   });
 
+  it("a wrapper beside another heavy run is the mix refusal, and each part then goes on its own line", () => {
+    for (const line of ["tsc --noEmit && ./scripts/x.sh vitest run", "tsc && ./scripts/x.sh tsc"]) {
+      const reason = reasonOf(line);
+      expect([line, reason]).toEqual([line, expect.stringContaining("beside other commands (")]);
+      expect(reason).not.toContain("hands heavy work");
+    }
+    expect(reasonOf("tsc --noEmit && ./scripts/x.sh vitest run")).toContain(
+      "heavy work (tsc: tsc --noEmit) beside other commands (./scripts/x.sh vitest run)",
+    );
+    // Sent apart, the first is queued whole and the second is named with the queue's words.
+    expect(namedBy("./scripts/x.sh vitest run")).toBe(
+      `./scripts/x.sh ${LAUNCHER} job run --kind test:run -- vitest run`,
+    );
+    expect(decision(answerTo("tsc --noEmit")).updatedInput?.command).toContain(
+      `${LAUNCHER} job run --kind tsc -- `,
+    );
+  });
+
+  it("the named line of a wrapper beside heavy work is the mix refusal too: the other run does not run raw", () => {
+    const named = `tsc --noEmit && ./scripts/x.sh ${LAUNCHER} job run --kind test:run -- vitest run`;
+    const reason = reasonOf(named);
+    expect(reason).toContain("heavy work (tsc: tsc --noEmit) beside other commands (");
+    expect(reason).toContain("already runs through the job queue");
+    // The lone named line stays silent.
+    expect(answerTo(`./scripts/x.sh ${LAUNCHER} job run --kind test:run -- vitest run`)).toEqual(
+      {},
+    );
+  });
+
+  it("a queue command beside heavy work that is not queued is the mix refusal, in either order", () => {
+    const queued = `${LAUNCHER} job run --kind tsc -- tsc`;
+    for (const line of [`${queued} && bun test`, `bun test && ${queued}`]) {
+      const reason = reasonOf(line);
+      expect([line, reason]).toEqual([line, expect.stringContaining("already runs through")]);
+    }
+    expect(reasonOf(`${queued} && bun test`)).toContain(
+      "heavy work (test:run: bun test) beside other commands (",
+    );
+    // The queue's line alone, with a cd, glue and a filter, is left alone.
+    expect(answerTo(`cd app && ${queued} 2>&1 | tail -5`)).toEqual({});
+    expect(answerTo(queued)).toEqual({});
+  });
+
   it("words the queue cannot take name their own command, never the wrapper", () => {
     expect(answerTo("./scripts/x.sh sudo tsc")).toEqual({});
     const reason = reasonOf("./scripts/x.sh bash -c 'tsc && rm x'");

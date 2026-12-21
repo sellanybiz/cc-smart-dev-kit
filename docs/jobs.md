@@ -348,9 +348,15 @@ for a slot (it may keep a `cd` before it, a redirection, `echo` or `printf` arou
 pipe into `tail`, `head` or `grep` with plain words and no file for the reader), then run the
 other commands in a separate call. To keep an exit code on one line, the reason names the form
 `{ cmd; echo "exit $?"; } 2>&1 | tail -20`, which is queued. A refusal is a deny whoever is away: the session reads the
-fix and retries, so nothing is parked. These lines are no mix, and stay as they were:
+fix and retries, so nothing is parked. The queue's own command is one of the commands that
+cannot ride along: `job run --kind tsc -- tsc && bun test` runs `bun test` raw, and the queue
+cannot take the whole line (a job inside a job waits for the slot its parent holds). So it is a
+mix too, naming the `job run` command as the other one, and the reason says why. The queued mark
+belongs to the command that runs `job run`, never to the line: one queued command hides no heavy
+run beside it. These lines are no mix, and stay as they were:
 
-- a **light run** (named files, print-only), a **watch run**, and a line that **queues itself**,
+- a **light run** (named files, print-only), a **watch run**, and a line whose every heavy run
+  is **queued already** (`job run …` alone, with a `cd`, an assignment, glue or a filter),
   because they take no slot;
 - a line whose only non-glue command sits in a **package script's body**, or in shells nested
   too deep: the person cannot split it off their own line, so the hook does not blame them;
@@ -386,7 +392,11 @@ command instead (`job run --kind <kind> -- <shell> -c '…'`), as for any line.
 The line is asked after the rewrite and before the mixed-line refusal. It must be a line the queue
 could take whole if the script were a heavy command: every other command in it is heavy, a `cd`,
 an assignment or glue. Beside another command (`bash x.sh tsc && git status`) it is the mixed
-refusal, and it names `git status`, never the wrapper. When the wrapper's own words cannot be
+refusal, and it names `git status`, never the wrapper. It must also hold **all** the line's heavy
+work: beside another heavy run (`tsc --noEmit && ./b.sh vitest run`) the named line would leave
+that run raw, so the line is a mixed refusal that names both parts, to be sent on separate
+lines, each of which the route takes or names. The named line itself (`tsc --noEmit && ./b.sh
+"$HOME/…" job run --kind test:run -- vitest run`) is the same mix: `tsc` is not queued. When the wrapper's own words cannot be
 queued, their verdict is the line's, as if they were the line: `./x.sh sudo tsc` (work as another
 user) runs raw, and `./x.sh bash -c 'tsc && rm x'` is a mixed refusal that names `rm x`. A script
 whose own text runs `job run` queues itself and is left alone (§ The classifier). A wrapper in a
@@ -977,6 +987,8 @@ route and in `job run` alike. A project's own rule that names the shell or the p
 or by forwarding its words to a script that does (to the depth `MAX_NESTING` allows), the step
 queues itself: no refusal, no hook queue, no nesting. The mark belongs to that step, never to the
 rest of the line: `./q.sh tsc && bun test` is still a mix, and names `bun test` as the heavy run.
+A literal `job run` command is marked the same way: each heavy run it holds is queued
+(`Found.queued`), and another heavy run of the line is weighed as if it stood alone.
 The path is read from the folder the line runs in, after a `cd`; a `~/` is filled in from the
 home of the hook (or of `job run`). A script's text is read once for each route call.
 
