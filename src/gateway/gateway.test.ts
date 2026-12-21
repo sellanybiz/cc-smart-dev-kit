@@ -2554,7 +2554,7 @@ describe("a slot's Claude target: only the fields it refuses change", () => {
       changes: [],
     });
     expect(requestForClaudeFallback(accepted, "claude-sonnet-5-5").body).toBe(accepted);
-    // A version older than every rule of its family: unchanged, whatever it carries.
+    // A version older than every rule of its family: it takes all of these.
     const body = refusedBody("cc-smart-dev-kit-worker");
     expect(requestForClaudeFallback(body, "claude-haiku-4-5").body).toBe(body);
   });
@@ -2582,11 +2582,13 @@ describe("a slot's Claude target: only the fields it refuses change", () => {
     // 4.6 takes both modes and thinking off.
     expect(changes(budget, "claude-sonnet-4-6")).toEqual([]);
     expect(changes(off, "claude-opus-4-6")).toEqual([]);
-    // 4.7 and later refuse a budget; Opus 4.7 / 4.8 and Sonnet 5 still take thinking off.
+    // 4.7 and later refuse a budget and the sampling fields; Opus 4.7 / 4.8 and Sonnet 5 still
+    // take thinking off and a forced tool choice.
+    const sampled = ["temperature left out", "top_k left out"];
     for (const target of ["claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5"]) {
       expect(changes(budget, target)).toEqual(["thinking enabled (budget) -> adaptive"]);
       expect(changes(off, target)).toEqual([]);
-      expect(changes(forced, target)).toEqual([]);
+      expect(changes(forced, target)).toEqual(sampled);
     }
     // Opus 5 and Haiku 5.5 take thinking off at effort high or below only.
     for (const target of ["claude-opus-5", "claude-haiku-5-5"]) {
@@ -2597,7 +2599,7 @@ describe("a slot's Claude target: only the fields it refuses change", () => {
       });
       expect(changes(off, target)).toEqual(["effort max -> high (thinking off)"]);
     }
-    // Haiku 5.5 refuses the sampling fields, and takes a forced tool choice.
+    // Haiku 5.5 takes a forced tool choice.
     expect(requestForClaudeFallback(forced, "claude-haiku-5-5").body).toEqual({
       model: "w",
       tool_choice: { type: "any" },
@@ -2607,9 +2609,10 @@ describe("a slot's Claude target: only the fields it refuses change", () => {
       model: "w",
       output_config: { effort: "max" },
     });
-    expect(changes(forced, "claude-fable-5")).toEqual([]);
+    expect(changes(forced, "claude-fable-5")).toEqual(sampled);
     expect(changes(forced, "us.anthropic.claude-fable-5-1-20261001-v1:0")).toEqual([
       "tool_choice any -> auto",
+      ...sampled,
     ]);
     // A date suffix, [1m] and a newer version read as their version; no version, no rule.
     expect(changes(off, "claude-sonnet-5-5-20261001[1m]")).toEqual([
@@ -2686,10 +2689,75 @@ describe("a slot's Claude target: only the fields it refuses change", () => {
     },
   );
 
+  it.each([
+    // Thinking off only up to effort `high`.
+    ["claude-opus-5", "high"],
+    ["claude-haiku-5-5", "high"],
+    // Thinking off at any effort.
+    ["claude-opus-4-7", "xhigh"],
+    ["claude-opus-4-8", "xhigh"],
+    ["claude-sonnet-5", "xhigh"],
+    // Older than every rule of its family.
+    ["claude-opus-4-6", "xhigh"],
+    ["claude-sonnet-4-6", "xhigh"],
+    ["claude-opus-4-5-20251101", "xhigh"],
+    ["claude-haiku-4-5-20251001", "xhigh"],
+  ])("between_tools to %s becomes disabled, effort xhigh sent as %s", (target, effort) => {
+    const body = {
+      model: "w",
+      output_config: { effort: "xhigh" },
+      thinking: { type: "between_tools" },
+    };
+    const out = requestForClaudeFallback(body, target);
+    expect(out.body).toEqual({
+      model: "w",
+      output_config: { effort },
+      thinking: { type: "disabled" },
+    });
+    expect(out.changes[0]).toBe("thinking between_tools -> disabled");
+  });
+
+  it.each(["claude-mythos-5", "claude-opus-latest"])(
+    "between_tools to %s, whose family or version is not read, is sent as it came",
+    (target) => {
+      const body = { model: "w", thinking: { type: "between_tools" } };
+      expect(requestForClaudeFallback(body, target).body).toBe(body);
+    },
+  );
+
+  it.each([
+    "claude-opus-4-7",
+    "claude-opus-4-8",
+    "claude-opus-5",
+    "claude-sonnet-5",
+    "claude-haiku-5",
+    "claude-fable-5",
+    "claude-fable-5-1",
+  ])("%s refuses the sampling fields: they are left out", (target) => {
+    const body = { model: "w", temperature: 0.2, top_k: 5, top_p: 0.9 };
+    const out = requestForClaudeFallback(body, target);
+    expect(out.body).toEqual({ model: "w" });
+    expect(out.changes).toEqual(["temperature left out", "top_p left out", "top_k left out"]);
+  });
+
   it("Claude Sonnet 5.5 keeps between_tools as Claude Code sent it", () => {
-    const body = { model: "w", thinking: { type: "between_tools" } };
+    const body = { model: "w", temperature: 1, thinking: { type: "between_tools" } };
     expect(requestForClaudeFallback(body, "claude-sonnet-5-5").body).toBe(body);
   });
+
+  it.each(["claude-opus-4-6", "claude-sonnet-4-6"])(
+    "%s keeps its sampling fields and thinking off",
+    (target) => {
+      const body = {
+        model: "w",
+        temperature: 0.2,
+        thinking: { type: "disabled" },
+        top_k: 5,
+        top_p: 0.9,
+      };
+      expect(requestForClaudeFallback(body, target).body).toBe(body);
+    },
+  );
 
   it("Claude Sonnet 5.6: a thinking budget becomes adaptive", () => {
     const body = { model: "w", thinking: { budget_tokens: 4000, type: "enabled" } };

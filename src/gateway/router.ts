@@ -755,9 +755,10 @@ interface ClaudeTargetRules {
   /** `thinking: {type: "enabled", budget_tokens}` → `{type: "adaptive"}`. */
   budgetToAdaptive: boolean;
   /**
-   * What `thinking: {type: "disabled"}` becomes: `between_tools` (effort at most `high`),
-   * `left out` (thinking is always on: `between_tools` goes too), `capped` (kept, effort at
-   * most `high`), or null (the target takes it as it is).
+   * What asking for thinking off becomes. `between_tools`: the one target that takes
+   * `{type: "between_tools"}`, and `disabled` becomes it (effort at most `high`). Every other
+   * refuses that value, so it is read as `disabled` there: `left out` (thinking is always
+   * on), `capped` (`disabled`, effort at most `high`), or null (`disabled` at any effort).
    */
   thinkingOff: "between_tools" | "capped" | "left out" | null;
   /** A forced `tool_choice` (`any` / `tool`) → `auto`. */
@@ -770,20 +771,18 @@ interface ClaudeTargetRules {
  * What a slot's `claude-…` target refuses with a 400, by the target's FAMILY (`claudeFamily`)
  * and the first VERSION a rule set holds for (`claudeVersion`). A target gets the row of its
  * family with the highest `since` at or below its own version, so a newer version needs no
- * change here; a version below every row of its family, an id with no version, and a family
- * with no row get the body as Claude Code built it (only `model` changes). Only what
- * Anthropic's docs state is here. Which `thinking.type` each model refuses, read 2026-12-22
+ * change here; a version below every row of its family gets `BEFORE_EVERY_ROW`; an id with no
+ * version, and a family with no row, get the body as Claude Code built it (only `model`
+ * changes). Only what Anthropic's docs state is here. Which `thinking.type` each model refuses
  * (`between_tools` is Sonnet 5.5's alone; Opus 5 and Haiku 5.5 take `disabled` only at effort
- * `high` or below):
+ * `high` or below) and the sampling fields (4.7 and later take `temperature` only at 1,
+ * `top_p` only at 0.99 and no `top_k`), read 2026-12-22:
  * https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration
  * Sources, read 2026-10-17:
  *   - platform.claude.com/docs/en/build-with-claude/extended-thinking ("Claude 4.7 and later
  *     models ... reject" a budget; 4.5 and earlier refuse `adaptive`, so a budget stays there);
- *   - the migration guides of Sonnet 5.5, Opus 5.5 and Haiku 5.5 (the sampling fields; a
- *     forced `tool_choice` on Sonnet and Opus 5.5) and of Fable 5.1 (a forced `tool_choice`,
- *     which Fable 5 still takes).
- * Fable 5.2 also refuses sampling fields (read 2026-11-11):
- * https://platform.claude.com/docs/en/models/fable-5-2/migration-guide
+ *   - the migration guides of Sonnet 5.5 and Opus 5.5 (a forced `tool_choice`) and of Fable
+ *     5.1 (a forced `tool_choice`, which Fable 5 still takes).
  * Sonnet 5.6 always thinks; Opus 5.6 keeps Opus 5.5's rules (read 2026-12-22):
  * https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide
  * https://platform.claude.com/docs/en/models/opus-5-6/migration-guide
@@ -798,7 +797,7 @@ const CLAUDE_TARGET_RULES: Readonly<
       rules: {
         budgetToAdaptive: true,
         forcedToolChoice: false,
-        sampling: false,
+        sampling: true,
         thinkingOff: "left out",
       },
       since: { major: 5, minor: 0 },
@@ -807,19 +806,10 @@ const CLAUDE_TARGET_RULES: Readonly<
       rules: {
         budgetToAdaptive: true,
         forcedToolChoice: true,
-        sampling: false,
-        thinkingOff: "left out",
-      },
-      since: { major: 5, minor: 1 },
-    },
-    {
-      rules: {
-        budgetToAdaptive: true,
-        forcedToolChoice: true,
         sampling: true,
         thinkingOff: "left out",
       },
-      since: { major: 5, minor: 2 },
+      since: { major: 5, minor: 1 },
     },
   ],
   haiku: [
@@ -827,7 +817,7 @@ const CLAUDE_TARGET_RULES: Readonly<
       rules: {
         budgetToAdaptive: true,
         forcedToolChoice: false,
-        sampling: false,
+        sampling: true,
         thinkingOff: null,
       },
       since: { major: 4, minor: 7 },
@@ -847,7 +837,7 @@ const CLAUDE_TARGET_RULES: Readonly<
       rules: {
         budgetToAdaptive: true,
         forcedToolChoice: false,
-        sampling: false,
+        sampling: true,
         thinkingOff: null,
       },
       since: { major: 4, minor: 7 },
@@ -856,7 +846,7 @@ const CLAUDE_TARGET_RULES: Readonly<
       rules: {
         budgetToAdaptive: true,
         forcedToolChoice: false,
-        sampling: false,
+        sampling: true,
         thinkingOff: "capped",
       },
       since: { major: 5, minor: 0 },
@@ -876,7 +866,7 @@ const CLAUDE_TARGET_RULES: Readonly<
       rules: {
         budgetToAdaptive: true,
         forcedToolChoice: false,
-        sampling: false,
+        sampling: true,
         thinkingOff: null,
       },
       since: { major: 4, minor: 7 },
@@ -902,12 +892,24 @@ const CLAUDE_TARGET_RULES: Readonly<
   ],
 };
 
-/** The rules for one Claude target (`CLAUDE_TARGET_RULES`); null when none apply. */
+/**
+ * A known family at a version below every row of it (4.6 and older): it takes a budget, a
+ * forced tool choice, the sampling fields and `disabled` as sent, and refuses only
+ * `between_tools`.
+ */
+const BEFORE_EVERY_ROW: ClaudeTargetRules = {
+  budgetToAdaptive: false,
+  forcedToolChoice: false,
+  sampling: false,
+  thinkingOff: null,
+};
+
+/** The rules for one Claude target; null when its family or version is not read. */
 function claudeTargetRules(model: string): ClaudeTargetRules | null {
   const family = claudeFamily(model);
   const version = claudeVersion(model);
   if (family === null || version === null) return null;
-  let found: ClaudeTargetRules | null = null;
+  let found = BEFORE_EVERY_ROW;
   for (const row of CLAUDE_TARGET_RULES[family] ?? []) {
     if (versionAtLeast(version, row.since)) found = row.rules;
   }
@@ -925,19 +927,22 @@ const ABOVE_HIGH = new Set(["max", "xhigh"]);
  * field the Claude target refuses: Claude Sonnet 5.5 answers 400 to
  * `thinking: {type: "disabled"}`, which Claude Code sends to turn reasoning off for short
  * background calls. Without this, a slot that falls back to Claude after its affordable targets
- * fail answers 400 instead. So, for a target with rules (`claudeTargetRules`) only, each
- * refused field gets the nearest value the target accepts:
+ * fail answers 400 instead. So, for a target whose family and version are read
+ * (`claudeTargetRules`), each refused field gets the nearest value the target accepts:
  *   - `thinking: {type: "disabled"}` → `{type: "between_tools"}` (Sonnet 5.5; at effort
  *     `xhigh` / `max` the effort becomes `high`, the highest it takes with thinking off);
  *     or no `thinking` field (Opus 5.5, Sonnet 5.6, Fable: thinking is always on), and, with
  *     no effort named, `output_config.effort: "low"`, the nearest to no thinking; or kept,
  *     with an effort above `high` made `high` (Opus 5, Haiku 5.5);
- *   - `thinking: {type: "between_tools"}` → the same, for a target that always thinks;
+ *   - `thinking: {type: "between_tools"}`, which only Sonnet 5.5 takes → no `thinking` field
+ *     as above for a target that always thinks, else `{type: "disabled"}`, the effort made
+ *     `high` where `disabled` takes no more;
  *   - `thinking: {type: "enabled", budget_tokens}` → `{type: "adaptive"}`, its `display`
  *     kept (4.7 and later);
  *   - `tool_choice` `any` or `tool` → `{type: "auto"}`, its `disable_parallel_tool_use`
  *     kept;
- *   - a `temperature` other than 1, any `top_p`, any `top_k` → left out (the default).
+ *   - a `temperature` other than 1, any `top_p`, any `top_k` → left out, the default (4.7
+ *     and later).
  * Nothing else changes: not `system`, not a message, not a tool, not the field order.
  * The router never calls it for auto mode's safety check (`guard`): the check stays as
  * Claude Code ships it.
@@ -965,14 +970,11 @@ export function requestForClaudeFallback(
     }
   };
   const thinking = body.thinking;
-  if (
-    isJsonObject(thinking) &&
-    (thinking.type === "disabled" ||
-      (thinking.type === "between_tools" && rules.thinkingOff === "left out"))
-  ) {
+  const type = isJsonObject(thinking) ? thinking.type : undefined;
+  if (type === "disabled" || (type === "between_tools" && rules.thinkingOff !== "between_tools")) {
     if (rules.thinkingOff === "left out") {
       delete out.thinking;
-      changes.push(`thinking ${thinking.type} -> left out (always on)`);
+      changes.push(`thinking ${type} -> left out (always on)`);
       // Thinking cannot be off; effort is the one control of its depth. With none named,
       // `low` is the nearest to "off" (the Opus 5.5 migration guide's own before/after).
       const outputConfig = isJsonObject(body.output_config) ? body.output_config : undefined;
@@ -984,8 +986,12 @@ export function requestForClaudeFallback(
       out.thinking = { type: "between_tools" };
       changes.push("thinking disabled -> between_tools");
       capEffort("");
-    } else if (rules.thinkingOff === "capped") {
-      capEffort(" (thinking off)");
+    } else {
+      if (type === "between_tools") {
+        out.thinking = { type: "disabled" };
+        changes.push("thinking between_tools -> disabled");
+      }
+      if (rules.thinkingOff === "capped") capEffort(" (thinking off)");
     }
   } else if (isJsonObject(thinking) && thinking.type === "enabled" && rules.budgetToAdaptive) {
     out.thinking =

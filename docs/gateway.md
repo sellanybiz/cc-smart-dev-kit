@@ -1544,16 +1544,15 @@ message or a tool. Its rules are kept **by the target's family and the first ver
 hold for** (`CLAUDE_TARGET_RULES`; the version read from the id by `claudeVersion`:
 `claude-opus-4-5-20251101` is 4.5, `claude-sonnet-5` is 5.0, `claude-3-5-haiku-…` is 3.5).
 A target gets the row of its family with the highest version at or below its own, so a
-newer version gets the newest rules with no change here. A version below every row, an id
-with no version, and a family with no row get the body with only `model` changed. The rows
-come from Anthropic's docs. Which `thinking.type` each model refuses is the per-model
-table in platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration,
-read 2026-12-22 (`between_tools` is Sonnet 5.5's alone). The rest was read 2026-10-17: the
-extended thinking page ("Claude 4.7 and later models … reject" a budget; 4.5 and earlier
-refuse `adaptive`), and the migration guides of Sonnet 5.5, Opus 5.5, Haiku 5.5 and Fable
-5.1. Fable 5.2's [migration
-guide](https://platform.claude.com/docs/en/models/fable-5-2/migration-guide), read
-2026-11-11, adds its sampling row. The [Sonnet
+newer version gets the newest rules with no change here. A version below every row of its
+family (4.6 and older) loses only `between_tools`. An id with no version, and a family
+with no row, get the body with only `model` changed. The rows come from Anthropic's docs.
+Which `thinking.type` each model refuses is the per-model table in
+platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration, read
+2026-12-22 (`between_tools` is Sonnet 5.5's alone), and so are the sampling fields in that
+page's sampling table (4.7 and later). The rest was read 2026-10-17: the extended thinking
+page ("Claude 4.7 and later models … reject" a budget; 4.5 and earlier refuse `adaptive`),
+and the migration guides of Sonnet 5.5, Opus 5.5, Haiku 5.5 and Fable 5.1. The [Sonnet
 5.6](https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide) and [Opus
 5.6](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide) migration
 guides, read 2026-12-22, add Sonnet 5.6's row: it always thinks. Opus 5.6 has no row of
@@ -1565,10 +1564,11 @@ changes a rule shows in the WARN line with Anthropic's reason, and its row chang
 | `thinking: {type: "disabled"}` | Sonnet 5.5 only | `{type: "between_tools"}` (its "thinking off"); an effort of `xhigh` or `max` becomes `high`, the highest it takes with thinking off |
 | `thinking: {type: "disabled"}` or `{type: "between_tools"}` | Sonnet 5.6 and later, Opus 5.5 and later, Fable 5 and later | no `thinking` field (they always think); with no effort named, `output_config.effort: "low"`, the nearest to no thinking (the guides' own before / after); a named effort is kept |
 | `thinking: {type: "disabled"}` | Opus 5, Haiku 5.5 and later | kept; an effort of `xhigh` or `max` becomes `high` (they take thinking off only up to `high`) |
+| `thinking: {type: "between_tools"}` | Opus 5 to 5.4, Haiku 5.5 and later | `{type: "disabled"}`; an effort of `xhigh` or `max` becomes `high` |
+| | Sonnet 5.4 and older, Opus 4.8 and older, Haiku 5.4 and older | `{type: "disabled"}`, the effort as sent |
 | `thinking: {type: "enabled", budget_tokens}` | every family, 4.7 and later | `{type: "adaptive"}`, `display` kept |
-| `temperature` other than 1, `top_p`, `top_k` | Fable 5.2 and later | left out, using the defaults (Fable 5.2 migration guide) |
 | `tool_choice` `any` or `tool` | Sonnet 5.5, Opus 5.5, Fable 5.1, and later | `{type: "auto"}`, `disable_parallel_tool_use` kept |
-| `temperature` other than 1, any `top_p`, any `top_k` | Sonnet 5.5, Opus 5.5, Haiku 5.5, and later | left out (the default) |
+| `temperature` other than 1, any `top_p`, any `top_k` | every family, 4.7 and later | left out (the default) |
 
 A forced `tool_choice` that becomes `auto` lets the model answer without calling the
 tool: the request then gets a text answer where Claude Code wanted a tool call.
