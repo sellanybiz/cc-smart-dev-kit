@@ -172,30 +172,38 @@ behaviour), `CHANGELOG.md`, `plugin/dist/`.
   stepped over; `bash -O extglob x.sh tsc` too. An unknown option starting with `-` is a flag.
 - **No arguments** (`bash x.sh`, `./x.sh`): nothing to read; unchanged.
 - **Arguments that are not a command** (`./deploy.sh build prod`, `./release.sh vitest`): the
-  script does not run `"$@"`, so its words are not read — null. A script that shifts off a mode
-  word before `"$@"` (`./x.sh fast tsc`) is read whole: `fast` is no tool — null (a miss,
-  written in `docs/jobs.md`).
-- **Wrapper that queues itself** (`bash scripts/ci/run-queued.sh tsc -- bun run tsc`): body runs
-  `job run` → queued → no refusal, no hook queue, no nesting off Linux.
-- **Script file missing or unreadable, binary, or larger than the cap**: not queued; arguments read.
+  script does not run `"$@"`, so its words are not read — null. A script that changes its words
+  before running them (`shift`, `set --`, `getopts`, `${@:2}`, `args=("$@")`) or hands `"$@"` to
+  another program (`sudo "$@"`, `"$dir/other.sh" "$@"`) is no plain wrapper: null, a miss written
+  in `docs/jobs.md` § Limits (review round 2: the named line would hand the kit's words to it).
+- **Wrapper that queues itself** (`bash scripts/ci/run-queued.sh tsc -- bun run tsc`): its body's
+  `job run` holds `"$@"` → that step is queued → no refusal, no hook queue, no nesting off Linux.
+  The mark is the step's, never the line's: other heavy work beside it is refused as a mix.
+- **Script file missing or unreadable, binary, or larger than the cap**: not a plain wrapper;
+  its words are not read — null, as in 7.1.1.
 - **Wrapper in a package script's body** (`"lint:mem": "bash peak.sh bun run lint:typed"`): the
   body walk finds the run; the call is heavy work the person cannot split (existing rule), so
   `bun run lint:mem` is queued whole as today's package scripts are.
-- **Wrapper beside another command** (`bash x.sh tsc && git status`): mixed refusal naming
-  `git status`; split, then the wrapper alone gets the wrapped refusal.
-- **Wrapper piped into a filter** (`bash x.sh tsc 2>&1 | tail -40`): the filter stays outside
-  the named line, as for any routed line.
-- **The session sends the named line**: it runs `job run`, so the route is silent.
+- **Wrapper beside another command** (`bash x.sh tsc && git status`, `tsc && ./x.sh vitest
+  run`): mixed refusal naming the other command; split, then the wrapper alone gets the wrapped
+  refusal. The wrapped refusal needs every heavy run of the line in the one wrapper step.
+- **Wrapper piped into a filter** (`bash x.sh tsc 2>&1 | tail -40`): the filter stays where it
+  was, after the heavy words.
+- **The session sends the named line**: the script's words are a `job run` line, so the route
+  is silent. A wrapper step written across lines (`\` then a newline) is named on one line.
+- **The person's Bash rules**: a rule on the script (`Bash(bash x.sh *)`) matches the named line
+  as it matched the raw one; a rule that spells out the script's words does not.
 - **Wrapper inside `bash -c '…'` or behind `time`/`nice`**: the inner line is scanned as before,
   so the same rule applies one level down; depth stays under `MAX_NESTING`.
 - **Wrapper run as another user** (`sudo ./x.sh tsc`): the other-user rule comes first; raw.
 - **Runner wrapping a wrapper** (`watch ./x.sh tsc`): the runner refusal comes first; unchanged.
 - **PowerShell**: `powerShellDenial` reads the Bash line; a wrapper there is heavy and refused as
   any heavy PowerShell line is. Windows paths with `\` are no `/` word; `.\x.ps1` is out of scope.
-- **Light judgement**: a wrapped run is `compound`, never light, so `./x.sh vitest run a.test.ts`
-  takes a slot (the script may do more).
-- **Performance**: one file read per wrapper step, capped in size; the 64 KB line budget in
-  `job-route.test.ts` still holds.
+- **Light judgement** (review round 2): the named line hands only the words to `job run`, which
+  starts light or print-only words at once, so the route stays silent for them too
+  (`./x.sh tsc --version`): both judge the same words the same way.
+- **Performance**: one file read per script per call (a per-call cache), capped in size; the
+  64 KB line budget in `job-route.test.ts` still holds.
 - **Security / secrets**: the file is read, never run; nothing is printed from it.
 - **Data, money, permissions, schema, UI, concurrency**: none touched.
 
@@ -220,8 +228,9 @@ is a new version). No stored state, no setting, no migration.
 ## How we prove it
 
 - **The failing test first:** `bash scripts/ci/peak-memory.sh bun run lint:typed` (with a
-  project `lint:typed` kind) gives kind `lint:typed` and a route refusal naming
-  `… job run --kind lint:typed -- bash scripts/ci/peak-memory.sh bun run lint:typed`; red on
+  project `lint:typed` kind and the script's real text, which runs `"$@"`) gives kind
+  `lint:typed` and a route refusal naming `bash scripts/ci/peak-memory.sh
+  "$HOME/.local/bin/cc-smart-dev-kit" job run --kind lint:typed -- bun run lint:typed`; red on
   origin/main, green after.
 - Classifier unit tests for every edge case above; the pinned group passes unchanged.
 - `job-route.test.ts`: exact stdout in auto and manual mode; the self-queued wrapper is silent.
@@ -233,8 +242,8 @@ is a new version). No stored state, no setting, no migration.
   `cc-smart-dev-kit:senior-engineer` (opus, xhigh: the router of heavy work is the machine's
   memory guard), and the final review when that section calls for it.
 - The person: after release, one live line in a session —
-  `bash scripts/ci/peak-memory.sh bun run lint:typed --help` in the reporting project is refused
-  with the queued line (print-only, so it costs nothing).
+  `bash scripts/ci/peak-memory.sh bunx tsc --noEmit` in the reporting project is refused with the
+  line that keeps the script in front. The refusal runs nothing; do not send the named line.
 
 ## Homes
 
