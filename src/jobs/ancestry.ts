@@ -18,7 +18,7 @@
  * through `cc-smart-dev-kit job run` (docs/jobs.md § Limits).
  */
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { type RunningProgram, runningPrograms } from "../worktrees/machine-facts";
 
 /** The text of `/proc/<pid>/stat`, or null when that process is gone or unreadable. */
@@ -28,18 +28,40 @@ export type StatReader = (pid: number) => string | null;
 export const MAX_DEPTH = 128;
 
 /**
- * The parent pid in a `/proc/<pid>/stat` line: `pid (comm) state ppid …`. The command name
- * may hold spaces and brackets, so the fields are read after the LAST `)`.
+ * The fields of a `/proc/<pid>/stat` line after the command name: `pid (comm) state ppid pgrp
+ * …` gives `state`, `ppid`, `pgrp`, … The command name may hold spaces and brackets, so they
+ * are read after the LAST `)`. Null when the line has none.
  */
-export function parentPidFromStat(stat: string): number | null {
+function fieldsAfterName(stat: string): string[] | null {
   const end = stat.lastIndexOf(")");
   if (end === -1) return null;
-  const fields = stat
+  return stat
     .slice(end + 1)
     .trim()
     .split(/\s+/);
-  const ppid = Number(fields[1]);
-  return Number.isInteger(ppid) && ppid >= 0 ? ppid : null;
+}
+
+/** The whole number at `index` of the fields after the command name, or null. */
+function numberAfterName(stat: string, index: number): number | null {
+  const value = Number(fieldsAfterName(stat)?.[index]);
+  return Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+/** The parent pid in a `/proc/<pid>/stat` line: `pid (comm) state ppid …`. */
+export function parentPidFromStat(stat: string): number | null {
+  return numberAfterName(stat, 1);
+}
+
+/** The process group in a `/proc/<pid>/stat` line: `pid (comm) state ppid pgrp …`. */
+export function processGroupFromStat(stat: string): number | null {
+  return numberAfterName(stat, 2);
+}
+
+/** The command name in a `/proc/<pid>/stat` line: what is between the first `(` and the last `)`. */
+export function commandNameFromStat(stat: string): string | null {
+  const start = stat.indexOf("(");
+  const end = stat.lastIndexOf(")");
+  return start === -1 || end < start ? null : stat.slice(start + 1, end);
 }
 
 /** One process's parent pid, or null when that process is gone or cannot be read. */
@@ -113,4 +135,73 @@ export function readProcStat(pid: number): string | null {
   } catch {
     return null; // gone, or not ours to read: the chain stops, which reads as "not nested"
   }
+}
+
+/** The text of `/proc/<pid>/cgroup`, or null when that process is gone or unreadable. */
+export function readProcCgroup(pid: number): string | null {
+  try {
+    return readFileSync(`/proc/${String(pid)}/cgroup`, "utf8");
+  } catch {
+    return null; // gone between the list and the read, or not ours to read
+  }
+}
+
+/** Every process id in `/proc`; none when it cannot be listed. */
+export function procPids(): number[] {
+  try {
+    return readdirSync("/proc")
+      .filter((name) => /^\d+$/.test(name))
+      .map(Number);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The cgroup (v2) path in the text of `/proc/<pid>/cgroup`: the `0::<path>` line. Null with no
+ * such line (cgroup v1 only), where nothing can be said. A process whose cgroup is gone has a
+ * ` (deleted)` mark after the path, which is no part of it.
+ */
+export function cgroupPathFrom(text: string): string | null {
+  const line = text.split("\n").find((one) => one.startsWith("0::"));
+  return line === undefined ? null : line.slice(3).replace(/ \(deleted\)$/, "");
+}
+
+/** What a look at a job's group reads from `/proc`: faked in the tests, the real one is `realProcFacts`. */
+export interface ProcFacts {
+  /** Every process id there is. */
+  pids: () => number[];
+  readStat: StatReader;
+  /** The text of a process's `cgroup` file, or null when it is gone. */
+  readCgroup: (pid: number) => string | null;
+}
+
+export const realProcFacts: ProcFacts = {
+  pids: procPids,
+  readCgroup: readProcCgroup,
+  readStat: readProcStat,
+};
+
+/** A process of a job's group. */
+export interface GroupMember {
+  pid: number;
+  /** The command name (`comm`): at most 15 characters, as the kernel keeps it. */
+  name: string;
+}
+
+/**
+ * The processes whose process group is `pgid`, by their `/proc/<pid>/stat`. A process that
+ * ends between the list and the read is no member.
+ */
+export function groupMembers(
+  pgid: number,
+  facts: Pick<ProcFacts, "pids" | "readStat">,
+): GroupMember[] {
+  const members: GroupMember[] = [];
+  for (const pid of facts.pids()) {
+    const stat = facts.readStat(pid);
+    if (stat === null || processGroupFromStat(stat) !== pgid) continue;
+    members.push({ name: commandNameFromStat(stat) ?? String(pid), pid });
+  }
+  return members;
 }

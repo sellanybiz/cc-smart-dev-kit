@@ -108,6 +108,7 @@ import {
   routableLine,
   runWeight,
   type WeightSource,
+  wrappedHeavyLine,
 } from "../jobs/classify";
 import { hookDecision } from "../jobs/git-hooks";
 import { gitHooksState } from "../jobs/hook-folder";
@@ -203,6 +204,12 @@ export function jobRunCommand(kind: string, command: string, shell: string): str
   return `${LAUNCHER_IN_SHELL} job run --kind ${kind} -- ${inner}`;
 }
 
+/** The queue command for a heavy part, with the read-only filters it was piped into after it. */
+function queuedLine(kind: string, heavy: string, filters: string, shell: string): string {
+  const queued = jobRunCommand(kind, heavy, shell);
+  return filters === "" ? queued : `${queued} ${filters}`;
+}
+
 /** The kind a command runs, and the queue command that would run it instead. */
 export interface Routed {
   command: string;
@@ -238,11 +245,7 @@ export function routeHeavyCommand(
 ): null | Routed {
   const line = routableLine(command, kinds, source);
   if (line === null || runWeight(line.heavy, kinds, source).weight !== "heavy") return null;
-  const queued = jobRunCommand(line.kind, line.heavy, shell);
-  return {
-    command: line.filters === "" ? queued : `${queued} ${line.filters}`,
-    kind: line.kind,
-  };
+  return { command: queuedLine(line.kind, line.heavy, line.filters, shell), kind: line.kind };
 }
 
 /** The hooks of a git command that the kit's folder may queue: the ones the command runs. */
@@ -637,6 +640,46 @@ export function mixedLineDenial(
   );
 }
 
+/** The line that asks for the call to run with `timeoutMs`, or none: a wait for a slot can outlast the default. */
+function timeoutAsk(timeoutMs: number | null): string[] {
+  return timeoutMs === null
+    ? []
+    : [
+        `Give that call a timeout of ${timeoutMs} ms (the Bash tool's longest): it may wait for a free slot.`,
+      ];
+}
+
+/**
+ * The refusal of a Bash line that hands heavy work to a script file (`wrappedHeavyLine`,
+ * `src/jobs/classify.ts`: `bash scripts/ci/peak.sh bun run lint:typed`, `./wrap.sh tsc`), or null.
+ * The script runs the command as one program, so the queue's rewrite of the line would put the
+ * script inside its shell string, out of sight of the person's own `Bash(...)` rules: the route
+ * names the queued line instead and leaves the sending to the session, in every mode. Run raw,
+ * the heavy part would not wait for a free slot. Given a `timeoutMs`, it also asks for that
+ * timeout (`routeDenial` does the same). The caller asks this only when the route gave no queue
+ * command for the line, and before the mix refusal, which names a command the person can split
+ * off, and a wrapper cannot be split from the work it runs.
+ */
+export function wrappedLineDenial(
+  command: string,
+  kinds: Kinds,
+  env: Env,
+  source: WeightSource,
+  timeoutMs: number | null = null,
+): HookResult | null {
+  const wrapped = wrappedHeavyLine(command, kinds, source);
+  if (wrapped === null) return null;
+  return toolDecision(
+    "deny",
+    [
+      `This line hands heavy work (${wrapped.kind}: ${quoted(wrapped.wrapper)}) to a script file. Run raw, it does not wait for a free slot, and many heavy runs at once have run machines out of memory. The route does not rewrite such a line: the queue's command would hide the script from your permission rules.`,
+      "Run it through the queue instead:",
+      queuedLine(wrapped.kind, wrapped.heavy, wrapped.filters, routedShell(env)),
+      ...timeoutAsk(timeoutMs),
+    ].join("\n"),
+  );
+}
+
 /**
  * The answer that refuses the raw call and names the command to run instead. Given a
  * `timeoutMs`, it also asks for that timeout: the rewrite would have set it, and the call that
@@ -650,11 +693,7 @@ export function routeDenial(routed: Routed, timeoutMs: number | null = null): Ho
       `This is a heavy command (${routed.kind}): running it raw does not wait for a free slot, and many heavy runs at once have run machines out of memory.`,
       "Run it through the queue instead:",
       routed.command,
-      ...(timeoutMs === null
-        ? []
-        : [
-            `Give that call a timeout of ${timeoutMs} ms (the Bash tool's longest): it may wait for a free slot.`,
-          ]),
+      ...timeoutAsk(timeoutMs),
     ].join("\n"),
   );
 }
@@ -685,10 +724,13 @@ function inputDialect(input: HookInput): Dialect {
 /**
  * The hook: the route.
  *
- * **A Bash line** is, in this order: queued whole (`routeHeavyCommand`), refused when it mixes
- * heavy work with commands that are not glue (`mixedLineDenial`), or given the hooks prefix for
- * a git command whose hook is heavy (`routeGitHooks`). A refusal is a deny whoever is away: the
- * session reads the fix and retries, so nothing is parked.
+ * **A Bash line** is, in this order: queued whole (`routeHeavyCommand`), refused when it hands
+ * heavy work to a script file (`wrappedLineDenial`: the reason names the queued line to send,
+ * in every mode, because the script cannot be split from the work it runs and a rewrite would
+ * hide it from the person's rules), refused when it mixes heavy work with commands that are not
+ * glue (`mixedLineDenial`), or given the hooks prefix for a git command whose hook is heavy
+ * (`routeGitHooks`). A refusal is a deny whoever is away: the session reads the fix and
+ * retries, so nothing is parked.
  *
  * **The rewrite is Bash only.** Their rewritten line is a Bash command
  * (`routedShell`), and the PowerShell tool cannot run one. So where the route is on, a heavy
@@ -725,14 +767,16 @@ export function jobRoute(
   // because git is no heavy kind and a line with one is no queued line. So each is asked only
   // when the one before it gave nothing: the refusal before the hooks prefix, which would
   // otherwise leave a raw heavy run beside the git command.
+  const timeoutMs = REWRITE_TIMEOUT_SUPPORTED ? routedTimeoutMs(context.env) : null;
   let routed = routeHeavyCommand(command, kinds, routedShell(context.env), source);
   if (routed === null) {
-    const refused = mixedLineDenial(command, kinds, source);
+    const refused =
+      wrappedLineDenial(command, kinds, context.env, source, timeoutGiven(fields, timeoutMs)) ??
+      mixedLineDenial(command, kinds, source);
     if (refused !== null) return refused;
     routed = routeGitHooks(command, context, kinds, platform);
   }
   if (routed === null) return SILENT;
-  const timeoutMs = REWRITE_TIMEOUT_SUPPORTED ? routedTimeoutMs(context.env) : null;
   // Auto mode: the same line, named for the model to send itself. A deny changes no input, so
   // the other calls of the response keep their review.
   if (!REWRITE_SUPPORTED || isAutoMode(context.input)) {

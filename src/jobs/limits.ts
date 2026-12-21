@@ -215,6 +215,24 @@ export function userSliceCgroup(uid: number, slice: string): string {
 }
 
 /**
+ * True when a cgroup path (`/user.slice/…/<slice>/<unit>.scope`) is inside `slice`, at any depth.
+ * The slice must be a whole segment of the path: a longer name that ends the same
+ * (`my_<slice>`) is another slice.
+ */
+export function isInSlice(cgroupPath: string, slice = JOBS_SLICE): boolean {
+  return cgroupPath.split("/").includes(slice);
+}
+
+/**
+ * The unit a cgroup path ends in: its last `.scope` or `.service` segment (a service may hold
+ * sub-groups), or the whole path when it names no unit.
+ */
+export function unitOfCgroup(cgroupPath: string): string {
+  const units = cgroupPath.split("/").filter((part) => /\.(scope|service)$/.test(part));
+  return units.at(-1) ?? cgroupPath;
+}
+
+/**
  * The controllers this user manager was given (`cgroup.controllers`), or null when that file
  * cannot be read: no user manager there, cgroup v1, or a container without the file. A
  * controller that is missing cannot carry a limit: systemd records the property and writes
