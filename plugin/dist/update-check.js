@@ -1061,6 +1061,7 @@ var KEYWORDS = new Set([
   "until",
   "while"
 ]);
+var BEFORE_BRACE = new Set([...KEYWORDS, "-p", "coproc", "esac", "time"]);
 var CHANGE_DIR = new Set([
   "cd",
   "chdir",

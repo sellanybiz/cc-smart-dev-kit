@@ -173,7 +173,7 @@ behaviour), `CHANGELOG.md`, `plugin/dist/`.
 - **No arguments** (`bash x.sh`, `./x.sh`): nothing to read; unchanged.
 - **Arguments that are not a command** (`./deploy.sh build prod`, `./release.sh vitest`): the
   script does not run `"$@"`, so its words are not read — null. A script that changes its words
-  before running them (`shift`, `set --`, `getopts`, `${@:2}`, `args=("$@")`) or hands `"$@"` to
+  before running them (`shift`, `set` with words, `getopts`, `${@:2}`, `args=("$@")`), runs them only in a function of its own (`run() { "$@"; }`) or hands `"$@"` to
   another program (`sudo "$@"`, `"$dir/other.sh" "$@"`) is no plain wrapper: null, a miss written
   in `docs/jobs.md` § Limits (review round 2: the named line would hand the kit's words to it).
 - **Wrapper that queues itself** (`bash scripts/ci/run-queued.sh tsc -- bun run tsc`): its body's
@@ -193,6 +193,11 @@ behaviour), `CHANGELOG.md`, `plugin/dist/`.
   is silent. A wrapper step written across lines (`\` then a newline) is named on one line.
 - **The person's Bash rules**: a rule on the script (`Bash(bash x.sh *)`) matches the named line
   as it matched the raw one; a rule that spells out the script's words does not.
+- **Wrapper that queues a command of its own, then runs `"$@"`** (`./build-first.sh bun test`): in
+  a hook or a package script the text is queued already, so no second queue goes around it; on the
+  person's line the script-first line is named (final review).
+- **A backslash and a blank at a line's end**: Bash ends the command there, so the next line is a
+  command of its own and the line is a mix (final review).
 - **Wrapper inside `bash -c '…'` or behind `time`/`nice`**: the inner line is scanned as before,
   so the same rule applies one level down; depth stays under `MAX_NESTING`.
 - **Wrapper run as another user** (`sudo ./x.sh tsc`): the other-user rule comes first; raw.

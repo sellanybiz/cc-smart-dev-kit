@@ -25,6 +25,13 @@ in your own terminal after the update; the user guide is [README.md](README.md).
   script that queues itself) and other heavy work (`… && bun test`) ran the other work raw. It
   is now refused like any line that mixes heavy work with other commands. Inside a git hook or
   a `package.json` script, which cannot be split, that other work still runs raw.
+- **A second command can no longer hide behind a backslash and a blank.** In Bash, `tsc \ ` (a
+  blank after the backslash) ends at the line break, so the next line is a command of its own.
+  The kit read both as one and queued them together, out of sight of your Bash deny and ask
+  rules. The line is now refused as a mix. A break inside a word (`src/a\`, then `b.test.ts`)
+  is read as one word, as Bash does.
+- **`/usr/bin/time -o out.txt tsc` and `-f <format>`** are read past their values, so the
+  command after them waits for a slot.
 - **A job's process that leaves the memory cap is named.** A command inside a job that starts
   its own systemd scope (`systemd-run --user --scope` with no `--slice`) runs outside the heavy
   jobs' slice, with no memory cap, no CPU quota and no out-of-memory watchdog (it keeps the
@@ -34,7 +41,8 @@ in your own terminal after the update; the user guide is [README.md](README.md).
   killed or moved while the job runs. The job's end still stops the process.
 - Not read yet, so heavy work there still runs raw: `source` and `.`, an interpreter given a
   file (`node wrap.js tsc`), a script found on `PATH`, and a script that changes its words first
-  (`shift`, `args=("$@")`) or hands them to another program (`sudo "$@"`). A process that leaves
+  (`shift`, `set`, `args=("$@")`) or hands them to another program or to its own function
+  (`sudo "$@"`, `main "$@"`). A process that leaves
   the job's process group (`setsid`, a daemon) is not seen by the new check (`docs/jobs.md`
   § Limits).
 - **What to run:** nothing.

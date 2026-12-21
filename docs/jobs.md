@@ -1161,6 +1161,8 @@ Since 2.1, `job set max` chooses the heavy-job count, and since the limits, `job
   On Linux the kit finds a nested job and it runs through; **off Linux the inner job waits for the
   slot its own parent holds**, which is for ever with one slot. Put the queue in the hook's or the
   wrapper's own text, under one of the spellings above, or give the script a kind.
+- **A backslash before a Windows line end (CR LF) is read as a continued line.** Bash on Linux
+  ends the command there, so a second command on the next line is taken for words of the first.
 - **Watch runs are never queued by the route**, and a run the judge cannot read is never
   called light: it keeps its slot. A `job run` you type holds a slot for a watch run too.
 - **A package script's own body is never refused as a mix.** The route refuses a mixed line the

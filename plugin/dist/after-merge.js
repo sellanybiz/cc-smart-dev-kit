@@ -692,6 +692,20 @@ function braceSubstitutionClose(text, from) {
   });
   return read.open ? -1 : from + read.end;
 }
+function bracesReserved(current) {
+  if (current.trim() === "" || current.trimEnd().endsWith(" ]]"))
+    return true;
+  return !/[$`]/.test(current) && wordsOf(current).every((word) => BEFORE_BRACE.has(word));
+}
+function definesFunction(current, separator, empty) {
+  if (!`({\r
+`.includes(separator) || /[$`=]/.test(current))
+    return false;
+  const words = wordsOf(current);
+  const from = words.findIndex((word) => !KEYWORDS.has(word));
+  const own = from === -1 ? [] : words.slice(from);
+  return own[0] === "function" ? own.length === 2 : own.length === 1 && empty;
+}
 function lex(text, options) {
   const { blind, dialect, join } = options;
   const bash = dialect === "bash";
@@ -703,14 +717,38 @@ function lex(text, options) {
   const expanded = [];
   const groups = [];
   const starts = [];
+  const functions = [];
   const joins = [];
   let group = options.outer ?? null;
   const enterGroup = (array = false) => {
     group = { depth: (group?.depth ?? 0) + 1, outer: group, ...array ? { array } : {} };
   };
   const leaveGroup = () => {
-    if (group !== (options.outer ?? null))
-      group = group?.outer ?? null;
+    if (group === (options.outer ?? null))
+      return;
+    const body = bodies.at(-1);
+    if (body?.brace === false && body.level === group)
+      closeBody();
+    group = group?.outer ?? null;
+  };
+  const bodies = [];
+  let functionBodies = 0;
+  let functionHeader = false;
+  let functionLost = false;
+  const openBody = (brace) => {
+    bodies.push({ brace, level: group, ofFunction: functionHeader });
+    if (functionHeader)
+      functionBodies++;
+    functionHeader = false;
+  };
+  const closeBody = () => {
+    if (bodies.pop()?.ofFunction === true)
+      functionBodies--;
+  };
+  const closeBrace = () => {
+    const body = bodies.at(-1);
+    if (body?.brace === true && body.level === group)
+      closeBody();
   };
   const cases = [];
   const owed = [];
@@ -720,12 +758,13 @@ function lex(text, options) {
   let afterPipe = false;
   let matching = null;
   let semicolons = null;
-  const push = (piece, from, filledIn = false, inner = group, start = null) => {
+  const push = (piece, from, filledIn = false, inner = group, start = null, inFunction = false) => {
     segments.push(piece);
     piped.push(from);
     expanded.push(filledIn);
     groups.push(inner);
     starts.push(start);
+    functions.push(inFunction || functionHeader || functionLost || functionBodies > 0);
   };
   function addInner(inner, body, filledIn = false) {
     const depth = (options.depth ?? 0) + 1;
@@ -740,7 +779,7 @@ function lex(text, options) {
     if (read.unparsable)
       unparsable = true;
     for (let i = 0;i < read.segments.length; i++) {
-      push(read.segments[i] ?? "", read.piped[i] ?? null, filledIn || read.expanded[i] === true, read.groups[i] ?? outer);
+      push(read.segments[i] ?? "", read.piped[i] ?? null, filledIn || read.expanded[i] === true, read.groups[i] ?? outer, null, read.functions[i] === true);
     }
   }
   function skipBodies() {
@@ -902,6 +941,7 @@ function lex(text, options) {
     expanded.length = mark;
     groups.length = mark;
     starts.length = mark;
+    functions.length = mark;
     return raw;
   }
   function hereDocOpener() {
@@ -943,6 +983,12 @@ function lex(text, options) {
     if (!substitution.closed)
       open = true;
     return `\${${pipe}${substitution.raw}`;
+  }
+  function closesAtOnce() {
+    let end = at + 1;
+    while (isBlank(text.charAt(end)))
+      end++;
+    return text.charAt(end) === ")";
   }
   function isGroupBrace(char, wordStart) {
     if (char !== "{" && char !== "}")
@@ -1002,7 +1048,8 @@ function lex(text, options) {
         continuation.lastIndex = at;
         if (continuation.test(text)) {
           joins.push([at, continuation.lastIndex]);
-          take(" ", true);
+          if (!bash)
+            take(" ", true);
           at = continuation.lastIndex;
           continue;
         }
@@ -1133,6 +1180,13 @@ function lex(text, options) {
       }
       if (SEPARATORS.has(char) || isGroupBrace(char, wordStart) || blind && bash && char === "`" || blind && braceSubstitution()) {
         const pattern = !blind && bash ? casePattern(current, char, next) : false;
+        const emptyGroup = char === "(" && closesAtOnce();
+        if (functionHeader && current.trim() !== "") {
+          functionHeader = false;
+          functionLost = true;
+        } else if (bash && !pattern && definesFunction(current, char, emptyGroup)) {
+          functionHeader = true;
+        }
         push(current, afterPipe ? segments[segments.length - 1] ?? null : null, false, group, currentStart);
         afterPipe = char === "|";
         if (!pattern && closer === ")" && char === ")" && depth === 0) {
@@ -1150,10 +1204,16 @@ function lex(text, options) {
           braces++;
         if (closer === "}" && char === "}" && braces > 0)
           braces--;
-        if (!pattern && char === "(")
+        if (!pattern && char === "(") {
           enterGroup(bash && ARRAY_ASSIGNMENT.test(current));
-        else if (!pattern && char === ")")
+          if (functionHeader && !emptyGroup)
+            openBody(false);
+        } else if (!pattern && char === ")")
           leaveGroup();
+        else if (bash && char === "{" && (functionHeader || bracesReserved(current)))
+          openBody(true);
+        else if (bash && char === "}" && bracesReserved(current))
+          closeBrace();
         current = "";
         stdinShell = null;
         raw += char;
@@ -1165,6 +1225,9 @@ function lex(text, options) {
           skipBodies();
         currentStart = at;
         continue;
+      }
+      if (bash && char === "}" && wordStart && oneOf("<>", next) && bracesReserved(current)) {
+        closeBrace();
       }
       take(char, isBlank(char));
       at++;
@@ -1178,7 +1241,7 @@ function lex(text, options) {
     readBraceSubstitution(0);
   else
     read(null);
-  return { end: at, expanded, groups, joins, open, piped, segments, starts, unparsable };
+  return { end: at, expanded, functions, groups, joins, open, piped, segments, starts, unparsable };
 }
 function shellSteps(command, { blindWhenOpen = false, dialect = "bash", joinLines = false } = {}) {
   const read = lex(command, { blind: false, dialect, join: joinLines });
@@ -1192,6 +1255,7 @@ function shellSteps(command, { blindWhenOpen = false, dialect = "bash", joinLine
       pipedFrom: chosen.piped[index] ?? null,
       ...chosen.groups[index] ? { subshell: chosen.groups[index] } : {},
       ...typeof start === "number" && !joinLines ? { start } : {},
+      ...chosen.functions[index] === true ? { inFunction: true } : {},
       text
     };
   });
@@ -2009,7 +2073,7 @@ function fillOfStep(step, words, dialect, inherited) {
   const filled = words.filter((word) => all || word.filled).map((word) => word.text);
   return { filled: [...new Set(filled)], passes: all || own || piped };
 }
-var DIALECTS, MAX_NESTING = 3, ESCAPE, SINGLE, DOUBLE, oneOf = (chars, char) => char !== "" && chars.includes(char), CONTINUATION, SEPARATORS, HERE_STRING, ARRAY_ASSIGNMENT, MAX_INNER = 8, isBlank = (char) => char === " " || char === "\t", ANSI_ESCAPES, POWERSHELL_ESCAPES, EXPANDS, KEYWORDS, ASSIGNMENT, CHANGE_DIR, REDIRECTION, DURATION = (word) => /^\d+(?:\.\d+)?[smhd]?$/.test(word), CPU_MASK = (word) => /^(?:0x)?[0-9a-f]+(?:[,-][0-9a-f]+)*$/i.test(word), WRAPPERS, SHELLS, CLAUDE_PACKAGE, PACKAGE_RUNNERS, START_PROCESS_PARAMETERS, START_PROCESS = "start-process", WRITING_REDIRECTIONS, VALUED_SHELL_OPTION, VALUED_SHELL_LONG_OPTIONS, RUNNER_PROGRAM_NAMES, FIND_EXEC, FIND_VALUED, WATCH_LONG, WATCH_VALUED, SU_LONG, SU_VALUED, PARALLEL_VALUED, PARALLEL_SWITCHES, PARALLEL_SOURCES, PARALLEL_LONG, anyFill = (word) => /[$`]/.test(word);
+var DIALECTS, MAX_NESTING = 3, ESCAPE, SINGLE, DOUBLE, oneOf = (chars, char) => char !== "" && chars.includes(char), CONTINUATION, SEPARATORS, HERE_STRING, ARRAY_ASSIGNMENT, MAX_INNER = 8, isBlank = (char) => char === " " || char === "\t", ANSI_ESCAPES, POWERSHELL_ESCAPES, EXPANDS, KEYWORDS, BEFORE_BRACE, ASSIGNMENT, CHANGE_DIR, REDIRECTION, DURATION = (word) => /^\d+(?:\.\d+)?[smhd]?$/.test(word), CPU_MASK = (word) => /^(?:0x)?[0-9a-f]+(?:[,-][0-9a-f]+)*$/i.test(word), WRAPPERS, SHELLS, CLAUDE_PACKAGE, PACKAGE_RUNNERS, START_PROCESS_PARAMETERS, START_PROCESS = "start-process", WRITING_REDIRECTIONS, VALUED_SHELL_OPTION, VALUED_SHELL_LONG_OPTIONS, RUNNER_PROGRAM_NAMES, FIND_EXEC, FIND_VALUED, WATCH_LONG, WATCH_VALUED, SU_LONG, SU_VALUED, PARALLEL_VALUED, PARALLEL_SWITCHES, PARALLEL_SOURCES, PARALLEL_LONG, anyFill = (word) => /[$`]/.test(word);
 var init_command = __esm(() => {
   init_kit_invocation();
   init_powershell();
@@ -2018,7 +2082,7 @@ var init_command = __esm(() => {
   SINGLE = { bash: "'", powershell: "'\u2018\u2019\u201A\u201B" };
   DOUBLE = { bash: '"', powershell: '"\u201C\u201D\u201E' };
   CONTINUATION = {
-    bash: /\\[ \t]*\r?\n/y,
+    bash: /\\\r?\n/y,
     powershell: /`[ \t]*\r?\n/y
   };
   SEPARATORS = new Set([`
@@ -2065,6 +2129,7 @@ var init_command = __esm(() => {
     "until",
     "while"
   ]);
+  BEFORE_BRACE = new Set([...KEYWORDS, "-p", "coproc", "esac", "time"]);
   ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
   CHANGE_DIR = new Set([
     "cd",
@@ -2134,7 +2199,7 @@ var init_command = __esm(() => {
       short: "ughpCDRTU"
     },
     taskset: { long: ["--cpu-list"], short: "c", skip: CPU_MASK },
-    time: { long: [], short: "" },
+    time: { long: ["--format", "--output"], short: "fo" },
     timeout: { long: ["--signal", "--kill-after"], short: "sk", skip: DURATION },
     unbuffer: { long: [], short: "" },
     xargs: {
@@ -10169,7 +10234,7 @@ import {
   unlinkSync as unlinkSync2
 } from "fs";
 import { dirname as dirname4, join as join7 } from "path";
-var PARSER_FINGERPRINT = "7236be70ddb3c52f3a434923aa19149ea57d4e5e84ec4ebd011720761b8cf6bd";
+var PARSER_FINGERPRINT = "bb9cffc1d4f34324c86e0b39b27cb400163b1c4a971780cc8392f43f4fcf149a";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
