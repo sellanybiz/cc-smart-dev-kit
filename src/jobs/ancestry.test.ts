@@ -1,19 +1,18 @@
 /**
  * The `/proc` readers of a job's group (`ancestry.ts`): the stat fields after the command name,
  * the members of a group, the cgroup path. The parent walk is tested with the launcher
- * (`launch.test.ts`). Every expected value is written by hand.
+ * (`launch.test.ts`); the file and pid readers and the start time are `src/machine/proc.test.ts`.
+ * Every expected value is written by hand.
  */
 import { describe, expect, test } from "bun:test";
-import { procPids } from "../worktrees/machine-facts";
+import { procPids, readProcFile } from "../machine/proc";
 import {
   cgroupPathFrom,
   commandNameFromStat,
   groupMembers,
   parentPidFromStat,
   processGroupFromStat,
-  readProcFile,
   readProcStat,
-  startTimeFromStat,
 } from "./ancestry";
 
 describe("the stat fields after the command name", () => {
@@ -38,27 +37,6 @@ describe("the stat fields after the command name", () => {
   });
 });
 
-describe("the start time in a stat line", () => {
-  // Field 22: pid, name, state, ppid, pgrp, session, tty, tpgid, flags, 4 fault counts, 4 times,
-  // priority, nice, threads, itrealvalue, then the start time.
-  const line = (name: string, start: string) =>
-    `100 (${name}) S 1 100 100 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 1 0 ${start} 9000 300`;
-
-  test("is field 22, whatever the command name holds", () => {
-    expect(startTimeFromStat(line("tsgo", "123456"))).toBe("123456");
-    expect(startTimeFromStat(line("a (b) c", "77"))).toBe("77");
-  });
-
-  test("a line with no bracket, too few fields or a start that is no number gives null", () => {
-    expect(startTimeFromStat("garbage")).toBeNull();
-    expect(
-      startTimeFromStat("100 tsgo S 1 100 100 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 1 0 5"),
-    ).toBeNull();
-    expect(startTimeFromStat("100 (tsgo) S 1 100")).toBeNull();
-    expect(startTimeFromStat(line("tsgo", "soon"))).toBeNull();
-  });
-});
-
 describe("groupMembers", () => {
   const stats: Record<number, string> = {
     10: "10 (sh) S 1 10 10 0 -1",
@@ -66,6 +44,7 @@ describe("groupMembers", () => {
     12: "12 (tsc) S 11 10 10 0 -1",
     20: "20 (other) S 1 20 20 0 -1",
     30: "30 (bad) S 1",
+    40: "40 () S 1 40 40 0 -1",
   };
   const facts = (pids: number[]) => ({
     pids: () => pids,
@@ -85,6 +64,10 @@ describe("groupMembers", () => {
       { name: "sleep", pid: 11 },
       { name: "tsc", pid: 12 },
     ]);
+  });
+
+  test("a process with an empty command name is a member with an empty name", () => {
+    expect(groupMembers(40, facts([40, 41]))).toEqual([{ name: "", pid: 40 }]);
   });
 
   test("a group nobody is in has no members", () => {
@@ -128,10 +111,5 @@ describe.if(process.platform === "linux")("the real /proc", () => {
     expect(text).not.toBeNull();
     const path = cgroupPathFrom(text ?? "");
     expect(path === null || path.startsWith("/")).toBe(true);
-  });
-
-  test("a process that does not exist has no cgroup file", () => {
-    expect(readProcFile(2 ** 31 - 2, "cgroup")).toBeNull();
-    expect(readProcFile(2 ** 31 - 2, "stat")).toBeNull();
   });
 });

@@ -656,9 +656,10 @@ the same files, so:
   slice is outside it; a sub-scope under the slice is inside, and so is a member still in the
   cgroup `job run` itself runs in: the job's first process is there until `systemd-run` has put
   it in the scope. The first one found gets **one warning line** for the job (the process id,
-  its name, the unit it runs in, why it matters and the fix), and the look stops. **Nothing is
-  killed or moved while the job runs.** When the job is over, the leftover stop signals the
-  group (above), which reaches the process in its own scope: it ends with the job. A nested job
+  its name when it has one, the unit it runs in, why it matters and the fix), and the look
+  stops. **Nothing is killed or moved while the job runs.** When the job is over, the leftover
+  stop signals the group (above), which reaches the process in its own scope: it ends with the
+  job (one nested case does not: § Limits). A nested job
   (§ How a job runs) makes no scope of its own, but the look is made all the same when `job run`
   itself runs in the jobs' slice: its outer job's scope holds it, and a member that leaves that
   scope escapes just the same. The check is off where `job run` neither made a scope nor runs in
@@ -1067,7 +1068,11 @@ Since 2.1, `job set max` chooses the heavy-job count, and since the limits, `job
   process group) and does not stop or move it while the job runs. The right wrapper form passes
   `--slice=<the jobs' slice>` (the warning names it),
   and, when the wrapper must end with the job, `-p BindsTo=<the caller's unit>`; or it starts no
-  scope of its own. A process that leaves the group (`setsid`, a daemon) and also leaves the
+  scope of its own. **In a nested job it can outlive the outer job.** When the outer job is
+  killed for memory, the inner `job run` dies with it and its leftover stop never runs; the outer
+  one signals its own group and scope only. The same can happen when the outer leftover stop has
+  to SIGKILL the inner `job run`. The process then runs on with no cap; the warning named it.
+  A process that leaves the group (`setsid`, a daemon) and also leaves the
   slice is not seen: the look is by process group.
 - **A hung job holds the slot for ever:** there is no timeout. Every waiting line names it.
 - **Nesting is found on Linux only** (unchanged by the git hooks). On macOS and Windows, a heavy

@@ -440,6 +440,20 @@ describe("a process of the job's group outside the slice", () => {
     expect(said).toEqual([lineFor(groupOf(dir)(), "run-r42.scope")]);
   });
 
+  test("a member whose command name is empty is named by its pid alone, never by ()", async () => {
+    const dir = tempDir("escape");
+    const said: string[] = [];
+    const proc = fakeProc(memberOf(dir), groupOf(dir), OUTSIDE, "");
+    await spawnAndWait(lasting(dir, 0.4), new EventEmitter(), (line) => said.push(line), {
+      escapeCheckMs: 20,
+      platform: "linux",
+      proc,
+      scope: emptyScope,
+      slice: SLICE,
+    });
+    expect(said).toEqual([lineFor(groupOf(dir)(), "run-r42.scope").replace(" (sleep)", "")]);
+  });
+
   test("the slice named is the jobs' slice unless the caller names another", async () => {
     const dir = tempDir("escape");
     const said: string[] = [];

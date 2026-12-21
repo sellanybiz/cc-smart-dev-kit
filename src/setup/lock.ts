@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { readProcStat, startTimeFromStat } from "../jobs/ancestry";
+import { readProcFile, startTimeFromStat } from "../machine/proc";
 import { setFileMode } from "./file-mode";
 
 /**
@@ -72,7 +72,7 @@ export interface LockOptions {
 
 /** Field 22 of /proc/<pid>/stat: the start time in clock ticks after boot (Linux). */
 function procStartTime(pid: number): string | null {
-  const stat = readProcStat(pid); // null: no /proc (macOS), or the process is gone
+  const stat = readProcFile(pid, "stat"); // null: no /proc (macOS), or the process is gone
   return stat === null ? null : startTimeFromStat(stat);
 }
 
