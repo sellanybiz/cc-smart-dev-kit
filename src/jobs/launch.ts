@@ -109,10 +109,11 @@ export interface EscapedProcess {
 /**
  * The members of group `pgid` whose cgroup is not inside `slice`: a process the job's own scope
  * (in a nested job, its outer job's) does not hold, so the memory cap, the CPU quota and the
- * scope's out-of-memory policy do not reach it, nor the slice's watchdog (the kill mark, an inherited `oom_score_adj`, still does).
- * A member whose cgroup cannot be read (it ended, or cgroup v1) is not judged, and neither is one
- * still in `home`, the cgroup this wrapper itself runs in: it has not left anything. The job's
- * first process is there until `systemd-run` has put it in the scope.
+ * scope's out-of-memory policy do not reach it, nor the slice's watchdog (the kill mark, an
+ * inherited `oom_score_adj`, still does). A member whose cgroup cannot be read (it ended, or
+ * cgroup v1) is not judged, and neither is one still in `home`, the cgroup this wrapper itself
+ * runs in: it has not left anything. The job's first process is there until `systemd-run` has put
+ * it in the scope.
  */
 export function escapedMembers(
   pgid: number,
