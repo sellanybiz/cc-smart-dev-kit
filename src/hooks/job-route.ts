@@ -695,10 +695,13 @@ function wrappedQueuedLine(
  * Run raw, the heavy part would not wait for a free slot, and the queue's rewrite would put the
  * script inside its shell string. So the route names the line to send instead and leaves the
  * sending to the session, in every mode: the line as written with the queue's words just before
- * the script's first argument. The script stays the line's first program, so the person's own
- * `Bash(...)` rules for it match it as they matched the raw line (Claude Code reads the first
- * program of a line, not the words inside a shell string). Given a `timeoutMs`, it also asks for
- * that timeout (`routeDenial` does the same). The caller asks this only when the route gave no
+ * the script's first argument. The script stays the line's first program, so a `Bash(...)` rule
+ * of the person's that names the script, with `*` for its words, matches the named line as it
+ * matched the raw one (Claude Code reads the first program of a line, not the words inside a shell
+ * string); a rule that spells out the script's argument words does not, since the queue's words
+ * come first. A line over several lines is named as one; when the script's first argument cannot
+ * be placed in it, the reason asks for one line and names none. Given a `timeoutMs`, it also asks
+ * for that timeout (`routeDenial` does the same). The caller asks this only when the route gave no
  * queue command for the line, and before the mix refusal, which names a command the person can
  * split off, and a wrapper cannot be split from the work it runs.
  */
@@ -711,13 +714,18 @@ export function wrappedLineDenial(
 ): HookResult | null {
   const wrapped = wrappedHeavyLine(command, kinds, source);
   if (wrapped === null) return null;
+  const why = `This line hands heavy work (${wrapped.kind}: ${quoted(wrapped.wrapper)}) to a script file. Run raw, it does not wait for a free slot, and ${MANY_HEAVY_RUNS}.`;
+  // The whole-line queue form would hide the script inside a shell string.
+  if (wrapped.joined && wrapped.insertAt === null) {
+    return toolDecision("deny", `${why}\nWrite it on one line and send it again.`);
+  }
   const { keepsScript, line } = wrappedQueuedLine(wrapped, routedShell(env));
   return toolDecision(
     "deny",
     [
-      `This line hands heavy work (${wrapped.kind}: ${quoted(wrapped.wrapper)}) to a script file. Run raw, it does not wait for a free slot, and ${MANY_HEAVY_RUNS}.`,
+      why,
       keepsScript
-        ? "Send this line instead: only the heavy words wait for a slot in the queue, and the script stays the line's first program, so your own Bash rules for the script match it as they matched this line:"
+        ? "Send this line instead: only the heavy words wait for a slot in the queue, and the script stays the line's first program. A Bash rule of yours that names the script, with * for its words, matches it as it matched this line; a rule that spells out those words does not:"
         : RUN_THROUGH_QUEUE,
       line,
       ...timeoutAsk(timeoutMs),

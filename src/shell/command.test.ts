@@ -11,6 +11,7 @@ import {
   invocationOf,
   invocationsOf,
   isComputedWord,
+  joinEscapedLines,
   nestedCommand,
   nestedDialect,
   nonRedirectionIndices,
@@ -1428,10 +1429,13 @@ describe("shellArgsOf: the one walk over a shell's own words", () => {
     [["-O", "extglob", "-c", "tsc"], { command: true, operand: 3, stdin: false }],
     [["-c", "--", "tsc"], { command: true, operand: 2, stdin: false }],
     [["-c"], { command: true, operand: undefined, stdin: false }],
-    // Standard input: `-s`, a bare `-`, a here-doc.
+    // Standard input: `-s`, a here-doc. A bare `-` ends the options like `--` (bash: "`-` is
+    // equivalent to `--`"): the word after it is the script file, and with none the shell
+    // reads standard input anyway (`operand` undefined).
     [["-s", "tsc"], { command: false, operand: 1, stdin: true }],
-    [["-"], { command: false, operand: undefined, stdin: true }],
-    [["-", "tsc"], { command: false, operand: 1, stdin: true }],
+    [["-"], { command: false, operand: undefined, stdin: false }],
+    [["-", "x.sh", "tsc"], { command: false, operand: 1, stdin: false }],
+    [["-", "-c", "x"], { command: false, operand: 1, stdin: false }],
     [["--"], { command: false, operand: undefined, stdin: false }],
     [["<<EOF"], { command: false, operand: undefined, stdin: true }],
     [["x.sh", "<<EOF"], { command: false, operand: 0, stdin: true }],
@@ -1521,5 +1525,23 @@ describe("invocationOf names the program's own word", () => {
     [["$KIT", "job", "run"], "$KIT"],
   ])("%j runs the word %s", (words, word) => {
     expect(invocationOf(words)?.word).toBe(word);
+  });
+});
+
+describe("joinEscapedLines: the line on one line, as the joining reading splits it", () => {
+  test.each([
+    ["./x.sh \\\n  tsc", "./x.sh    tsc"],
+    ["a \\ \t\r\nb", "a  b"],
+    ["echo '\\\n' \\\nx", "echo '\\\n'  x"],
+    ['echo "a \\\nb"', 'echo "a \\\nb"'],
+    ["echo # c \\\ntsc", "echo # c \\\ntsc"],
+    ["echo $(a \\\nb)", "echo $(a  b)"],
+    ["a \\\\\nb", "a \\\\\nb"],
+    ["plain line", "plain line"],
+  ])("%j", (line, joined) => {
+    expect(joinEscapedLines(line)).toBe(joined);
+    const read = (text: string, joinLines: boolean) =>
+      shellSteps(text, { joinLines }).map((step) => step.text);
+    expect(read(joined, false)).toEqual(read(line, true));
   });
 });
