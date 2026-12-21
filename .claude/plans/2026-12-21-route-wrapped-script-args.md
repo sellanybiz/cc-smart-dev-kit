@@ -95,6 +95,32 @@ a script file"). Its quoted-word cases stay as they are (see Approach, 1).
 6. **`runWeight`** sees the wrapped run as heavy (any-heavy walk), so `job run` gives such a line
    a slot (`src/jobs/commands.ts:81` only skips a light line).
 
+## Part B: a job's process that leaves the memory cap (added 2026-12-21, the person's yes)
+
+The same night, a queued test ran `systemd-run --user --scope -p Delegate=yes <wrapper>` inside
+its job. That made a new scope under `app.slice`, outside `cc_smart_dev_kit_jobs.slice`, so its
+processes ran with no `MemoryMax`, no CPU quota and no kill mark (journal, 21:50 and 22:44).
+The project has fixed its wrapper (`--slice=<the caller's slice>`, `-p BindsTo=`, `-p After=`);
+the kit should catch the next one. The person chose **detect and warn**, never kill or move.
+
+7. **The check** (Linux, limits on, a scope in use): while the job runs, `spawnAndWait`
+   (`src/jobs/launch.ts`) looks every `ESCAPE_CHECK_MS` (2 s, one named constant) at the job's
+   process group: the members are the processes whose `/proc/<pid>/stat` names the job's pgid
+   (the `stat` parser in `src/jobs/ancestry.ts` gains the group field: one home), and each
+   member's cgroup comes from `/proc/<pid>/cgroup`. A member whose cgroup is not inside
+   `JOBS_SLICE` (`src/jobs/limits.ts`) is an escape. The readers are injected, as `LimitFacts`
+   is, so unit tests fake `/proc`.
+8. **The warning**, once per job, through `say` (stderr, the job's `[cc-smart-dev-kit job]`
+   voice): the pid, its program name, the unit it runs in, why it matters (no memory cap, no CPU
+   quota) and the fix: a wrapper that starts its own scope passes
+   `--slice=<JOBS_SLICE>` (built from the constant), or runs without a scope of its own.
+9. **Nothing is killed or moved while the job runs.** At the job's end the leftover stop already
+   signals the whole group (`sendAll`), which reaches a member outside the scope; a test proves
+   it with fakes, and the opt-in live test proves both the warning and the stop on real systemd.
+10. **Docs:** `docs/jobs.md` § Limits (what escapes: a process that starts its own scope outside
+    the slice; one that leaves the group with `setsid` is not seen) and § The job's own process
+    group (the check and its warning).
+
 ## Files to change
 
 - `src/jobs/classify.ts` — steps 1, 2, 4; `wrappedHeavyLine`; `ScriptSource.scriptText`.
@@ -107,6 +133,9 @@ a script file"). Its quoted-word cases stay as they are (see Approach, 1).
 - `src/hooks/job-route.test.ts` — the refusal, auto and manual mode, exact stdout.
 - `docs/jobs.md` — § The classifier, § The route (the refusal list), § Git hooks, § Limits.
 - `docs/design/hooks.md` — § The job route, if it lists the route's answers.
+- Part B: `src/jobs/launch.ts`, `src/jobs/launch.test.ts`, `src/jobs/ancestry.ts`,
+  `src/jobs/ancestry.test.ts`, `src/jobs/live-systemd.test.ts`, `src/jobs/limits.ts` (only if
+  the cgroup reader belongs beside the scope code), `docs/jobs.md`.
 
 Main session (`plans.mergeFiles`): `plugin/.claude-plugin/plugin.json` (7.1.1 → 7.2.0, new
 behaviour), `CHANGELOG.md`, `plugin/dist/`.
