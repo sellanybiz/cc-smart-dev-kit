@@ -40,9 +40,10 @@
  *   either, and refuses with the queued line to send.
  *
  * A script file given words (`bash peak.sh bun run lint:typed`, `./wrap.sh tsc`) whose own text
- * runs them as a command (`"$@"`) runs the command they form (`readWrapper`): each word one word,
- * never a light run. A script whose own text runs `job run` is queued already, and one that does
- * not run its words, or cannot be read, hands them to nothing.
+ * runs them unchanged as a command (`"$@"`) runs the command they form (`readWrapper`): each word
+ * one word, weighed as `job run` weighs them. A script whose own text runs `job run` on them is
+ * queued already, and one that does not run its words that way, or cannot be read, hands them to
+ * nothing.
  *
  * Pure: no file, no environment — the readers are the caller's, and the script reader is asked
  * at most once per folder in a run.
@@ -55,12 +56,13 @@ import {
   type Invocation,
   invocationOf,
   isAssignmentOnly,
-  isJobRun,
   isRunnerProgram,
+  joinEscapedLines,
   KEYWORDS,
   MAX_NESTING,
   nestedCommand,
   nestedDialect,
+  queuedWords,
   redirectionTargets,
   runsAsAnotherUser,
   type ShellStep,
@@ -75,7 +77,7 @@ import { shellQuote } from "../shell/quote";
 import { ruleMatches, type ToolCall, toolOf } from "../shell/tool";
 import { isPrintOnly, isWatchRun, namesOnlyFiles } from "./kind-defaults";
 import type { Kinds } from "./kinds";
-import { firstArgumentAt, runsItsArguments, scriptRunOf } from "./script-file";
+import { firstArgumentAt, runsArgumentWord, runsItsArguments, scriptRunOf } from "./script-file";
 
 /**
  * The scripts of a folder's `package.json`: each name with its body. `folder` is the folder of
@@ -155,7 +157,8 @@ interface Run {
   wrapperOk: boolean;
   /**
    * Inside the text of a script file a line hands words to, read to learn whether it queues
-   * itself: a computed program followed by `job run` (`"$KIT" job run …`) counts as the queue.
+   * itself: only a `job run` of the script's own words (`-- "$@"`) counts, and a computed
+   * program followed by `job run` (`"$KIT" job run …`) is the queue.
    */
   inScriptText: boolean;
   /** Inside the command a `job run` queues: every heavy run found here is queued already. */
@@ -321,10 +324,10 @@ interface Scan {
   unread: Unread | null;
   /**
    * With `all` and `wrapperOk`: the first command of the line itself that is a script file given
-   * a heavy command, or null: its text as written, the kind of the run it is given, and the words
-   * it is given, and how many heavy runs it holds.
+   * a heavy command, or null: its text as written, the words it is given, and how many heavy runs
+   * it holds.
    */
-  wrapper: { text: string; kind: string; args: readonly string[]; runs: number } | null;
+  wrapper: { text: string; args: readonly string[]; runs: number } | null;
 }
 
 /**
@@ -535,9 +538,9 @@ type WrapperRead = "none" | "read" | "failed";
 
 /** What the text of a script file a line hands words to says about it. */
 interface ScriptFacts {
-  /** It runs `job run` (itself, or through a script it forwards its words to). */
+  /** It runs `job run` on its own words (itself, or through a script it forwards them to). */
   queues: boolean;
-  /** A step of it runs the words it is given as a command (`runsItsArguments`). */
+  /** It runs the words it is given as a command, unchanged (`runsItsArguments`). */
   runsWords: boolean;
 }
 
@@ -573,25 +576,26 @@ function factsOfScript(file: string, kinds: Kinds, depth: number, run: Run): Scr
 /**
  * Reads a step that hands words to a script file (`bash scripts/ci/peak.sh bun run lint:typed`,
  * `./wrap.sh tsc`) as the command those words form, each word one word, as the script's `"$@"`
- * runs it: `bash x.sh "npx tsc"` runs no tsc. The script may do more than that command, so what
- * it finds is never light (`compound`) and never print-only (`./w.sh tsc --version` is a run of
- * the script). Records what it finds in `out`.
+ * runs it: `bash x.sh "npx tsc"` runs no tsc. The words are weighed as `job run` weighs them
+ * alone, since the line the route names hands it only them: a run that only prints, or names
+ * existing files, is light. Records what it finds in `out`.
  *
  * - The script's own text is read first (`ScriptSource.scriptText`). A script that is missing,
  *   binary, too large, or in a folder the line moved somewhere unknown is no wrapper: its
  *   words are not a command, as before.
- * - A script whose text runs `job run` (itself, or through a script it forwards its words to)
- *   queues itself. Nothing is recorded for its step: the job is not queued around it, and the
- *   step is a command of its own beside any other work of the line. Inside the text of another
- *   script, such a step marks that text as queueing itself.
- * - A script that does not run its words as a command (`runsItsArguments`) takes them as modes
- *   or data: they are not read.
+ * - A script whose text runs `job run` on its own words (itself, or through a script it forwards
+ *   them to) queues itself: the step is a queued command in every walk, as a literal `job run`
+ *   is, and the job is not queued around it.
+ * - A script that does not run its words unchanged as a command (`runsItsArguments`) takes them
+ *   as modes or data: they are not read. Nor is a first word no `"$@"` can run (a reserved word,
+ *   an assignment).
  * - With `all`, only when `wrapperOk` is on, and the words pass the same rule as a line. When
- *   they do not, the verdict goes up (`failed`): the real command they hold, or that they cannot
- *   be split, and the step itself is never blamed for it.
+ *   they do not, the verdict goes up (`failed`): the command of a shell string they hold that
+ *   stops them, or that they cannot be split. The step itself is never blamed for it.
  * - Never deeper than `MAX_NESTING`: the step is then a command like any other.
  */
 function readWrapper(
+  step: ShellStep,
   invocation: Invocation,
   kinds: Kinds,
   depth: number,
@@ -602,17 +606,20 @@ function readWrapper(
   if ((all && !run.wrapperOk) || depth >= MAX_NESTING) return "none";
   const script = scriptRunOf(invocation);
   const first = script?.args[0];
-  // A reserved word is no program `"$@"` can run (`./w.sh if tsc`), however the reader sees it.
-  if (script === undefined || first === undefined || KEYWORDS.has(first)) return "none";
+  // `"$@"` runs no reserved word (`./w.sh if tsc`) and no assignment (`./w.sh CI=1 tsc`).
+  if (script === undefined || first === undefined) return "none";
+  if (KEYWORDS.has(first) || isAssignmentOnly([first])) return "none";
   const facts = factsOfScript(script.file, kinds, depth, run);
   if (facts === null) return "none";
   if (facts.queues) {
-    if (run.inScriptText) out.queues++;
-    return "none";
+    // In a script's text, it queues that script too only when it gets that script's own words.
+    if (run.inScriptText && !runsArgumentWord(script.args.slice(-1))) return "none";
+    markQueued(run, out, step);
+    return "read";
   }
   if (!facts.runsWords) return "none";
   const words = script.args.map(shellQuote).join(" ");
-  const inside: Run = { ...run, extra: undefined, compound: true, printOk: true };
+  const inside: Run = { ...run, extra: undefined, printOk: true };
   const given = newScan();
   const passes = scan(words, kinds, "bash", depth + 1, inside, all, given);
   if (all && !passes) {
@@ -621,42 +628,34 @@ function readWrapper(
     const plain = newScan();
     scan(words, kinds, "bash", depth + 1, { ...inside, wrapperOk: false }, false, plain);
     if (plain.found.length === 0) return "none";
-    if (given.opaque) opaque(out, given.unread ?? "not-heavy");
+    // A stray that is the words as a whole (`./w.sh watch tsc`) is no command of the line that a
+    // person could split off.
+    if (given.opaque || given.stray === words) opaque(out, given.unread ?? "not-heavy");
     else out.stray ??= given.stray;
     return "failed";
   }
-  const [heavy] = given.found;
-  if (heavy === undefined) return "none";
-  out.found.push(...given.found.map((one) => ({ ...one, printOnly: false, text: run.step })));
+  if (given.found.length === 0) return "none";
+  out.found.push(...given.found.map((one) => ({ ...one, text: run.step })));
   out.background ||= given.background;
   out.queues += given.queues;
-  if (given.queues > 0 && run.reading.length === 0) out.queuedStep ??= run.step;
+  if (given.queues > 0) noteQueuedStep(run, out, null);
   out.unread ??= given.unread;
   if (run.reading.length === 0 && run.step !== null) {
     out.wrappers++;
-    out.wrapper ??= {
-      args: script.args,
-      kind: heavy.kind,
-      runs: given.found.length,
-      text: run.step,
-    };
+    out.wrapper ??= { args: script.args, runs: given.found.length, text: run.step };
   }
   return "read";
 }
 
-/**
- * A script that runs the kit through a variable (`"$KIT" job run --kind tsc -- "$@"`, `exec
- * "${KIT:-cc-smart-dev-kit}" job run …`): the program is worked out when the script runs, but
- * the words after it are the queue's own.
- */
-function queuesThroughComputedLauncher(invocation: Invocation): boolean {
-  return invocation.computed && invocation.args[0] === "job" && invocation.args[1] === "run";
+/** Remembers the line's own command that is queued, where the line's text holds one. */
+function noteQueuedStep(run: Run, out: Scan, fallback: string | null): void {
+  if (run.reading.length === 0) out.queuedStep ??= run.step ?? fallback;
 }
 
-/** A command of the walk runs `job run`: counts it, and remembers it where the line's own text holds it. */
+/** A command of the walk runs `job run`, or a script that does: counts it, and remembers it. */
 function markQueued(run: Run, out: Scan, step: ShellStep): void {
   out.queues++;
-  if (run.reading.length === 0) out.queuedStep ??= run.step ?? step.text.trim();
+  noteQueuedStep(run, out, step.text.trim());
 }
 
 /**
@@ -731,10 +730,12 @@ function scan(
     if (!all && isRunnerProgram(program)) out.unread ??= "runner";
     // The queue's own command: whatever it runs is queued already, and must not nest. The mark
     // is this command's: the heavy runs it holds are queued (`Found.queued`), the rest of the
-    // line is not.
-    const queues =
-      isJobRun(program, args) || (run.inScriptText && queuesThroughComputedLauncher(invocation));
-    if (queues) markQueued(run, out, step);
+    // line is not. In a script's text, a `job run` of another command does not queue the script.
+    const queued = queuedWords(program, args, run.inScriptText && invocation.computed);
+    const queues = queued !== null;
+    if (queued !== null && (!run.inScriptText || runsArgumentWord(queued))) {
+      markQueued(run, out, step);
+    }
     const inner = nestedCommand(program, args, step.pipedFrom);
     // A shell whose script comes only from the pipe: the reader's text of what the command
     // before it writes is no promise (`printf 'tsc\nrm x' | sh`: `\n` is a line break the reader
@@ -771,14 +772,18 @@ function scan(
     const before = out.found.length;
     const queuesBefore = out.queues;
     const heavy = call !== undefined && matchCall(call, program, kinds, depth, run, all, out);
-    // A script whose body queues itself is queued as a whole: its call is one command, and every
-    // heavy run its body holds is then queued already.
+    // A package script whose body queues anything is queued as a whole: its call is one command,
+    // which cannot be split. So every heavy run its body holds counts as queued, the ones beside
+    // a literal `job run` too (`job run -- tsc && bun test` in a body: `bun test` then waits for
+    // no slot, a limit older than the wrapper reading).
     if (out.queues > queuesBefore) {
       for (const one of out.found.slice(before)) one.queued = true;
-      if (run.reading.length === 0) out.queuedStep ??= run.step ?? step.text.trim();
+      noteQueuedStep(run, out, step.text.trim());
     }
     const wrapper =
-      heavy || inner !== undefined ? "none" : readWrapper(invocation, kinds, depth, run, all, out);
+      heavy || inner !== undefined
+        ? "none"
+        : readWrapper(step, invocation, kinds, depth, run, all, out);
     if (wrapper === "failed") return false;
     if (wrapper === "read") continue;
     if (all && !heavy && !(dialect === "bash" && isGlueCommand(step))) {
@@ -956,7 +961,7 @@ function everyCommandUnderstood(
   source: WeightSource,
   cache: Run["cache"],
 ): boolean {
-  const run: Run = { ...runOf(source), cache, printOk: true };
+  const run: Run = { ...runOf(source), cache, printOk: true, wrapperOk: true };
   return scan(cutAtFilters(line).heavy, kinds, "bash", 0, run, true, newScan());
 }
 
@@ -1774,9 +1779,14 @@ export function mixedHeavyLine(line: string, kinds: Kinds, source: WeightSource)
   if (rule.stray !== null) return { kind, other: rule.stray, queued: false, run };
   if (rule.queuedStep !== null) return { kind, other: rule.queuedStep, queued: true, run };
   const { wrapper } = rule;
-  if (wrapper === null || (rule.wrappers === 1 && rule.found.length === wrapper.runs)) return null;
+  if (wrapper === null || holdsEveryHeavyRun(rule)) return null;
   const beside = rule.found.find((one) => one.text !== run && one.text !== null);
   return { kind, other: beside?.text ?? wrapper.text, queued: beside?.queued ?? false, run };
+}
+
+/** True when the one script file the line hands heavy words to holds every heavy run of it. */
+function holdsEveryHeavyRun(out: Scan): boolean {
+  return out.wrappers === 1 && out.found.length === out.wrapper?.runs;
 }
 
 /**
@@ -1792,11 +1802,20 @@ export interface WrappedLine extends RoutableLine {
    * show it (the command sits in a shell string, or its words were rewritten).
    */
   insertAt: number | null;
+  /**
+   * The line had escaped line breaks, and `heavy` and `filters` are cut from its one-line form
+   * (`joinEscapedLines`).
+   */
+  joined: boolean;
 }
 
 /**
  * Where in `line` the first of a wrapper's `args` starts: the wrapper is the first command of
  * the line whose text is `wrapper`, standing in the line itself (not in a shell string).
+ *
+ * Similar to `src/hooks/job-route.ts:gitHookSteps`; not shared yet: that places a git command's
+ * first word to put assignments in front of it, this a script's first argument by the command's
+ * text, and each leaves a line it cannot place in its own way (code-structure § 5).
  */
 function wrapperArgumentAt(line: string, wrapper: string, args: readonly string[]): number | null {
   const step = shellSteps(line, { blindWhenOpen: true, dialect: "bash" }).find(
@@ -1816,18 +1835,19 @@ function wrapperArgumentAt(line: string, wrapper: string, args: readonly string[
  * heavy command (`readWrapper`), it takes a slot (`runWeight`), and it is not queued already.
  * `routableLine` is null for it by its own rule: a rewrite would put the script inside the
  * queue's shell string, so the route names the line to send instead (`insertAt`), with the
- * script still the line's own program.
+ * script still the line's own program. A line over several lines is read and named as one.
  *
- * Similar to `mixedHeavyLine` (this file); not shared yet: each asks the one walk a different
- * question (which command to split off, which wrapper to name) and answers in its own shape
- * (code-structure § 5).
+ * Similar to `src/jobs/classify.ts:mixedHeavyLine`; not shared yet: each asks the one walk a
+ * different question (which command to split off, which wrapper to name) and answers in its own
+ * shape; what both ask of the walk is `holdsEveryHeavyRun` (code-structure § 5).
  */
 export function wrappedHeavyLine(
   line: string,
   kinds: Kinds,
   source: WeightSource,
 ): WrappedLine | null {
-  const { heavy, filters } = cutAtFilters(line);
+  const oneLine = joinEscapedLines(line);
+  const { heavy, filters } = cutAtFilters(oneLine);
   const out = newScan();
   const run: Run = { ...runOf(source), wrapperOk: true };
   if (!scan(heavy, kinds, "bash", 0, run, true, out) || out.queues > 0 || out.wrapper === null) {
@@ -1836,10 +1856,18 @@ export function wrappedHeavyLine(
   // Only when the one wrapper holds every heavy run of the line: beside another heavy run
   // (`tsc --noEmit && ./b.sh vitest run`) the named line would leave that run raw. The mix
   // refusal names the parts instead (`mixedHeavyLine`).
-  if (out.wrappers !== 1 || out.found.length !== out.wrapper.runs) return null;
-  if (runWeight(heavy, kinds, source).weight !== "heavy") return null;
-  const { args, kind, text } = out.wrapper;
-  return { filters, heavy, insertAt: wrapperArgumentAt(heavy, text, args), kind, wrapper: text };
+  if (!holdsEveryHeavyRun(out)) return null;
+  const weight = runWeight(heavy, kinds, source);
+  if (weight.weight !== "heavy") return null;
+  const { args, text } = out.wrapper;
+  return {
+    filters,
+    heavy,
+    insertAt: wrapperArgumentAt(heavy, text, args),
+    joined: oneLine !== line,
+    kind: weight.kind,
+    wrapper: text,
+  };
 }
 
 /** `routableLine`'s kind alone: the heavy-job kind to queue a Bash line under, or null. */

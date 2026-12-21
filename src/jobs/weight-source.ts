@@ -6,10 +6,9 @@
  */
 
 import { homedir } from "node:os";
-import { resolve } from "node:path";
 import type { WeightSource } from "./classify";
 import { fileExistsIn, packageScripts } from "./package-scripts";
-import { readScriptIn } from "./script-file";
+import { readScriptText, scriptFileIn } from "./script-file";
 
 /**
  * A `WeightSource` that reads the disk, for a line that runs in `folder`. `home` is the folder a
@@ -24,9 +23,10 @@ export function diskWeightSource(folder: string, home: string = homedir()): Weig
     isFile: fileExistsIn,
     scriptsIn: packageScripts,
     scriptText: (from, path) => {
-      const key = path.startsWith("~/") ? `${home}\0${path}` : resolve(from, path);
-      if (!texts.has(key)) texts.set(key, readScriptIn(from, path, home));
-      return texts.get(key) ?? null;
+      const file = scriptFileIn(from, path, home);
+      if (file === null) return null;
+      if (!texts.has(file)) texts.set(file, readScriptText(file));
+      return texts.get(file) ?? null;
     },
   };
 }

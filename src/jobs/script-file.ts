@@ -4,11 +4,12 @@
  */
 
 import { closeSync, openSync, readSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { movedTo } from "../shell/change-dir";
 import {
   type Invocation,
   invocationOf,
   nonRedirectionIndices,
+  runsAsAnotherUser,
   SHELLS,
   shellArgsOf,
   shellSteps,
@@ -46,18 +47,28 @@ export function readScriptText(file: string): string | null {
 }
 
 /**
- * `readScriptText` of a script as a line wrote it (`./wrap.sh`), read from the folder it runs in.
- * A path that starts with `~/` is read from `home`: the shell fills it in, and no `home` means no
- * file to read. A script the shell finds on its own `PATH` (`bash wrap.sh` from another folder)
- * is not found here: nothing says where it is.
+ * The file a script path names, as a line wrote it (`./wrap.sh`), run from `folder`: the rule of
+ * a `cd` to it (`movedTo`, the shell reader's own). A path that starts with `~/` is read from
+ * `home`: the shell fills it in, and no `home` means no file. Null when the path is not written
+ * out (a variable or a glob). A script the shell finds on its own `PATH` (`bash wrap.sh` from
+ * another folder) is not found here: nothing says where it is.
  */
+export function scriptFileIn(
+  folder: string,
+  path: string,
+  home: string | undefined,
+): string | null {
+  return movedTo("cd", folder, [path], home === undefined ? {} : { home });
+}
+
+/** `readScriptText` of the file `scriptFileIn` finds; null when there is none or it is no text. */
 export function readScriptIn(
   folder: string,
   path: string,
   home: string | undefined,
 ): string | null {
-  if (!path.startsWith("~/")) return readScriptText(resolve(folder, path));
-  return home === undefined ? null : readScriptText(resolve(home, path.slice(2)));
+  const file = scriptFileIn(folder, path, home);
+  return file === null ? null : readScriptText(file);
 }
 
 /** A step that hands words to a script file: the file, and the words after it, as written. */
@@ -98,20 +109,73 @@ export function scriptRunOf(invocation: Invocation): ScriptRun | undefined {
 /** The words that stand for all of a script's own words: `$@`, `$*` and their braced forms. */
 const ARGUMENT_WORD = /^\$(?:[@*]|\{[@*]\})$/;
 
+/** A word that hands all the script's words, or a slice of them, on: `$@`, `${@}`, `${@:2}`. */
+const FORWARDED_WORDS = /^\$(?:[@*]|\{[@*][^}]*\})$/;
+
+/** Programs and shell words that only read or print the words they are given. */
+const READS_WORDS: ReadonlySet<string> = new Set([
+  "[",
+  "[[",
+  "case",
+  "echo",
+  "for",
+  "printf",
+  "test",
+]);
+
 /**
- * True when a script's text runs the words it is given as a command: a step of it whose command
- * word, past the prefixes the reader steps over (`exec`, `time -v`, `env X=1`), is `"$@"`,
- * `"${@}"`, `$@`, `$*` or `"$*"` (the reader gives the quotes' text). Only such a script is a
- * wrapper. One that takes mode words (`./release.sh vitest`) does not run them, and a program
- * written as a path (`/usr/bin/pkill vitest`) is no script at all.
+ * True when these words are the script's own words run as a command: the command word, past the
+ * prefixes the reader steps over (`exec`, `time -v`, `env X=1`), is `"$@"`, `"${@}"`, `$@`,
+ * `$*` or `"$*"` (the reader gives the quotes' text), and no program that runs it as another user
+ * (`sudo "$@"`) stands before it.
+ */
+export function runsArgumentWord(words: readonly string[]): boolean {
+  const invocation = invocationOf(words);
+  return (
+    invocation !== undefined &&
+    ARGUMENT_WORD.test(invocation.word) &&
+    !runsAsAnotherUser(invocation)
+  );
+}
+
+/** A step that changes the words a script has left to run: `shift`, `set -- …`, `getopts`. */
+function changesArguments(program: string, args: readonly string[]): boolean {
+  return program === "shift" || program === "getopts" || (program === "set" && args.includes("--"));
+}
+
+/**
+ * True when a script's text runs the words it is given as a command, and nothing but that: a
+ * plain wrapper. A step runs them as its command word, and they reach it unchanged: no `shift`,
+ * `set --`, `getopts` or a run of a slice of them (`"${@:2}"`) before it (the words would be fewer
+ * or others), and no other program is handed them (`"$here/ci/run-queued.sh" "$@"`, `sudo -u x "$@"`: it
+ * does something of its own with them first). A bash array's list runs nothing (`args=("$@")`).
+ * A script that takes mode words (`./release.sh vitest`) does not run them, and a program
+ * written as a path (`/usr/bin/pkill vitest`) is no script at all: both are no wrapper.
  */
 export function runsItsArguments(text: string): boolean {
-  return shellSteps(text, { blindWhenOpen: true, dialect: "bash", joinLines: true }).some(
-    (step) => {
-      const invocation = invocationOf(wordsOf(step.text));
-      return invocation !== undefined && ARGUMENT_WORD.test(invocation.word);
-    },
-  );
+  let runs = false;
+  let changed = false;
+  for (const step of shellSteps(text, { blindWhenOpen: true, dialect: "bash", joinLines: true })) {
+    if (step.subshell?.array === true) continue;
+    const words = wordsOf(step.text);
+    const invocation = invocationOf(words);
+    if (invocation === undefined) continue;
+    if (ARGUMENT_WORD.test(invocation.word)) {
+      if (runsAsAnotherUser(invocation)) return false;
+      runs ||= !changed;
+    } else if (
+      FORWARDED_WORDS.test(invocation.word) ||
+      changesArguments(invocation.program, invocation.args)
+    ) {
+      changed = true;
+    } else if (
+      invocation.args.some((word) => FORWARDED_WORDS.test(word)) &&
+      !READS_WORDS.has(invocation.program)
+    ) {
+      return false;
+    }
+  }
+  return runs;
 }
 
 /**

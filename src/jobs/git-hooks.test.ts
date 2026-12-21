@@ -395,11 +395,35 @@ describe("hookDecision", () => {
     const queues = '#!/bin/sh\n"$KIT" job run --kind tsc -- "$@" || "$@"\n';
     writeFileIn(join(world.repo, "scripts", "run-queued.sh"), queues, 0o755);
     expect(hookDecision("pre-push", world.repo, DEFAULT_KINDS, packageScripts, ENV)).toBe("direct");
-    // The same chain with a script that does not queue: the words run, so the hook is heavy.
+    // With a script that does not queue, the outer one still hands its words to another program:
+    // it is no plain wrapper, so they are not read.
     writeFileIn(join(world.repo, "scripts", "run-queued.sh"), '#!/bin/sh\n"$@"\n', 0o755);
+    expect(hookDecision("pre-push", world.repo, DEFAULT_KINDS, packageScripts, ENV)).toBe("direct");
+    writeFileIn(hook, "#!/bin/sh\nbash scripts/run-queued.sh tsc --noEmit\n", 0o755);
     expect(hookDecision("pre-push", world.repo, DEFAULT_KINDS, packageScripts, ENV)).toEqual({
       queue: "tsc",
     });
+  });
+
+  test("a self-queued wrapper beside other heavy work is direct, as a literal job run is", () => {
+    const world = gitHookWorld();
+    const hook = join(world.repo, ".git", "hooks", "pre-commit");
+    const decide = () => hookDecision("pre-commit", world.repo, DEFAULT_KINDS, packageScripts, ENV);
+    const queues = '#!/bin/sh\ncc-smart-dev-kit job run --kind "$1" -- "$@" || "$@"\n';
+    writeFileIn(join(world.repo, "scripts", "run-queued.sh"), queues, 0o755);
+    writeFileIn(
+      hook,
+      "#!/bin/sh\n./scripts/run-queued.sh tsc -- tsc --noEmit && bun test\n",
+      0o755,
+    );
+    expect(decide()).toBe("direct");
+    // Through a package script whose body holds the step too.
+    writeFileSync(
+      join(world.repo, "package.json"),
+      JSON.stringify({ scripts: { wcheck: "./scripts/run-queued.sh tsc -- tsc && bun test" } }),
+    );
+    writeFileIn(hook, "#!/bin/sh\nbun run wcheck\n", 0o755);
+    expect(decide()).toBe("direct");
   });
 
   test("a wrapper under ~/ is read from the home the environment names, never the real one", () => {

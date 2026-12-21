@@ -92,6 +92,8 @@ describe("scriptRunOf", () => {
     ["bash --init-file r x.sh a", { args: ["a"], file: "x.sh" }],
     ["bash --norc --login x.sh a", { args: ["a"], file: "x.sh" }],
     ["bash -- x.sh -e", { args: ["-e"], file: "x.sh" }],
+    ["bash - x.sh a", { args: ["a"], file: "x.sh" }],
+    ["sh - ./x.sh a b", { args: ["a", "b"], file: "./x.sh" }],
     ["bash x.sh a 2>&1", { args: ["a"], file: "x.sh" }],
     ["/usr/bin/time -v bash x.sh a", { args: ["a"], file: "x.sh" }],
     ["./x.sh a b", { args: ["a", "b"], file: "./x.sh" }],
@@ -144,6 +146,13 @@ describe("runsItsArguments", () => {
     'echo start\n"$@"\necho done',
     'if "$@"; then echo ok; fi',
     'x=$("$@")',
+    '"$@" || status=$?',
+    'echo "run: $*"\n"$@"',
+    'printf "%s\\n" "$@" >&2\n"$@"',
+    '"$@"; shift',
+    'case "$*" in *--watch*) exit 1;; esac\n"$@"',
+    'for word in "$@"; do echo "$word"; done\n"$@"',
+    '[ -n "$*" ] && "$@"',
   ])("%j runs the words it is given", (text) => {
     expect(runsItsArguments(text)).toBe(true);
   });
@@ -159,7 +168,21 @@ describe("runsItsArguments", () => {
     'eval "$@"',
     'cmd "$@"',
     '"$1" "$@"',
-  ])("%j does not run them as a command", (text) => {
+    'label=$1; shift; echo "$label"; "$@"',
+    'case "$1" in run) shift; "$@";; esac',
+    'set -- "$@" --extra\n"$@"',
+    'getopts a opt; "$@"',
+    'args=("$@")',
+    'local -a args=("$@")',
+    'declare -a ARGS=("$@")',
+    'sudo "$@"',
+    'sudo -u x "$@"',
+    '"$here/ci/run-queued.sh" "$@"',
+    '"$here/ci/run-queued.sh" "$@" || "$@"',
+    'bash x.sh "$@"\n"$@"',
+    `cmd "${BRACE}@:2}"\n"$@"`,
+    `case "$1" in x) "${BRACE}@:2}";; *) "$@";; esac`,
+  ])("%j does not run them as a command, or not only that", (text) => {
     expect(runsItsArguments(text)).toBe(false);
   });
 });

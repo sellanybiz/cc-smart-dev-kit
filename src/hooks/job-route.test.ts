@@ -1803,7 +1803,7 @@ describe("a heavy run handed to a script file is refused with the line to send",
   const WRAPPED = "/usr/bin/time -v bash scripts/ci/peak.sh bun run lint:typed";
   const MANY = "many heavy runs at once have run machines out of memory";
   const SEND =
-    "Send this line instead: only the heavy words wait for a slot in the queue, and the script stays the line's first program, so your own Bash rules for the script match it as they matched this line:";
+    "Send this line instead: only the heavy words wait for a slot in the queue, and the script stays the line's first program. A Bash rule of yours that names the script, with * for its words, matches it as it matched this line; a rule that spells out those words does not:";
   const NAMED = `/usr/bin/time -v bash scripts/ci/peak.sh ${LAUNCHER} job run --kind lint:typed -- bun run lint:typed`;
   const REASON = [
     `This line hands heavy work (lint:typed: ${WRAPPED}) to a script file. Run raw, it does not wait for a free slot, and ${MANY}.`,
@@ -1898,11 +1898,10 @@ describe("a heavy run handed to a script file is refused with the line to send",
     ]) {
       expect([line, answerTo(line, {}, "Bash", forwards)]).toEqual([line, {}]);
     }
-    // Without the queue in it, the same words are the heavy run.
+    // Without the queue in it, a script that hands its words to another program is still no
+    // plain wrapper: its words are not read.
     const plain = repo({ "scripts/outer.sh": 'bash scripts/x.sh "$@" || "$@"\n' });
-    expect(
-      decision(answerTo("bash scripts/outer.sh tsc", {}, "Bash", plain)).permissionDecision,
-    ).toBe("deny");
+    expect(answerTo("bash scripts/outer.sh tsc", {}, "Bash", plain)).toEqual({});
   });
 
   it("a wrapper under ~/ is read from the home the hook was given", () => {
@@ -1928,12 +1927,15 @@ describe("a heavy run handed to a script file is refused with the line to send",
     }
   });
 
-  it("a wrapped run is heavy even on a file that exists, and a print-only one is a run of the script", () => {
-    expect(decision(answerTo("./scripts/x.sh bunx vitest run a.test.ts")).permissionDecision).toBe(
-      "deny",
-    );
-    expect(decision(answerTo("./scripts/x.sh tsc --version")).permissionDecision).toBe("deny");
-    expect(answerTo("bunx vitest run a.test.ts")).toEqual({});
+  it("words that are light or only print are left alone, as job run would start them at once", () => {
+    for (const line of [
+      "./scripts/x.sh bunx vitest run a.test.ts",
+      "./scripts/x.sh tsc --version",
+      "bunx vitest run a.test.ts",
+    ]) {
+      expect([line, answerTo(line)]).toEqual([line, {}]);
+    }
+    expect(answerTo("bash scripts/x.sh bunx tsc --version", {}, "PowerShell")).toEqual({});
   });
 
   it("beside another command it is the mixed refusal, naming that command, not the wrapper", () => {
@@ -1944,10 +1946,52 @@ describe("a heavy run handed to a script file is refused with the line to send",
     expect(reason).not.toContain("hands heavy work");
   });
 
-  it("a wrapper that queues itself beside other heavy work is refused as at base", () => {
-    expect(reasonOf("./scripts/ci/run-queued.sh tsc -- tsc --noEmit && bun test")).toContain(
+  it("a wrapper that queues itself beside other heavy work is refused as a queued mix", () => {
+    const reason = reasonOf("./scripts/ci/run-queued.sh tsc -- tsc --noEmit && bun test");
+    expect(reason).toContain(
       "heavy work (test:run: bun test) beside other commands (./scripts/ci/run-queued.sh tsc -- tsc --noEmit)",
     );
+    expect(reason).toContain("already runs through the job queue");
+  });
+
+  it("a script that changes its words, or hands them to another program, is silent", () => {
+    const changing = repo({
+      "scripts/shift.sh": 'label=$1; shift; echo "$label"; "$@"\n',
+      "scripts/case.sh": 'case "$1" in run) shift; "$@";; esac\n',
+      "scripts/arr.sh": 'args=("$@")\ncase "$args" in vitest) bunx vitest run;; esac\n',
+      "scripts/sudo.sh": 'sudo "$@"\n',
+      "scripts/far.sh": 'here=$(dirname "$0")\n"$here/ci/run-queued.sh" "$@" || "$@"\n',
+    });
+    for (const line of [
+      "./scripts/shift.sh tsc bun run build",
+      "./scripts/case.sh vitest",
+      "./scripts/arr.sh vitest",
+      "./scripts/sudo.sh tsc --noEmit",
+      "./scripts/far.sh tsc -- tsc --noEmit",
+    ]) {
+      expect([line, answerTo(line, {}, "Bash", changing)]).toEqual([line, {}]);
+    }
+  });
+
+  it("a wrapper step over two lines is named as one line with the script in front", () => {
+    expect(namedBy("./scripts/x.sh \\\n  tsc --noEmit")).toBe(
+      `./scripts/x.sh    ${LAUNCHER} job run --kind tsc -- tsc --noEmit`,
+    );
+    expect(namedBy("/usr/bin/time -v bash scripts/ci/peak.sh \\\n  bun run lint:typed")).toBe(
+      `/usr/bin/time -v bash scripts/ci/peak.sh    ${LAUNCHER} job run --kind lint:typed -- bun run lint:typed`,
+    );
+    const named = namedBy("./scripts/x.sh tsc --noEmit \\\n 2>&1 | tail -40");
+    expect(named).toBe(
+      `./scripts/x.sh ${LAUNCHER} job run --kind tsc -- tsc --noEmit   2>&1 | tail -40`,
+    );
+    expect(answerTo(named ?? "")).toEqual({});
+  });
+
+  it("over several lines with no place to name, it asks for one line and names no queue line", () => {
+    const answer = decision(answerTo("bash -c './scripts/x.sh tsc' \\\n 2>&1"));
+    expect(answer.permissionDecision).toBe("deny");
+    expect(answer.permissionDecisionReason).toContain("Write it on one line");
+    expect(answer.permissionDecisionReason).not.toContain("job run");
   });
 
   it("a wrapper beside another heavy run is the mix refusal, and each part then goes on its own line", () => {
@@ -1995,6 +2039,7 @@ describe("a heavy run handed to a script file is refused with the line to send",
 
   it("words the queue cannot take name their own command, never the wrapper", () => {
     expect(answerTo("./scripts/x.sh sudo tsc")).toEqual({});
+    expect(answerTo("./scripts/x.sh watch tsc")).toEqual({});
     const reason = reasonOf("./scripts/x.sh bash -c 'tsc && rm x'");
     expect(reason).toContain("beside other commands (rm x)");
     expect(reason).not.toContain("hands heavy work");
@@ -2047,10 +2092,5 @@ describe("a heavy run handed to a script file is refused with the line to send",
     expect(
       answerTo(`bash scripts/x.sh ${LAUNCHER} job run --kind tsc -- bunx tsc --noEmit`),
     ).toEqual({});
-    // A print-only run is a run of the script, here as in Bash.
-    expect(
-      decision(answerTo("bash scripts/x.sh bunx tsc --version", {}, "PowerShell"))
-        .permissionDecision,
-    ).toBe("deny");
   });
 });
