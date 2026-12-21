@@ -386,8 +386,10 @@ it matched the raw one. A rule that spells out the script's argument words (`Bas
 scripts/ci/peak.sh bun run *)`) does not: the queue's words come first. Only the heavy words wait
 for a slot. The reason adds the Bash tool's longest `timeout` when the call set none.
 The session sends that line; it runs `job run`, so the route leaves it alone. A line with escaped
-line breaks is named on one line; when the first argument cannot be placed in it, the reason asks
-for the line on one line and names no queue command. Otherwise, when the line does not show where
+line breaks (a backslash right before the break, which Bash takes out with it) is named on one line.
+After a backslash and a blank the break ends the command, so that is a line of two commands. When
+the first argument cannot be placed in the one-line form, the reason asks for the line on one line
+and names no queue command. Otherwise, when the line does not show where
 the first argument is (the wrapper sits in a shell string, `bash -c '…'`, or the reader rewrote
 its words, `env -S './x.sh tsc'`), the reason names the whole line in the queue's command (`job
 run --kind <kind> -- <shell> -c '…'`), as for any line.
@@ -528,9 +530,11 @@ The text is classified **any-heavy**: one heavy command anywhere in it makes the
 because nothing is hidden (the git line is still visible to the person's rules). A package script
 in it is followed into its body (`bun run typecheck` reads as `tsc`), from the `package.json` at
 the top of the work tree, where git runs the hook, whatever folder the commit was typed in. A
-hook that already queues itself (it runs `cc-smart-dev-kit job run …`, directly or through a
-script it calls, a package script or a wrapper file) runs as it is: queued again, it would wait
-for the slot its own job holds, so other heavy work in the same hook waits for no slot. A hook that
+hook that already queues itself runs as it is: queued again, its inner job would wait for the slot
+its own parent holds. So other heavy work in the same hook waits for no slot. It queues itself when
+it runs `cc-smart-dev-kit job run …` directly, in a package script, or in a script file it hands
+words to: one that queues those words, or one that queues any other command (`./build-first.sh bun
+test`, whose file runs `job run --kind build -- bun run build` and then `"$@"`). A hook that
 hands heavy words to a wrapper script
 (`bash scripts/wrap.sh bun run tsc`) is heavy when the script runs its words, as the classifier
 reads them (§ The classifier); the wrapper file is read from the top of the work tree, where git
@@ -972,7 +976,14 @@ runs them unchanged and does nothing else with them.
 - A step has `"$@"`, `$@`, `"${@}"`, `$*` or `"$*"` as its command word (past `exec`, `time -v`,
   `env X=1` and the other prefixes the reader steps over, but never `sudo` or another way to run
   as another user).
-- No `shift`, `set --`, `getopts` or a slice run as a command (`"${@:2}"`) stands before it.
+- Its prefixes keep their own option values: `/usr/bin/time -f %M -o "$out" "$@"` runs the words
+  (GNU time's `-f`, `-o`, `--format` and `--output` take a value).
+- No `shift`, `set` with words (`set -- a`, `set bun test`), `getopts` or a slice run as a command
+  (`"${@:2}"`) stands before it. The options of `set` (`-e`, `-euo pipefail`, `+x`) change nothing.
+- The body of a function is not read, since its `"$@"` is the words of its call: `run() { "$@"; };
+  run bun test` is no wrapper, and a helper that shifts its own words changes nothing for the
+  script. A script that hands its words to its function (`main "$@"`) hands them to another
+  program. A body whose end the reader cannot find (`f() if …; fi`) makes the script no wrapper.
 - No other program is handed the words (`"$here/ci/run-queued.sh" "$@"`, `sudo "$@"`). Printing
   or testing them (`echo "$*"`, `[ -n "$*" ]`, `case`, `for`) is fine, and a bash array's list
   (`args=("$@")`) runs nothing.
@@ -999,11 +1010,21 @@ the shell or the program (`{ "tool": "bash", "sub": ["scripts/e2e.sh"] }`) is ma
 keeps its kind.
 
 **A wrapper that queues itself is queued once.** The text is read before the words. A script queues
-itself when its `job run` holds its own words (`scripts/ci/run-queued.sh` whose body is
+itself when its `job run` may hold its own words (`scripts/ci/run-queued.sh` whose body is
 `cc-smart-dev-kit job run --kind "$1" -- "$@" || "$@"`), under any spelling the kit's recogniser
-knows, through a variable too (`"$KIT" job run …`), or when it forwards `"$@"` last to a script
-that does (to the depth `MAX_NESTING` allows). A script that queues another command and runs
-`"$@"` raw (`job run -- bun run build; "$@"`) is a plain wrapper. The step of a self-queued script
+knows, through a variable too (`"$KIT" job run …`), or when it forwards them to a script that does
+(to the depth `MAX_NESTING` allows). The reader follows no variable, so any queued word the shell
+fills in counts (`"${args[@]}"`, `"${@:2}"`, `$cmd`), and so does a `job run` with no `--` that is
+handed one (`job run "$@"`). A plain wrapper around such a script (`bash peak.sh bash q.sh tsc`) is
+a queued command too.
+
+**A script that queues only a command of its own holds a queue.** `job run -- bun run build` and then
+`"$@"` queues the build, not the words. On the person's own line the words are read, and the line
+to send puts them in a job of their own, which runs after the first. A git hook, and a package script
+whose body calls such a script, hold their whole text: they are queued already, as with a literal
+`job run` in it.
+
+The step of a self-queued script
 is a queued command everywhere, as a literal `job run` is: no refusal of its own, no hook queue,
 no nesting, and a package script whose body holds it is not queued around it. The mark belongs to
 that step, never to the rest of the line: `./q.sh tsc && bun test` is still a mix, and names `bun
@@ -1114,8 +1135,9 @@ Since 2.1, `job set max` chooses the heavy-job count, and since the limits, `job
   read as a command only when the script's text runs them as one (`"$@"` and its spellings as a
   command word). A heavy command the script runs by itself (`bash scripts/ci/lint.sh` with no
   words) is not seen. A script that shifts a mode word off first (`./x.sh fast tsc`), builds a new
-  list with `set --`, runs its words through `eval` or `bash -c "$*"`, runs them under `sudo`, or
-  hands them to another script or program, is not read: that is a miss, and the line runs raw.
+  list with `set`, runs its words through `eval`, `bash -c "$*"` or a function of its own (`main
+  "$@"`), runs them under `sudo`, or hands them to another script or program, is not read: that is
+  a miss, and the line runs raw.
   `source x.sh tsc`, `. x.sh tsc` and an interpreter (`node x.js tsc`, `python x.py tsc`, `bun x.ts
   tsc`) are not read, and a script
   found only on `PATH` (`peak.sh tsc`, no `/`) or under a folder the reader does not know
@@ -1125,15 +1147,20 @@ Since 2.1, `job set max` chooses the heavy-job count, and since the limits, `job
 - **A wrapper that queues itself is seen by its text, in the spellings the reader knows.** The
   kit's name, a path to its launcher, `bunx`, `sh <launcher>`, a computed program followed by `job
   run` (`"$KIT" job run`), and a forward to a script that does (to the nesting depth). A `job run`
-  in a branch the script never takes still counts: the line is then left to run raw, as it was
-  before. A wrapper that the reader cannot reach (found on `PATH`, under an unknown folder) is not
+  in a branch the script never takes still counts, and so does one of the script's own command with
+  a word the shell fills in (`job run -- bun run build --out "$OUT"`): the line is then left to run
+  raw. A wrapper that the reader cannot reach (found on `PATH`, under an unknown folder) is not
   read at all, and one that queues itself in a way the reader does not see is mostly not read,
-  since it hands its words to another program. The exception: a script that builds its `job run`
-  from a variable inside an `eval` string and also runs `"$@"` is read by its words, and the line
-  to send then holds a second `job run`. On Linux the kit finds a nested job and it runs through;
-  **off Linux the inner job waits for the slot its own parent holds**, which is for ever with one
-  slot. Put the queue in the wrapper's own text, under one of the spellings above, or give the
-  script a kind.
+  since it hands its words to another program. **Two cases still nest a job:**
+  - a script that builds its `job run` from a variable inside an `eval` string and also runs `"$@"`:
+    it is read by its words, and the line to send holds a second `job run`;
+  - a script whose file is not read (called with no words, with `source`, by a name on `PATH`, or
+    nested too deep) and whose text runs `job run`, beside heavy work in a git hook or a package
+    script (`./gate.sh && bun test`): the queue goes around the whole.
+
+  On Linux the kit finds a nested job and it runs through; **off Linux the inner job waits for the
+  slot its own parent holds**, which is for ever with one slot. Put the queue in the hook's or the
+  wrapper's own text, under one of the spellings above, or give the script a kind.
 - **Watch runs are never queued by the route**, and a run the judge cannot read is never
   called light: it keeps its slot. A `job run` you type holds a slot for a watch run too.
 - **A package script's own body is never refused as a mix.** The route refuses a mixed line the

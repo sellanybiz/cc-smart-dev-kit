@@ -1904,6 +1904,42 @@ describe("a heavy run handed to a script file is refused with the line to send",
     expect(answerTo("bash scripts/outer.sh tsc", {}, "Bash", plain)).toEqual({});
   });
 
+  it("a script that holds a queue is never queued around: silent, or its words named", () => {
+    const QUEUE = "cc-smart-dev-kit job run --kind";
+    const holds = repo({
+      "package.json": JSON.stringify({ scripts: { verify: "./build-first.sh bun test" } }),
+      "arr.sh": `args=("$@")\nif [ -n "$KIT" ]; then\n  exec ${QUEUE} tsc -- "\${args[@]}"\nfi\nexec "$@"\n`,
+      "build-first.sh": `${QUEUE} build -- bun run build\n"$@"\n`,
+      "peak.sh": '/usr/bin/time -v "$@"\n',
+      "q.sh": `${QUEUE} "$1" -- "$@" || "$@"\n`,
+    });
+    const asked = (line: string) => answerTo(line, {}, "Bash", holds);
+    for (const line of [
+      "./arr.sh tsc --noEmit",
+      "bun run verify",
+      "bash peak.sh bash q.sh tsc -- tsc --noEmit",
+    ]) {
+      expect([line, asked(line)]).toEqual([line, {}]);
+    }
+    expect(decision(asked("./build-first.sh bun test")).permissionDecisionReason).toContain(
+      `./build-first.sh ${LAUNCHER} job run --kind test:run -- bun test`,
+    );
+    const mix = decision(asked("bash peak.sh bash q.sh tsc -- tsc --noEmit && bun test"));
+    expect(mix.permissionDecisionReason).toContain("already runs through the job queue");
+  });
+
+  // `$1` picks the branch: with the queue's words in front, no branch would match.
+  it("a mode-word script with a helper that runs its words is silent", () => {
+    const helpers = repo({
+      "gate.sh": 'run() { echo "+ $*"; "$@"; }\ncase "$1" in vitest) run bunx vitest run ;; esac\n',
+      "clean.sh": 'cleanup() { rm -f "$tmp"; }\ntrap cleanup EXIT\n"$@"\n',
+    });
+    expect(answerTo("./gate.sh vitest", {}, "Bash", helpers)).toEqual({});
+    expect(
+      decision(answerTo("./clean.sh vitest", {}, "Bash", helpers)).permissionDecisionReason,
+    ).toContain("hands heavy work");
+  });
+
   it("a wrapper under ~/ is read from the home the hook was given", () => {
     const home = repoWith({ "bin/q.sh": 'cc-smart-dev-kit job run -- "$@" || "$@"\n' });
     const context = contextFor(repo(), "~/bin/q.sh tsc --noEmit", "Bash", { env: { HOME: home } });
@@ -1975,16 +2011,73 @@ describe("a heavy run handed to a script file is refused with the line to send",
 
   it("a wrapper step over two lines is named as one line with the script in front", () => {
     expect(namedBy("./scripts/x.sh \\\n  tsc --noEmit")).toBe(
-      `./scripts/x.sh    ${LAUNCHER} job run --kind tsc -- tsc --noEmit`,
+      `./scripts/x.sh   ${LAUNCHER} job run --kind tsc -- tsc --noEmit`,
     );
     expect(namedBy("/usr/bin/time -v bash scripts/ci/peak.sh \\\n  bun run lint:typed")).toBe(
-      `/usr/bin/time -v bash scripts/ci/peak.sh    ${LAUNCHER} job run --kind lint:typed -- bun run lint:typed`,
+      `/usr/bin/time -v bash scripts/ci/peak.sh   ${LAUNCHER} job run --kind lint:typed -- bun run lint:typed`,
     );
     const named = namedBy("./scripts/x.sh tsc --noEmit \\\n 2>&1 | tail -40");
     expect(named).toBe(
-      `./scripts/x.sh ${LAUNCHER} job run --kind tsc -- tsc --noEmit   2>&1 | tail -40`,
+      `./scripts/x.sh ${LAUNCHER} job run --kind tsc -- tsc --noEmit  2>&1 | tail -40`,
     );
     expect(answerTo(named ?? "")).toEqual({});
+  });
+
+  it("a break inside a word is taken out, as bash reads it", () => {
+    expect(namedBy("./scripts/x.sh bun test src/a\\\nb.test.ts")).toBe(
+      `./scripts/x.sh ${LAUNCHER} job run --kind test:run -- bun test src/ab.test.ts`,
+    );
+    expect(namedBy("./scripts\\\n/x.sh t\\\nsc --noEmit")).toBe(
+      `./scripts/x.sh ${LAUNCHER} job run --kind tsc -- tsc --noEmit`,
+    );
+  });
+
+  // Bash runs the second line as a command of its own: queued whole, the first line's shell
+  // string would hide it from a deny rule.
+  it("a blank after the backslash ends the command at the line break: two commands, a mix", () => {
+    for (const [line, other] of [
+      ["tsc --noEmit \\ \nrm -rf x", "rm -rf x"],
+      ["tsc --noEmit \\\t\nrm -rf x", "rm -rf x"],
+      ["bash scripts/x.sh tsc --noEmit \\ \ngit push --force", "git push --force"],
+    ] as const) {
+      const answer = decision(answerTo(line));
+      expect([line, answer.permissionDecision]).toEqual([line, "deny"]);
+      expect(answer.permissionDecisionReason).toContain(`beside other commands (${other})`);
+      expect(answer.updatedInput).toBeUndefined();
+    }
+  });
+
+  it("a last word that is an escaped blank stays in the line it names, and in a queued one", () => {
+    expect(namedBy("./scripts/x.sh tsc --noEmit \\ ")).toBe(
+      `./scripts/x.sh ${LAUNCHER} job run --kind tsc -- tsc --noEmit \\ `,
+    );
+    expect(namedBy("./scripts/x.sh tsc --noEmit \\  | tail -5")).toBe(
+      `./scripts/x.sh ${LAUNCHER} job run --kind tsc -- tsc --noEmit \\  | tail -5`,
+    );
+    const queued = (line: string) => decision(answerTo(line)).updatedInput.command as string;
+    expect(queued("tsc --noEmit \\  | tail -5")).toEndWith(" -- tsc --noEmit ' ' | tail -5");
+    // A break before the pipe joins the lines: no lone backslash reaches the command.
+    expect(queued("tsc --noEmit \\\n  | tail -5")).toEndWith(" -c 'tsc --noEmit \\\n' | tail -5");
+  });
+
+  it("GNU time's format and output file are its own: the command after them is read", () => {
+    for (const line of [
+      "/usr/bin/time -o out.txt tsc --noEmit",
+      "/usr/bin/time -f '%M KB' tsc --noEmit",
+      "/usr/bin/time --format x --output=x -a tsc --noEmit",
+    ]) {
+      const { command } = decision(answerTo(line)).updatedInput ?? {};
+      expect([line, command]).toEqual([
+        line,
+        expect.stringContaining(`${LAUNCHER} job run --kind tsc -- `),
+      ]);
+    }
+    expect(namedBy("/usr/bin/time -vo out.txt ./scripts/x.sh tsc")).toBe(
+      `/usr/bin/time -vo out.txt ./scripts/x.sh ${LAUNCHER} job run --kind tsc -- tsc`,
+    );
+    const measures = repo({ "scripts/mem.sh": '/usr/bin/time -f %M -o "$out" "$@"\n' });
+    const answer = decision(answerTo("./scripts/mem.sh tsc --noEmit", {}, "Bash", measures));
+    expect(answer.permissionDecisionReason).toContain("hands heavy work");
   });
 
   it("over several lines with no place to name, it asks for one line and names no queue line", () => {

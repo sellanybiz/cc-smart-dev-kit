@@ -124,39 +124,48 @@ const READS_WORDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * True when these words are the script's own words run as a command: the command word, past the
- * prefixes the reader steps over (`exec`, `time -v`, `env X=1`), is `"$@"`, `"${@}"`, `$@`,
- * `$*` or `"$*"` (the reader gives the quotes' text), and no program that runs it as another user
- * (`sudo "$@"`) stands before it.
+ * True when `set` gives the script other words: after `--`, or a word that is no option
+ * (`set bun test`). An option leaves them (`-e`, `-eou pipefail`: an `o` takes the next word).
+ *
+ * Similar to src/shell/command.ts:shellArgsOf; not shared yet: a shell's own words hold long
+ * options, a command string and redirections too (code-structure § 5).
  */
-export function runsArgumentWord(words: readonly string[]): boolean {
-  const invocation = invocationOf(words);
-  return (
-    invocation !== undefined &&
-    ARGUMENT_WORD.test(invocation.word) &&
-    !runsAsAnotherUser(invocation)
-  );
+function setsArguments(args: readonly string[]): boolean {
+  const words = withoutRedirections(args);
+  for (let index = 0; index < words.length; index++) {
+    const word = words[index] ?? "";
+    if (word === "--") return true;
+    if (word === "-") return index + 1 < words.length;
+    if (!/^[-+]/.test(word)) return true;
+    if (word.includes("o")) index++;
+  }
+  return false;
 }
 
-/** A step that changes the words a script has left to run: `shift`, `set -- …`, `getopts`. */
+/** A step that changes the words a script has left to run: `shift`, `getopts`, `set` with words. */
 function changesArguments(program: string, args: readonly string[]): boolean {
-  return program === "shift" || program === "getopts" || (program === "set" && args.includes("--"));
+  return program === "shift" || program === "getopts" || (program === "set" && setsArguments(args));
 }
 
 /**
  * True when a script's text runs the words it is given as a command, and nothing but that: a
  * plain wrapper. A step runs them as its command word, and they reach it unchanged: no `shift`,
- * `set --`, `getopts` or a run of a slice of them (`"${@:2}"`) before it (the words would be fewer
- * or others), and no other program is handed them (`"$here/ci/run-queued.sh" "$@"`, `sudo -u x "$@"`: it
- * does something of its own with them first). A bash array's list runs nothing (`args=("$@")`).
+ * `set` with words, `getopts` or a run of a slice of them (`"${@:2}"`) before it (the words would
+ * be fewer or others), and no other program is handed them (`"$here/ci/run-queued.sh" "$@"`,
+ * `sudo -u x "$@"`: it does something of its own with them first). A bash array's list runs
+ * nothing (`args=("$@")`).
+ * A function's `"$@"` is the words of its call (`run() { "$@"; }; run bun test`), so its body is
+ * not read; one whose end the reader cannot find leaves the rest unknown, and the answer is no.
  * A script that takes mode words (`./release.sh vitest`) does not run them, and a program
  * written as a path (`/usr/bin/pkill vitest`) is no script at all: both are no wrapper.
  */
 export function runsItsArguments(text: string): boolean {
+  const steps = shellSteps(text, { blindWhenOpen: true, dialect: "bash", joinLines: true });
+  if (steps.at(-1)?.inFunction === true) return false;
   let runs = false;
   let changed = false;
-  for (const step of shellSteps(text, { blindWhenOpen: true, dialect: "bash", joinLines: true })) {
-    if (step.subshell?.array === true) continue;
+  for (const step of steps) {
+    if (step.inFunction === true || step.subshell?.array === true) continue;
     const words = wordsOf(step.text);
     const invocation = invocationOf(words);
     if (invocation === undefined) continue;

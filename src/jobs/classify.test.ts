@@ -2972,15 +2972,15 @@ describe("a script file is a wrapper only when it hands its words on unchanged",
   test("a wrapper step over two lines is placed in the one-line form", () => {
     expect(wrapped("./scripts/x.sh \\\n  tsc --noEmit")).toEqual({
       filters: "",
-      heavy: "./scripts/x.sh    tsc --noEmit",
-      insertAt: 18,
+      heavy: "./scripts/x.sh   tsc --noEmit",
+      insertAt: 17,
       joined: true,
       kind: "tsc",
-      wrapper: "./scripts/x.sh    tsc --noEmit",
+      wrapper: "./scripts/x.sh   tsc --noEmit",
     });
     expect(wrapped("./x.sh tsc --noEmit \\\n 2>&1 | tail -40")).toMatchObject({
       filters: "| tail -40",
-      heavy: "./x.sh tsc --noEmit   2>&1",
+      heavy: "./x.sh tsc --noEmit  2>&1",
       insertAt: 7,
       joined: true,
     });
@@ -2990,5 +2990,121 @@ describe("a script file is a wrapper only when it hands its words on unchanged",
       insertAt: null,
       joined: true,
     });
+  });
+});
+
+describe("a script that holds a job run never gets a second one around it", () => {
+  /** The start of a braced expansion, written apart so no plain string holds a placeholder. */
+  const BRACE = "${";
+  const KIT = "cc-smart-dev-kit job run";
+  const TEXTS = {
+    "/repo/peak.sh": '/usr/bin/time -v "$@"\n',
+    "/repo/q.sh": `${KIT} --kind "$1" -- "$@" || "$@"\n`,
+    "/repo/build-first.sh": `${KIT} --kind build -- bun run build >"$LOG" 2>&1\n"$@"\n`,
+  };
+  const source = (text = "", scripts: Record<string, string> = {}) =>
+    weightSourceOf({ "/repo": scripts }, [], { texts: { ...TEXTS, "/repo/x.sh": text } });
+  /** What a git hook with this text does: null is direct. */
+  const hook = (line: string, s: WeightSource = source()) =>
+    classifyUnqueuedHeavy(line, DEFAULT_KINDS, s);
+  /** What the route answers for a line: the three questions it asks, in its order. */
+  const route = (line: string, s: WeightSource = source()) => {
+    if (runWeight(line, DEFAULT_KINDS, s).weight !== "heavy") return "silent";
+    if (routableLine(line, DEFAULT_KINDS, s) !== null) return "queued";
+    if (wrappedHeavyLine(line, DEFAULT_KINDS, s) !== null) return "wrapped";
+    return mixedHeavyLine(line, DEFAULT_KINDS, s) === null ? "silent" : "mixed";
+  };
+
+  // The queued words are computed, or `job run` is handed them: they may be the script's own.
+  test.each([
+    [
+      `args=("$@")\nif [ -n "$KIT" ]; then\n  exec ${KIT} --kind tsc -- "${BRACE}args[@]}"\nfi\nexec "$@"\n`,
+    ],
+    [`${KIT} --kind "$1" -- "${BRACE}@:2}"\n"$@"\n`],
+    [`cmd="$*"\n${KIT} --kind tsc -- bash -c "$cmd" || "$@"\n`],
+    [`cmd="$*"\n${KIT} --kind tsc -- $cmd || "$@"\n`],
+    [`${KIT} "$@" || "$@"\n`],
+    [`${KIT} --kind tsc "$@" || "$@"\n`],
+    [`args=("$@")\n${KIT} "${BRACE}args[@]}" || "$@"\n`],
+    [`cmd=(${KIT} --kind tsc -- "$@")\n"${BRACE}cmd[@]}" || "$@"\n`],
+    [`args=("$@")\nbash q.sh tsc "${BRACE}args[@]}" || "$@"\n`],
+    [`queue() { ${KIT} --kind tsc -- "$@"; }\nqueue bun test || "$@"\n`],
+  ])("a script whose queued words may be its own (%j) queues itself", (text) => {
+    const s = source(text, { check: "./x.sh tsc --noEmit && bun test" });
+    expect(route("./x.sh tsc --noEmit", s)).toBe("silent");
+    expect(hook("./x.sh tsc --noEmit", s)).toBeNull();
+    expect(hook("./x.sh tsc --noEmit && bun test", s)).toBeNull();
+    expect(route("bun run check", s)).toBe("silent");
+    expect(mixedHeavyLine("./x.sh tsc --noEmit && bun test", DEFAULT_KINDS, s)).toEqual({
+      kind: "test:run",
+      other: "./x.sh tsc --noEmit",
+      queued: true,
+      run: "bun test",
+    });
+  });
+
+  test("a script that queues a command of its own makes a hook that calls it queued", () => {
+    for (const line of [
+      "./build-first.sh bun test",
+      "./build-first.sh lint && bun test",
+      "./build-first.sh MODE=fast && bun test",
+      "bun test && ./build-first.sh lint",
+      "bash -c './build-first.sh bun test'",
+      "bash peak.sh ./build-first.sh lint && bun test",
+      `${KIT} --kind build -- bun run build && bun test`,
+    ]) {
+      expect([line, hook(line)]).toEqual([line, null]);
+    }
+    // A script it calls holds the queue, by its file or in a package script.
+    const called = source('./build-first.sh lint\n"$@"\n');
+    expect(hook("./x.sh bun test", called)).toBeNull();
+    const named = source('bun run queued\n"$@"\n', { queued: `${KIT} --kind tsc -- tsc` });
+    expect(hook("./x.sh bun test", named)).toBeNull();
+    // No queue in it: the hook is heavy, as before.
+    expect(hook("bash peak.sh bun test")).toBe("test:run");
+  });
+
+  test("a package script whose body calls it is not queued around it", () => {
+    const s = source("", {
+      deep: "bun run verify",
+      gate: "./build-first.sh lint && bun test",
+      measured: "bash peak.sh ./build-first.sh bun test",
+      verify: "./build-first.sh bun test",
+    });
+    for (const name of ["verify", "gate", "measured", "deep"]) {
+      expect([name, route(`bun run ${name}`, s)]).toEqual([name, "silent"]);
+      expect([name, hook(`bun run ${name}`, s)]).toEqual([name, null]);
+    }
+    expect(route("bash peak.sh bun run verify", s)).toBe("silent");
+  });
+
+  // The two jobs run one after the other, so the words still wait for a slot of their own.
+  test("on the person's own line its words are still named to queue", () => {
+    expect(wrappedHeavyLine("./build-first.sh bun test", DEFAULT_KINDS, source())).toMatchObject({
+      insertAt: 17,
+      kind: "test:run",
+    });
+    expect(route(`./build-first.sh ${KIT} --kind test:run -- bun test`)).toBe("silent");
+    expect(route("./build-first.sh lint && bun test")).toBe("mixed");
+  });
+
+  test("a plain wrapper around a script that queues itself is a queued command too", () => {
+    const step = "bash peak.sh bash q.sh tsc -- tsc --noEmit";
+    const s = source("", { check: `${step} && bun test` });
+    expect(route(step)).toBe("silent");
+    expect(hook(step)).toBeNull();
+    expect(hook(`${step} && bun test`)).toBeNull();
+    expect(route("bun run check", s)).toBe("silent");
+    expect(hook("bun run check", s)).toBeNull();
+    for (const line of [`${step} && bun test`, `bun test && ${step}`]) {
+      expect(mixedHeavyLine(line, DEFAULT_KINDS, source())).toEqual({
+        kind: "test:run",
+        other: step,
+        queued: true,
+        run: "bun test",
+      });
+    }
+    // Two wrappers deep.
+    expect(hook(`./peak.sh ${step} && bun test`)).toBeNull();
   });
 });
