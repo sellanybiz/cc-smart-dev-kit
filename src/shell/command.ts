@@ -147,6 +147,11 @@ interface Lexed {
    * offsets are not this text's.
    */
   starts: (number | null)[];
+  /**
+   * With `join`: where each escaped line break the reading glued begins and ends, in the text that
+   * was lexed (never in a text read on its own: a here-doc body, a backtick).
+   */
+  joins: (readonly [number, number])[];
   /** Where the reading stopped: the text's end, or just past a `substitution`'s `}`. */
   end: number;
 }
@@ -226,6 +231,7 @@ function lex(text: string, options: LexOptions): Lexed {
   const expanded: boolean[] = [];
   const groups: (Subshell | null)[] = [];
   const starts: (number | null)[] = [];
+  const joins: (readonly [number, number])[] = [];
   /** The innermost `( … )` or `$( … )` the text being read is inside. */
   let group: Subshell | null = options.outer ?? null;
   const enterGroup = (array = false) => {
@@ -607,6 +613,7 @@ function lex(text: string, options: LexOptions): Lexed {
         const continuation = CONTINUATION[dialect];
         continuation.lastIndex = at;
         if (continuation.test(text)) {
+          joins.push([at, continuation.lastIndex]);
           take(" ", true);
           at = continuation.lastIndex;
           continue;
@@ -834,7 +841,7 @@ function lex(text: string, options: LexOptions): Lexed {
   if (options.body === true) readDouble(false);
   else if (options.substitution === true) readBraceSubstitution(0);
   else read(null);
-  return { end: at, expanded, groups, open, piped, segments, starts, unparsable };
+  return { end: at, expanded, groups, joins, open, piped, segments, starts, unparsable };
 }
 
 /** How a caller reads a line: its dialect (Bash by default), and the two switches below. */
@@ -918,6 +925,21 @@ export function shellSteps(
       text,
     };
   });
+}
+
+/**
+ * The Bash line on one line: each escaped line break the reading glues (`joinLines`) replaced by
+ * the blank it reads there, so a caller can place an offset in the text. A break inside quotes or
+ * a comment stays, and so does one in a here-doc body or a backtick, which are texts of their own.
+ */
+export function joinEscapedLines(command: string): string {
+  const { joins } = lex(command, { blind: false, dialect: "bash", join: true });
+  let joined = command;
+  // From the last break to the first, so an earlier offset is still where it was.
+  for (const [from, to] of joins.toReversed()) {
+    joined = `${joined.slice(0, from)} ${joined.slice(to)}`;
+  }
+  return joined;
 }
 
 /** `shellSteps`, the text of each command only. */
@@ -1973,7 +1995,7 @@ export interface ShellArgs {
   operand: number | undefined;
   /** `-c` is among the options: the operand is a command string. */
   command: boolean;
-  /** `-s`, a bare `-` or a here-doc redirection says the script is read from standard input. */
+  /** `-s` or a here-doc redirection says the script is read from standard input. */
   stdin: boolean;
 }
 
@@ -1997,8 +2019,8 @@ export function shellArgsOf(args: readonly string[]): ShellArgs {
       continue;
     }
     if (operand !== undefined) continue;
+    // A bare `-` ends the options like `--`: bash runs `bash - x.sh` as it runs `bash -- x.sh`.
     if (!optionsEnded && (arg === "--" || arg === "-")) {
-      stdin ||= arg === "-";
       optionsEnded = true;
     } else if (!optionsEnded && arg.startsWith("--")) {
       if (VALUED_SHELL_LONG_OPTIONS.has(arg)) index++;
@@ -2479,11 +2501,31 @@ function parallelCommand(args: readonly string[]): string | undefined {
 /**
  * The words after `job run` when a program runs the kit's `job run`, else null. The kit's
  * command is recognised in one place (`kitArguments`, `kit-invocation.ts`): its name or a path
- * to the launcher, `bunx`, `sh <launcher>`, `bun …/dist/cli.js`, the bun shim.
+ * to the launcher, `bunx`, `sh <launcher>`, `bun …/dist/cli.js`, the bun shim. `computed`: the
+ * program is worked out when the line runs, and may be the kit's command.
  */
-function jobRunArguments(program: string, args: readonly string[]): string[] | null {
-  const kit = kitArguments(program, args);
+function jobRunArguments(
+  program: string,
+  args: readonly string[],
+  computed = false,
+): string[] | null {
+  const kit = kitArguments(program, args, computed);
   return kit !== null && kit[0] === "job" && kit[1] === "run" ? kit.slice(2) : null;
+}
+
+/**
+ * The words a `job run` queues, those after its `--`: null when the step is no `job run`, none
+ * when it names no command. `computed` as `jobRunArguments` reads it.
+ */
+export function queuedWords(
+  program: string,
+  args: readonly string[],
+  computed = false,
+): string[] | null {
+  const queued = jobRunArguments(program, args, computed);
+  if (queued === null) return null;
+  const dashes = queued.indexOf("--");
+  return dashes === -1 ? [] : queued.slice(dashes + 1);
 }
 
 /**
@@ -2579,16 +2621,9 @@ function jobRunLine(
   args: string[],
   quote: (word: string) => string = shellQuote,
 ): string | undefined {
-  const queued = jobRunArguments(program, args);
-  if (queued === null) return undefined;
   // The queue runs the words after `--` as they are: quoted again, they read back the same.
-  const dashes = queued.indexOf("--");
-  return dashes === -1 || dashes === queued.length - 1
-    ? undefined
-    : queued
-        .slice(dashes + 1)
-        .map(quote)
-        .join(" ");
+  const queued = queuedWords(program, args);
+  return queued === null || queued.length === 0 ? undefined : queued.map(quote).join(" ");
 }
 
 /** The dialect of the line `nestedCommand` finds: PowerShell's for `pwsh -c` and `iex`. */
