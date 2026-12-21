@@ -1575,6 +1575,54 @@ describe("invocationOf names the program's own word", () => {
   });
 });
 
+describe("shellSteps: the commands of a function's body", () => {
+  /** The words of the steps in a function, and of the others, the empty steps left out. */
+  const split = (line: string, joinLines = false) => {
+    const texts = (inside: boolean) =>
+      shellSteps(line, { joinLines })
+        .filter((step) => (step.inFunction ?? false) === inside)
+        .map((step) => step.text.trim())
+        .filter((text) => text !== "");
+    return { inside: texts(true), outside: texts(false) };
+  };
+
+  test.each([
+    ["f() { a; b; }; c", ["f", "a", "b"], ["c"]],
+    ["f () { a; }\nc", ["f", "a"], ["c"]],
+    ["function f { a; }; c", ["function f", "a"], ["c"]],
+    ["function f() { a; }; c", ["function f", "a"], ["c"]],
+    ["f()\n# why\n{\na\n}\nc", ["f", "a"], ["c"]],
+    ["f() ( a; ( b ) ); c", ["f", "a", "b"], ["c"]],
+    ["f() { { a; }; b; }; c", ["f", "a", "b"], ["c"]],
+    ["f() { echo $(a; b); }; c", ["f", "a", "b", "echo $(a; b)"], ["c"]],
+    ["$(f() { a; }; b) c", ["f", "a"], ["b", "$(f() { a; }; b) c"]],
+    // No function: a group, an array, a substitution, a case pattern.
+    ["{ a; }; ( b ); c", [], ["a", "b", "c"]],
+    ["x=(); y=( a ); c", [], ["x=", "y=", "a", "c"]],
+    ["echo $(a) {b,c}; d", [], ["a", "echo $(a) {b,c}", "d"]],
+  ])("%j", (line, inside, outside) => {
+    expect(split(line)).toEqual({ inside, outside });
+    expect(split(line, true)).toEqual({ inside, outside });
+  });
+
+  test("a body with no end the reader can find goes on to the last step", () => {
+    for (const line of ["f() { a; b", "f() if a; then b; fi; c", "a; f()"]) {
+      expect([line, shellSteps(line).at(-1)?.inFunction]).toEqual([line, true]);
+    }
+  });
+
+  test("PowerShell's braces mark no function", () => {
+    expect(shellSteps("function f { a }; b", ps).some((step) => step.inFunction)).toBe(false);
+  });
+
+  test("a long line of openings stays linear", () => {
+    const line = `${"f() { ".repeat(10_000)}a`;
+    const from = performance.now();
+    expect(shellSteps(line).at(-1)?.inFunction).toBe(true);
+    expect(performance.now() - from).toBeLessThan(2_000);
+  });
+});
+
 describe("joinEscapedLines: the line on one line, as the joining reading splits it", () => {
   test.each([
     ["./x.sh \\\n  tsc", "./x.sh   tsc"],

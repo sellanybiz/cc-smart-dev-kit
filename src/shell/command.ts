@@ -145,6 +145,8 @@ interface Lexed {
   expanded: boolean[];
   /** For each segment: the innermost `( … )` group or substitution it is inside, else null. */
   groups: (Subshell | null)[];
+  /** For each segment: it is in a bash function's definition (`ShellStep.inFunction`). */
+  functions: boolean[];
   /**
    * For each segment: where its text starts in the text that was lexed, or null when the segment
    * is read out of another text (a here-doc body, a backtick, an arithmetic expansion), whose
@@ -223,6 +225,29 @@ function braceSubstitutionClose(text: string, from: number): number {
   return read.open ? -1 : from + read.end;
 }
 
+/**
+ * True when a `{` or a `}` after `current`, the text of the command so far, is one of Bash's own
+ * words: nothing stands before it, or only words it may follow (`then {`, `fi }`, `[[ a ]] }`). In
+ * `echo }` it is text.
+ */
+function bracesReserved(current: string): boolean {
+  if (current.trim() === "" || current.trimEnd().endsWith(" ]]")) return true;
+  // A word the shell fills in is no keyword, and reading a substitution again costs a pass.
+  return !/[$`]/.test(current) && wordsOf(current).every((word) => BEFORE_BRACE.has(word));
+}
+
+/**
+ * True when `current` and the separator after it start the definition of a bash function: `name (`
+ * whose parenthesis closes at once (`empty`), or `function name` before its body.
+ */
+function definesFunction(current: string, separator: string, empty: boolean): boolean {
+  if (!"({\r\n".includes(separator) || /[$`=]/.test(current)) return false;
+  const words = wordsOf(current);
+  const from = words.findIndex((word) => !KEYWORDS.has(word));
+  const own = from === -1 ? [] : words.slice(from);
+  return own[0] === "function" ? own.length === 2 : own.length === 1 && empty;
+}
+
 /** One pass over `text`, cutting it into the commands it runs. */
 function lex(text: string, options: LexOptions): Lexed {
   const { blind, dialect, join } = options;
@@ -235,6 +260,7 @@ function lex(text: string, options: LexOptions): Lexed {
   const expanded: boolean[] = [];
   const groups: (Subshell | null)[] = [];
   const starts: (number | null)[] = [];
+  const functions: boolean[] = [];
   const joins: (readonly [number, number])[] = [];
   /** The innermost `( … )` or `$( … )` the text being read is inside. */
   let group: Subshell | null = options.outer ?? null;
@@ -243,7 +269,34 @@ function lex(text: string, options: LexOptions): Lexed {
   };
   const leaveGroup = () => {
     // A stray `)` never leaves the group the text itself runs in.
-    if (group !== (options.outer ?? null)) group = group?.outer ?? null;
+    if (group === (options.outer ?? null)) return;
+    const body = bodies.at(-1);
+    if (body?.brace === false && body.level === group) closeBody();
+    group = group?.outer ?? null;
+  };
+  /**
+   * Bash's `{ … }` groups and `( … )` function bodies still open, the innermost last: the group
+   * each stands in (a `( … )` body: the group it is), and whether it is a function's.
+   */
+  const bodies: { brace: boolean; ofFunction: boolean; level: Subshell | null }[] = [];
+  /** How many of `bodies` are a function's. */
+  let functionBodies = 0;
+  /** A function's name was read, its body comes next. */
+  let functionHeader = false;
+  /** A function's body is one whose end is not looked for (`f() if …; fi`). */
+  let functionLost = false;
+  const openBody = (brace: boolean) => {
+    bodies.push({ brace, level: group, ofFunction: functionHeader });
+    if (functionHeader) functionBodies++;
+    functionHeader = false;
+  };
+  const closeBody = () => {
+    if (bodies.pop()?.ofFunction === true) functionBodies--;
+  };
+  /** A `}` that is one of Bash's own words: it closes the group opened last, in the same shell. */
+  const closeBrace = () => {
+    const body = bodies.at(-1);
+    if (body?.brace === true && body.level === group) closeBody();
   };
   /**
    * The `case … in … esac` commands open, each with the group it began in, and whether a
@@ -267,12 +320,14 @@ function lex(text: string, options: LexOptions): Lexed {
     filledIn = false,
     inner: Subshell | null = group,
     start: number | null = null,
+    inFunction = false,
   ): void => {
     segments.push(piece);
     piped.push(from);
     expanded.push(filledIn);
     groups.push(inner);
     starts.push(start);
+    functions.push(inFunction || functionHeader || functionLost || functionBodies > 0);
   };
 
   /** Reads `inner` as text of its own and adds the commands it runs (a substitution, a script). */
@@ -293,6 +348,8 @@ function lex(text: string, options: LexOptions): Lexed {
         read.piped[i] ?? null,
         filledIn || read.expanded[i] === true,
         read.groups[i] ?? outer,
+        null,
+        read.functions[i] === true,
       );
     }
   }
@@ -480,6 +537,7 @@ function lex(text: string, options: LexOptions): Lexed {
     expanded.length = mark;
     groups.length = mark;
     starts.length = mark;
+    functions.length = mark;
     return raw;
   }
 
@@ -527,6 +585,13 @@ function lex(text: string, options: LexOptions): Lexed {
     const substitution = read("}", substitutions + 1);
     if (!substitution.closed) open = true;
     return `\${${pipe}${substitution.raw}`;
+  }
+
+  /** True when the `(` at `at` holds nothing but blanks: `name ()`. */
+  function closesAtOnce(): boolean {
+    let end = at + 1;
+    while (isBlank(text.charAt(end))) end++;
+    return text.charAt(end) === ")";
   }
 
   /** True when the character at `at` is a brace that groups commands, not part of a word. */
@@ -794,6 +859,13 @@ function lex(text: string, options: LexOptions): Lexed {
         (blind && braceSubstitution())
       ) {
         const pattern = !blind && bash ? casePattern(current, char, next) : false;
+        const emptyGroup = char === "(" && closesAtOnce();
+        if (functionHeader && current.trim() !== "") {
+          functionHeader = false;
+          functionLost = true;
+        } else if (bash && !pattern && definesFunction(current, char, emptyGroup)) {
+          functionHeader = true;
+        }
         push(
           current,
           afterPipe ? (segments[segments.length - 1] ?? null) : null,
@@ -817,8 +889,13 @@ function lex(text: string, options: LexOptions): Lexed {
         if (closer === "}" && char === "}" && braces > 0) braces--;
         // Bash's array assignment `name=( … )`, `name+=( … )`, `declare -a name=( … )`: what is
         // inside is a list of words, not commands.
-        if (!pattern && char === "(") enterGroup(bash && ARRAY_ASSIGNMENT.test(current));
-        else if (!pattern && char === ")") leaveGroup();
+        if (!pattern && char === "(") {
+          enterGroup(bash && ARRAY_ASSIGNMENT.test(current));
+          if (functionHeader && !emptyGroup) openBody(false);
+        } else if (!pattern && char === ")") leaveGroup();
+        else if (bash && char === "{" && (functionHeader || bracesReserved(current)))
+          openBody(true);
+        else if (bash && char === "}" && bracesReserved(current)) closeBrace();
         current = "";
         stdinShell = null;
         raw += char;
@@ -828,6 +905,10 @@ function lex(text: string, options: LexOptions): Lexed {
         if (char === "\n") skipBodies();
         currentStart = at;
         continue;
+      }
+      // `}>log`: the word goes on in this reading, but the group is closed.
+      if (bash && char === "}" && wordStart && oneOf("<>", next) && bracesReserved(current)) {
+        closeBrace();
       }
       take(char, isBlank(char));
       at++;
@@ -846,7 +927,7 @@ function lex(text: string, options: LexOptions): Lexed {
   if (options.body === true) readDouble(false);
   else if (options.substitution === true) readBraceSubstitution(0);
   else read(null);
-  return { end: at, expanded, groups, joins, open, piped, segments, starts, unparsable };
+  return { end: at, expanded, functions, groups, joins, open, piped, segments, starts, unparsable };
 }
 
 /** How a caller reads a line: its dialect (Bash by default), and the two switches below. */
@@ -905,6 +986,12 @@ export interface ShellStep {
    * body inside a `$( … )` is cut out of `text`, and a comment skipped inside it is gone too.
    */
   start?: number;
+  /**
+   * The command stands in the definition of a bash function, its name included: it runs when the
+   * function is called, with the words of that call. Left out otherwise. A body whose end the reader
+   * cannot find (a text that stops inside it, `f() if …; fi`) goes on to the last step.
+   */
+  inFunction?: boolean;
 }
 
 /**
@@ -927,6 +1014,7 @@ export function shellSteps(
       pipedFrom: chosen.piped[index] ?? null,
       ...(chosen.groups[index] ? { subshell: chosen.groups[index] } : {}),
       ...(typeof start === "number" && !joinLines ? { start } : {}),
+      ...(chosen.functions[index] === true ? { inFunction: true } : {}),
       text,
     };
   });
@@ -1348,6 +1436,8 @@ export const KEYWORDS = new Set([
   "until",
   "while",
 ]);
+/** The words Bash reads a `{` or a `}` of its own after. */
+const BEFORE_BRACE: ReadonlySet<string> = new Set([...KEYWORDS, "-p", "coproc", "esac", "time"]);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 
 /**
