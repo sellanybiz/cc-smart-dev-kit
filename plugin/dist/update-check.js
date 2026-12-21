@@ -224,7 +224,7 @@ function messageOf(error) {
 }
 
 // src/jobs/hook-folder.ts
-import { accessSync, constants, existsSync as existsSync4, readdirSync as readdirSync3, readFileSync as readFileSync5, statSync as statSync4 } from "fs";
+import { accessSync, constants, existsSync as existsSync4, readdirSync as readdirSync3, readFileSync as readFileSync6, statSync as statSync4 } from "fs";
 import { join as join6 } from "path";
 
 // src/setup/installed-plugins.ts
@@ -562,7 +562,7 @@ import {
   closeSync as closeSync2,
   mkdirSync as mkdirSync2,
   openSync as openSync2,
-  readFileSync as readFileSync3,
+  readFileSync as readFileSync4,
   readlinkSync as readlinkSync2,
   statSync as statSync2,
   unlinkSync as unlinkSync2,
@@ -570,6 +570,75 @@ import {
 } from "fs";
 import { hostname } from "os";
 import { join as join4 } from "path";
+
+// src/jobs/ancestry.ts
+import { readFileSync as readFileSync3 } from "fs";
+
+// src/path-compare.ts
+import { dirname as dirname2, resolve as resolve2 } from "path";
+var IGNORE_CASE = process.platform === "win32";
+function isInside(path, folder, ignoreCase = IGNORE_CASE) {
+  const child = pathForm(path, ignoreCase);
+  const parent = pathForm(folder, ignoreCase);
+  return child === parent || child.startsWith(`${parent}/`);
+}
+function pathForm(path, ignoreCase = IGNORE_CASE) {
+  const forward = resolve2(path.replace(/\\/g, "/")).replace(/\\/g, "/").replace(/\/+$/, "");
+  return ignoreCase ? forward.toLowerCase() : forward;
+}
+function isStrictlyInside(path, folder, ignoreCase = IGNORE_CASE) {
+  return isInside(path, folder, ignoreCase) && !isInside(folder, path, ignoreCase);
+}
+
+// src/project/git-env.ts
+var REPO_SELECTING_GIT_VARS = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_PREFIX",
+  "GIT_NAMESPACE"
+];
+function gitEnv(base) {
+  const env = {};
+  for (const [key, value] of Object.entries(base)) {
+    if (value !== undefined && !REPO_SELECTING_GIT_VARS.includes(key))
+      env[key] = value;
+  }
+  return env;
+}
+
+// src/workflow/reviews.ts
+var START_KEPT_MS = 24 * 60 * 60 * 1000;
+// src/worktrees/machine-facts.ts
+var OUR_TOOLS = new Set(["git", "docker", "ps", "powershell", "pgrep"]);
+var SHELL_NAMES = new Set(["sh", "bash", "zsh", "dash", "fish", "ksh", "pwsh", "powershell"]);
+var LIST_PROGRAMS = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " + "Get-CimInstance Win32_Process | Where-Object ExecutablePath | " + 'ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.ExecutablePath)" }';
+
+// src/jobs/ancestry.ts
+var START_TIME_INDEX = 22 - 3;
+function fieldsAfterName(stat) {
+  const end = stat.lastIndexOf(")");
+  if (end === -1)
+    return null;
+  return stat.slice(end + 1).trim().split(/\s+/);
+}
+function startTimeFromStat(stat) {
+  const field = fieldsAfterName(stat)?.[START_TIME_INDEX];
+  return field !== undefined && /^\d+$/.test(field) ? field : null;
+}
+function readProcFile(pid, name) {
+  try {
+    return readFileSync3(`/proc/${String(pid)}/${name}`, "utf8");
+  } catch {
+    return null;
+  }
+}
+var readProcStat = (pid) => readProcFile(pid, "stat");
+
+// src/setup/lock.ts
 var FALLBACK_STALE_MS = 10 * 60 * 1000;
 var LOCK_FILE = "lock";
 var TAKEOVER_SUFFIX = ".takeover";
@@ -578,14 +647,8 @@ class LockBusyError extends Error {
   name = "LockBusyError";
 }
 function procStartTime(pid) {
-  try {
-    const stat = readFileSync3(`/proc/${pid}/stat`, "utf8");
-    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    const start = fields[22 - 3];
-    return start && /^\d+$/.test(start) ? start : null;
-  } catch {
-    return null;
-  }
+  const stat = readProcStat(pid);
+  return stat === null ? null : startTimeFromStat(stat);
 }
 function psEnvironment(env) {
   return { ...env.PATH === undefined ? {} : { PATH: env.PATH }, LC_ALL: "C" };
@@ -661,7 +724,7 @@ function readHeld(file) {
   }
   let info;
   try {
-    info = parseLock(readFileSync3(file, "utf8"));
+    info = parseLock(readFileSync4(file, "utf8"));
   } catch (error) {
     const code = error.code;
     if (code === "ENOENT")
@@ -794,13 +857,13 @@ import {
   existsSync as existsSync3,
   mkdirSync as mkdirSync3,
   readdirSync as readdirSync2,
-  readFileSync as readFileSync4,
+  readFileSync as readFileSync5,
   renameSync as renameSync2,
   rmSync,
   statSync as statSync3,
   writeFileSync as writeFileSync2
 } from "fs";
-import { basename as basename2, dirname as dirname2, join as join5, relative, sep as sep2 } from "path";
+import { basename as basename2, dirname as dirname3, join as join5, relative, sep as sep2 } from "path";
 var OWNED_FOLDERS_FILE = "owned-folders.json";
 var FILE_MODE = 420;
 var DIR_MODE = 493;
@@ -824,7 +887,7 @@ function sameFile(file, bytes, mode) {
   if (mode !== undefined && hostPlatform() !== "win32" && (statSync3(file).mode & 511) !== mode) {
     return false;
   }
-  return readFileSync4(file).equals(bytes);
+  return readFileSync5(file).equals(bytes);
 }
 function sameFolder(target, content, mode) {
   const files = content.names;
@@ -843,7 +906,7 @@ function readOwnedFolders(stateDir) {
   const file = ownedFoldersFile(stateDir);
   if (!existsSync3(file))
     return [];
-  const parsed = JSON.parse(readFileSync4(file, "utf8"));
+  const parsed = JSON.parse(readFileSync5(file, "utf8"));
   const folders = parsed?.folders;
   if (!Array.isArray(folders) || !folders.every((one) => typeof one === "string")) {
     throw new Error(`Invalid ${file}: expected { "folders": [<path>, \u2026] }`);
@@ -871,7 +934,7 @@ function forgetOwnedFolder(stateDir, folder) {
 function copyFolder(content, into, mode) {
   for (const file of content.names) {
     const to = join5(into, ...file.split("/"));
-    mkdirSync3(dirname2(to), { recursive: true, mode: DIR_MODE });
+    mkdirSync3(dirname3(to), { recursive: true, mode: DIR_MODE });
     writeFileSync2(to, content.read(file), { mode });
     setFileMode(to, mode);
   }
@@ -901,8 +964,8 @@ function writeFolder(target, content, options, update) {
     return { files: count, outcome };
   }
   const token = `${process.pid}-${crypto.randomUUID()}`;
-  const temp = join5(dirname2(real), `.${basename2(real)}.cc-smart-dev-kit-tmp-${token}`);
-  const old = join5(dirname2(real), `.${basename2(real)}.cc-smart-dev-kit-old-${token}`);
+  const temp = join5(dirname3(real), `.${basename2(real)}.cc-smart-dev-kit-tmp-${token}`);
+  const old = join5(dirname3(real), `.${basename2(real)}.cc-smart-dev-kit-old-${token}`);
   try {
     copyFolder(content, temp, mode);
     if (hadOld)
@@ -951,44 +1014,6 @@ function removeManagedFolder(target, stateDir) {
   return ours;
 }
 
-// src/path-compare.ts
-import { dirname as dirname3, resolve as resolve2 } from "path";
-var IGNORE_CASE = process.platform === "win32";
-function isInside(path, folder, ignoreCase = IGNORE_CASE) {
-  const child = pathForm(path, ignoreCase);
-  const parent = pathForm(folder, ignoreCase);
-  return child === parent || child.startsWith(`${parent}/`);
-}
-function pathForm(path, ignoreCase = IGNORE_CASE) {
-  const forward = resolve2(path.replace(/\\/g, "/")).replace(/\\/g, "/").replace(/\/+$/, "");
-  return ignoreCase ? forward.toLowerCase() : forward;
-}
-function isStrictlyInside(path, folder, ignoreCase = IGNORE_CASE) {
-  return isInside(path, folder, ignoreCase) && !isInside(folder, path, ignoreCase);
-}
-
-// src/project/git-env.ts
-var REPO_SELECTING_GIT_VARS = [
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_COMMON_DIR",
-  "GIT_INDEX_FILE",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-  "GIT_PREFIX",
-  "GIT_NAMESPACE"
-];
-function gitEnv(base) {
-  const env = {};
-  for (const [key, value] of Object.entries(base)) {
-    if (value !== undefined && !REPO_SELECTING_GIT_VARS.includes(key))
-      env[key] = value;
-  }
-  return env;
-}
-
-// src/workflow/reviews.ts
-var START_KEPT_MS = 24 * 60 * 60 * 1000;
 // src/shell/kit-invocation.ts
 var INERT = new Set([
   "[",
@@ -1032,7 +1057,18 @@ var INERT = new Set([
 // src/shell/command.ts
 var SEPARATORS = new Set([`
 `, "\r", "&", "(", ")", ";", "|"]);
-var KEYWORDS = new Set(["!", "do", "done", "elif", "else", "fi", "if", "then", "until", "while"]);
+var KEYWORDS = new Set([
+  "!",
+  "do",
+  "done",
+  "elif",
+  "else",
+  "fi",
+  "if",
+  "then",
+  "until",
+  "while"
+]);
 var CHANGE_DIR = new Set([
   "cd",
   "chdir",
@@ -1077,6 +1113,7 @@ var START_PROCESS_PARAMETERS = new Map([
   ["workingdirectory", true]
 ]);
 var WRITING_REDIRECTIONS = new Set([">", ">>", ">|", "&>", "&>>", "<>"]);
+var VALUED_SHELL_LONG_OPTIONS = new Set(["--init-file", "--rcfile"]);
 var FIND_EXEC = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 var FIND_VALUED = new Set([
   "-amin",
@@ -1229,7 +1266,6 @@ var BUN_COMMANDS = new Set([
 
 // src/jobs/script-file.ts
 var MAX_SCRIPT_BYTES = 256 * 1024;
-var VALUED_LONG_OPTIONS = new Set(["--init-file", "--rcfile"]);
 
 // src/jobs/classify.ts
 var CD_OPTIONS = new Set(["-L", "-P", "-e", "-@", "--"]);
@@ -1419,7 +1455,7 @@ function gitHooksState(paths) {
       problems.push(`${name} is missing`);
     else if (!isExecutable(file))
       problems.push(`${name} is not executable`);
-    else if (readFileSync5(file, "utf8") !== wanted)
+    else if (readFileSync6(file, "utf8") !== wanted)
       problems.push(`${name} is from another version`);
   }
   for (const entry of readdirSync3(folder)) {
@@ -1453,11 +1489,11 @@ async function refreshGitHooksFolder(paths, version, options = {}) {
 
 // src/setup/managed-json.ts
 import { createHash } from "crypto";
-import { existsSync as existsSync5, readFileSync as readFileSync7 } from "fs";
+import { existsSync as existsSync5, readFileSync as readFileSync8 } from "fs";
 import { join as join7 } from "path";
 
 // src/setup/user-json.ts
-import { readFileSync as readFileSync6 } from "fs";
+import { readFileSync as readFileSync7 } from "fs";
 var BOM = "\uFEFF";
 var QUOTED = /"[\s\S]*"|'[^']*'/g;
 function withoutBom(text) {
@@ -1470,7 +1506,7 @@ function jsonParseReason(error) {
   return messageOf(error).replace(QUOTED, "\u2026");
 }
 function readUserJson(file) {
-  return parseUserJson(readFileSync6(file, "utf8"));
+  return parseUserJson(readFileSync7(file, "utf8"));
 }
 
 // src/setup/managed-json.ts
@@ -1503,7 +1539,7 @@ function detectIndent(text) {
 function readJsonObject(file) {
   if (!existsSync5(file))
     return { data: {}, indent: "  ", text: null };
-  return parseJsonObject(readFileSync7(file, "utf8"), file);
+  return parseJsonObject(readFileSync8(file, "utf8"), file);
 }
 function parseJsonObject(text, file) {
   if (text.trim() === "")
@@ -1544,7 +1580,7 @@ function readOwned(stateDir) {
     return {};
   let text;
   try {
-    text = readFileSync7(file, "utf8");
+    text = readFileSync8(file, "utf8");
   } catch (error) {
     throw new Error(`${file} cannot be read (${messageOf(error)})`);
   }
@@ -1861,7 +1897,7 @@ function byPath(a, b) {
 }
 
 // src/setup/marketplace-access.ts
-import { existsSync as existsSync6, readFileSync as readFileSync8 } from "fs";
+import { existsSync as existsSync6, readFileSync as readFileSync9 } from "fs";
 import { join as join8 } from "path";
 var ACCESS_TIMEOUT_MS = 1e4;
 function marketplaceSource(knownMarketplacesFile, name, env = process.env) {
@@ -1869,7 +1905,7 @@ function marketplaceSource(knownMarketplacesFile, name, env = process.env) {
     return { kind: "missing" };
   let known;
   try {
-    known = JSON.parse(readFileSync8(knownMarketplacesFile, "utf8"));
+    known = JSON.parse(readFileSync9(knownMarketplacesFile, "utf8"));
   } catch {
     return { kind: "missing" };
   }
@@ -2009,7 +2045,7 @@ function knownMarketplaceEntry(knownMarketplacesFile, name) {
   if (!existsSync6(knownMarketplacesFile))
     return null;
   try {
-    const known = JSON.parse(readFileSync8(knownMarketplacesFile, "utf8"));
+    const known = JSON.parse(readFileSync9(knownMarketplacesFile, "utf8"));
     const entry = known?.[name];
     return typeof entry === "object" && entry !== null && !Array.isArray(entry) ? entry : null;
   } catch {
@@ -2032,11 +2068,11 @@ function pluginFolderIn(marketplaceJson, plugin) {
 function marketplaceCopyVersion(location, plugin) {
   let folder = "plugin";
   try {
-    folder = pluginFolderIn(readFileSync8(join8(location, ".claude-plugin", "marketplace.json"), "utf8"), plugin) ?? folder;
+    folder = pluginFolderIn(readFileSync9(join8(location, ".claude-plugin", "marketplace.json"), "utf8"), plugin) ?? folder;
   } catch {}
   const manifest = join8(location, folder, ".claude-plugin", "plugin.json");
   try {
-    const version = JSON.parse(readFileSync8(manifest, "utf8"))?.version;
+    const version = JSON.parse(readFileSync9(manifest, "utf8"))?.version;
     return { manifest, version: typeof version === "string" ? version : null };
   } catch {
     return { manifest, version: null };
@@ -2082,11 +2118,11 @@ function pluginFolderBeside(importDir) {
 }
 
 // src/setup/instructions.ts
-import { existsSync as existsSync12, readdirSync as readdirSync5, readFileSync as readFileSync14, rmSync as rmSync2 } from "fs";
+import { existsSync as existsSync12, readdirSync as readdirSync5, readFileSync as readFileSync15, rmSync as rmSync2 } from "fs";
 import { join as join12, relative as relative2, sep as sep3 } from "path";
 
 // src/setup/managed-markdown.ts
-import { existsSync as existsSync7, readFileSync as readFileSync9 } from "fs";
+import { existsSync as existsSync7, readFileSync as readFileSync10 } from "fs";
 var BLOCK_BEGIN = "<!-- cc-smart-dev-kit:begin -->";
 var BLOCK_END = "<!-- cc-smart-dev-kit:end -->";
 function countOf(text, marker) {
@@ -2127,7 +2163,7 @@ function renderWithoutBlock(current, file = "the file") {
 function writeMarkdown(options, render) {
   const file = realTarget(options.file);
   return retryOnConcurrentChange(file, () => {
-    const text = existsSync7(file) ? readFileSync9(file, "utf8") : null;
+    const text = existsSync7(file) ? readFileSync10(file, "utf8") : null;
     const next = render(text ?? "", file);
     if (text === null && next === "")
       return { outcome: "unchanged", backup: null };
@@ -2146,11 +2182,11 @@ function removeManagedMarkdown(options) {
 }
 
 // src/setup/restore.ts
-import { existsSync as existsSync11, readdirSync as readdirSync4, readFileSync as readFileSync13, rmdirSync } from "fs";
+import { existsSync as existsSync11, readdirSync as readdirSync4, readFileSync as readFileSync14, rmdirSync } from "fs";
 import { dirname as dirname4 } from "path";
 
 // src/setup/managed-entries.ts
-import { existsSync as existsSync8, readFileSync as readFileSync10 } from "fs";
+import { existsSync as existsSync8, readFileSync as readFileSync11 } from "fs";
 import { join as join10 } from "path";
 var OWNED_ENTRIES_FILE = "owned-entries.json";
 var ANCHOR_SOURCE = "";
@@ -2164,7 +2200,7 @@ function readOwnedEntries(stateDir) {
   const file = join10(stateDir, OWNED_ENTRIES_FILE);
   if (!existsSync8(file))
     return {};
-  const parsed = JSON.parse(readFileSync10(file, "utf8"));
+  const parsed = JSON.parse(readFileSync11(file, "utf8"));
   const valid = isObject(parsed) && Object.values(parsed).every((lists) => isObject(lists) && Object.values(lists).every((list) => Array.isArray(list) && list.every(isOwnedEntry)));
   if (!valid) {
     throw new Error(`Invalid ${file}: expected { <file>: { <key path>: [{ "entry", "source" }] } }`);
@@ -2324,7 +2360,7 @@ function removeAllOwnedEntries(stateDir, file) {
 }
 
 // src/setup/managed-hook.ts
-import { existsSync as existsSync9, readFileSync as readFileSync11 } from "fs";
+import { existsSync as existsSync9, readFileSync as readFileSync12 } from "fs";
 import { join as join11 } from "path";
 var OWNED_HOOKS_FILE = "owned-hooks.json";
 function isHookHandler(value) {
@@ -2344,7 +2380,7 @@ function readOwnedHooks(stateDir) {
   const file = join11(stateDir, OWNED_HOOKS_FILE);
   if (!existsSync9(file))
     return {};
-  const parsed = JSON.parse(readFileSync11(file, "utf8"));
+  const parsed = JSON.parse(readFileSync12(file, "utf8"));
   const valid = isObject(parsed) && Object.values(parsed).every((events) => isObject(events) && Object.values(events).every(isOwnedHookRecord));
   if (!valid) {
     throw new Error(`Invalid ${file}: expected { <file>: { <event>: { entry, created } } }`);
@@ -2454,7 +2490,7 @@ function removeAllManagedHooks(stateDir, options = {}) {
 }
 
 // src/setup/managed-line.ts
-import { existsSync as existsSync10, readFileSync as readFileSync12 } from "fs";
+import { existsSync as existsSync10, readFileSync as readFileSync13 } from "fs";
 function renderWithoutLines(current, lines) {
   const unwanted = new Set(lines);
   return current.split(`
@@ -2464,7 +2500,7 @@ function renderWithoutLines(current, lines) {
 function writeRendered(file, stateDir, render, options) {
   const target = realTarget(file);
   return retryOnConcurrentChange(target, () => {
-    const current = existsSync10(target) ? readFileSync12(target, "utf8") : null;
+    const current = existsSync10(target) ? readFileSync13(target, "utf8") : null;
     const { removed, text } = render(current ?? "");
     if (current === null && text === "") {
       return { backup: null, outcome: "unchanged", removed: removed ?? [] };
@@ -2513,7 +2549,7 @@ function restoreWholeFile(file, entry, stateDir) {
       return { file, action: "unchanged", details: [] };
     return { file, action: "removed", details: [], savedAs: removeManagedFile(stateDir, file) };
   }
-  const result = writeManagedFile(file, readFileSync13(baseline.path, "utf8"), {
+  const result = writeManagedFile(file, readFileSync14(baseline.path, "utf8"), {
     stateDir,
     kind: "whole-file",
     mode: baseline.mode
@@ -2530,7 +2566,7 @@ function restoreWholeFile(file, entry, stateDir) {
 function isEmptyFile(file) {
   if (!existsSync11(file))
     return false;
-  const text = readFileSync13(file, "utf8").trim();
+  const text = readFileSync14(file, "utf8").trim();
   return text === "" || text === "{}";
 }
 function restorePartly(file, entry, stateDir, options) {
@@ -2658,7 +2694,7 @@ function readVersionStamp(stateDir) {
   const file = versionStampFile(stateDir);
   if (!existsSync12(file))
     return null;
-  const version = readFileSync14(file, "utf8").trim();
+  const version = readFileSync15(file, "utf8").trim();
   return version === "" ? null : version;
 }
 function instructionsPaths(paths, source) {
@@ -2748,7 +2784,7 @@ function installCopy(paths, dryRun, version) {
   for (const name of files) {
     const file = join12(paths.target, name);
     wanted.add(realTarget(file));
-    const result = writeManagedFile(file, readFileSync14(join12(paths.source, name), "utf8"), {
+    const result = writeManagedFile(file, readFileSync15(join12(paths.source, name), "utf8"), {
       stateDir: paths.stateDir,
       kind: "whole-file",
       mode: 420,
@@ -2804,11 +2840,11 @@ async function refreshInstructionsCopy(paths, version, options = {}) {
 }
 
 // src/update/apply.ts
-import { existsSync as existsSync14, readFileSync as readFileSync17 } from "fs";
+import { existsSync as existsSync14, readFileSync as readFileSync18 } from "fs";
 import { join as join14 } from "path";
 
 // src/build-info/manifest.ts
-import { readFileSync as readFileSync15 } from "fs";
+import { readFileSync as readFileSync16 } from "fs";
 function readDependencies(manifestFile, raw) {
   if (raw === undefined)
     return [];
@@ -2830,7 +2866,7 @@ function readDependencies(manifestFile, raw) {
   });
 }
 function readManifestDependencies(manifestFile) {
-  const manifest = JSON.parse(readFileSync15(manifestFile, "utf8"));
+  const manifest = JSON.parse(readFileSync16(manifestFile, "utf8"));
   if (typeof manifest !== "object" || manifest === null || Array.isArray(manifest)) {
     throw new Error(`${manifestFile}: not a JSON object`);
   }
@@ -2946,7 +2982,7 @@ function companionCheck(companion, state) {
 }
 
 // src/update/major.ts
-import { readFileSync as readFileSync16 } from "fs";
+import { readFileSync as readFileSync17 } from "fs";
 import { join as join13 } from "path";
 var MAJOR_NOTES_PATH = join13("src", "update", "major-notes.json");
 var NOTE_MAX = 120;
@@ -2988,7 +3024,7 @@ function readMajorNotes(location, from, to) {
   if (location === null)
     return [];
   try {
-    return majorNotesBetween(readFileSync16(join13(location, MAJOR_NOTES_PATH), "utf8"), from, to);
+    return majorNotesBetween(readFileSync17(join13(location, MAJOR_NOTES_PATH), "utf8"), from, to);
   } catch {
     return [];
   }
@@ -3077,7 +3113,7 @@ function routerNeedsSetup(paths) {
   if (install === null || !existsSync14(paths.routerCopy))
     return false;
   const bundle = join14(install.installPath, "dist", "router.js");
-  return existsSync14(bundle) && readFileSync17(bundle, "utf8") !== readFileSync17(paths.routerCopy, "utf8");
+  return existsSync14(bundle) && readFileSync18(bundle, "utf8") !== readFileSync18(paths.routerCopy, "utf8");
 }
 var ROUTER_SETUP_HINT = `its router changed: to run it, ${COMMAND} gateway setup (it asks before the restart); a machine set up before Claude became the default runs ${COMMAND} setup once first, which moves it`;
 function shownVersion(version) {
@@ -3214,7 +3250,7 @@ import {
   existsSync as existsSync15,
   mkdirSync as mkdirSync4,
   readdirSync as readdirSync6,
-  readFileSync as readFileSync18,
+  readFileSync as readFileSync19,
   rmSync as rmSync3,
   statSync as statSync5,
   writeFileSync as writeFileSync3
@@ -3269,7 +3305,7 @@ function ensureDir(dir) {
 }
 function readLastCheck(files) {
   try {
-    const parsed = JSON.parse(readFileSync18(files.check, "utf8"));
+    const parsed = JSON.parse(readFileSync19(files.check, "utf8"));
     if (typeof parsed?.at !== "string" || Number.isNaN(Date.parse(parsed.at)) || !RESULTS.includes(parsed.result) || typeof parsed.detail !== "string") {
       return null;
     }
@@ -3307,7 +3343,7 @@ function appendLogLine(logFile, line, nowMs) {
   ensureDir(join15(logFile, ".."));
   try {
     if (statSync5(logFile).size > LOG_MAX_BYTES) {
-      const text = readFileSync18(logFile, "utf8");
+      const text = readFileSync19(logFile, "utf8");
       const keep = text.slice(text.length - LOG_MAX_BYTES / 2);
       writeFileSync3(logFile, keep.slice(keep.indexOf(`
 `) + 1), { mode: 384 });
@@ -3321,7 +3357,7 @@ function appendLog(files, line, nowMs) {
 }
 function wasReported(files, at) {
   try {
-    return readFileSync18(files.reported, "utf8").trim() === at;
+    return readFileSync19(files.reported, "utf8").trim() === at;
   } catch {
     return false;
   }
@@ -3333,7 +3369,7 @@ function markReported(files, at) {
 }
 function readHeldMajor(files) {
   try {
-    const parsed = JSON.parse(readFileSync18(files.major, "utf8"));
+    const parsed = JSON.parse(readFileSync19(files.major, "utf8"));
     if (typeof parsed?.version !== "string" || typeof parsed.at !== "string" || parsed.from !== null && typeof parsed.from !== "string" || !Array.isArray(parsed.notes) || !parsed.notes.every((note) => typeof note === "string")) {
       return null;
     }
@@ -3352,7 +3388,7 @@ function clearHeldMajor(files) {
 }
 function readSession(file) {
   try {
-    const parsed = JSON.parse(readFileSync18(file, "utf8"));
+    const parsed = JSON.parse(readFileSync19(file, "utf8"));
     if (typeof parsed?.pid !== "number" || typeof parsed.start !== "string" || typeof parsed.version !== "string") {
       return null;
     }

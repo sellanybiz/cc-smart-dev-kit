@@ -171,6 +171,169 @@ function gitEnv(base) {
 // src/workflow/reviews.ts
 import { createHash } from "crypto";
 
+// src/jobs/ancestry.ts
+import { readFileSync as readFileSync2 } from "fs";
+
+// src/worktrees/machine-facts.ts
+import { readdirSync, readFileSync, readlinkSync } from "fs";
+import { platform } from "os";
+var PROGRAMS_TIMEOUT_MS = 15000;
+var PS_PROGRAMS_ARGV = ["ps", "-ww", "-axo", "pid=,ppid=,args="];
+function spawnPrograms(argv) {
+  return Bun.spawnSync([...argv], {
+    stderr: "pipe",
+    stdout: "pipe",
+    timeout: PROGRAMS_TIMEOUT_MS
+  });
+}
+function parsePrograms(lines) {
+  const programs = [];
+  for (const line of lines.split(/\r?\n/)) {
+    const fields = line.split("\t");
+    const pid = Number(fields[0]?.trim() ?? "");
+    const parentPid = Number(fields[1]?.trim() ?? "");
+    const path = fields.slice(2).join("\t").trim();
+    if (!Number.isInteger(pid) || pid <= 0)
+      continue;
+    if (!Number.isInteger(parentPid) || parentPid < 0)
+      continue;
+    if (path === "")
+      continue;
+    programs.push({ parentPid, path, pid });
+  }
+  return programs;
+}
+function parseCommandLines(lines) {
+  const programs = [];
+  for (const line of lines.split(/\r?\n/)) {
+    const text = line.trim();
+    if (text === "")
+      continue;
+    const afterPid = text.indexOf(" ");
+    if (afterPid === -1)
+      continue;
+    const pid = Number(text.slice(0, afterPid));
+    const rest = text.slice(afterPid + 1).trimStart();
+    const afterParent = rest.indexOf(" ");
+    if (afterParent === -1)
+      continue;
+    const parentPid = Number(rest.slice(0, afterParent));
+    const path = rest.slice(afterParent + 1).trim();
+    if (!Number.isInteger(pid) || pid <= 0)
+      continue;
+    if (!Number.isInteger(parentPid) || parentPid < 0)
+      continue;
+    if (path === "")
+      continue;
+    programs.push({ parentPid, path, pid });
+  }
+  return programs;
+}
+var OUR_TOOLS = new Set(["git", "docker", "ps", "powershell", "pgrep"]);
+var SHELL_NAMES = new Set(["sh", "bash", "zsh", "dash", "fish", "ksh", "pwsh", "powershell"]);
+var LIST_PROGRAMS = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " + "Get-CimInstance Win32_Process | Where-Object ExecutablePath | " + 'ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.ExecutablePath)" }';
+function cwdOf(pid) {
+  try {
+    return readlinkSync(`/proc/${String(pid)}/cwd`);
+  } catch {
+    return;
+  }
+}
+function procPids() {
+  try {
+    return readdirSync("/proc").filter((name) => /^\d+$/.test(name)).map(Number);
+  } catch {
+    return [];
+  }
+}
+function runningPrograms(on = platform(), spawn = spawnPrograms) {
+  if (on === "win32") {
+    try {
+      const run = Bun.spawnSync(["powershell", "-NoProfile", "-NonInteractive", "-Command", LIST_PROGRAMS], {
+        stderr: "pipe",
+        stdout: "pipe",
+        timeout: PROGRAMS_TIMEOUT_MS,
+        windowsHide: true
+      });
+      return run.exitCode === 0 ? parsePrograms(run.stdout.toString()) : "unknown";
+    } catch {
+      return "unknown";
+    }
+  }
+  let lines;
+  try {
+    const run = spawn(PS_PROGRAMS_ARGV);
+    if (run.exitCode !== 0)
+      return "unknown";
+    lines = run.stdout.toString();
+  } catch {
+    return "unknown";
+  }
+  const programs = parseCommandLines(lines);
+  if (on !== "linux")
+    return programs;
+  for (const pid of procPids()) {
+    const cwd = cwdOf(pid);
+    if (cwd === undefined)
+      continue;
+    const known = programs.find((program) => program.pid === pid);
+    if (known === undefined)
+      programs.push({ cwd, path: null, pid });
+    else
+      known.cwd = cwd;
+  }
+  return programs;
+}
+
+// src/jobs/ancestry.ts
+var START_TIME_INDEX = 22 - 3;
+var MAX_DEPTH = 128;
+function fieldsAfterName(stat) {
+  const end = stat.lastIndexOf(")");
+  if (end === -1)
+    return null;
+  return stat.slice(end + 1).trim().split(/\s+/);
+}
+function numberAfterName(stat, index) {
+  const value = Number(fieldsAfterName(stat)?.[index]);
+  return Number.isInteger(value) && value >= 0 ? value : null;
+}
+function parentPidFromStat(stat) {
+  return numberAfterName(stat, 1);
+}
+function startTimeFromStat(stat) {
+  const field = fieldsAfterName(stat)?.[START_TIME_INDEX];
+  return field !== undefined && /^\d+$/.test(field) ? field : null;
+}
+function ancestorsBy(pid, parentOf) {
+  const ancestors = [];
+  const seen = new Set([pid]);
+  let current = pid;
+  while (ancestors.length < MAX_DEPTH) {
+    const parent = parentOf(current);
+    if (parent === null || parent === 0 || seen.has(parent))
+      break;
+    ancestors.push(parent);
+    seen.add(parent);
+    current = parent;
+  }
+  return ancestors;
+}
+function ancestorPids(pid, readStat) {
+  return ancestorsBy(pid, (one) => {
+    const stat = readStat(one);
+    return stat === null ? null : parentPidFromStat(stat);
+  });
+}
+function readProcFile(pid, name) {
+  try {
+    return readFileSync2(`/proc/${String(pid)}/${name}`, "utf8");
+  } catch {
+    return null;
+  }
+}
+var readProcStat = (pid) => readProcFile(pid, "stat");
+
 // src/setup/file-mode.ts
 import { chmodSync, fchmodSync } from "fs";
 function failureIsFatal(platform) {
@@ -199,9 +362,9 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readdirSync,
-  readFileSync,
-  readlinkSync,
+  readdirSync as readdirSync2,
+  readFileSync as readFileSync3,
+  readlinkSync as readlinkSync2,
   realpathSync,
   renameSync,
   statSync,
@@ -274,7 +437,7 @@ function parseWorktreeList(porcelain) {
 import { existsSync as existsSync2 } from "fs";
 
 // src/setup/user-json.ts
-import { readFileSync as readFileSync2 } from "fs";
+import { readFileSync as readFileSync4 } from "fs";
 var BOM = "\uFEFF";
 function withoutBom(text) {
   return text.startsWith(BOM) ? text.slice(BOM.length) : text;
@@ -283,7 +446,7 @@ function parseUserJson(text) {
   return JSON.parse(withoutBom(text));
 }
 function readUserJson(file) {
-  return parseUserJson(readFileSync2(file, "utf8"));
+  return parseUserJson(readFileSync4(file, "utf8"));
 }
 
 // src/project/config-facts.ts
@@ -445,7 +608,7 @@ function ownHooksOf(checkout) {
 import { join as join5 } from "path";
 
 // src/hooks/jsonl-log.ts
-import { appendFileSync, mkdirSync as mkdirSync2, readFileSync as readFileSync3, statSync as statSync3 } from "fs";
+import { appendFileSync, mkdirSync as mkdirSync2, readFileSync as readFileSync5, statSync as statSync3 } from "fs";
 import { dirname as dirname2 } from "path";
 
 // src/update/state.ts
@@ -464,7 +627,7 @@ function cutBack(file) {
   }
   if (size <= LOG_MAX_BYTES)
     return;
-  const text = readFileSync3(file, "utf8");
+  const text = readFileSync5(file, "utf8");
   const keep = text.slice(text.length - LOG_MAX_BYTES / 2);
   atomicWrite(file, keep.slice(keep.indexOf(`
 `) + 1), 384);
@@ -493,8 +656,8 @@ import {
   constants,
   existsSync as existsSync4,
   mkdirSync as mkdirSync3,
-  readdirSync as readdirSync2,
-  readFileSync as readFileSync4,
+  readdirSync as readdirSync3,
+  readFileSync as readFileSync6,
   statSync as statSync4,
   unlinkSync as unlinkSync2
 } from "fs";
@@ -519,7 +682,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "5e9d1088f24faa405b36fd6a45ed2de0fdbe98a41207ed16a46bb0772d192d27";
+var PARSER_FINGERPRINT = "2a41154b23d6900fad1493ced40aa6294193ce6535efcd9463c49e9ea120ef05";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -551,7 +714,7 @@ ${kind}
 }
 function readEntry(file, key, kind) {
   try {
-    const entry = JSON.parse(readFileSync4(file, "utf8"));
+    const entry = JSON.parse(readFileSync6(file, "utf8"));
     if (entry?.format !== ENTRY_FORMAT || entry.key !== key || entry.kind !== kind)
       return null;
     const { value } = entry;
@@ -563,7 +726,7 @@ function readEntry(file, key, kind) {
 }
 function prune(dir, nowMs) {
   const entries = [];
-  for (const name of readdirSync2(dir)) {
+  for (const name of readdirSync3(dir)) {
     const path = join6(dir, name);
     try {
       if (TEMP_NAME.test(name)) {
@@ -595,7 +758,7 @@ function writeEntry(dir, key, kind, value) {
 async function loadCheckedFile(file, kind, { paths }) {
   if (!existsSync4(file))
     return { ok: true, value: null, fact: "none" };
-  const bytes = readFileSync4(file);
+  const bytes = readFileSync6(file);
   const cacheable = bytes.length <= CHECKED_FILE_MAX_BYTES;
   const dir = join6(paths.stateDir, CHECKED_DIR);
   const key = checkedKey(PARSER_FINGERPRINT, kind, bytes);
@@ -7313,6 +7476,9 @@ var EXPANDS = {
   powershell: /[A-Za-z_0-9{(?$^:]/
 };
 function wordsWithFill(segment, dialect = "bash") {
+  return readWords(segment, dialect);
+}
+function readWords(segment, dialect, starts) {
   const bash = dialect === "bash";
   const escaper = ESCAPE[dialect];
   const single = SINGLE[dialect];
@@ -7321,19 +7487,28 @@ function wordsWithFill(segment, dialect = "bash") {
   const words = [];
   let word = "";
   let inWord = false;
+  let at = 0;
+  let wordStart = 0;
   let quoted = false;
   let filled = false;
   const end = () => {
-    if (inWord)
+    if (inWord) {
       words.push({ text: word, filled });
+      starts?.push(wordStart);
+    }
     word = "";
     inWord = false;
     quoted = false;
     filled = false;
   };
+  const begin = () => {
+    if (!inWord)
+      wordStart = at;
+    inWord = true;
+  };
   const add = (piece) => {
     word += piece;
-    inWord = true;
+    begin();
   };
   const startsExpansion = (after) => expands.test(after) || after === "" || /\s/.test(after) || after === escaper || oneOf(double, after);
   const addExpandable = (char, after) => {
@@ -7365,6 +7540,7 @@ function wordsWithFill(segment, dialect = "bash") {
   };
   let i = 0;
   while (i < segment.length) {
+    at = i;
     const char = segment.charAt(i);
     const next = segment.charAt(i + 1);
     if (/\s/.test(char)) {
@@ -7411,10 +7587,11 @@ function wordsWithFill(segment, dialect = "bash") {
       quoted = true;
       i = close + 1;
     } else if (bash && char === "$" && next === '"') {
+      begin();
       i++;
     } else if (oneOf(single, char)) {
       quoted = true;
-      inWord = true;
+      begin();
       i++;
       while (i < segment.length) {
         const inside = segment.charAt(i);
@@ -7431,7 +7608,7 @@ function wordsWithFill(segment, dialect = "bash") {
       i++;
     } else if (oneOf(double, char)) {
       quoted = true;
-      inWord = true;
+      begin();
       i++;
       while (i < segment.length) {
         const inside = segment.charAt(i);
@@ -7554,7 +7731,18 @@ function powershellParenClose(text, open) {
   }
   return -1;
 }
-var KEYWORDS = new Set(["!", "do", "done", "elif", "else", "fi", "if", "then", "until", "while"]);
+var KEYWORDS = new Set([
+  "!",
+  "do",
+  "done",
+  "elif",
+  "else",
+  "fi",
+  "if",
+  "then",
+  "until",
+  "while"
+]);
 var ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 var CHANGE_DIR = new Set([
   "cd",
@@ -7804,7 +7992,8 @@ function invocationOf(words) {
     args: command?.args ?? list.slice(index + 1),
     computed: isComputedWord(first),
     prefix: [...list.slice(0, index), ...started?.prefix ?? []],
-    program: command?.program ?? program
+    program: command?.program ?? program,
+    word: first
   };
 }
 function isComputedWord(word) {
@@ -7918,9 +8107,13 @@ function startProcess(args) {
 }
 var START_PROCESS = "start-process";
 var WRITING_REDIRECTIONS = new Set([">", ">>", ">|", "&>", "&>>", "<>"]);
-function shellTakesStdin(args) {
+var VALUED_SHELL_OPTION = /^[-+][A-Za-z]*[oO]$/;
+var VALUED_SHELL_LONG_OPTIONS = new Set(["--init-file", "--rcfile"]);
+function shellArgsOf(args) {
+  let command = false;
   let stdin = false;
-  let scriptFile = false;
+  let optionsEnded = false;
+  let operand;
   for (let index = 0;index < args.length; index++) {
     const arg = args[index] ?? "";
     const redirection = REDIRECTION.exec(arg);
@@ -7931,28 +8124,30 @@ function shellTakesStdin(args) {
         stdin = true;
       continue;
     }
-    if (arg === "-") {
-      stdin = true;
+    if (operand !== undefined)
       continue;
-    }
-    if (arg.startsWith("--")) {
-      if (arg === "--init-file" || arg === "--rcfile")
+    if (!optionsEnded && (arg === "--" || arg === "-")) {
+      stdin ||= arg === "-";
+      optionsEnded = true;
+    } else if (!optionsEnded && arg.startsWith("--")) {
+      if (VALUED_SHELL_LONG_OPTIONS.has(arg))
         index++;
-      continue;
-    }
-    if (isShort(arg) || arg.startsWith("+")) {
-      const letters = arg.replace(/^[-+]+/, "");
-      if (letters.includes("c"))
-        return false;
-      if (letters.includes("s"))
-        stdin = true;
-      if (letters === "o")
+    } else if (!optionsEnded && /^[-+]./.test(arg)) {
+      if (arg.startsWith("-")) {
+        command ||= arg.includes("c");
+        stdin ||= arg.includes("s");
+      }
+      if (VALUED_SHELL_OPTION.test(arg))
         index++;
-      continue;
+    } else {
+      operand = index;
     }
-    scriptFile = true;
   }
-  return stdin || !scriptFile;
+  return { command, operand, stdin };
+}
+function shellTakesStdin(args) {
+  const { command, operand, stdin } = shellArgsOf(args);
+  return !command && (stdin || operand === undefined);
 }
 function readsStdinShell(segment) {
   const invocation = invocationOf(wordsOf(segment));
@@ -8536,168 +8731,9 @@ function projectKey(repo) {
 }
 
 // src/hooks/sessions.ts
-import { existsSync as existsSync5, readdirSync as readdirSync5, readFileSync as readFileSync7, statSync as statSync5 } from "fs";
+import { existsSync as existsSync5, readdirSync as readdirSync4, readFileSync as readFileSync7, statSync as statSync5 } from "fs";
 import { uptime } from "os";
 import { join as join7 } from "path";
-
-// src/jobs/ancestry.ts
-import { readdirSync as readdirSync4, readFileSync as readFileSync6 } from "fs";
-
-// src/worktrees/machine-facts.ts
-import { readdirSync as readdirSync3, readFileSync as readFileSync5, readlinkSync as readlinkSync2 } from "fs";
-import { platform } from "os";
-var PROGRAMS_TIMEOUT_MS = 15000;
-var PS_PROGRAMS_ARGV = ["ps", "-ww", "-axo", "pid=,ppid=,args="];
-function spawnPrograms(argv) {
-  return Bun.spawnSync([...argv], {
-    stderr: "pipe",
-    stdout: "pipe",
-    timeout: PROGRAMS_TIMEOUT_MS
-  });
-}
-function parsePrograms(lines) {
-  const programs = [];
-  for (const line of lines.split(/\r?\n/)) {
-    const fields = line.split("\t");
-    const pid = Number(fields[0]?.trim() ?? "");
-    const parentPid = Number(fields[1]?.trim() ?? "");
-    const path = fields.slice(2).join("\t").trim();
-    if (!Number.isInteger(pid) || pid <= 0)
-      continue;
-    if (!Number.isInteger(parentPid) || parentPid < 0)
-      continue;
-    if (path === "")
-      continue;
-    programs.push({ parentPid, path, pid });
-  }
-  return programs;
-}
-function parseCommandLines(lines) {
-  const programs = [];
-  for (const line of lines.split(/\r?\n/)) {
-    const text = line.trim();
-    if (text === "")
-      continue;
-    const afterPid = text.indexOf(" ");
-    if (afterPid === -1)
-      continue;
-    const pid = Number(text.slice(0, afterPid));
-    const rest = text.slice(afterPid + 1).trimStart();
-    const afterParent = rest.indexOf(" ");
-    if (afterParent === -1)
-      continue;
-    const parentPid = Number(rest.slice(0, afterParent));
-    const path = rest.slice(afterParent + 1).trim();
-    if (!Number.isInteger(pid) || pid <= 0)
-      continue;
-    if (!Number.isInteger(parentPid) || parentPid < 0)
-      continue;
-    if (path === "")
-      continue;
-    programs.push({ parentPid, path, pid });
-  }
-  return programs;
-}
-var OUR_TOOLS = new Set(["git", "docker", "ps", "powershell", "pgrep"]);
-var SHELL_NAMES = new Set(["sh", "bash", "zsh", "dash", "fish", "ksh", "pwsh", "powershell"]);
-var LIST_PROGRAMS = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " + "Get-CimInstance Win32_Process | Where-Object ExecutablePath | " + 'ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.ExecutablePath)" }';
-function cwdOf(pid) {
-  try {
-    return readlinkSync2(`/proc/${String(pid)}/cwd`);
-  } catch {
-    return;
-  }
-}
-function procPids() {
-  try {
-    return readdirSync3("/proc").filter((name) => /^\d+$/.test(name)).map(Number);
-  } catch {
-    return [];
-  }
-}
-function runningPrograms(on = platform(), spawn = spawnPrograms) {
-  if (on === "win32") {
-    try {
-      const run = Bun.spawnSync(["powershell", "-NoProfile", "-NonInteractive", "-Command", LIST_PROGRAMS], {
-        stderr: "pipe",
-        stdout: "pipe",
-        timeout: PROGRAMS_TIMEOUT_MS,
-        windowsHide: true
-      });
-      return run.exitCode === 0 ? parsePrograms(run.stdout.toString()) : "unknown";
-    } catch {
-      return "unknown";
-    }
-  }
-  let lines;
-  try {
-    const run = spawn(PS_PROGRAMS_ARGV);
-    if (run.exitCode !== 0)
-      return "unknown";
-    lines = run.stdout.toString();
-  } catch {
-    return "unknown";
-  }
-  const programs = parseCommandLines(lines);
-  if (on !== "linux")
-    return programs;
-  for (const pid of procPids()) {
-    const cwd = cwdOf(pid);
-    if (cwd === undefined)
-      continue;
-    const known = programs.find((program) => program.pid === pid);
-    if (known === undefined)
-      programs.push({ cwd, path: null, pid });
-    else
-      known.cwd = cwd;
-  }
-  return programs;
-}
-
-// src/jobs/ancestry.ts
-var MAX_DEPTH = 128;
-function fieldsAfterName(stat) {
-  const end = stat.lastIndexOf(")");
-  if (end === -1)
-    return null;
-  return stat.slice(end + 1).trim().split(/\s+/);
-}
-function numberAfterName(stat, index) {
-  const value = Number(fieldsAfterName(stat)?.[index]);
-  return Number.isInteger(value) && value >= 0 ? value : null;
-}
-function parentPidFromStat(stat) {
-  return numberAfterName(stat, 1);
-}
-function ancestorsBy(pid, parentOf) {
-  const ancestors = [];
-  const seen = new Set([pid]);
-  let current = pid;
-  while (ancestors.length < MAX_DEPTH) {
-    const parent = parentOf(current);
-    if (parent === null || parent === 0 || seen.has(parent))
-      break;
-    ancestors.push(parent);
-    seen.add(parent);
-    current = parent;
-  }
-  return ancestors;
-}
-function ancestorPids(pid, readStat) {
-  return ancestorsBy(pid, (one) => {
-    const stat = readStat(one);
-    return stat === null ? null : parentPidFromStat(stat);
-  });
-}
-function readProcStat(pid) {
-  try {
-    return readFileSync6(`/proc/${String(pid)}/stat`, "utf8");
-  } catch {
-    return null;
-  }
-}
-
-// src/hooks/sessions.ts
 function parseSessionRecord(json) {
   let value;
   try {
@@ -8724,9 +8760,7 @@ function processStart(pid, facts) {
   if ((facts.platform ?? process.platform) !== "linux")
     return;
   const stat = (facts.readStat ?? readProcStat)(pid);
-  const end = stat?.lastIndexOf(")") ?? -1;
-  const start = end < 0 ? undefined : stat?.slice(end + 1).trim().split(/\s+/)[19];
-  return start !== undefined && /^\d+$/.test(start) ? start : undefined;
+  return (stat === null ? null : startTimeFromStat(stat)) ?? undefined;
 }
 function sessionIdentityProved(record, facts = {}) {
   return record.procStart !== undefined && processStart(record.pid, facts) === record.procStart;
@@ -8771,7 +8805,7 @@ function liveSessions(claudeConfigDir, facts = {}) {
   if (!existsSync5(dir))
     return [];
   const live = [];
-  for (const file of readdirSync5(dir)) {
+  for (const file of readdirSync4(dir)) {
     const pid = Number(file.replace(/\.json$/, ""));
     if (!file.endsWith(".json") || !Number.isInteger(pid))
       continue;
