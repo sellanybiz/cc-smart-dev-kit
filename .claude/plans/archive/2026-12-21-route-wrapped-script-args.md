@@ -197,6 +197,8 @@ behaviour), `CHANGELOG.md`, `plugin/dist/`.
   so the same rule applies one level down; depth stays under `MAX_NESTING`.
 - **Wrapper run as another user** (`sudo ./x.sh tsc`): the other-user rule comes first; raw.
 - **Runner wrapping a wrapper** (`watch ./x.sh tsc`): the runner refusal comes first; unchanged.
+- **Runner in a wrapper's words** (`./x.sh watch tsc`): raw. It cannot be split, so a mix refusal
+  there could not be followed (review round 2).
 - **PowerShell**: `powerShellDenial` reads the Bash line; a wrapper there is heavy and refused as
   any heavy PowerShell line is. Windows paths with `\` are no `/` word; `.\x.ps1` is out of scope.
 - **Light judgement** (review round 2): the named line hands only the words to `job run`, which

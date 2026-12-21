@@ -182,26 +182,8 @@ import {
 import { hostname } from "os";
 import { join as join3 } from "path";
 
-// src/jobs/ancestry.ts
-import { readFileSync } from "fs";
-
-// src/worktrees/machine-facts.ts
-var OUR_TOOLS = new Set(["git", "docker", "ps", "powershell", "pgrep"]);
-var SHELL_NAMES = new Set(["sh", "bash", "zsh", "dash", "fish", "ksh", "pwsh", "powershell"]);
-var LIST_PROGRAMS = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " + "Get-CimInstance Win32_Process | Where-Object ExecutablePath | " + 'ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.ExecutablePath)" }';
-
-// src/jobs/ancestry.ts
-var START_TIME_INDEX = 22 - 3;
-function fieldsAfterName(stat) {
-  const end = stat.lastIndexOf(")");
-  if (end === -1)
-    return null;
-  return stat.slice(end + 1).trim().split(/\s+/);
-}
-function startTimeFromStat(stat) {
-  const field = fieldsAfterName(stat)?.[START_TIME_INDEX];
-  return field !== undefined && /^\d+$/.test(field) ? field : null;
-}
+// src/machine/proc.ts
+import { readdirSync, readFileSync } from "fs";
 function readProcFile(pid, name) {
   try {
     return readFileSync(`/proc/${String(pid)}/${name}`, "utf8");
@@ -209,7 +191,17 @@ function readProcFile(pid, name) {
     return null;
   }
 }
-var readProcStat = (pid) => readProcFile(pid, "stat");
+var START_TIME_INDEX = 22 - 3;
+function statFieldsAfterName(stat) {
+  const end = stat.lastIndexOf(")");
+  if (end === -1)
+    return null;
+  return stat.slice(end + 1).trim().split(/\s+/);
+}
+function startTimeFromStat(stat) {
+  const field = statFieldsAfterName(stat)?.[START_TIME_INDEX];
+  return field !== undefined && /^\d+$/.test(field) ? field : null;
+}
 
 // src/setup/file-mode.ts
 import { chmodSync, fchmodSync } from "fs";
@@ -237,7 +229,7 @@ class LockBusyError extends Error {
   name = "LockBusyError";
 }
 function procStartTime(pid) {
-  const stat = readProcStat(pid);
+  const stat = readProcFile(pid, "stat");
   return stat === null ? null : startTimeFromStat(stat);
 }
 function psEnvironment(env) {
@@ -450,7 +442,7 @@ import {
   lstatSync,
   mkdirSync as mkdirSync2,
   openSync as openSync2,
-  readdirSync,
+  readdirSync as readdirSync2,
   readFileSync as readFileSync3,
   readlinkSync as readlinkSync2,
   realpathSync,
@@ -741,7 +733,7 @@ import {
   constants,
   existsSync as existsSync4,
   mkdirSync as mkdirSync4,
-  readdirSync as readdirSync2,
+  readdirSync as readdirSync3,
   readFileSync as readFileSync6,
   statSync as statSync5,
   unlinkSync as unlinkSync3
@@ -767,7 +759,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "2a41154b23d6900fad1493ced40aa6294193ce6535efcd9463c49e9ea120ef05";
+var PARSER_FINGERPRINT = "7236be70ddb3c52f3a434923aa19149ea57d4e5e84ec4ebd011720761b8cf6bd";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -811,7 +803,7 @@ function readEntry(file, key, kind) {
 }
 function prune(dir, nowMs) {
   const entries = [];
-  for (const name of readdirSync2(dir)) {
+  for (const name of readdirSync3(dir)) {
     const path = join7(dir, name);
     try {
       if (TEMP_NAME.test(name)) {
@@ -7282,6 +7274,7 @@ function lex(text, options) {
   const expanded = [];
   const groups = [];
   const starts = [];
+  const joins = [];
   let group = options.outer ?? null;
   const enterGroup = (array = false) => {
     group = { depth: (group?.depth ?? 0) + 1, outer: group, ...array ? { array } : {} };
@@ -7579,6 +7572,7 @@ function lex(text, options) {
         const continuation = CONTINUATION[dialect];
         continuation.lastIndex = at;
         if (continuation.test(text)) {
+          joins.push([at, continuation.lastIndex]);
           take(" ", true);
           at = continuation.lastIndex;
           continue;
@@ -7755,7 +7749,7 @@ function lex(text, options) {
     readBraceSubstitution(0);
   else
     read(null);
-  return { end: at, expanded, groups, open, piped, segments, starts, unparsable };
+  return { end: at, expanded, groups, joins, open, piped, segments, starts, unparsable };
 }
 function shellSteps(command, { blindWhenOpen = false, dialect = "bash", joinLines = false } = {}) {
   const read = lex(command, { blind: false, dialect, join: joinLines });
@@ -8469,7 +8463,6 @@ function shellArgsOf(args) {
     if (operand !== undefined)
       continue;
     if (!optionsEnded && (arg === "--" || arg === "-")) {
-      stdin ||= arg === "-";
       optionsEnded = true;
     } else if (!optionsEnded && arg.startsWith("--")) {
       if (VALUED_SHELL_LONG_OPTIONS.has(arg))

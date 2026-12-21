@@ -224,7 +224,7 @@ function messageOf(error) {
 }
 
 // src/jobs/hook-folder.ts
-import { accessSync, constants, existsSync as existsSync4, readdirSync as readdirSync3, readFileSync as readFileSync6, statSync as statSync4 } from "fs";
+import { accessSync, constants, existsSync as existsSync4, readdirSync as readdirSync4, readFileSync as readFileSync6, statSync as statSync4 } from "fs";
 import { join as join6 } from "path";
 
 // src/setup/installed-plugins.ts
@@ -571,64 +571,8 @@ import {
 import { hostname } from "os";
 import { join as join4 } from "path";
 
-// src/jobs/ancestry.ts
-import { readFileSync as readFileSync3 } from "fs";
-
-// src/path-compare.ts
-import { dirname as dirname2, resolve as resolve2 } from "path";
-var IGNORE_CASE = process.platform === "win32";
-function isInside(path, folder, ignoreCase = IGNORE_CASE) {
-  const child = pathForm(path, ignoreCase);
-  const parent = pathForm(folder, ignoreCase);
-  return child === parent || child.startsWith(`${parent}/`);
-}
-function pathForm(path, ignoreCase = IGNORE_CASE) {
-  const forward = resolve2(path.replace(/\\/g, "/")).replace(/\\/g, "/").replace(/\/+$/, "");
-  return ignoreCase ? forward.toLowerCase() : forward;
-}
-function isStrictlyInside(path, folder, ignoreCase = IGNORE_CASE) {
-  return isInside(path, folder, ignoreCase) && !isInside(folder, path, ignoreCase);
-}
-
-// src/project/git-env.ts
-var REPO_SELECTING_GIT_VARS = [
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_COMMON_DIR",
-  "GIT_INDEX_FILE",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-  "GIT_PREFIX",
-  "GIT_NAMESPACE"
-];
-function gitEnv(base) {
-  const env = {};
-  for (const [key, value] of Object.entries(base)) {
-    if (value !== undefined && !REPO_SELECTING_GIT_VARS.includes(key))
-      env[key] = value;
-  }
-  return env;
-}
-
-// src/workflow/reviews.ts
-var START_KEPT_MS = 24 * 60 * 60 * 1000;
-// src/worktrees/machine-facts.ts
-var OUR_TOOLS = new Set(["git", "docker", "ps", "powershell", "pgrep"]);
-var SHELL_NAMES = new Set(["sh", "bash", "zsh", "dash", "fish", "ksh", "pwsh", "powershell"]);
-var LIST_PROGRAMS = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " + "Get-CimInstance Win32_Process | Where-Object ExecutablePath | " + 'ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.ExecutablePath)" }';
-
-// src/jobs/ancestry.ts
-var START_TIME_INDEX = 22 - 3;
-function fieldsAfterName(stat) {
-  const end = stat.lastIndexOf(")");
-  if (end === -1)
-    return null;
-  return stat.slice(end + 1).trim().split(/\s+/);
-}
-function startTimeFromStat(stat) {
-  const field = fieldsAfterName(stat)?.[START_TIME_INDEX];
-  return field !== undefined && /^\d+$/.test(field) ? field : null;
-}
+// src/machine/proc.ts
+import { readdirSync as readdirSync2, readFileSync as readFileSync3 } from "fs";
 function readProcFile(pid, name) {
   try {
     return readFileSync3(`/proc/${String(pid)}/${name}`, "utf8");
@@ -636,7 +580,17 @@ function readProcFile(pid, name) {
     return null;
   }
 }
-var readProcStat = (pid) => readProcFile(pid, "stat");
+var START_TIME_INDEX = 22 - 3;
+function statFieldsAfterName(stat) {
+  const end = stat.lastIndexOf(")");
+  if (end === -1)
+    return null;
+  return stat.slice(end + 1).trim().split(/\s+/);
+}
+function startTimeFromStat(stat) {
+  const field = statFieldsAfterName(stat)?.[START_TIME_INDEX];
+  return field !== undefined && /^\d+$/.test(field) ? field : null;
+}
 
 // src/setup/lock.ts
 var FALLBACK_STALE_MS = 10 * 60 * 1000;
@@ -647,7 +601,7 @@ class LockBusyError extends Error {
   name = "LockBusyError";
 }
 function procStartTime(pid) {
-  const stat = readProcStat(pid);
+  const stat = readProcFile(pid, "stat");
   return stat === null ? null : startTimeFromStat(stat);
 }
 function psEnvironment(env) {
@@ -856,14 +810,14 @@ async function withLock(stateDir, fn, options = {}) {
 import {
   existsSync as existsSync3,
   mkdirSync as mkdirSync3,
-  readdirSync as readdirSync2,
+  readdirSync as readdirSync3,
   readFileSync as readFileSync5,
   renameSync as renameSync2,
   rmSync,
   statSync as statSync3,
   writeFileSync as writeFileSync2
 } from "fs";
-import { basename as basename2, dirname as dirname3, join as join5, relative, sep as sep2 } from "path";
+import { basename as basename2, dirname as dirname2, join as join5, relative, sep as sep2 } from "path";
 var OWNED_FOLDERS_FILE = "owned-folders.json";
 var FILE_MODE = 420;
 var DIR_MODE = 493;
@@ -873,7 +827,7 @@ function markedOwned(folder) {
   return existsSync3(join5(folder, OWNED_FOLDER_MARK));
 }
 function listFiles(folder) {
-  return readdirSync2(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => relative(folder, join5(entry.parentPath, entry.name)).split(sep2).join("/")).sort();
+  return readdirSync3(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => relative(folder, join5(entry.parentPath, entry.name)).split(sep2).join("/")).sort();
 }
 function contentOfFiles(files) {
   return {
@@ -934,7 +888,7 @@ function forgetOwnedFolder(stateDir, folder) {
 function copyFolder(content, into, mode) {
   for (const file of content.names) {
     const to = join5(into, ...file.split("/"));
-    mkdirSync3(dirname3(to), { recursive: true, mode: DIR_MODE });
+    mkdirSync3(dirname2(to), { recursive: true, mode: DIR_MODE });
     writeFileSync2(to, content.read(file), { mode });
     setFileMode(to, mode);
   }
@@ -964,8 +918,8 @@ function writeFolder(target, content, options, update) {
     return { files: count, outcome };
   }
   const token = `${process.pid}-${crypto.randomUUID()}`;
-  const temp = join5(dirname3(real), `.${basename2(real)}.cc-smart-dev-kit-tmp-${token}`);
-  const old = join5(dirname3(real), `.${basename2(real)}.cc-smart-dev-kit-old-${token}`);
+  const temp = join5(dirname2(real), `.${basename2(real)}.cc-smart-dev-kit-tmp-${token}`);
+  const old = join5(dirname2(real), `.${basename2(real)}.cc-smart-dev-kit-old-${token}`);
   try {
     copyFolder(content, temp, mode);
     if (hadOld)
@@ -996,7 +950,7 @@ function rewriteFiles(real, content, mode) {
     atomicWrite(file, bytes.toString("utf8"), mode ?? keep);
   }
   const wanted = new Set(content.names.map((name) => name.split("/")[0]));
-  for (const entry of readdirSync2(real)) {
+  for (const entry of readdirSync3(real)) {
     if (entry !== OWNED_FOLDER_MARK && !wanted.has(entry)) {
       rmSync(join5(real, entry), { force: true, recursive: true });
     }
@@ -1014,6 +968,44 @@ function removeManagedFolder(target, stateDir) {
   return ours;
 }
 
+// src/path-compare.ts
+import { dirname as dirname3, resolve as resolve2 } from "path";
+var IGNORE_CASE = process.platform === "win32";
+function isInside(path, folder, ignoreCase = IGNORE_CASE) {
+  const child = pathForm(path, ignoreCase);
+  const parent = pathForm(folder, ignoreCase);
+  return child === parent || child.startsWith(`${parent}/`);
+}
+function pathForm(path, ignoreCase = IGNORE_CASE) {
+  const forward = resolve2(path.replace(/\\/g, "/")).replace(/\\/g, "/").replace(/\/+$/, "");
+  return ignoreCase ? forward.toLowerCase() : forward;
+}
+function isStrictlyInside(path, folder, ignoreCase = IGNORE_CASE) {
+  return isInside(path, folder, ignoreCase) && !isInside(folder, path, ignoreCase);
+}
+
+// src/project/git-env.ts
+var REPO_SELECTING_GIT_VARS = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_PREFIX",
+  "GIT_NAMESPACE"
+];
+function gitEnv(base) {
+  const env = {};
+  for (const [key, value] of Object.entries(base)) {
+    if (value !== undefined && !REPO_SELECTING_GIT_VARS.includes(key))
+      env[key] = value;
+  }
+  return env;
+}
+
+// src/workflow/reviews.ts
+var START_KEPT_MS = 24 * 60 * 60 * 1000;
 // src/shell/kit-invocation.ts
 var INERT = new Set([
   "[",
@@ -1264,8 +1256,20 @@ var BUN_COMMANDS = new Set([
   "upgrade"
 ]);
 
+// src/shell/change-dir.ts
+var CHANGES_FOLDER = new Set([...CHANGE_DIR, "push-location"]);
+
 // src/jobs/script-file.ts
 var MAX_SCRIPT_BYTES = 256 * 1024;
+var READS_WORDS = new Set([
+  "[",
+  "[[",
+  "case",
+  "echo",
+  "for",
+  "printf",
+  "test"
+]);
 
 // src/jobs/classify.ts
 var CD_OPTIONS = new Set(["-L", "-P", "-e", "-@", "--"]);
@@ -1458,7 +1462,7 @@ function gitHooksState(paths) {
     else if (readFileSync6(file, "utf8") !== wanted)
       problems.push(`${name} is from another version`);
   }
-  for (const entry of readdirSync3(folder)) {
+  for (const entry of readdirSync4(folder)) {
     if (entry !== OWNED_FOLDER_MARK && !HOOK_NAMES.includes(entry)) {
       problems.push(`${entry} should not be there`);
     }
@@ -2118,7 +2122,7 @@ function pluginFolderBeside(importDir) {
 }
 
 // src/setup/instructions.ts
-import { existsSync as existsSync12, readdirSync as readdirSync5, readFileSync as readFileSync15, rmSync as rmSync2 } from "fs";
+import { existsSync as existsSync12, readdirSync as readdirSync6, readFileSync as readFileSync15, rmSync as rmSync2 } from "fs";
 import { join as join12, relative as relative2, sep as sep3 } from "path";
 
 // src/setup/managed-markdown.ts
@@ -2182,7 +2186,7 @@ function removeManagedMarkdown(options) {
 }
 
 // src/setup/restore.ts
-import { existsSync as existsSync11, readdirSync as readdirSync4, readFileSync as readFileSync14, rmdirSync } from "fs";
+import { existsSync as existsSync11, readdirSync as readdirSync5, readFileSync as readFileSync14, rmdirSync } from "fs";
 import { dirname as dirname4 } from "path";
 
 // src/setup/managed-entries.ts
@@ -2673,7 +2677,7 @@ function restore(stateDir, options = {}) {
 function removeEmptyFolders(file, stateDir) {
   const root = realTarget(stateDir);
   let dir = dirname4(file);
-  while (isStrictlyInside(dir, root) && existsSync11(dir) && readdirSync4(dir).length === 0) {
+  while (isStrictlyInside(dir, root) && existsSync11(dir) && readdirSync5(dir).length === 0) {
     rmdirSync(dir);
     dir = dirname4(dir);
   }
@@ -2721,7 +2725,7 @@ function listInstructionFiles(source) {
   if (!existsSync12(source)) {
     throw new Error(`The plugin's instructions folder is missing: ${source}. Reinstall the plugin.`);
   }
-  const files = readdirSync5(source, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".md")).map((entry) => relative2(source, join12(entry.parentPath, entry.name)).split(sep3).join("/")).sort();
+  const files = readdirSync6(source, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".md")).map((entry) => relative2(source, join12(entry.parentPath, entry.name)).split(sep3).join("/")).sort();
   if (!files.includes(ALWAYS_ON_FILE)) {
     throw new Error(`The plugin's instructions folder has no ${ALWAYS_ON_FILE}: ${source}. Reinstall the plugin.`);
   }
@@ -3249,7 +3253,7 @@ import {
   appendFileSync,
   existsSync as existsSync15,
   mkdirSync as mkdirSync4,
-  readdirSync as readdirSync6,
+  readdirSync as readdirSync7,
   readFileSync as readFileSync19,
   rmSync as rmSync3,
   statSync as statSync5,
@@ -3406,7 +3410,7 @@ function registerSession(files, pid, version) {
   if (start === null)
     return;
   ensureDir(files.sessions);
-  for (const name of readdirSync6(files.sessions).filter((entry) => SESSION_FILE.test(entry))) {
+  for (const name of readdirSync7(files.sessions).filter((entry) => SESSION_FILE.test(entry))) {
     const file = join15(files.sessions, name);
     const session = readSession(file);
     if (session === null || !isRunning(session))

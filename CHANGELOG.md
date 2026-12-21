@@ -9,19 +9,22 @@ in your own terminal after the update; the user guide is [README.md](README.md).
   `bash scripts/ci/peak.sh bun run lint:typed`, or `./wrap.sh npx tsc --noEmit`, ran the heavy
   command raw: the kit never read the words a script file is given. On a 31 GB machine a 30 GB
   lint ran that way inside Claude sessions, and the system's memory guard (systemd-oomd) killed
-  two of them. When the script's own text runs its arguments (`"$@"`), the route now reads
-  those words as the command they form, each word as one word. It refuses the line, in every
-  permission mode, and names the line to send instead: the same line with the queue's words put
-  before the script's arguments (`bash scripts/ci/peak.sh "$HOME/.local/bin/cc-smart-dev-kit"
-  job run --kind lint:typed -- bun run lint:typed`). The script stays the line's first program,
-  so your own Bash permission rules for it match as they did; only the heavy words wait for a
-  slot. A script that does not run its arguments, a program that is not a script (`/usr/bin/pkill
-  vitest`), and a script whose text already runs `job run` (directly, through a variable, or
-  through a script it hands its arguments to) are left alone. A git hook that calls such a
-  script waits for a slot too.
+  two of them. When the script's own text runs the words it is given, unchanged (`"$@"`), the
+  route now reads them as the command they form. It refuses the line, in every permission mode,
+  and names the line to send instead: the same line with the queue's words put before the
+  script's arguments (`bash scripts/ci/peak.sh "$HOME/.local/bin/cc-smart-dev-kit" job run
+  --kind lint:typed -- bun run lint:typed`). The script stays the line's first program, so your
+  own Bash permission rule for it (`Bash(bash scripts/ci/peak.sh *)`) still matches; a rule that
+  spells out the words after the script does not. Only the heavy words wait for a slot, and
+  words that are light on their own are not refused. A git hook that calls such a script waits
+  for a slot too.
+- **Scripts that are left alone:** one whose text already runs its words through `job run`
+  (directly, through a variable, or through a script it hands them to), and a program that is
+  not a script (`/usr/bin/pkill vitest`).
 - **Heavy work beside a queued command is no longer missed.** A line that runs `job run` (or a
   script that queues itself) and other heavy work (`… && bun test`) ran the other work raw. It
-  is now refused like any line that mixes heavy work with other commands.
+  is now refused like any line that mixes heavy work with other commands. Inside a git hook or
+  a `package.json` script, which cannot be split, that other work still runs raw.
 - **A job's process that leaves the memory cap is named.** A command inside a job that starts
   its own systemd scope (`systemd-run --user --scope` with no `--slice`) runs outside the heavy
   jobs' slice, with no memory cap, no CPU quota and no out-of-memory watchdog (it keeps the
@@ -29,9 +32,10 @@ in your own terminal after the update; the user guide is [README.md](README.md).
   started inside another job too, and warns once, with the process, the unit it runs in and the
   fix: pass `--slice=cc_smart_dev_kit_jobs.slice`, or start no scope of your own. Nothing is
   killed or moved while the job runs. The job's end still stops the process.
-- Not read yet: `source` and `.`, an interpreter given a file (`node wrap.js tsc`), a script
-  found on `PATH`, and a script that shifts off a word before `"$@"`. A process that leaves the
-  job's process group (`setsid`, a daemon) is not seen by the new check (`docs/jobs.md`
+- Not read yet, so heavy work there still runs raw: `source` and `.`, an interpreter given a
+  file (`node wrap.js tsc`), a script found on `PATH`, and a script that changes its words first
+  (`shift`, `args=("$@")`) or hands them to another program (`sudo "$@"`). A process that leaves
+  the job's process group (`setsid`, a daemon) is not seen by the new check (`docs/jobs.md`
   § Limits).
 - **What to run:** nothing.
 

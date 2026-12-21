@@ -182,26 +182,8 @@ function gitEnv(base) {
   return env;
 }
 
-// src/jobs/ancestry.ts
-import { readFileSync } from "fs";
-
-// src/worktrees/machine-facts.ts
-var OUR_TOOLS = new Set(["git", "docker", "ps", "powershell", "pgrep"]);
-var SHELL_NAMES = new Set(["sh", "bash", "zsh", "dash", "fish", "ksh", "pwsh", "powershell"]);
-var LIST_PROGRAMS = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " + "Get-CimInstance Win32_Process | Where-Object ExecutablePath | " + 'ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.ExecutablePath)" }';
-
-// src/jobs/ancestry.ts
-var START_TIME_INDEX = 22 - 3;
-function fieldsAfterName(stat) {
-  const end = stat.lastIndexOf(")");
-  if (end === -1)
-    return null;
-  return stat.slice(end + 1).trim().split(/\s+/);
-}
-function startTimeFromStat(stat) {
-  const field = fieldsAfterName(stat)?.[START_TIME_INDEX];
-  return field !== undefined && /^\d+$/.test(field) ? field : null;
-}
+// src/machine/proc.ts
+import { readdirSync, readFileSync } from "fs";
 function readProcFile(pid, name) {
   try {
     return readFileSync(`/proc/${String(pid)}/${name}`, "utf8");
@@ -209,7 +191,17 @@ function readProcFile(pid, name) {
     return null;
   }
 }
-var readProcStat = (pid) => readProcFile(pid, "stat");
+var START_TIME_INDEX = 22 - 3;
+function statFieldsAfterName(stat) {
+  const end = stat.lastIndexOf(")");
+  if (end === -1)
+    return null;
+  return stat.slice(end + 1).trim().split(/\s+/);
+}
+function startTimeFromStat(stat) {
+  const field = statFieldsAfterName(stat)?.[START_TIME_INDEX];
+  return field !== undefined && /^\d+$/.test(field) ? field : null;
+}
 
 // src/setup/file-mode.ts
 import { chmodSync, fchmodSync } from "fs";
@@ -239,7 +231,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readdirSync,
+  readdirSync as readdirSync2,
   readFileSync as readFileSync2,
   readlinkSync,
   realpathSync,
@@ -590,7 +582,7 @@ import {
   constants,
   existsSync as existsSync4,
   mkdirSync as mkdirSync3,
-  readdirSync as readdirSync2,
+  readdirSync as readdirSync3,
   readFileSync as readFileSync6,
   statSync as statSync4,
   unlinkSync as unlinkSync2
@@ -616,7 +608,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "2a41154b23d6900fad1493ced40aa6294193ce6535efcd9463c49e9ea120ef05";
+var PARSER_FINGERPRINT = "7236be70ddb3c52f3a434923aa19149ea57d4e5e84ec4ebd011720761b8cf6bd";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -660,7 +652,7 @@ function readEntry(file, key, kind) {
 }
 function prune(dir, nowMs) {
   const entries = [];
-  for (const name of readdirSync2(dir)) {
+  for (const name of readdirSync3(dir)) {
     const path = join7(dir, name);
     try {
       if (TEMP_NAME.test(name)) {
@@ -6602,7 +6594,7 @@ import {
   closeSync as closeSync2,
   lstatSync as lstatSync2,
   openSync as openSync2,
-  readdirSync as readdirSync3,
+  readdirSync as readdirSync4,
   readFileSync as readFileSync9,
   readlinkSync as readlinkSync2,
   readSync
@@ -6681,7 +6673,7 @@ function sameAsMain(worktree, mainCheckout, path) {
         return a.isSymbolicLink() && b.isSymbolicLink() && readlinkSync2(here) === readlinkSync2(there);
       }
       if (a.isDirectory()) {
-        return b.isDirectory() && readdirSync3(here).every((entry) => same(join11(relative, entry)));
+        return b.isDirectory() && readdirSync4(here).every((entry) => same(join11(relative, entry)));
       }
       return a.isFile() && b.isFile() && a.size === b.size && readFileSync9(here).equals(readFileSync9(there));
     } catch {
@@ -6731,7 +6723,7 @@ function localFiles(worktree, mainCheckout, env, patterns) {
         if (!lstatSync2(join11(worktree, path)).isDirectory())
           return safe(path);
         const folder = `${path.replace(/\/$/, "")}/`;
-        return safe(folder) || readdirSync3(join11(worktree, path)).every((name) => visit(`${folder}${name}`));
+        return safe(folder) || readdirSync4(join11(worktree, path)).every((name) => visit(`${folder}${name}`));
       } catch {
         return false;
       }
@@ -6742,7 +6734,7 @@ function localFiles(worktree, mainCheckout, env, patterns) {
 }
 
 // src/hooks/sessions.ts
-import { existsSync as existsSync6, readdirSync as readdirSync4, readFileSync as readFileSync10, statSync as statSync6 } from "fs";
+import { existsSync as existsSync6, readdirSync as readdirSync5, readFileSync as readFileSync10, statSync as statSync6 } from "fs";
 import { uptime } from "os";
 import { join as join12 } from "path";
 function parseSessionRecord(json) {
@@ -6770,7 +6762,7 @@ function parseSessionRecord(json) {
 function processStart(pid, facts) {
   if ((facts.platform ?? process.platform) !== "linux")
     return;
-  const stat = (facts.readStat ?? readProcStat)(pid);
+  const stat = facts.readStat === undefined ? readProcFile(pid, "stat") : facts.readStat(pid);
   return (stat === null ? null : startTimeFromStat(stat)) ?? undefined;
 }
 function isRunning(pid) {
@@ -6813,7 +6805,7 @@ function liveSessions(claudeConfigDir, facts = {}) {
   if (!existsSync6(dir))
     return [];
   const live = [];
-  for (const file of readdirSync4(dir)) {
+  for (const file of readdirSync5(dir)) {
     const pid = Number(file.replace(/\.json$/, ""));
     if (!file.endsWith(".json") || !Number.isInteger(pid))
       continue;

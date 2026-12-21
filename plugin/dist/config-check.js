@@ -5890,6 +5890,7 @@ function lex(text, options) {
   const expanded = [];
   const groups = [];
   const starts = [];
+  const joins = [];
   let group = options.outer ?? null;
   const enterGroup = (array = false) => {
     group = { depth: (group?.depth ?? 0) + 1, outer: group, ...array ? { array } : {} };
@@ -6187,6 +6188,7 @@ function lex(text, options) {
         const continuation = CONTINUATION[dialect];
         continuation.lastIndex = at;
         if (continuation.test(text)) {
+          joins.push([at, continuation.lastIndex]);
           take(" ", true);
           at = continuation.lastIndex;
           continue;
@@ -6363,7 +6365,7 @@ function lex(text, options) {
     readBraceSubstitution(0);
   else
     read(null);
-  return { end: at, expanded, groups, open, piped, segments, starts, unparsable };
+  return { end: at, expanded, groups, joins, open, piped, segments, starts, unparsable };
 }
 function shellSteps(command, { blindWhenOpen = false, dialect = "bash", joinLines = false } = {}) {
   const read = lex(command, { blind: false, dialect, join: joinLines });
@@ -7077,7 +7079,6 @@ function shellArgsOf(args) {
     if (operand !== undefined)
       continue;
     if (!optionsEnded && (arg === "--" || arg === "-")) {
-      stdin ||= arg === "-";
       optionsEnded = true;
     } else if (!optionsEnded && arg.startsWith("--")) {
       if (VALUED_SHELL_LONG_OPTIONS.has(arg))
@@ -7784,12 +7785,7 @@ function checkCcSmartDevKitConfig(raw, where, pluginVersion = VERSION) {
 // src/path-compare.ts
 var IGNORE_CASE = process.platform === "win32";
 
-// src/worktrees/machine-facts.ts
-var OUR_TOOLS = new Set(["git", "docker", "ps", "powershell", "pgrep"]);
-var SHELL_NAMES = new Set(["sh", "bash", "zsh", "dash", "fish", "ksh", "pwsh", "powershell"]);
-var LIST_PROGRAMS = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " + "Get-CimInstance Win32_Process | Where-Object ExecutablePath | " + 'ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.ExecutablePath)" }';
-
-// src/jobs/ancestry.ts
+// src/machine/proc.ts
 var START_TIME_INDEX = 22 - 3;
 
 // src/setup/lock.ts
@@ -7845,7 +7841,7 @@ function parseWorkflowText(text, file) {
 }
 
 // src/entries/config-check.ts
-var FINGERPRINT = "2a41154b23d6900fad1493ced40aa6294193ce6535efcd9463c49e9ea120ef05";
+var FINGERPRINT = "7236be70ddb3c52f3a434923aa19149ea57d4e5e84ec4ebd011720761b8cf6bd";
 function answerOf(parse, isConfigError) {
   try {
     return { ok: true, value: parse(), fingerprint: FINGERPRINT };
