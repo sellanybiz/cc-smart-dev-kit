@@ -175,6 +175,7 @@ describe("runsItsArguments", () => {
     'f() ( cd a; run "$@" ); "$@"',
     'function f ( a; b )\n"$@"',
     'f() { a; }>&2; "$@"',
+    'usage() {\n  cat <<EOF\n} "$@"\nEOF\n}\n"$@"',
     'f() { a; } >log 2>&1\n"$@"',
     'f() { echo "}"; echo \\}; }; "$@"',
     'if a; then f() { b; }; fi; "$@"',

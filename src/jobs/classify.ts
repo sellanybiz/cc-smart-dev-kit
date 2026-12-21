@@ -42,7 +42,8 @@
  * A script file given words (`bash peak.sh bun run lint:typed`, `./wrap.sh tsc`) whose own text
  * runs them unchanged as a command (`"$@"`) runs the command they form (`readWrapper`): each word
  * one word, weighed as `job run` weighs them. A script whose own text runs `job run` on them is
- * queued already, and one that does not run its words that way, or cannot be read, hands them to
+ * queued already; one that runs `job run` on a command of its own holds a queue, so a git hook or
+ * a package script that calls it is not queued either (`ScriptFacts`); and one that does not run its words that way, or cannot be read, hands them to
  * nothing.
  *
  * Pure: no file, no environment — the readers are the caller's, and the script reader is asked
@@ -51,6 +52,7 @@
 
 import { isAbsolute, join, normalize } from "node:path";
 import {
+  anyFill,
   CHANGE_DIR,
   type Dialect,
   type Invocation,
@@ -77,7 +79,7 @@ import { shellQuote } from "../shell/quote";
 import { ruleMatches, type ToolCall, toolOf } from "../shell/tool";
 import { isPrintOnly, isWatchRun, namesOnlyFiles } from "./kind-defaults";
 import type { Kinds } from "./kinds";
-import { firstArgumentAt, runsArgumentWord, runsItsArguments, scriptRunOf } from "./script-file";
+import { firstArgumentAt, runsItsArguments, scriptRunOf } from "./script-file";
 
 /**
  * The scripts of a folder's `package.json`: each name with its body. `folder` is the folder of
@@ -157,8 +159,9 @@ interface Run {
   wrapperOk: boolean;
   /**
    * Inside the text of a script file a line hands words to, read to learn whether it queues
-   * itself: only a `job run` of the script's own words (`-- "$@"`) counts, and a computed
-   * program followed by `job run` (`"$KIT" job run …`) is the queue.
+   * itself: only a `job run` that may hold the script's own words (`mayHoldOwnWords`) counts, any
+   * other makes it hold a queue (`Scan.holdsQueue`), and a computed program followed by `job run`
+   * (`"$KIT" job run …`) is the queue.
    */
   inScriptText: boolean;
   /** Inside the command a `job run` queues: every heavy run found here is queued already. */
@@ -299,6 +302,12 @@ interface Scan {
    * command never hides another command's heavy run.
    */
   queues: number;
+  /**
+   * A script file the line hands words to, or a command of the script's text being read, runs
+   * `job run` on a command of its own (`ScriptFacts.holdsQueue`): a queue around the whole text
+   * would nest, while a run beside that command waits for a slot of its own.
+   */
+  holdsQueue: boolean;
   /** With `all`: the first command of the line itself that is queued, as the line wrote it. */
   queuedStep: string | null;
   /** With `all` and `wrapperOk`: how many commands of the line itself are a script file given a heavy command. */
@@ -343,6 +352,7 @@ const newScan = (): Scan => ({
   found: [],
   background: false,
   queues: 0,
+  holdsQueue: false,
   queuedStep: null,
   wrappers: 0,
   stray: null,
@@ -540,6 +550,8 @@ type WrapperRead = "none" | "read" | "failed";
 interface ScriptFacts {
   /** It runs `job run` on its own words (itself, or through a script it forwards them to). */
   queues: boolean;
+  /** It runs `job run` on another command (`job run -- bun run build`, then `"$@"`). */
+  holdsQueue: boolean;
   /** It runs the words it is given as a command, unchanged (`runsItsArguments`). */
   runsWords: boolean;
 }
@@ -566,11 +578,24 @@ function factsOfScript(file: string, kinds: Kinds, depth: number, run: Run): Scr
         false,
         body,
       );
-      facts = { queues: body.queues > 0, runsWords: runsItsArguments(text) };
+      facts = {
+        queues: body.queues > 0,
+        holdsQueue: body.holdsQueue,
+        runsWords: runsItsArguments(text),
+      };
     }
     run.scripts.set(key, facts);
   }
   return run.scripts.get(key) ?? null;
+}
+
+/**
+ * True when words of a script's own text may be the words it was given: the shell fills one in
+ * (`"$@"`, `"${args[@]}"`, `"${@:2}"`, `$cmd`), and the reader does not follow a variable. A
+ * redirection (`>"$log"`) is no word of the command.
+ */
+function mayHoldOwnWords(words: readonly string[]): boolean {
+  return withoutRedirections(words).some(anyFill);
 }
 
 /**
@@ -586,6 +611,9 @@ function factsOfScript(file: string, kinds: Kinds, depth: number, run: Run): Scr
  * - A script whose text runs `job run` on its own words (itself, or through a script it forwards
  *   them to) queues itself: the step is a queued command in every walk, as a literal `job run`
  *   is, and the job is not queued around it.
+ * - A script whose text runs `job run` on another command holds a queue: a package script that
+ *   calls it is queued already, as with a literal `job run` in its body, and so is a git hook
+ *   (`readHeavy`). On the line itself its words are read: the two jobs run one after the other.
  * - A script that does not run its words unchanged as a command (`runsItsArguments`) takes them
  *   as modes or data: they are not read. Nor is a first word no `"$@"` can run (a reserved word,
  *   an assignment).
@@ -606,18 +634,25 @@ function readWrapper(
   if ((all && !run.wrapperOk) || depth >= MAX_NESTING) return "none";
   const script = scriptRunOf(invocation);
   const first = script?.args[0];
-  // `"$@"` runs no reserved word (`./w.sh if tsc`) and no assignment (`./w.sh CI=1 tsc`).
   if (script === undefined || first === undefined) return "none";
-  if (KEYWORDS.has(first) || isAssignmentOnly([first])) return "none";
   const facts = factsOfScript(script.file, kinds, depth, run);
   if (facts === null) return "none";
   if (facts.queues) {
     // In a script's text, it queues that script too only when it gets that script's own words.
-    if (run.inScriptText && !runsArgumentWord(script.args.slice(-1))) return "none";
+    if (run.inScriptText && !mayHoldOwnWords(script.args)) {
+      out.holdsQueue = true;
+      return "none";
+    }
     markQueued(run, out, step);
     return "read";
   }
-  if (!facts.runsWords) return "none";
+  if (facts.holdsQueue) {
+    // A package script's call cannot be split: its body is queued by any `job run` in it.
+    if (run.reading.length > 0 && !run.inScriptText) out.queues++;
+    else out.holdsQueue = true;
+  }
+  // `"$@"` runs no reserved word (`./w.sh if tsc`) and no assignment (`./w.sh CI=1 tsc`).
+  if (!facts.runsWords || KEYWORDS.has(first) || isAssignmentOnly([first])) return "none";
   const words = script.args.map(shellQuote).join(" ");
   const inside: Run = { ...run, extra: undefined, printOk: true };
   const given = newScan();
@@ -634,11 +669,14 @@ function readWrapper(
     else out.stray ??= given.stray;
     return "failed";
   }
-  if (given.found.length === 0) return "none";
-  out.found.push(...given.found.map((one) => ({ ...one, text: run.step })));
-  out.background ||= given.background;
+  out.holdsQueue ||= given.holdsQueue;
+  // The words may be a script that queues itself (`peak.sh bash q.sh tsc`), with no heavy run
+  // to find: the step is a queued command all the same.
   out.queues += given.queues;
   if (given.queues > 0) noteQueuedStep(run, out, null);
+  if (given.found.length === 0) return given.queues > 0 ? "read" : "none";
+  out.found.push(...given.found.map((one) => ({ ...one, text: run.step })));
+  out.background ||= given.background;
   out.unread ??= given.unread;
   if (run.reading.length === 0 && run.step !== null) {
     out.wrappers++;
@@ -730,11 +768,14 @@ function scan(
     if (!all && isRunnerProgram(program)) out.unread ??= "runner";
     // The queue's own command: whatever it runs is queued already, and must not nest. The mark
     // is this command's: the heavy runs it holds are queued (`Found.queued`), the rest of the
-    // line is not. In a script's text, a `job run` of another command does not queue the script.
+    // line is not. In a script's text, a `job run` of another command does not queue the script's
+    // words, but the script holds a queue. With no `--`, the words it is given may bring one.
     const queued = queuedWords(program, args, run.inScriptText && invocation.computed);
     const queues = queued !== null;
-    if (queued !== null && (!run.inScriptText || runsArgumentWord(queued))) {
-      markQueued(run, out, step);
+    if (queued !== null) {
+      if (!run.inScriptText || mayHoldOwnWords(queued.length > 0 ? queued : args)) {
+        markQueued(run, out, step);
+      } else out.holdsQueue = true;
     }
     const inner = nestedCommand(program, args, step.pipedFrom);
     // A shell whose script comes only from the pipe: the reader's text of what the command
@@ -841,7 +882,10 @@ export function classifyHeavyCommand(
   return readHeavy(command, kinds, source, dialect).kind;
 }
 
-/** One any-heavy read of a line: its first heavy kind, and whether it already runs `job run`. */
+/**
+ * One any-heavy read of a line: its first heavy kind, and whether it already runs `job run`, itself
+ * or in a script it calls (`Scan.holdsQueue`).
+ */
 function readHeavy(
   command: string,
   kinds: Kinds,
@@ -850,14 +894,18 @@ function readHeavy(
 ): { kind: string | null; queued: boolean } {
   const out = newScan();
   scan(command, kinds, dialect, 0, runOf(source), false, out);
-  return { kind: out.found.find((one) => !one.printOnly)?.kind ?? null, queued: out.queues > 0 };
+  return {
+    kind: out.found.find((one) => !one.printOnly)?.kind ?? null,
+    queued: out.queues > 0 || out.holdsQueue,
+  };
 }
 
 /**
  * `classifyHeavyCommand`, except that a line which already runs `job run` (itself, or through a
- * script's body) gives null: the queue holds it, and a second queue around it would nest, so the
- * inner job would wait for its own parent's slot. The kind a caller may queue a command under;
- * `runWeight` and `routableLine` refuse the same line, by the same scan.
+ * script's body or file) gives null: a second queue around the whole of it would nest, so the
+ * inner job would wait for its own parent's slot. The kind a git hook, which holds its whole text,
+ * may be queued under. `runWeight` and `routableLine` read the same scan; a script file that holds
+ * a queue but not its own words is the one difference (`readWrapper`).
  */
 export function classifyUnqueuedHeavy(
   command: string,

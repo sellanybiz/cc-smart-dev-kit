@@ -426,6 +426,36 @@ describe("hookDecision", () => {
     expect(decide()).toBe("direct");
   });
 
+  test("a hook that calls a script with a job run in it is direct, as a literal job run is", () => {
+    const world = gitHookWorld();
+    const hook = join(world.repo, ".git", "hooks", "pre-commit");
+    const script = (name: string, text: string) =>
+      writeFileIn(join(world.repo, "scripts", name), `#!/bin/sh\n${text}\n`, 0o755);
+    const KIT = "cc-smart-dev-kit job run";
+    script("build-first.sh", `${KIT} --kind build -- bun run build\n"$@"`);
+    script("all.sh", `${KIT} "$@"`);
+    script("q.sh", `${KIT} --kind "$1" -- "$@" || "$@"`);
+    script("peak.sh", '/usr/bin/time -f %M -o out.txt "$@"');
+    writeFileSync(
+      join(world.repo, "package.json"),
+      JSON.stringify({ scripts: { verify: "./scripts/build-first.sh bun test" } }),
+    );
+    const decided = (line: string) => {
+      writeFileIn(hook, `#!/bin/sh\n${line}\n`, 0o755);
+      return hookDecision("pre-commit", world.repo, DEFAULT_KINDS, packageScripts, ENV);
+    };
+    for (const line of [
+      `${KIT} --kind build -- bun run build && bun test`,
+      "./scripts/build-first.sh bun test",
+      "bun run verify",
+      "./scripts/all.sh --kind tsc -- tsc --noEmit && bun test",
+      "bash scripts/peak.sh bash scripts/q.sh tsc -- tsc --noEmit && bun test",
+    ]) {
+      expect([line, decided(line)]).toEqual([line, "direct"]);
+    }
+    expect(decided("bash scripts/peak.sh bun test")).toEqual({ queue: "test:run" });
+  });
+
   test("a wrapper under ~/ is read from the home the environment names, never the real one", () => {
     const world = gitHookWorld();
     const home = tempDir("git-hooks-home");

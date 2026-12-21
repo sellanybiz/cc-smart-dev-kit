@@ -1904,6 +1904,42 @@ describe("a heavy run handed to a script file is refused with the line to send",
     expect(answerTo("bash scripts/outer.sh tsc", {}, "Bash", plain)).toEqual({});
   });
 
+  it("a script that holds a queue is never queued around: silent, or its words named", () => {
+    const QUEUE = "cc-smart-dev-kit job run --kind";
+    const holds = repo({
+      "package.json": JSON.stringify({ scripts: { verify: "./build-first.sh bun test" } }),
+      "arr.sh": `args=("$@")\nif [ -n "$KIT" ]; then\n  exec ${QUEUE} tsc -- "\${args[@]}"\nfi\nexec "$@"\n`,
+      "build-first.sh": `${QUEUE} build -- bun run build\n"$@"\n`,
+      "peak.sh": '/usr/bin/time -v "$@"\n',
+      "q.sh": `${QUEUE} "$1" -- "$@" || "$@"\n`,
+    });
+    const asked = (line: string) => answerTo(line, {}, "Bash", holds);
+    for (const line of [
+      "./arr.sh tsc --noEmit",
+      "bun run verify",
+      "bash peak.sh bash q.sh tsc -- tsc --noEmit",
+    ]) {
+      expect([line, asked(line)]).toEqual([line, {}]);
+    }
+    expect(decision(asked("./build-first.sh bun test")).permissionDecisionReason).toContain(
+      `./build-first.sh ${LAUNCHER} job run --kind test:run -- bun test`,
+    );
+    const mix = decision(asked("bash peak.sh bash q.sh tsc -- tsc --noEmit && bun test"));
+    expect(mix.permissionDecisionReason).toContain("already runs through the job queue");
+  });
+
+  // `$1` picks the branch: with the queue's words in front, no branch would match.
+  it("a mode-word script with a helper that runs its words is silent", () => {
+    const helpers = repo({
+      "gate.sh": 'run() { echo "+ $*"; "$@"; }\ncase "$1" in vitest) run bunx vitest run ;; esac\n',
+      "clean.sh": 'cleanup() { rm -f "$tmp"; }\ntrap cleanup EXIT\n"$@"\n',
+    });
+    expect(answerTo("./gate.sh vitest", {}, "Bash", helpers)).toEqual({});
+    expect(
+      decision(answerTo("./clean.sh vitest", {}, "Bash", helpers)).permissionDecisionReason,
+    ).toContain("hands heavy work");
+  });
+
   it("a wrapper under ~/ is read from the home the hook was given", () => {
     const home = repoWith({ "bin/q.sh": 'cc-smart-dev-kit job run -- "$@" || "$@"\n' });
     const context = contextFor(repo(), "~/bin/q.sh tsc --noEmit", "Bash", { env: { HOME: home } });

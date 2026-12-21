@@ -124,21 +124,6 @@ const READS_WORDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * True when these words are the script's own words run as a command: the command word, past the
- * prefixes the reader steps over (`exec`, `time -v`, `env X=1`), is `"$@"`, `"${@}"`, `$@`,
- * `$*` or `"$*"` (the reader gives the quotes' text), and no program that runs it as another user
- * (`sudo "$@"`) stands before it.
- */
-export function runsArgumentWord(words: readonly string[]): boolean {
-  const invocation = invocationOf(words);
-  return (
-    invocation !== undefined &&
-    ARGUMENT_WORD.test(invocation.word) &&
-    !runsAsAnotherUser(invocation)
-  );
-}
-
-/**
  * True when `set` gives the script other words: after `--`, or a word that is no option
  * (`set bun test`). An option leaves them (`-e`, `-eou pipefail`: an `o` takes the next word).
  *
