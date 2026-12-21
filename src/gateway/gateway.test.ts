@@ -4552,6 +4552,129 @@ describe("prompts stay as Claude Code wrote them", () => {
 
 // ─── Model slots: a fallback for Opus or Fable, only at the plan's usage limit ─────────────
 
+/**
+ * Claude Opus 5.6 and Sonnet 5.6 refuse a thinking block when anything before it changed
+ * (`system`, `tools`, a message). So what a Claude target is sent must only ever grow.
+ */
+describe("earlier turns: what a Claude target is sent on turn n starts with turn n-1", () => {
+  const json = (content: unknown[]) => () =>
+    Response.json({ content, role: "assistant", type: "message" });
+  const busy = () => new Response("busy", { status: 503 });
+
+  it("over Claude answers, backend answers and a backend answer of thinking only", async () => {
+    let clock = Date.UTC(2026, 11, 22, 10, 0, 0);
+    const cfg = config();
+    const { calls, handle } = router(
+      [
+        // Turn 1: Claude.
+        json([
+          { signature: "claude-sig-1", thinking: "", type: "thinking" },
+          { id: "toolu_01", input: { query: "read" }, name: "ToolSearch", type: "tool_use" },
+        ]),
+        // Turn 2: Claude cannot, the backend answers.
+        busy,
+        json([
+          { signature: "", thinking: "read it", type: "thinking" },
+          { data: "opaque", type: "redacted_thinking" },
+          { id: "call:1", input: {}, name: "Read", type: "tool_use" },
+        ]),
+        // Turn 3: the backend answers with thinking alone.
+        busy,
+        json([{ signature: "", thinking: "nothing to add", type: "thinking" }]),
+        // Turns 4 and 5: Claude.
+        json([
+          { signature: "claude-sig-4", thinking: "", type: "thinking" },
+          { text: "Done.", type: "text" },
+        ]),
+        json([{ text: "Yes.", type: "text" }]),
+      ],
+      {
+        config: {
+          ...cfg,
+          fallback: { "cc-smart-dev-kit-opus": true },
+          slots: {
+            ...cfg.slots,
+            "cc-smart-dev-kit-opus": ["claude-opus-5-6", "omniroute:glm-5.3-flash"],
+          },
+        },
+        now: () => clock,
+      },
+    );
+    const history: unknown[] = [];
+    /** One turn, as Claude Code runs it: send the history, store the answer it got. */
+    const turn = async (user: unknown) => {
+      history.push({ content: user, role: "user" });
+      const body = {
+        ...message("claude-opus-5-6"),
+        messages: history,
+        system: [{ text: "You are Claude Code.", type: "text" }],
+        tools: [
+          { input_schema: { type: "object" }, name: "ToolSearch" },
+          { defer_loading: true, input_schema: { type: "object" }, name: "Read" },
+        ],
+      };
+      const res = await handle(clientRequest({ body: JSON.stringify(body) }));
+      const answer = (await res.json()) as { content: Record<string, unknown>[] };
+      history.push({ content: answer.content, role: "assistant" });
+      // Past every rest, so the next turn asks Claude first again.
+      clock += 3_600_000;
+      return answer.content;
+    };
+
+    await turn("fix the build");
+    const second = await turn([
+      {
+        content: [{ tool_name: "Read", type: "tool_reference" }],
+        tool_use_id: "toolu_01",
+        type: "tool_result",
+      },
+    ]);
+    const safeId = String(second.at(-1)?.id);
+    await turn([{ content: "the file", tool_use_id: safeId, type: "tool_result" }]);
+    await turn("go on");
+    await turn("done?");
+
+    interface Sent {
+      messages: unknown[];
+      system: unknown;
+      tools: unknown;
+    }
+    const claude = calls
+      .filter((call) => call.url.startsWith("https://anthropic.test/"))
+      .map((call) => JSON.parse(call.body ?? "") as Sent);
+    expect(claude.map((body) => body.messages.length)).toEqual([1, 3, 5, 7, 9]);
+    for (let n = 1; n < claude.length; n += 1) {
+      const before = claude[n - 1];
+      const now = claude[n];
+      expect(now?.system).toEqual(before?.system);
+      expect(now?.tools).toEqual(before?.tools);
+      expect(now?.messages.slice(0, before?.messages.length)).toEqual(before?.messages ?? []);
+    }
+    // The backend's blocks are gone from the last one, Claude's own are there.
+    expect(claude.at(-1)?.messages.filter((_, at) => at % 2 === 1)).toEqual([
+      {
+        content: [
+          { signature: "claude-sig-1", thinking: "", type: "thinking" },
+          { id: "toolu_01", input: { query: "read" }, name: "ToolSearch", type: "tool_use" },
+        ],
+        role: "assistant",
+      },
+      { content: [{ id: safeId, input: {}, name: "Read", type: "tool_use" }], role: "assistant" },
+      {
+        content: [{ text: "(The fallback model answered with thinking only.)", type: "text" }],
+        role: "assistant",
+      },
+      {
+        content: [
+          { signature: "claude-sig-4", thinking: "", type: "thinking" },
+          { text: "Done.", type: "text" },
+        ],
+        role: "assistant",
+      },
+    ]);
+  });
+});
+
 describe("model slots (opus, fable) and every slot by its family", () => {
   const ANTHROPIC_URL = "https://anthropic.test/v1/messages?beta=true";
   const COUNT_URL = "https://anthropic.test/v1/messages/count_tokens?beta=true";

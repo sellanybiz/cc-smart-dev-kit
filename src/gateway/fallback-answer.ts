@@ -8,8 +8,8 @@
  *   another Claude model. Claude Code stores that answer in the conversation and sends it
  *   back on every later turn. Once a Claude model answers that conversation again, Anthropic
  *   checks the `signature` of every `thinking` block there, and refuses one it cannot verify:
- *   400 "Invalid `signature` in `thinking` block" (the signature "was truncated, altered, or
- *   sent back empty", platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting).
+ *   400 "Invalid `signature` in `thinking` block" (the signature was cut short, changed or
+ *   sent empty, platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting).
  *   A backend's block is one (GLM through OmniRoute signs with an empty or made-up string).
  *   So the person sees a backend's reasoning, and a Claude model never gets it:
  *   - In a BACKEND's answer, each `thinking` block stays, its `signature` replaced by the
@@ -38,9 +38,15 @@
  *     between, so a backend that checks its own signatures (a Claude model behind it) still
  *     takes it.
  *   - An answer from another CLAUDE model is not touched here: Anthropic drops a block the
- *     target model cannot read, without an error (the troubleshooting page above: "A block
- *     from a model the target model can't read never produces this error: the API drops it").
+ *     target model cannot read, without an error
+ *     (platform.claude.com/docs/en/build-with-claude/preserved-thinking).
  * Nothing else changes: not a word of a text block, not a tool's input, never `system`.
+ *
+ * WHY THE REMOVAL IS THE SAME ON EVERY TURN: Claude Opus 5.6 and Sonnet 5.6 answer 400 when
+ * anything before a thinking block they wrote has changed since (`system`, `tools`, a
+ * message; platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks).
+ * So what a Claude target is sent may only grow: the marked blocks go on every request,
+ * by their signature alone, and never by their age or place in the conversation.
  *
  * Pure, for the router bundle: no import that carries the plugin version.
  */

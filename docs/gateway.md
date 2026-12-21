@@ -1089,25 +1089,28 @@ cc-smart-dev-kit gateway slot opus claude                        # Opus answers 
     router's thinking blocks, M sent with none (thinkingForBackend; …)`.
   - **Another Claude model's answer is not touched** (a chain whose target is another
     `claude-…` model): Anthropic drops a thinking block the target model cannot read,
-    without an error ("A block from a model the target model can't read never produces this
-    error: the API drops it",
-    platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting). The model's own
+    without an error, and a dropped block does not count as a change to the conversation
+    (platform.claude.com/docs/en/build-with-claude/preserved-thinking, read 2026-12-22).
+    The model's own
     answers, an answer to a request that named a slot (not a Claude model), and an answer to
     an explicit `<backend>:<model>` are never touched either: their thinking keeps the
     signature its model wrote, so a Claude target later in that conversation may refuse it
     (§ What a Claude target sees).
 
   **Every slot reached by a Claude family gets this**, scout and worker included: their
-  requests carry the real Haiku and Sonnet ids. Removing a backend's block always gives the
-  same history, so a later Claude block, bound by Anthropic to the history before it,
-  stays valid (Anthropic accepts a replayed block "only while the `system` prompt, `tools`,
-  and messages that preceded it are unchanged", the troubleshooting page above). Claude
-  Code compacting the history changes nothing here: the summary request is a request like
-  any other (to a Claude target, the marked blocks leave it), and so is every request after
-  it. A turn that moves from a backend to Claude between a tool call and its
-  result loses that turn's thinking on the Claude side; Anthropic then answers with
-  thinking off for that one request ("Mid-turn conflicts degrade gracefully",
-  platform.claude.com/docs/en/build-with-claude/thinking).
+  requests carry the real Haiku and Sonnet ids. A Claude model checks that nothing before
+  a thinking block it wrote has changed (`system`, `tools`, every message), and Opus 5.6 and
+  Sonnet 5.6 answer 400 when something has
+  (platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks, read
+  2026-12-22). Removing a backend's block always gives the same history, so what a Claude
+  target is sent only ever grows, and its later blocks stay valid
+  (`gateway.test.ts` › "earlier turns: what a Claude target is sent on turn n starts with
+  turn n-1"). Claude Code compacting the history changes nothing here: the summary request
+  is a request like any other (to a Claude target, the marked blocks leave it), and so is
+  every request after it. A turn that moves from a backend to Claude between a tool call and
+  its result loses that turn's thinking on the Claude side, with no error
+  (platform.claude.com/docs/en/build-with-claude/thinking/reference/tool-use, read
+  2026-12-22).
 - **A WARN names a stuck conversation:** when a Claude model answers 400 "Invalid
   `signature`" after another target answered for it since the router started (a history
   from before this version, or the test switch), one WARN names the cause and the way out:
