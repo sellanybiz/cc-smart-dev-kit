@@ -910,7 +910,7 @@ import { dirname as dirname4, join as join9 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.1.1",
+  version: "7.2.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -927,7 +927,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "8047bc3012dcf7cf78dfffc30d96db092ab76a545c2160352ad46e95e901b4e6";
+var PARSER_FINGERPRINT = "5e9d1088f24faa405b36fd6a45ed2de0fdbe98a41207ed16a46bb0772d192d27";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -8212,7 +8212,15 @@ var WRAPPERS = {
     short: "adEILnPs"
   }
 };
-var SHELLS = new Set(["bash", "dash", "fish", "ksh", "mksh", "sh", "zsh"]);
+var SHELLS = new Set([
+  "bash",
+  "dash",
+  "fish",
+  "ksh",
+  "mksh",
+  "sh",
+  "zsh"
+]);
 var CLAUDE_PACKAGE = /^@anthropic-ai\/claude-code(?:@[^/]*)?$/;
 var PACKAGE_RUNNERS = new Set(["bunx", "npx", "pnpx"]);
 function packageCommand(program, args) {

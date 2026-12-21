@@ -3,6 +3,29 @@
 What each release changed, newest first. A release's **What to run** steps are the ones to do
 in your own terminal after the update; the user guide is [README.md](README.md).
 
+## 7.2.0
+
+- **A heavy command handed to a script no longer runs past the queue.** A line such as
+  `bash scripts/ci/peak.sh bun run lint:typed`, or `./wrap.sh npx tsc --noEmit`, ran the heavy
+  command raw: the kit never read the words a script file is given. On a 31 GB machine a 30 GB
+  lint ran that way inside a Claude session, and the system's memory guard (systemd-oomd)
+  killed the session twice. The route now reads those words as the command they form, each word
+  as one word, as the script's `"$@"` runs it. It does not rewrite such a line, because the
+  queue's command would hide the script from your own Bash permission rules. It refuses the
+  line and names the exact queued line to send instead, in every permission mode. A script
+  whose own text already runs `job run` is left alone, so it is never queued twice. A git hook
+  that calls such a script waits for a slot too.
+- **A job's process that leaves the memory cap is named.** A command inside a job that starts
+  its own systemd scope (`systemd-run --user --scope` with no `--slice`) runs outside the heavy
+  jobs' slice, with no memory cap and no CPU quota. On Linux, `job run` now looks every 2
+  seconds and warns once, with the process, the unit it runs in and the fix: pass
+  `--slice=cc_smart_dev_kit_jobs.slice`, or start no scope of your own. Nothing is killed or
+  moved while the job runs. The job's end still stops the process.
+- Not read yet: `source` and `.`, an interpreter given a file (`node wrap.js tsc`), and a
+  wrapper on `PATH` written without a `/`. A process that leaves the job's process group
+  (`setsid`, a daemon) is not seen by the new check (`docs/jobs.md` § Limits).
+- **What to run:** nothing.
+
 ## 7.1.1
 
 - **A child session no longer stops at "Adding a new directory".** You said: "it should not ask even

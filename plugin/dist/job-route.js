@@ -527,7 +527,7 @@ import { dirname as dirname3, join as join6 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.1.1",
+  version: "7.2.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -544,7 +544,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "8047bc3012dcf7cf78dfffc30d96db092ab76a545c2160352ad46e95e901b4e6";
+var PARSER_FINGERPRINT = "5e9d1088f24faa405b36fd6a45ed2de0fdbe98a41207ed16a46bb0772d192d27";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -1879,7 +1879,15 @@ var WRAPPERS = {
     short: "adEILnPs"
   }
 };
-var SHELLS = new Set(["bash", "dash", "fish", "ksh", "mksh", "sh", "zsh"]);
+var SHELLS = new Set([
+  "bash",
+  "dash",
+  "fish",
+  "ksh",
+  "mksh",
+  "sh",
+  "zsh"
+]);
 var CLAUDE_PACKAGE = /^@anthropic-ai\/claude-code(?:@[^/]*)?$/;
 var PACKAGE_RUNNERS = new Set(["bunx", "npx", "pnpx"]);
 function packageCommand(program, args) {
@@ -3417,6 +3425,65 @@ function isWatchRun(tool, args) {
   return false;
 }
 
+// src/jobs/script-file.ts
+import { closeSync as closeSync2, openSync as openSync2, readSync, statSync as statSync5 } from "fs";
+import { resolve as resolve2 } from "path";
+var MAX_SCRIPT_BYTES = 256 * 1024;
+function readScriptText(file) {
+  let fd = null;
+  try {
+    fd = openSync2(file, "r");
+    const size = statSync5(file).size;
+    if (size > MAX_SCRIPT_BYTES)
+      return null;
+    const buffer = Buffer.alloc(size);
+    const read = readSync(fd, buffer, 0, size, 0);
+    const bytes = buffer.subarray(0, read);
+    return bytes.includes(0) ? null : bytes.toString("utf8");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null)
+      closeSync2(fd);
+  }
+}
+function readScriptIn(folder, path) {
+  return readScriptText(resolve2(folder, path));
+}
+var VALUED_SHELL_OPTION = /^[-+][A-Za-z]*[oO]$/;
+var VALUED_LONG_OPTIONS = new Set(["--init-file", "--rcfile"]);
+function shellScript(args) {
+  const plain = withoutRedirections(args);
+  for (let index = 0;index < plain.length; index++) {
+    const arg = plain[index] ?? "";
+    if (arg === "--") {
+      const file = plain[index + 1];
+      return file === undefined ? undefined : { args: plain.slice(index + 2), file };
+    }
+    if (/^-[A-Za-z]*c/.test(arg))
+      return;
+    if (VALUED_SHELL_OPTION.test(arg) || VALUED_LONG_OPTIONS.has(arg))
+      index++;
+    else if (!arg.startsWith("-") && !arg.startsWith("+")) {
+      return { args: plain.slice(index + 1), file: arg };
+    }
+  }
+  return;
+}
+function scriptRunOf(words, invocation) {
+  if (invocation.computed)
+    return;
+  if (SHELLS.has(invocation.program)) {
+    return shellTakesStdin(invocation.args) ? undefined : shellScript(invocation.args);
+  }
+  const written = words[invocation.prefix.length];
+  if (written === undefined || !written.includes("/"))
+    return;
+  if (programName(written) !== invocation.program)
+    return;
+  return { args: withoutRedirections(invocation.args), file: written };
+}
+
 // src/jobs/classify.ts
 function runOf(source) {
   return {
@@ -3429,7 +3496,8 @@ function runOf(source) {
     reading: [],
     printOk: false,
     step: "",
-    pipeFed: false
+    pipeFed: false,
+    wrapperOk: false
   };
 }
 function scriptsAt(run, folder) {
@@ -3490,7 +3558,8 @@ var newScan = () => ({
   queued: false,
   stray: null,
   opaque: false,
-  unread: null
+  unread: null,
+  wrapper: null
 });
 var LONE_AMPERSAND = /(?<![&|>])&(?![&>])/;
 function sendsToBackground(command, steps) {
@@ -3583,6 +3652,34 @@ function matchCall(asked, runner, kinds, depth, run, all, out) {
     return false;
   return expandScript(call, runner, bodies, lookedUpIn, kinds, depth, run, all, out);
 }
+function readWrapper(words, invocation, kinds, depth, run, all, out) {
+  if (all && !run.wrapperOk || depth >= MAX_NESTING)
+    return false;
+  const script = scriptRunOf(words, invocation);
+  if (script === undefined || script.args.length === 0)
+    return false;
+  const given = newScan();
+  const inside = { ...run, extra: undefined, compound: true };
+  const passes = scan(script.args.map(shellQuote).join(" "), kinds, "bash", depth + 1, inside, all, given);
+  if (given.found.length === 0 || all && !passes)
+    return false;
+  const text = run.folder === null ? null : run.source?.scriptText?.(run.folder, script.file);
+  if (text !== null && text !== undefined) {
+    const body = newScan();
+    scan(text, kinds, "bash", depth + 1, { ...run, extra: undefined, compound: true }, false, body);
+    if (body.queued) {
+      out.queued = true;
+      return true;
+    }
+  }
+  out.found.push(...given.found.map((one) => ({ ...one, text: run.step })));
+  out.background ||= given.background;
+  out.queued ||= given.queued;
+  out.unread ??= given.unread;
+  if (run.reading.length === 0)
+    out.wrapper ??= run.step;
+  return true;
+}
 function scan(command, kinds, dialect, depth, run, all, out) {
   const steps = shellSteps(command, { blindWhenOpen: true, dialect, joinLines: true });
   if (sendsToBackground(command, steps))
@@ -3640,6 +3737,9 @@ function scan(command, kinds, dialect, depth, run, all, out) {
     const call = toolOf(program, run.extra === undefined ? plain : [...plain, ...run.extra]);
     const before = out.found.length;
     const heavy = call !== undefined && matchCall(call, program, kinds, depth, run, all, out);
+    if (!heavy && inner === undefined && readWrapper(words, invocation, kinds, depth, run, all, out)) {
+      continue;
+    }
     if (all && !heavy && !(dialect === "bash" && isGlueCommand(step))) {
       if (out.opaque && run.reading.length === 0) {
         const body = newScan();
@@ -4226,13 +4326,23 @@ function mixedHeavyLine(line, kinds, source) {
   if (slot === "none" || slot === "light")
     return null;
   const rule = newScan();
-  scan(line, kinds, "bash", 0, runOf(source), true, rule);
+  scan(line, kinds, "bash", 0, { ...runOf(source), wrapperOk: true }, true, rule);
   return rule.stray === null ? null : { kind: slot.kind, other: rule.stray, run: slot.text };
+}
+function wrappedHeavyLine(line, kinds, source) {
+  const { heavy, filters } = cutAtFilters(line);
+  const out = newScan();
+  const run = { ...runOf(source), wrapperOk: true };
+  if (!scan(heavy, kinds, "bash", 0, run, true, out) || out.queued || out.wrapper === null) {
+    return null;
+  }
+  const weight = runWeight(heavy, kinds, source);
+  return weight.weight === "heavy" ? { filters, heavy, kind: weight.kind, wrapper: out.wrapper } : null;
 }
 
 // src/jobs/git-hooks.ts
-import { closeSync as closeSync2, openSync as openSync2, readSync, realpathSync as realpathSync3, statSync as statSync5 } from "fs";
-import { basename as basename2, dirname as dirname4, join as join8, resolve as resolve2 } from "path";
+import { realpathSync as realpathSync3, statSync as statSync6 } from "fs";
+import { basename as basename2, dirname as dirname4, join as join8, resolve as resolve3 } from "path";
 var HOOK_NAMES = [
   "applypatch-msg",
   "pre-applypatch",
@@ -4262,7 +4372,6 @@ var HOOK_NAMES = [
   "post-index-change"
 ];
 var TIMED_OUT = "timed-out";
-var MAX_HOOK_BYTES = 256 * 1024;
 var HOOKS_PATH_ARGS = [
   "rev-parse",
   "--path-format=absolute",
@@ -4287,7 +4396,7 @@ function hooksPlace(cwd, env = process.env, timeoutMs = GUARD_GIT_TIMEOUT_MS) {
 `);
   if (folder === "")
     return null;
-  return { folder, top: inside ? resolve2(realFolder(cwd), up) : cwd };
+  return { folder, top: inside ? resolve3(realFolder(cwd), up) : cwd };
 }
 function realFolder(folder) {
   try {
@@ -4301,27 +4410,9 @@ function isHuskyStubFolder(folder) {
 }
 function isFile(file) {
   try {
-    return statSync5(file).isFile();
+    return statSync6(file).isFile();
   } catch {
     return false;
-  }
-}
-function hookText(file) {
-  let fd = null;
-  try {
-    fd = openSync2(file, "r");
-    const size = statSync5(file).size;
-    if (size > MAX_HOOK_BYTES)
-      return null;
-    const buffer = Buffer.alloc(size);
-    const read = readSync(fd, buffer, 0, size, 0);
-    const bytes = buffer.subarray(0, read);
-    return bytes.includes(0) ? null : bytes.toString("utf8");
-  } catch {
-    return null;
-  } finally {
-    if (fd !== null)
-      closeSync2(fd);
   }
 }
 function hookDecision(name, cwd, kinds, scriptsIn, env = process.env, gitTimeoutMs = GUARD_GIT_TIMEOUT_MS) {
@@ -4336,15 +4427,19 @@ function hookDecision(name, cwd, kinds, scriptsIn, env = process.env, gitTimeout
   const file = isHuskyStubFolder(folder) ? join8(dirname4(folder), name) : join8(folder, name);
   if (!isFile(file))
     return "none";
-  const text = hookText(file);
+  const text = readScriptText(file);
   if (text === null)
     return "direct";
-  const kind = classifyUnqueuedHeavy(text, kinds, { folder: top, scriptsIn });
+  const kind = classifyUnqueuedHeavy(text, kinds, {
+    folder: top,
+    scriptsIn,
+    scriptText: readScriptIn
+  });
   return kind === null ? "direct" : { queue: kind };
 }
 
 // src/jobs/hook-folder.ts
-import { accessSync as accessSync2, constants as constants2, existsSync as existsSync5, readdirSync as readdirSync3, readFileSync as readFileSync5, statSync as statSync6 } from "fs";
+import { accessSync as accessSync2, constants as constants2, existsSync as existsSync5, readdirSync as readdirSync3, readFileSync as readFileSync5, statSync as statSync7 } from "fs";
 import { join as join9 } from "path";
 
 // src/setup/launcher.ts
@@ -4467,7 +4562,7 @@ function gitHooksState(paths) {
   const problems = [];
   for (const name of HOOK_NAMES) {
     const file = join9(folder, name);
-    if (!existsSync5(file) || !statSync6(file).isFile())
+    if (!existsSync5(file) || !statSync7(file).isFile())
       problems.push(`${name} is missing`);
     else if (!isExecutable(file))
       problems.push(`${name} is not executable`);
@@ -4483,8 +4578,8 @@ function gitHooksState(paths) {
 }
 
 // src/jobs/package-scripts.ts
-import { existsSync as existsSync6, readFileSync as readFileSync6, statSync as statSync7 } from "fs";
-import { dirname as dirname5, join as join10, resolve as resolve3 } from "path";
+import { existsSync as existsSync6, readFileSync as readFileSync6, statSync as statSync8 } from "fs";
+import { dirname as dirname5, join as join10, resolve as resolve4 } from "path";
 var NO_FILE_HERE = new Set(["ENOENT", "ENOTDIR", "EISDIR"]);
 function foldersToCheckoutRoot(start) {
   const chain = [];
@@ -4497,7 +4592,7 @@ function foldersToCheckoutRoot(start) {
   }
 }
 function packageScripts(folder) {
-  for (const dir of foldersToCheckoutRoot(resolve3(folder))) {
+  for (const dir of foldersToCheckoutRoot(resolve4(folder))) {
     let text;
     try {
       text = readFileSync6(join10(dir, "package.json"), "utf8");
@@ -4554,7 +4649,7 @@ function packageJsonAt(dir) {
 }
 function fileExistsIn(folder, word) {
   try {
-    return statSync7(resolve3(folder, word)).isFile();
+    return statSync8(resolve4(folder, word)).isFile();
   } catch {
     return false;
   }
@@ -4562,7 +4657,7 @@ function fileExistsIn(folder, word) {
 
 // src/jobs/weight-source.ts
 function diskWeightSource(folder) {
-  return { folder, isFile: fileExistsIn, scriptsIn: packageScripts };
+  return { folder, isFile: fileExistsIn, scriptsIn: packageScripts, scriptText: readScriptIn };
 }
 
 // src/shell/change-dir.ts
@@ -4779,15 +4874,15 @@ function jobRunCommand(kind, command, shell) {
   const inner = words === null ? `${shellWord(shell)} -c ${shellQuote(command)}` : words.map(shellWord).join(" ");
   return `${LAUNCHER_IN_SHELL} job run --kind ${kind} -- ${inner}`;
 }
+function queuedLine(kind, heavy, filters, shell) {
+  const queued = jobRunCommand(kind, heavy, shell);
+  return filters === "" ? queued : `${queued} ${filters}`;
+}
 function routeHeavyCommand(command, kinds, shell, source) {
   const line = routableLine(command, kinds, source);
   if (line === null || runWeight(line.heavy, kinds, source).weight !== "heavy")
     return null;
-  const queued = jobRunCommand(line.kind, line.heavy, shell);
-  return {
-    command: line.filters === "" ? queued : `${queued} ${line.filters}`,
-    kind: line.kind
-  };
+  return { command: queuedLine(line.kind, line.heavy, line.filters, shell), kind: line.kind };
 }
 var GIT_COMMAND_HOOKS = {
   commit: ["pre-commit", "commit-msg"],
@@ -4998,14 +5093,29 @@ function mixedLineDenial(command, kinds, source) {
   ].join(`
 `));
 }
+function timeoutAsk(timeoutMs) {
+  return timeoutMs === null ? [] : [
+    `Give that call a timeout of ${timeoutMs} ms (the Bash tool's longest): it may wait for a free slot.`
+  ];
+}
+function wrappedLineDenial(command, kinds, env, source, timeoutMs = null) {
+  const wrapped = wrappedHeavyLine(command, kinds, source);
+  if (wrapped === null)
+    return null;
+  return toolDecision("deny", [
+    `This line hands heavy work (${wrapped.kind}: ${quoted(wrapped.wrapper)}) to a script file. Run raw, it does not wait for a free slot, and many heavy runs at once have run machines out of memory. The route does not rewrite such a line: the queue's command would hide the script from your permission rules.`,
+    "Run it through the queue instead:",
+    queuedLine(wrapped.kind, wrapped.heavy, wrapped.filters, routedShell(env)),
+    ...timeoutAsk(timeoutMs)
+  ].join(`
+`));
+}
 function routeDenial(routed, timeoutMs = null) {
   return toolDecision("deny", [
     `This is a heavy command (${routed.kind}): running it raw does not wait for a free slot, and many heavy runs at once have run machines out of memory.`,
     "Run it through the queue instead:",
     routed.command,
-    ...timeoutMs === null ? [] : [
-      `Give that call a timeout of ${timeoutMs} ms (the Bash tool's longest): it may wait for a free slot.`
-    ]
+    ...timeoutAsk(timeoutMs)
   ].join(`
 `));
 }
@@ -5032,16 +5142,16 @@ function jobRoute(context, personal, bashTool = bashToolExists, platform = proce
     const refused = powerShellDenial(command, kinds, source);
     return refused !== null && bashTool(context.env) ? refused : SILENT;
   }
+  const timeoutMs = REWRITE_TIMEOUT_SUPPORTED ? routedTimeoutMs(context.env) : null;
   let routed = routeHeavyCommand(command, kinds, routedShell(context.env), source);
   if (routed === null) {
-    const refused = mixedLineDenial(command, kinds, source);
+    const refused = wrappedLineDenial(command, kinds, context.env, source, timeoutGiven(fields, timeoutMs)) ?? mixedLineDenial(command, kinds, source);
     if (refused !== null)
       return refused;
     routed = routeGitHooks(command, context, kinds, platform);
   }
   if (routed === null)
     return SILENT;
-  const timeoutMs = REWRITE_TIMEOUT_SUPPORTED ? routedTimeoutMs(context.env) : null;
   if (!REWRITE_SUPPORTED || isAutoMode(context.input)) {
     return routeDenial(routed, timeoutGiven(fields, timeoutMs));
   }

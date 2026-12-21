@@ -727,7 +727,7 @@ import { dirname as dirname3, join as join7 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.1.1",
+  version: "7.2.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -744,7 +744,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "8047bc3012dcf7cf78dfffc30d96db092ab76a545c2160352ad46e95e901b4e6";
+var PARSER_FINGERPRINT = "5e9d1088f24faa405b36fd6a45ed2de0fdbe98a41207ed16a46bb0772d192d27";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -1318,12 +1318,12 @@ function sessionPid(env, ppid) {
 }
 
 // src/hooks/sessions.ts
-import { existsSync as existsSync6, readdirSync as readdirSync4, readFileSync as readFileSync8, statSync as statSync6 } from "fs";
+import { existsSync as existsSync6, readdirSync as readdirSync5, readFileSync as readFileSync8, statSync as statSync6 } from "fs";
 import { uptime } from "os";
 import { join as join10 } from "path";
 
 // src/jobs/ancestry.ts
-import { readFileSync as readFileSync7 } from "fs";
+import { readdirSync as readdirSync4, readFileSync as readFileSync7 } from "fs";
 
 // src/worktrees/machine-facts.ts
 var OUR_TOOLS = new Set(["git", "docker", "ps", "powershell", "pgrep"]);

@@ -85,7 +85,7 @@ function cliPaths(env = process.env) {
 }
 
 // src/worktrees/auto-clean.ts
-import { existsSync as existsSync12, readdirSync as readdirSync9 } from "fs";
+import { existsSync as existsSync12, readdirSync as readdirSync10 } from "fs";
 import { join as join17 } from "path";
 
 // src/error-message.ts
@@ -377,12 +377,12 @@ function reflogEntryTime(line) {
 }
 
 // src/hooks/sessions.ts
-import { existsSync as existsSync2, readdirSync as readdirSync3, readFileSync as readFileSync6, statSync as statSync3 } from "fs";
+import { existsSync as existsSync2, readdirSync as readdirSync4, readFileSync as readFileSync6, statSync as statSync3 } from "fs";
 import { uptime } from "os";
 import { join as join5 } from "path";
 
 // src/jobs/ancestry.ts
-import { readFileSync as readFileSync5 } from "fs";
+import { readdirSync as readdirSync3, readFileSync as readFileSync5 } from "fs";
 
 // src/worktrees/machine-facts.ts
 import { readdirSync as readdirSync2, readFileSync as readFileSync4, readlinkSync as readlinkSync3 } from "fs";
@@ -693,13 +693,18 @@ function mountPoints(on = platform()) {
 
 // src/jobs/ancestry.ts
 var MAX_DEPTH = 128;
-function parentPidFromStat(stat) {
+function fieldsAfterName(stat) {
   const end = stat.lastIndexOf(")");
   if (end === -1)
     return null;
-  const fields = stat.slice(end + 1).trim().split(/\s+/);
-  const ppid = Number(fields[1]);
-  return Number.isInteger(ppid) && ppid >= 0 ? ppid : null;
+  return stat.slice(end + 1).trim().split(/\s+/);
+}
+function numberAfterName(stat, index) {
+  const value = Number(fieldsAfterName(stat)?.[index]);
+  return Number.isInteger(value) && value >= 0 ? value : null;
+}
+function parentPidFromStat(stat) {
+  return numberAfterName(stat, 1);
 }
 function ancestorsBy(pid, parentOf) {
   const ancestors = [];
@@ -794,7 +799,7 @@ function liveSessions(claudeConfigDir, facts = {}) {
   if (!existsSync2(dir))
     return [];
   const live = [];
-  for (const file of readdirSync3(dir)) {
+  for (const file of readdirSync4(dir)) {
     const pid = Number(file.replace(/\.json$/, ""));
     if (!file.endsWith(".json") || !Number.isInteger(pid))
       continue;
@@ -6546,7 +6551,7 @@ function preprocess(fn, schema) {
 }
 // src/build-info/index.ts
 var info = {
-  version: "7.1.1",
+  version: "7.2.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -7558,7 +7563,15 @@ var WRAPPERS = {
     short: "adEILnPs"
   }
 };
-var SHELLS = new Set(["bash", "dash", "fish", "ksh", "mksh", "sh", "zsh"]);
+var SHELLS = new Set([
+  "bash",
+  "dash",
+  "fish",
+  "ksh",
+  "mksh",
+  "sh",
+  "zsh"
+]);
 var CLAUDE_PACKAGE = /^@anthropic-ai\/claude-code(?:@[^/]*)?$/;
 var PACKAGE_RUNNERS = new Set(["bunx", "npx", "pnpx"]);
 function packageCommand(program, args) {
@@ -8721,7 +8734,7 @@ import {
   appendFileSync,
   existsSync as existsSync5,
   mkdirSync as mkdirSync3,
-  readdirSync as readdirSync4,
+  readdirSync as readdirSync5,
   readFileSync as readFileSync8,
   rmSync,
   statSync as statSync5,
@@ -9264,7 +9277,7 @@ function worktreeFolders(repoRoot, listed) {
 }
 
 // src/worktrees/scan.ts
-import { existsSync as existsSync10, mkdtempSync, readdirSync as readdirSync7, rmSync as rmSync3, statSync as statSync8 } from "fs";
+import { existsSync as existsSync10, mkdtempSync, readdirSync as readdirSync8, rmSync as rmSync3, statSync as statSync8 } from "fs";
 import { tmpdir } from "os";
 import { basename as basename5, join as join15 } from "path";
 
@@ -9316,7 +9329,7 @@ import {
   closeSync as closeSync3,
   lstatSync as lstatSync2,
   openSync as openSync3,
-  readdirSync as readdirSync5,
+  readdirSync as readdirSync6,
   readFileSync as readFileSync10,
   readlinkSync as readlinkSync4,
   readSync
@@ -9395,7 +9408,7 @@ function sameAsMain(worktree, mainCheckout, path) {
         return a.isSymbolicLink() && b.isSymbolicLink() && readlinkSync4(here) === readlinkSync4(there);
       }
       if (a.isDirectory()) {
-        return b.isDirectory() && readdirSync5(here).every((entry) => same(join11(relative, entry)));
+        return b.isDirectory() && readdirSync6(here).every((entry) => same(join11(relative, entry)));
       }
       return a.isFile() && b.isFile() && a.size === b.size && readFileSync10(here).equals(readFileSync10(there));
     } catch {
@@ -9445,7 +9458,7 @@ function localFiles(worktree, mainCheckout, env, patterns) {
         if (!lstatSync2(join11(worktree, path)).isDirectory())
           return safe(path);
         const folder = `${path.replace(/\/$/, "")}/`;
-        return safe(folder) || readdirSync5(join11(worktree, path)).every((name) => visit(`${folder}${name}`));
+        return safe(folder) || readdirSync6(join11(worktree, path)).every((name) => visit(`${folder}${name}`));
       } catch {
         return false;
       }
@@ -9816,7 +9829,7 @@ function parseGitVersion(out) {
 }
 
 // src/worktrees/agent-lock.ts
-import { readdirSync as readdirSync6, readFileSync as readFileSync12, realpathSync as realpathSync5 } from "fs";
+import { readdirSync as readdirSync7, readFileSync as readFileSync12, realpathSync as realpathSync5 } from "fs";
 import { join as join14 } from "path";
 function parseClaudeLock(reason) {
   const match = /^claude (agent|session) (.{1,255}) \(pid (\d{1,10})(?: start (.{1,255}))?\)$/.exec(reason);
@@ -9850,11 +9863,11 @@ function agentFinished(agentId, worktreePath, claudeConfigDir) {
     const target = realpathSync5(worktreePath);
     const projects = join14(claudeConfigDir, "projects");
     let found = false;
-    for (const project of readdirSync6(projects, { withFileTypes: true })) {
+    for (const project of readdirSync7(projects, { withFileTypes: true })) {
       if (!project.isDirectory())
         continue;
       const folder = join14(projects, project.name);
-      for (const session of readdirSync6(folder, { withFileTypes: true })) {
+      for (const session of readdirSync7(folder, { withFileTypes: true })) {
         if (!session.isDirectory())
           continue;
         const file = join14(folder, session.name, "subagents", `agent-${agentId}.meta.json`);
@@ -9993,14 +10006,14 @@ function innerWorktreeOf(worktree, all) {
   const claudeOwn = worktreesFolder(worktree);
   let entries;
   try {
-    entries = readdirSync7(claudeOwn);
+    entries = readdirSync8(claudeOwn);
   } catch {
     return null;
   }
   for (const entry of entries) {
     const folder = join15(claudeOwn, entry);
     try {
-      if (statSync8(folder).isDirectory() && readdirSync7(folder).length > 0)
+      if (statSync8(folder).isDirectory() && readdirSync8(folder).length > 0)
         return folder;
     } catch {}
   }
@@ -10559,7 +10572,7 @@ var LOCK_PORTS = {
 };
 
 // src/worktrees/scan-parked.ts
-import { existsSync as existsSync11, lstatSync as lstatSync4, readdirSync as readdirSync8, rmSync as rmSync4 } from "fs";
+import { existsSync as existsSync11, lstatSync as lstatSync4, readdirSync as readdirSync9, rmSync as rmSync4 } from "fs";
 import { join as join16, relative } from "path";
 function parkedAtOf(path) {
   if (!isParkedWorktree(path))
@@ -10582,7 +10595,7 @@ function strayParkedFolders(repo, env, earlier = []) {
   for (const folder of folders) {
     let names;
     try {
-      names = readdirSync8(folder);
+      names = readdirSync9(folder);
     } catch {
       continue;
     }
@@ -10623,7 +10636,7 @@ function walkLeftover(root, limitMs) {
   for (let folder = folders.pop();folder !== undefined; folder = folders.pop()) {
     let names;
     try {
-      names = readdirSync8(folder);
+      names = readdirSync9(folder);
     } catch {
       walk.unreadable = true;
       continue;
@@ -10850,7 +10863,7 @@ function refLockUnder(dir, depth = 0) {
   if (depth > 8)
     return null;
   try {
-    for (const entry of readdirSync9(dir, { withFileTypes: true })) {
+    for (const entry of readdirSync10(dir, { withFileTypes: true })) {
       if (entry.isDirectory()) {
         const found = refLockUnder(join17(dir, entry.name), depth + 1);
         if (found !== null)

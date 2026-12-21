@@ -7,7 +7,7 @@ var COMMAND = "cc-smart-dev-kit";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.1.1",
+  version: "7.2.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -1041,7 +1041,15 @@ var CHANGE_DIR = new Set([
   "set-location",
   "sl"
 ]);
-var SHELLS = new Set(["bash", "dash", "fish", "ksh", "mksh", "sh", "zsh"]);
+var SHELLS = new Set([
+  "bash",
+  "dash",
+  "fish",
+  "ksh",
+  "mksh",
+  "sh",
+  "zsh"
+]);
 var PACKAGE_RUNNERS = new Set(["bunx", "npx", "pnpx"]);
 var START_PROCESS_PARAMETERS = new Map([
   ["argumentlist", true],
@@ -1219,6 +1227,10 @@ var BUN_COMMANDS = new Set([
   "upgrade"
 ]);
 
+// src/jobs/script-file.ts
+var MAX_SCRIPT_BYTES = 256 * 1024;
+var VALUED_LONG_OPTIONS = new Set(["--init-file", "--rcfile"]);
+
 // src/jobs/classify.ts
 var CD_OPTIONS = new Set(["-L", "-P", "-e", "-@", "--"]);
 var SED_SCRIPT = { short: "e", long: "--expression" };
@@ -1287,7 +1299,6 @@ var HOOK_NAMES = [
   "p4-pre-submit",
   "post-index-change"
 ];
-var MAX_HOOK_BYTES = 256 * 1024;
 
 // src/jobs/hook-folder.ts
 var HOOK_FILE_MODE = 493;

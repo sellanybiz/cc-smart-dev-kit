@@ -530,7 +530,7 @@ var init_state = __esm(() => {
 });
 // src/build-info/index.ts
 var info = {
-  version: "7.1.1",
+  version: "7.2.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -2105,7 +2105,15 @@ var init_command = __esm(() => {
       short: "adEILnPs"
     }
   };
-  SHELLS = new Set(["bash", "dash", "fish", "ksh", "mksh", "sh", "zsh"]);
+  SHELLS = new Set([
+    "bash",
+    "dash",
+    "fish",
+    "ksh",
+    "mksh",
+    "sh",
+    "zsh"
+  ]);
   CLAUDE_PACKAGE = /^@anthropic-ai\/claude-code(?:@[^/]*)?$/;
   PACKAGE_RUNNERS = new Set(["bunx", "npx", "pnpx"]);
   START_PROCESS_PARAMETERS = new Map([
@@ -9075,14 +9083,19 @@ var init_machine_facts = __esm(() => {
 });
 
 // src/jobs/ancestry.ts
-import { readFileSync as readFileSync8 } from "fs";
-function parentPidFromStat(stat) {
+import { readdirSync as readdirSync5, readFileSync as readFileSync8 } from "fs";
+function fieldsAfterName(stat) {
   const end = stat.lastIndexOf(")");
   if (end === -1)
     return null;
-  const fields = stat.slice(end + 1).trim().split(/\s+/);
-  const ppid = Number(fields[1]);
-  return Number.isInteger(ppid) && ppid >= 0 ? ppid : null;
+  return stat.slice(end + 1).trim().split(/\s+/);
+}
+function numberAfterName(stat, index) {
+  const value = Number(fieldsAfterName(stat)?.[index]);
+  return Number.isInteger(value) && value >= 0 ? value : null;
+}
+function parentPidFromStat(stat) {
+  return numberAfterName(stat, 1);
 }
 function ancestorsBy(pid, parentOf) {
   const ancestors = [];
@@ -9117,7 +9130,7 @@ var init_ancestry = __esm(() => {
 });
 
 // src/hooks/sessions.ts
-import { existsSync as existsSync7, readdirSync as readdirSync5, readFileSync as readFileSync9, statSync as statSync6 } from "fs";
+import { existsSync as existsSync7, readdirSync as readdirSync6, readFileSync as readFileSync9, statSync as statSync6 } from "fs";
 import { uptime } from "os";
 import { join as join9 } from "path";
 function parseSessionRecord(json) {
@@ -9193,7 +9206,7 @@ function liveSessions(claudeConfigDir, facts = {}) {
   if (!existsSync7(dir))
     return [];
   const live = [];
-  for (const file of readdirSync5(dir)) {
+  for (const file of readdirSync6(dir)) {
     const pid = Number(file.replace(/\.json$/, ""));
     if (!file.endsWith(".json") || !Number.isInteger(pid))
       continue;
@@ -10128,7 +10141,7 @@ import {
   unlinkSync as unlinkSync2
 } from "fs";
 import { dirname as dirname4, join as join7 } from "path";
-var PARSER_FINGERPRINT = "8047bc3012dcf7cf78dfffc30d96db092ab76a545c2160352ad46e95e901b4e6";
+var PARSER_FINGERPRINT = "5e9d1088f24faa405b36fd6a45ed2de0fdbe98a41207ed16a46bb0772d192d27";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
