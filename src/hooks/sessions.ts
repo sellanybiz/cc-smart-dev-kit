@@ -7,7 +7,8 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { uptime } from "node:os";
 import { join } from "node:path";
-import { readProcStat, type StatReader, startTimeFromStat } from "../jobs/ancestry";
+import type { StatReader } from "../jobs/ancestry";
+import { readProcFile, startTimeFromStat } from "../machine/proc";
 
 export interface SessionRecord {
   pid: number;
@@ -47,7 +48,7 @@ type SessionIdentityFacts = { readStat?: StatReader; platform?: NodeJS.Platform 
 /** A process's start time from `/proc` on Linux; undefined elsewhere, or when it cannot be read. */
 export function processStart(pid: number, facts: SessionIdentityFacts): string | undefined {
   if ((facts.platform ?? process.platform) !== "linux") return undefined;
-  const stat = (facts.readStat ?? readProcStat)(pid);
+  const stat = facts.readStat === undefined ? readProcFile(pid, "stat") : facts.readStat(pid);
   return (stat === null ? null : startTimeFromStat(stat)) ?? undefined;
 }
 

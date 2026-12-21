@@ -55,11 +55,12 @@
  * host's systemd.
  */
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { cpus } from "node:os";
 import { COMMAND } from "../build-info/names";
 import { TEST_HOST_VAR } from "../machine/host";
 import { type HostFacts, hostFacts } from "../machine/machine";
+import { procPids } from "../machine/proc";
 import {
   LIMIT_PERCENT_MAX,
   LIMIT_PERCENT_MIN,
@@ -158,13 +159,9 @@ export function runSystemdText(
 
 /** True when a `systemd-oomd` process runs (any pid's `comm`); files only. */
 function oomdProcessRuns(): boolean {
-  let pids: string[];
-  try {
-    pids = readdirSync("/proc").filter((name) => /^\d+$/.test(name));
-  } catch {
-    return false;
-  }
-  return pids.some((pid) => realReadText(`/proc/${pid}/comm`)?.trim() === "systemd-oomd");
+  return procPids().some(
+    (pid) => realReadText(`/proc/${String(pid)}/comm`)?.trim() === "systemd-oomd",
+  );
 }
 
 /**

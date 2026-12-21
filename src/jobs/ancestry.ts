@@ -18,35 +18,18 @@
  * through `cc-smart-dev-kit job run` (docs/jobs.md § Limits).
  */
 
-import { readFileSync } from "node:fs";
-import { procPids, type RunningProgram, runningPrograms } from "../worktrees/machine-facts";
+import { procPids, readProcFile, statFieldsAfterName } from "../machine/proc";
+import { type RunningProgram, runningPrograms } from "../worktrees/machine-facts";
 
 /** The text of `/proc/<pid>/stat`, or null when that process is gone or unreadable. */
 export type StatReader = (pid: number) => string | null;
 
-/** Where the start time sits in the fields after the command name: field 22, after 3 before them. */
-const START_TIME_INDEX = 22 - 3;
-
 /** A parent chain longer than this is a loop in bad data, not a real process tree. */
 export const MAX_DEPTH = 128;
 
-/**
- * The fields of a `/proc/<pid>/stat` line after the command name: `pid (comm) state ppid pgrp
- * …` gives `state`, `ppid`, `pgrp`, … The command name may hold spaces and brackets, so they
- * are read after the LAST `)`. Null when the line has none.
- */
-function fieldsAfterName(stat: string): string[] | null {
-  const end = stat.lastIndexOf(")");
-  if (end === -1) return null;
-  return stat
-    .slice(end + 1)
-    .trim()
-    .split(/\s+/);
-}
-
 /** The whole number at `index` of the fields after the command name, or null. */
 function numberAfterName(stat: string, index: number): number | null {
-  const value = Number(fieldsAfterName(stat)?.[index]);
+  const value = Number(statFieldsAfterName(stat)?.[index]);
   return Number.isInteger(value) && value >= 0 ? value : null;
 }
 
@@ -58,15 +41,6 @@ export function parentPidFromStat(stat: string): number | null {
 /** The process group in a `/proc/<pid>/stat` line: `pid (comm) state ppid pgrp …`. */
 export function processGroupFromStat(stat: string): number | null {
   return numberAfterName(stat, 2);
-}
-
-/**
- * The start time in a `/proc/<pid>/stat` line: field 22, in clock ticks after boot. It is the
- * same for one process and differs when its pid was reused. Null when the line has none.
- */
-export function startTimeFromStat(stat: string): string | null {
-  const field = fieldsAfterName(stat)?.[START_TIME_INDEX];
-  return field !== undefined && /^\d+$/.test(field) ? field : null;
 }
 
 /** The command name in a `/proc/<pid>/stat` line: what is between the first `(` and the last `)`. */
@@ -138,19 +112,6 @@ export async function isInsideHeavyJob(facts: NestingFacts): Promise<boolean> {
   if (ancestors.length === 0) return false;
   const holders = await facts.holderPids();
   return ancestors.some((ancestor) => holders.has(ancestor));
-}
-
-/**
- * The text of `/proc/<pid>/<name>` (`stat`, `cgroup`), or null when that process is gone or not
- * ours to read: a parent chain stops there, which reads as "not nested", and a member that ended
- * between the list and the read is not judged.
- */
-export function readProcFile(pid: number, name: "stat" | "cgroup"): string | null {
-  try {
-    return readFileSync(`/proc/${String(pid)}/${name}`, "utf8");
-  } catch {
-    return null;
-  }
 }
 
 /** The real `StatReader`: the text of `/proc/<pid>/stat`. */

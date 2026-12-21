@@ -32,9 +32,10 @@
  * this came from did — and a folder a program still uses cannot be renamed there anyway, so
  * the move that starts a removal fails and nothing is touched.
  */
-import { readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { readFileSync, readlinkSync } from "node:fs";
 import { platform } from "node:os";
 import { IGNORE_CASE, isInside, realPath } from "../hooks/git";
+import { procPids } from "../machine/proc";
 
 /** How long one docker command may take. Docker Desktop that is still starting can hang. */
 const DOCKER_TIMEOUT_MS = 5000;
@@ -448,17 +449,6 @@ function cwdOf(pid: number): string | undefined {
   } catch {
     // Another user's process, or one that ended: nothing to see.
     return undefined;
-  }
-}
-
-/** The pids under `/proc`, as numbers; none when it cannot be listed. */
-export function procPids(): number[] {
-  try {
-    return readdirSync("/proc")
-      .filter((name) => /^\d+$/.test(name))
-      .map(Number);
-  } catch {
-    return [];
   }
 }
 
