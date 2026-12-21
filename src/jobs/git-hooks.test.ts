@@ -8,9 +8,10 @@ import { join } from "node:path";
 import { gitHookWorld, writeFileIn } from "../testing/git-hook-world";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
 import { runWeight } from "./classify";
-import { HOOK_NAMES, hookDecision, hooksPlace, MAX_HOOK_BYTES, TIMED_OUT } from "./git-hooks";
+import { HOOK_NAMES, hookDecision, hooksPlace, TIMED_OUT } from "./git-hooks";
 import { DEFAULT_KINDS } from "./kinds";
 import { packageScripts } from "./package-scripts";
+import { MAX_SCRIPT_BYTES } from "./script-file";
 import { diskWeightSource } from "./weight-source";
 
 const ENV = cleanGitEnv();
@@ -216,7 +217,7 @@ describe("hookDecision", () => {
     expect(hookDecision("pre-commit", world.repo, DEFAULT_KINDS, packageScripts, ENV)).toBe(
       "direct",
     );
-    writeFileIn(hook, `bun test\n${"#".repeat(MAX_HOOK_BYTES)}\n`, 0o755);
+    writeFileIn(hook, `bun test\n${"#".repeat(MAX_SCRIPT_BYTES)}\n`, 0o755);
     expect(hookDecision("pre-commit", world.repo, DEFAULT_KINDS, packageScripts, ENV)).toBe(
       "direct",
     );

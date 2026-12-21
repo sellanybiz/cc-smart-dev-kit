@@ -8,11 +8,12 @@
  * it inside `job run`, so it waits for a heavy slot like any other heavy command).
  */
 
-import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { GIT_TIMED_OUT, GUARD_GIT_TIMEOUT_MS, runGit } from "../hooks/git";
 import { classifyUnqueuedHeavy, type ScriptsOf } from "./classify";
 import type { Kinds } from "./kinds";
+import { readScriptText } from "./script-file";
 
 /**
  * The hook names the kit's folder holds a script for: every client-side hook in `git help
@@ -64,12 +65,6 @@ export const TIMED_OUT = "timed-out";
  * command answers `direct` and says why.
  */
 export type HookDecision = "direct" | "none" | "timed-out" | { queue: string };
-
-/**
- * A hook larger than this runs direct, unread. A hook that runs tests is a few lines; a file
- * this size is a program, and reading it as a shell line would prove nothing.
- */
-export const MAX_HOOK_BYTES = 256 * 1024;
 
 /**
  * Git's own answer to "where do hooks live, and where does a hook run", asked with the kit's
@@ -152,27 +147,6 @@ function isFile(file: string): boolean {
 }
 
 /**
- * The text of a hook, or null when it is not text the classifier can read: it cannot be read,
- * it is larger than `MAX_HOOK_BYTES`, or it holds a NUL byte (a compiled program).
- */
-function hookText(file: string): string | null {
-  let fd: number | null = null;
-  try {
-    fd = openSync(file, "r");
-    const size = statSync(file).size;
-    if (size > MAX_HOOK_BYTES) return null;
-    const buffer = Buffer.alloc(size);
-    const read = readSync(fd, buffer, 0, size, 0);
-    const bytes = buffer.subarray(0, read);
-    return bytes.includes(0) ? null : bytes.toString("utf8");
-  } catch {
-    return null;
-  } finally {
-    if (fd !== null) closeSync(fd);
-  }
-}
-
-/**
  * What the kit does with hook `name` in the repo at `cwd`.
  *
  * - `none`: there is no hook, so there is nothing to run (and for husky v9, whose stub folder
@@ -207,7 +181,7 @@ export function hookDecision(
   if (!isFile(join(folder, name))) return "none";
   const file = isHuskyStubFolder(folder) ? join(dirname(folder), name) : join(folder, name);
   if (!isFile(file)) return "none";
-  const text = hookText(file);
+  const text = readScriptText(file);
   if (text === null) return "direct";
   const kind = classifyUnqueuedHeavy(text, kinds, { folder: top, scriptsIn });
   return kind === null ? "direct" : { queue: kind };
