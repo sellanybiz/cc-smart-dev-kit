@@ -756,8 +756,8 @@ interface ClaudeTargetRules {
   budgetToAdaptive: boolean;
   /**
    * What `thinking: {type: "disabled"}` becomes: `between_tools` (effort at most `high`),
-   * `left out` (thinking is always on), `capped` (kept, effort at most `high`), or null
-   * (the target takes it as it is).
+   * `left out` (thinking is always on: `between_tools` goes too), `capped` (kept, effort at
+   * most `high`), or null (the target takes it as it is).
    */
   thinkingOff: "between_tools" | "capped" | "left out" | null;
   /** A forced `tool_choice` (`any` / `tool`) → `auto`. */
@@ -783,6 +783,11 @@ interface ClaudeTargetRules {
  *     which Fable 5 still takes).
  * Fable 5.2 also refuses sampling fields (read 2026-11-11):
  * https://platform.claude.com/docs/en/models/fable-5-2/migration-guide
+ * Sonnet 5.6 always thinks; Opus 5.6 keeps Opus 5.5's rules (read 2026-12-22):
+ * https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide
+ * https://platform.claude.com/docs/en/models/opus-5-6/migration-guide
+ * `between_tools` is still Sonnet 5.5's alone (read 2026-12-22):
+ * https://platform.claude.com/docs/en/build-with-claude/thinking/turn-off
  * A rule a newer version changes shows in the WARN line with Anthropic's reason; its row
  * changes then.
  */
@@ -886,6 +891,15 @@ const CLAUDE_TARGET_RULES: Readonly<
       },
       since: { major: 5, minor: 5 },
     },
+    {
+      rules: {
+        budgetToAdaptive: true,
+        forcedToolChoice: true,
+        sampling: true,
+        thinkingOff: "left out",
+      },
+      since: { major: 5, minor: 6 },
+    },
   ],
 };
 
@@ -916,9 +930,10 @@ const ABOVE_HIGH = new Set(["max", "xhigh"]);
  * refused field gets the nearest value the target accepts:
  *   - `thinking: {type: "disabled"}` → `{type: "between_tools"}` (Sonnet 5.5; at effort
  *     `xhigh` / `max` the effort becomes `high`, the highest it takes with thinking off);
- *     or no `thinking` field (Opus 5.5, Fable: thinking is always on), and, with no effort
- *     named, `output_config.effort: "low"`, the nearest to no thinking; or kept, with an
- *     effort above `high` made `high` (Opus 5, Haiku 5.5);
+ *     or no `thinking` field (Opus 5.5, Sonnet 5.6, Fable: thinking is always on), and, with
+ *     no effort named, `output_config.effort: "low"`, the nearest to no thinking; or kept,
+ *     with an effort above `high` made `high` (Opus 5, Haiku 5.5);
+ *   - `thinking: {type: "between_tools"}` → the same, for a target that always thinks;
  *   - `thinking: {type: "enabled", budget_tokens}` → `{type: "adaptive"}`, its `display`
  *     kept (4.7 and later);
  *   - `tool_choice` `any` or `tool` → `{type: "auto"}`, its `disable_parallel_tool_use`
@@ -951,10 +966,14 @@ export function requestForClaudeFallback(
     }
   };
   const thinking = body.thinking;
-  if (isJsonObject(thinking) && thinking.type === "disabled") {
+  if (
+    isJsonObject(thinking) &&
+    (thinking.type === "disabled" ||
+      (thinking.type === "between_tools" && rules.thinkingOff === "left out"))
+  ) {
     if (rules.thinkingOff === "left out") {
       delete out.thinking;
-      changes.push("thinking disabled -> left out (always on)");
+      changes.push(`thinking ${thinking.type} -> left out (always on)`);
       // Thinking cannot be off; effort is the one control of its depth. With none named,
       // `low` is the nearest to "off" (the Opus 5.5 migration guide's own before/after).
       const outputConfig = isJsonObject(body.output_config) ? body.output_config : undefined;

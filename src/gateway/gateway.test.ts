@@ -2648,10 +2648,110 @@ describe("a slot's Claude target: only the fields it refuses change", () => {
     const off = { model: "cc-smart-dev-kit-worker", thinking: { type: "disabled" } };
     expect(requestForClaudeFallback(off, "claude-sonnet-6-0").body).toEqual({
       model: "cc-smart-dev-kit-worker",
-      thinking: { type: "between_tools" },
+      output_config: { effort: "low" },
     });
     expect(requestForClaudeFallback(off, "claude-opus-6-0[1m]").body).toEqual({
       model: "cc-smart-dev-kit-worker",
+      output_config: { effort: "low" },
+    });
+  });
+
+  /** The Claude targets whose thinking is always on: they refuse both ways of turning it off. */
+  const ALWAYS_THINKS = [
+    "claude-sonnet-5-6",
+    "claude-opus-5-5",
+    "claude-opus-5-6",
+    "claude-fable-5",
+    "claude-fable-5-2",
+  ];
+
+  it.each(["disabled", "between_tools"])(
+    "thinking %s is left out for a target that always thinks, with effort low when none is named",
+    (type) => {
+      for (const target of ALWAYS_THINKS) {
+        const bare = requestForClaudeFallback({ model: "w", thinking: { type } }, target);
+        expect({ [target]: bare.body }).toEqual({
+          [target]: { model: "w", output_config: { effort: "low" } },
+        });
+        expect(bare.changes).toEqual([
+          `thinking ${type} -> left out (always on)`,
+          "effort low (nearest to thinking off)",
+        ]);
+        // A named effort is kept, `xhigh` too: thinking is on, so nothing caps it.
+        const named = { model: "w", output_config: { effort: "xhigh" }, thinking: { type } };
+        expect({ [target]: requestForClaudeFallback(named, target).body }).toEqual({
+          [target]: { model: "w", output_config: { effort: "xhigh" } },
+        });
+      }
+    },
+  );
+
+  it("Claude Sonnet 5.5 keeps between_tools as Claude Code sent it", () => {
+    const body = { model: "w", thinking: { type: "between_tools" } };
+    expect(requestForClaudeFallback(body, "claude-sonnet-5-5").body).toBe(body);
+  });
+
+  it("Claude Sonnet 5.6: a thinking budget becomes adaptive", () => {
+    const body = { model: "w", thinking: { budget_tokens: 4000, type: "enabled" } };
+    expect(requestForClaudeFallback(body, "claude-sonnet-5-6").body).toEqual({
+      model: "w",
+      thinking: { type: "adaptive" },
+    });
+  });
+
+  it.each(["any", "tool"])("Claude Sonnet 5.6: a forced tool_choice %s becomes auto", (type) => {
+    const body = { model: "w", tool_choice: { type } };
+    expect(requestForClaudeFallback(body, "claude-sonnet-5-6").body).toEqual({
+      model: "w",
+      tool_choice: { type: "auto" },
+    });
+  });
+
+  it.each([
+    ["temperature", 0.2],
+    ["top_p", 0.9],
+    ["top_k", 5],
+  ])("Claude Sonnet 5.6: %s is left out", (field, value) => {
+    const out = requestForClaudeFallback({ model: "w", [field]: value }, "claude-sonnet-5-6");
+    expect(out.body).toEqual({ model: "w" });
+    expect(out.changes).toEqual([`${field} left out`]);
+  });
+
+  it("Claude Opus 5.6 keeps Opus 5.5's rules", () => {
+    const body = refusedBody("cc-smart-dev-kit-worker");
+    const out = requestForClaudeFallback(body, "claude-opus-5-6");
+    expect(out.body).toEqual({
+      max_tokens: 2048,
+      messages: body.messages,
+      metadata: { user_id: "acct-42" },
+      model: "cc-smart-dev-kit-worker",
+      output_config: { effort: "xhigh", format: { type: "json_schema" } },
+      stream: true,
+      system: body.system,
+      tool_choice: { disable_parallel_tool_use: true, type: "auto" },
+      tools: body.tools,
+    });
+    expect(out.changes).toEqual([
+      "thinking disabled -> left out (always on)",
+      "tool_choice tool -> auto",
+      "temperature left out",
+      "top_p left out",
+      "top_k left out",
+    ]);
+  });
+
+  it("a Sonnet 5.5 request with between_tools reaches a Sonnet 5.6 target without it", async () => {
+    const cfg = config();
+    const { calls, handle } = router([() => new Response("{}")], {
+      config: {
+        ...cfg,
+        slots: { ...cfg.slots, "cc-smart-dev-kit-worker": ["claude-sonnet-5-6"] },
+      },
+    });
+    const body = { ...message("claude-sonnet-5-5"), thinking: { type: "between_tools" } };
+    await handle(clientRequest({ body: JSON.stringify(body) }));
+    expect(JSON.parse(nth(calls, 0).body ?? "")).toEqual({
+      ...message("claude-sonnet-5-6"),
       output_config: { effort: "low" },
     });
   });
