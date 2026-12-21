@@ -60,9 +60,9 @@ export interface SpawnOptions {
   platform?: NodeJS.Platform;
   /** Windows: one PowerShell call for a start time, and `taskkill`. Default: the real ones. */
   windows?: WindowsFacts;
-  /** Linux with a scope: what the look at the job's group reads (`/proc`). Default: the real one. */
+  /** Linux: what the look at the job's group reads (`/proc`). Default: the real one. */
   proc?: ProcFacts;
-  /** The slice the job's scope is in, which a member of its group must be inside. Default: the jobs' slice. */
+  /** The slice a member of the job's group must be inside: its scope's, or the outer job's. Default: the jobs' slice. */
   slice?: string;
   /** How often the job's group is looked at for a member outside the slice. */
   escapeCheckMs?: number;
@@ -100,7 +100,7 @@ function groupIsEmpty(pgid: number): boolean {
 /** A process of a job's group that runs outside the heavy jobs' slice. */
 export interface EscapedProcess {
   pid: number;
-  /** The command name. */
+  /** The command name; empty when the process has none. */
   name: string;
   /** The unit it runs in (`run-r1a2b.scope`). */
   unit: string;
@@ -108,8 +108,8 @@ export interface EscapedProcess {
 
 /**
  * The members of group `pgid` whose cgroup is not inside `slice`: a process the job's own scope
- * does not hold, so the memory cap, the CPU quota and the scope's out-of-memory policy do not
- * reach it, nor the slice's watchdog (the kill mark, an inherited `oom_score_adj`, still does).
+ * (in a nested job, its outer job's) does not hold, so the memory cap, the CPU quota and the
+ * scope's out-of-memory policy do not reach it, nor the slice's watchdog (the kill mark, an inherited `oom_score_adj`, still does).
  * A member whose cgroup cannot be read (it ended, or cgroup v1) is not judged, and neither is one
  * still in `home`, the cgroup this wrapper itself runs in: it has not left anything. The job's
  * first process is there until `systemd-run` has put it in the scope.
@@ -132,7 +132,8 @@ export function escapedMembers(
 
 /** The one line that tells the person a process of the job escaped the slice, and the fix. */
 export function escapeLine(one: EscapedProcess, slice: string): string {
-  return `process ${String(one.pid)} (${one.name}) runs in ${one.unit}, outside the heavy jobs' memory cap and CPU quota, until the job ends: a wrapper that starts its own systemd scope should pass --slice=${slice}, or run without a scope of its own`;
+  const name = one.name === "" ? "" : ` (${one.name})`;
+  return `process ${String(one.pid)}${name} runs in ${one.unit}, outside the heavy jobs' memory cap and CPU quota, until the job ends: a wrapper that starts its own systemd scope should pass --slice=${slice}, or run without a scope of its own`;
 }
 
 /**
@@ -142,8 +143,7 @@ export function escapeLine(one: EscapedProcess, slice: string): string {
  * resolves with how the job ended (`JobEnd`): the exit code of the first process (a signal
  * death: 128 + n; a command that cannot start: 127, as a shell says), the signal when one ended
  * it, and this wrapper's own stop when it made one — and only once the group and the scope are
- * empty: leftovers are stopped (THE JOB'S OWN
- * PROCESS GROUP above).
+ * empty: leftovers are stopped, in the group and in the scope.
  *
  * On Linux with a scope, or with no scope when this wrapper itself runs in the heavy jobs' slice (a
  * nested job), every `ESCAPE_CHECK_MS` the job's group is looked at for a member whose cgroup is
@@ -170,10 +170,10 @@ export function spawnAndWait(
     const sentSignals = new Set<NodeJS.Signals>();
     /**
      * Forwards one signal the wrapper caught: to the job's process group only. Not through the
-     * scope as well: the scope holds every process of the group, and a nested `job run` sits in
-     * it with a group of its own that its own wrapper forwards to, so a scope kill would deliver
-     * the signal twice to a nested job, and a tool that reads a second Ctrl+C as "force quit"
-     * would quit.
+     * scope as well: the scope holds the group's processes that did not leave it, and a nested
+     * `job run` sits in it with a group of its own that its own wrapper forwards to, so a scope
+     * kill would deliver the signal twice to a nested job, and a tool that reads a second Ctrl+C
+     * as "force quit" would quit.
      */
     const forward = (signal: NodeJS.Signals) => {
       if (pgid === undefined) return;

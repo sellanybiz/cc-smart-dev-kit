@@ -44,6 +44,7 @@ describe("groupMembers", () => {
     12: "12 (tsc) S 11 10 10 0 -1",
     20: "20 (other) S 1 20 20 0 -1",
     30: "30 (bad) S 1",
+    40: "40 () S 1 40 40 0 -1",
   };
   const facts = (pids: number[]) => ({
     pids: () => pids,
@@ -63,6 +64,10 @@ describe("groupMembers", () => {
       { name: "sleep", pid: 11 },
       { name: "tsc", pid: 12 },
     ]);
+  });
+
+  test("a process with an empty command name is a member with an empty name", () => {
+    expect(groupMembers(40, facts([40, 41]))).toEqual([{ name: "", pid: 40 }]);
   });
 
   test("a group nobody is in has no members", () => {

@@ -145,7 +145,7 @@ export const realProcFacts: ProcFacts = {
 /** A process of a job's group. */
 export interface GroupMember {
   pid: number;
-  /** The command name (`comm`): at most 15 characters, as the kernel keeps it. */
+  /** The command name (`comm`): at most 15 characters, as the kernel keeps it; empty when it has none. */
   name: string;
 }
 
@@ -161,7 +161,7 @@ export function groupMembers(
   for (const pid of facts.pids()) {
     const stat = facts.readStat(pid);
     if (stat === null || processGroupFromStat(stat) !== pgid) continue;
-    members.push({ name: commandNameFromStat(stat) ?? String(pid), pid });
+    members.push({ name: commandNameFromStat(stat) ?? "", pid });
   }
   return members;
 }
