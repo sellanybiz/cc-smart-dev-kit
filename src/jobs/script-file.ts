@@ -150,9 +150,10 @@ function changesArguments(program: string, args: readonly string[]): boolean {
 /**
  * True when a script's text runs the words it is given as a command, and nothing but that: a
  * plain wrapper. A step runs them as its command word, and they reach it unchanged: no `shift`,
- * `set` with words, `getopts` or a run of a slice of them (`"${@:2}"`) before it (the words would be fewer
- * or others), and no other program is handed them (`"$here/ci/run-queued.sh" "$@"`, `sudo -u x "$@"`: it
- * does something of its own with them first). A bash array's list runs nothing (`args=("$@")`).
+ * `set` with words, `getopts` or a run of a slice of them (`"${@:2}"`) before it (the words would
+ * be fewer or others), and no other program is handed them (`"$here/ci/run-queued.sh" "$@"`,
+ * `sudo -u x "$@"`: it does something of its own with them first). A bash array's list runs
+ * nothing (`args=("$@")`).
  * A function's `"$@"` is the words of its call (`run() { "$@"; }; run bun test`), so its body is
  * not read; one whose end the reader cannot find leaves the rest unknown, and the answer is no.
  * A script that takes mode words (`./release.sh vitest`) does not run them, and a program

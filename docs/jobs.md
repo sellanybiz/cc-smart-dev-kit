@@ -388,8 +388,8 @@ for a slot. The reason adds the Bash tool's longest `timeout` when the call set 
 The session sends that line; it runs `job run`, so the route leaves it alone. A line with escaped
 line breaks (a backslash right before the break, which Bash takes out with it) is named on one line.
 After a backslash and a blank the break ends the command, so that is a line of two commands. When
-the first argument cannot be placed in it, the reason asks
-for the line on one line and names no queue command. Otherwise, when the line does not show where
+the first argument cannot be placed in the one-line form, the reason asks for the line on one line
+and names no queue command. Otherwise, when the line does not show where
 the first argument is (the wrapper sits in a shell string, `bash -c '…'`, or the reader rewrote
 its words, `env -S './x.sh tsc'`), the reason names the whole line in the queue's command (`job
 run --kind <kind> -- <shell> -c '…'`), as for any line.

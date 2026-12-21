@@ -43,8 +43,8 @@
  * runs them unchanged as a command (`"$@"`) runs the command they form (`readWrapper`): each word
  * one word, weighed as `job run` weighs them. A script whose own text runs `job run` on them is
  * queued already; one that runs `job run` on a command of its own holds a queue, so a git hook or
- * a package script that calls it is not queued either (`ScriptFacts`); and one that does not run its words that way, or cannot be read, hands them to
- * nothing.
+ * a package script that calls it is not queued either (`ScriptFacts`). One that does not run its
+ * words that way, or cannot be read, hands them to nothing.
  *
  * Pure: no file, no environment — the readers are the caller's, and the script reader is asked
  * at most once per folder in a run.
