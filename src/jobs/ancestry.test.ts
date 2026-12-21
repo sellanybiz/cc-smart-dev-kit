@@ -4,15 +4,16 @@
  * (`launch.test.ts`). Every expected value is written by hand.
  */
 import { describe, expect, test } from "bun:test";
+import { procPids } from "../worktrees/machine-facts";
 import {
   cgroupPathFrom,
   commandNameFromStat,
   groupMembers,
   parentPidFromStat,
   processGroupFromStat,
-  procPids,
-  readProcCgroup,
+  readProcFile,
   readProcStat,
+  startTimeFromStat,
 } from "./ancestry";
 
 describe("the stat fields after the command name", () => {
@@ -34,6 +35,27 @@ describe("the stat fields after the command name", () => {
     expect(commandNameFromStat("100 (a (b) c) S 1 1 1")).toBe("a (b) c");
     expect(commandNameFromStat("100 () S 1 1 1")).toBe("");
     expect(commandNameFromStat("garbage")).toBeNull();
+  });
+});
+
+describe("the start time in a stat line", () => {
+  // Field 22: pid, name, state, ppid, pgrp, session, tty, tpgid, flags, 4 fault counts, 4 times,
+  // priority, nice, threads, itrealvalue, then the start time.
+  const line = (name: string, start: string) =>
+    `100 (${name}) S 1 100 100 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 1 0 ${start} 9000 300`;
+
+  test("is field 22, whatever the command name holds", () => {
+    expect(startTimeFromStat(line("tsgo", "123456"))).toBe("123456");
+    expect(startTimeFromStat(line("a (b) c", "77"))).toBe("77");
+  });
+
+  test("a line with no bracket, too few fields or a start that is no number gives null", () => {
+    expect(startTimeFromStat("garbage")).toBeNull();
+    expect(
+      startTimeFromStat("100 tsgo S 1 100 100 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 1 0 5"),
+    ).toBeNull();
+    expect(startTimeFromStat("100 (tsgo) S 1 100")).toBeNull();
+    expect(startTimeFromStat(line("tsgo", "soon"))).toBeNull();
   });
 });
 
@@ -102,13 +124,14 @@ describe.if(process.platform === "linux")("the real /proc", () => {
   });
 
   test("its cgroup file is a v2 path, or none on a machine without cgroup v2", () => {
-    const text = readProcCgroup(process.pid);
+    const text = readProcFile(process.pid, "cgroup");
     expect(text).not.toBeNull();
     const path = cgroupPathFrom(text ?? "");
     expect(path === null || path.startsWith("/")).toBe(true);
   });
 
   test("a process that does not exist has no cgroup file", () => {
-    expect(readProcCgroup(2 ** 31 - 2)).toBeNull();
+    expect(readProcFile(2 ** 31 - 2, "cgroup")).toBeNull();
+    expect(readProcFile(2 ** 31 - 2, "stat")).toBeNull();
   });
 });

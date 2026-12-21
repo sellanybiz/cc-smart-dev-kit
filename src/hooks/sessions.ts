@@ -7,7 +7,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { uptime } from "node:os";
 import { join } from "node:path";
-import { readProcStat, type StatReader } from "../jobs/ancestry";
+import { readProcStat, type StatReader, startTimeFromStat } from "../jobs/ancestry";
 
 export interface SessionRecord {
   pid: number;
@@ -48,15 +48,7 @@ type SessionIdentityFacts = { readStat?: StatReader; platform?: NodeJS.Platform 
 export function processStart(pid: number, facts: SessionIdentityFacts): string | undefined {
   if ((facts.platform ?? process.platform) !== "linux") return undefined;
   const stat = (facts.readStat ?? readProcStat)(pid);
-  const end = stat?.lastIndexOf(")") ?? -1;
-  const start =
-    end < 0
-      ? undefined
-      : stat
-          ?.slice(end + 1)
-          .trim()
-          .split(/\s+/)[19];
-  return start !== undefined && /^\d+$/.test(start) ? start : undefined;
+  return (stat === null ? null : startTimeFromStat(stat)) ?? undefined;
 }
 
 /** A live record is identified only when its saved start matches the running process. */

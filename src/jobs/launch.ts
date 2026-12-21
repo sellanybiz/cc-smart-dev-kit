@@ -45,9 +45,9 @@ export interface SignalSource {
 
 export interface SpawnOptions {
   /**
-   * The job's systemd scope (`limits.ts`), or null. A signal goes to the process group and also
-   * through the scope, which reaches a worker that left the group; the job is over only once the
-   * scope is empty too.
+   * The job's systemd scope (`limits.ts`), or null. A signal the wrapper catches goes to the
+   * process group only. The leftover stop also goes through the scope, which reaches a worker
+   * that left the group; the job is over only once the scope is empty too.
    */
   scope?: ScopeHandle | null;
   /** How long leftovers get to end by themselves after the job's first process ended. */
@@ -108,15 +108,23 @@ export interface EscapedProcess {
 
 /**
  * The members of group `pgid` whose cgroup is not inside `slice`: a process the job's own scope
- * does not hold, so the memory cap, the CPU quota and the kill mark do not reach it. A member
- * whose cgroup cannot be read (it ended, or cgroup v1) is not judged.
+ * does not hold, so the memory cap, the CPU quota and the scope's out-of-memory policy do not
+ * reach it, nor the slice's watchdog (the kill mark, an inherited `oom_score_adj`, still does).
+ * A member whose cgroup cannot be read (it ended, or cgroup v1) is not judged, and neither is one
+ * still in `home`, the cgroup this wrapper itself runs in: it has not left anything. The job's
+ * first process is there until `systemd-run` has put it in the scope.
  */
-export function escapedMembers(pgid: number, slice: string, proc: ProcFacts): EscapedProcess[] {
+export function escapedMembers(
+  pgid: number,
+  slice: string,
+  proc: ProcFacts,
+  home: string | null = null,
+): EscapedProcess[] {
   const escaped: EscapedProcess[] = [];
   for (const member of groupMembers(pgid, proc)) {
     const text = proc.readCgroup(member.pid);
     const path = text === null ? null : cgroupPathFrom(text);
-    if (path === null || isInSlice(path, slice)) continue;
+    if (path === null || path === home || isInSlice(path, slice)) continue;
     escaped.push({ ...member, unit: unitOfCgroup(path) });
   }
   return escaped;
@@ -129,17 +137,18 @@ export function escapeLine(one: EscapedProcess, slice: string): string {
 
 /**
  * Starts `argv` with this process's stdin, stdout, stderr and environment, in a process
- * group of its own. SIGINT, SIGTERM and SIGHUP are sent on to the whole group (and the
- * scope); on Windows the job's tree is ended with `taskkill` instead, and only the job's
- * first process is watched. It resolves with how the job ended (`JobEnd`): the exit code
- * of the first process (a signal death: 128 + n; a command that cannot start: 127, as a
- * shell says), the signal when one ended it, and this wrapper's own stop when it made one
- * — and only once the group and the scope are empty: leftovers are stopped (THE JOB'S OWN
+ * group of its own. SIGINT, SIGTERM and SIGHUP are sent on to the whole group; on Windows the
+ * job's tree is ended with `taskkill` instead, and only the job's first process is watched. It
+ * resolves with how the job ended (`JobEnd`): the exit code of the first process (a signal
+ * death: 128 + n; a command that cannot start: 127, as a shell says), the signal when one ended
+ * it, and this wrapper's own stop when it made one — and only once the group and the scope are
+ * empty: leftovers are stopped (THE JOB'S OWN
  * PROCESS GROUP above).
  *
- * On Linux with a scope, every `ESCAPE_CHECK_MS` the job's group is looked at for a member whose
- * cgroup is outside the heavy jobs' slice (`escapedMembers`), and the first one is warned about,
- * once. Nothing is killed or moved while the job runs: the leftover stop reaches it.
+ * On Linux with a scope, or with no scope when this wrapper itself runs in the heavy jobs' slice (a
+ * nested job), every `ESCAPE_CHECK_MS` the job's group is looked at for a member whose cgroup is
+ * outside that slice (`escapedMembers`), and the first one is warned about, once. Nothing is
+ * killed or moved while the job runs: the leftover stop reaches it.
  */
 export function spawnAndWait(
   argv: readonly [string, ...string[]],
@@ -209,15 +218,21 @@ export function spawnAndWait(
     // no cap: warned once, never killed or moved while the job runs. The leftover stop reaches
     // it through the group when the job is over (`sendAll`).
     let escapeTimer: ReturnType<typeof setInterval> | undefined;
-    if (platform === "linux" && scope !== null && pgid !== undefined) {
+    if (platform === "linux" && pgid !== undefined) {
       const slice = options.slice ?? JOBS_SLICE;
       const proc = options.proc ?? realProcFacts;
-      escapeTimer = setInterval(() => {
-        const [first] = escapedMembers(pgid, slice, proc);
-        if (first === undefined) return;
-        say(escapeLine(first, slice));
-        clearInterval(escapeTimer);
-      }, options.escapeCheckMs ?? ESCAPE_CHECK_MS);
+      const homeText = proc.readCgroup(process.pid);
+      const home = homeText === null ? null : cgroupPathFrom(homeText);
+      // A nested job makes no scope: the one its outer job made holds it, and a member that
+      // leaves that scope escapes just the same.
+      if (scope !== null || (home !== null && isInSlice(home, slice))) {
+        escapeTimer = setInterval(() => {
+          const [first] = escapedMembers(pgid, slice, proc, home);
+          if (first === undefined) return;
+          say(escapeLine(first, slice));
+          clearInterval(escapeTimer);
+        }, options.escapeCheckMs ?? ESCAPE_CHECK_MS);
+      }
     }
     const done = async (end: JobEnd) => {
       if (finished) return;

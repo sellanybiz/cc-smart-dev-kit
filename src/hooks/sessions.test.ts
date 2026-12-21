@@ -23,6 +23,12 @@ test("session identity is proved only by a matching readable start", () => {
   expect(sessionIdentityProved(record, { ...facts, platform: "win32" })).toBe(false);
 });
 
+test("a stat line with no closing bracket proves no identity and does not throw", () => {
+  const record = { pid: 300, sessionId: "lead", cwd: "/project", name: "lead", procStart: "10" };
+  const readStat = () => "300 (session name S 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 10 0";
+  expect(sessionIdentityProved(record, { platform: "linux", readStat })).toBe(false);
+});
+
 test("a running session without a start identity stays live", () => {
   const config = tempDir("session-identity");
   mkdirSync(join(config, "sessions"));

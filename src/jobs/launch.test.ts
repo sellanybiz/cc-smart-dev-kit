@@ -376,22 +376,34 @@ describe("a process of the job's group outside the slice", () => {
   const SLICE = "test_jobs.slice";
   const MANAGER = "/user.slice/user-1000.slice/user@1000.service";
   const OUTSIDE = `${MANAGER}/app.slice/run-r42.scope`;
+  /** Where the caller of `job run` runs: outside the slice, as a terminal's own scope does. */
+  const CALLER = `${MANAGER}/app.slice/terminal.scope`;
 
-  /** Fake `/proc` with one process, `member()`, in group `pgid()`, in the cgroup `path`. */
+  /**
+   * Fake `/proc` with one process, `member()`, in group `pgid()`, in the cgroup `path`. This
+   * process, the wrapper, runs in the cgroup `self`.
+   */
   function fakeProc(
     member: () => number | null,
     pgid: () => number,
     path: string | null,
     name = "sleep",
-  ): ProcFacts & { reads: { pids: number } } {
-    const reads = { pids: 0 };
+    self = CALLER,
+  ): ProcFacts & { reads: { pids: number; self: number } } {
+    const reads = { pids: 0, self: 0 };
     return {
       pids: () => {
         reads.pids += 1;
         const pid = member();
         return pid === null ? [] : [pid];
       },
-      readCgroup: () => (path === null ? null : `0::${path}\n`),
+      readCgroup: (pid) => {
+        if (pid === process.pid) {
+          reads.self += 1;
+          return `0::${self}\n`;
+        }
+        return path === null ? null : `0::${path}\n`;
+      },
       readStat: (pid) => `${pid} (${name}) S 1 ${pgid()} ${pgid()} 0 -1`,
       reads,
     };
@@ -422,7 +434,7 @@ describe("a process of the job's group outside the slice", () => {
       lasting(dir, 0.4),
       new EventEmitter(),
       (line) => said.push(line),
-      { escapeCheckMs: 20, proc, scope: emptyScope, slice: SLICE },
+      { escapeCheckMs: 20, platform: "linux", proc, scope: emptyScope, slice: SLICE },
     );
     expect(end.code).toBe(0);
     expect(said).toEqual([lineFor(groupOf(dir)(), "run-r42.scope")]);
@@ -433,6 +445,7 @@ describe("a process of the job's group outside the slice", () => {
     const said: string[] = [];
     await spawnAndWait(lasting(dir, 0.3), new EventEmitter(), (line) => said.push(line), {
       escapeCheckMs: 20,
+      platform: "linux",
       proc: fakeProc(memberOf(dir), groupOf(dir), OUTSIDE),
       scope: emptyScope,
     });
@@ -450,6 +463,7 @@ describe("a process of the job's group outside the slice", () => {
       const said: string[] = [];
       await spawnAndWait(lasting(dir, 0.3), new EventEmitter(), (line) => said.push(line), {
         escapeCheckMs: 20,
+        platform: "linux",
         proc: fakeProc(memberOf(dir), groupOf(dir), path),
         scope: emptyScope,
         slice: SLICE,
@@ -458,11 +472,59 @@ describe("a process of the job's group outside the slice", () => {
     }
   });
 
+  test("a nested job, whose wrapper already runs in the slice, is checked with no scope of its own", async () => {
+    const dir = tempDir("escape");
+    const said: string[] = [];
+    const inside = `${MANAGER}/${SLICE}/run-r1.scope`;
+    const proc = fakeProc(memberOf(dir), groupOf(dir), OUTSIDE, "sleep", inside);
+    await spawnAndWait(lasting(dir, 0.4), new EventEmitter(), (line) => said.push(line), {
+      escapeCheckMs: 20,
+      platform: "linux",
+      proc,
+      scope: null,
+      slice: SLICE,
+    });
+    expect(said).toEqual([lineFor(groupOf(dir)(), "run-r42.scope")]);
+    // The wrapper's own cgroup is read once for the job, not at every look.
+    expect(proc.reads.self).toBe(1);
+  });
+
+  test("no scope and a wrapper outside the slice: no look at all", async () => {
+    const dir = tempDir("escape");
+    const proc = fakeProc(memberOf(dir), groupOf(dir), OUTSIDE);
+    await spawnAndWait(lasting(dir, 0.3), new EventEmitter(), undefined, {
+      escapeCheckMs: 20,
+      platform: "linux",
+      proc,
+      scope: null,
+      slice: SLICE,
+    });
+    expect(proc.reads.pids).toBe(0);
+  });
+
+  test("the job's own process, still where the wrapper started it, is not an escape", async () => {
+    // systemd-run puts itself in the scope only after it starts: until then the job's first
+    // process shares the caller's cgroup, outside the slice.
+    const dir = tempDir("escape");
+    const said: string[] = [];
+    const proc = fakeProc(memberOf(dir), groupOf(dir), CALLER);
+    await spawnAndWait(lasting(dir, 0.3), new EventEmitter(), (line) => said.push(line), {
+      escapeCheckMs: 20,
+      platform: "linux",
+      proc,
+      scope: emptyScope,
+      slice: SLICE,
+    });
+    expect(proc.reads.pids).toBeGreaterThan(0);
+    expect(said).toEqual([]);
+  });
+
   test("a slice whose name only ends the same is another slice", async () => {
     const dir = tempDir("escape");
     const said: string[] = [];
     await spawnAndWait(lasting(dir, 0.3), new EventEmitter(), (line) => said.push(line), {
       escapeCheckMs: 20,
+      platform: "linux",
       proc: fakeProc(memberOf(dir), groupOf(dir), `${MANAGER}/my_${SLICE}/x.scope`),
       scope: emptyScope,
       slice: SLICE,
@@ -482,6 +544,7 @@ describe("a process of the job's group outside the slice", () => {
     for (const proc of [noStat, noCgroup]) {
       await spawnAndWait(lasting(dir, 0.2), new EventEmitter(), (line) => said.push(line), {
         escapeCheckMs: 20,
+        platform: "linux",
         proc,
         scope: emptyScope,
         slice: SLICE,
@@ -526,6 +589,7 @@ describe("a process of the job's group outside the slice", () => {
       const proc = fakeProc(memberOf(dir), groupOf(dir), OUTSIDE);
       await spawnAndWait(lasting(dir, 0.3), new EventEmitter(), undefined, {
         escapeCheckMs: 20,
+        platform: "linux",
         proc,
         slice: SLICE,
         ...options,
@@ -540,6 +604,7 @@ describe("a process of the job's group outside the slice", () => {
     const proc = fakeProc(memberOf(dir), groupOf(dir), `${MANAGER}/${SLICE}/x.scope`);
     await spawnAndWait(lasting(dir, 0.2), new EventEmitter(), undefined, {
       escapeCheckMs: 20,
+      platform: "linux",
       proc,
       scope: emptyScope,
       slice: SLICE,
@@ -573,7 +638,15 @@ describe("a process of the job's group outside the slice", () => {
       ],
       new EventEmitter(),
       (line) => said.push(line),
-      { escapeCheckMs: 20, killWaitMs: 2_000, leftoverGraceMs: 100, proc, scope, slice: SLICE },
+      {
+        escapeCheckMs: 20,
+        killWaitMs: 2_000,
+        leftoverGraceMs: 100,
+        platform: "linux",
+        proc,
+        scope,
+        slice: SLICE,
+      },
     );
     expect(end).toEqual({ code: 0, leftovers: true, sentOn: false, signal: null });
     expect(isRunning(worker())).toBe(false);

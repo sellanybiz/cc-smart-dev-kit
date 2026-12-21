@@ -260,13 +260,14 @@ describe.if(LIVE)("the real systemd user manager (CC_SMART_DEV_KIT_LIVE_SYSTEMD=
 
   // A wrapper that starts its own scope (`systemd-run --user --scope`, no `--slice`) puts its
   // command in a scope beside the slice: no cap holds it. It stays in the job's process group, so
-  // the check finds it, and the leftover stop ends it with the job.
+  // the check finds it, and the leftover stop ends it with the job. The scope is named with the
+  // test's prefix, so the sweep after the tests stops it if a failed test leaves it.
   test("a scope the job starts outside the slice is warned about once, and ends with the job", async () => {
     const pidFile = join(tempDir("live-escape"), "worker");
     const start = limited(settings(90, 90), [
       "sh",
       "-c",
-      `systemd-run --user --scope --quiet -- sleep 30 & echo $! > "${pidFile}"; sleep 3`,
+      `systemd-run --user --scope --quiet --unit=${prefix}_escape -- sleep 30 & echo $! > "${pidFile}"; sleep 3`,
     ]);
     const said: string[] = [];
     const { end } = await ran(start, {
@@ -278,7 +279,7 @@ describe.if(LIVE)("the real systemd user manager (CC_SMART_DEV_KIT_LIVE_SYSTEMD=
     expect(said).toHaveLength(2);
     expect(said[0]).toMatch(
       new RegExp(
-        `^process ${worker} \\(sleep\\) runs in run-[\\w-]+\\.scope, outside the heavy jobs' memory cap and CPU quota, until the job ends: a wrapper that starts its own systemd scope should pass --slice=${SLICE}, or run without a scope of its own$`,
+        `^process ${worker} \\(sleep\\) runs in ${prefix}_escape\\.scope, outside the heavy jobs' memory cap and CPU quota, until the job ends: a wrapper that starts its own systemd scope should pass --slice=${SLICE}, or run without a scope of its own$`,
       ),
     );
     expect(said[1]).toBe("the job left processes running: stopping them, so its memory is free");
