@@ -70,11 +70,19 @@ a script file"). Its quoted-word cases stay as they are (see Approach, 1).
    word, as `"$@"` runs it: `bash x.sh "npx tsc --noEmit"` still runs no heavy kind (the pinned
    cases stand), and `bash x.sh npx tsc --noEmit` is a tsc run. A found run from there is marked
    `compound: true`: the script may do more than the run it is given, so such a line is never
-   light.
+   light. **Only when the script runs its arguments** (review round 1, the person's choice,
+   2026-12-22): its text, read with `scriptText` and scanned with the shell reader, has a step
+   whose command word, past the prefixes `invocationOf` strips, is `"$@"`, `$@`, `"${@}"`, `$*`
+   or `"$*"`. A script that does not (it takes mode words: `./release.sh vitest`), a binary
+   (`/usr/bin/pkill vitest`), or a file that cannot be read gives null, as in 7.1.1: its words
+   are not a command.
 3. **A script that queues itself.** A new injected reader `scriptText(folder, path)` on
    `ScriptSource` gives the file's text, or null. Its body is scanned without `all`; when it runs
    `job run` (`isJobRun`), the walk is `queued` and the arguments are not read. Unreadable (null)
-   means not queued. The file reader is `hookText`'s logic moved to one home
+   means not queued. The body is read before the arguments, whatever they hold, so a script that
+   forwards `"$@"` to a second script that queues itself is queued too (depth-limited, as the
+   reader's nesting is), and a computed program followed by `job run` (`"$KIT" job run …`)
+   counts as queued. The file reader is `hookText`'s logic moved to one home
    (`src/jobs/script-file.ts`: `readScriptText(file)`), used by `git-hooks.ts` and by
    `diskWeightSource`; `hookDecision` passes it to the classifier with its `scriptsIn`.
 4. **The route's every-command walk** (`all`) gets a `Run.wrapperOk` flag. Off (as
@@ -86,9 +94,17 @@ a script file"). Its quoted-word cases stay as they are (see Approach, 1).
    `routableLine` does), then the `all` walk with `wrapperOk` on. It gives the kind, the heavy
    part and the filters only when the walk passes, a wrapper was seen, and `runWeight` says heavy.
    `jobRoute` asks it **before** `mixedLineDenial`: the hook then denies in every mode, naming the
-   heavy run, the script, the exact line to send (`jobRunCommand(kind, heavy, routedShell(env))`,
-   the rewrite's own builder, then the filters, outside, as `routeHeavyCommand` writes them), and
-   the timeout line `routeDenial` gives. `mixedHeavyLine` walks with `wrapperOk` on too, so its
+   heavy run, the script, the exact line to send, and the timeout line `routeDenial` gives.
+   **The named line keeps the script in front** (review round 1, the person's choice,
+   2026-12-22): the line as written, with the kit's `job run --kind <kind> --` words put before
+   the script's first argument, so `bash peak.sh bun run lint:typed | tail` becomes
+   `bash peak.sh "$HOME/.local/bin/cc-smart-dev-kit" job run --kind lint:typed -- bun run lint:typed | tail`.
+   The script stays the line's own program, so the person's deny, ask and allow rules match it
+   exactly as they matched the raw line; only the heavy words wait for a slot. (Naming
+   `job run -- bash peak.sh …` instead, the rewrite's own form, would hide the script from those
+   rules: Claude Code matches a rule against the line's first command, past assignments and its
+   own short list of wrappers only.) The script's step then has a `job run` line as its
+   arguments, so the route leaves the named line alone. `mixedHeavyLine` walks with `wrapperOk` on too, so its
    `stray` is the real other command (`bash x.sh tsc && git status` is refused as a mix naming
    `git status`, never queued whole, never blamed on the wrapper). The queued line the session
    then sends runs `job run`, so the route leaves it alone (`isJobRun`).
@@ -155,9 +171,10 @@ behaviour), `CHANGELOG.md`, `plugin/dist/`.
 - **Shell options before the file** (`bash -e -o pipefail x.sh tsc`): the valued options are
   stepped over; `bash -O extglob x.sh tsc` too. An unknown option starting with `-` is a flag.
 - **No arguments** (`bash x.sh`, `./x.sh`): nothing to read; unchanged.
-- **Arguments that are not a command** (`./deploy.sh build prod`): `build` matches no tool — null.
-  A plain word that is a tool name (`./release.sh vitest`) is read as a vitest run: the cost is
-  a refusal naming the queued line, never a crash. Accepted (the person's choice).
+- **Arguments that are not a command** (`./deploy.sh build prod`, `./release.sh vitest`): the
+  script does not run `"$@"`, so its words are not read — null. A script that shifts off a mode
+  word before `"$@"` (`./x.sh fast tsc`) is read whole: `fast` is no tool — null (a miss,
+  written in `docs/jobs.md`).
 - **Wrapper that queues itself** (`bash scripts/ci/run-queued.sh tsc -- bun run tsc`): body runs
   `job run` → queued → no refusal, no hook queue, no nesting off Linux.
 - **Script file missing or unreadable, binary, or larger than the cap**: not queued; arguments read.
