@@ -1323,10 +1323,17 @@ describe("a package script is classified by its body", () => {
       "sh /home/user/.local/bin/cc-smart-dev-kit",
       "/opt/plugin/bin/cc-smart-dev-kit-bun.sh /opt/plugin/dist/cli.js",
     ]) {
-      // A heavy command beside the queue's own line: the line that queues itself decides.
-      const line = `bun test && ${kit} job run --kind tsc -- tsc --noEmit`;
-      expect([line, runWeight(line, DEFAULT_KINDS, none)]).toEqual([line, { weight: "none" }]);
+      // The queue's own line holds its run alone: it asks nothing, and hides no run beside it.
+      const alone = `${kit} job run --kind tsc -- tsc --noEmit`;
+      expect([alone, runWeight(alone, DEFAULT_KINDS, none)]).toEqual([alone, { weight: "none" }]);
+      expect([alone, classifyRoutableLine(alone, DEFAULT_KINDS, none)]).toEqual([alone, null]);
+      const line = `bun test && ${alone}`;
+      expect([line, runWeight(line, DEFAULT_KINDS, none)]).toEqual([
+        line,
+        { kind: "test:run", weight: "heavy" },
+      ]);
       expect([line, classifyRoutableLine(line, DEFAULT_KINDS, none)]).toEqual([line, null]);
+      // A git hook holds the whole text, which no split helps: it stays direct.
       expect([line, classifyUnqueuedHeavy(line, DEFAULT_KINDS, none)]).toEqual([line, null]);
     }
     // Another `job` command of the kit queues nothing: a heavy command beside it is still heavy.
@@ -1343,14 +1350,14 @@ describe("a package script is classified by its body", () => {
     });
   });
 
-  // The guards' recogniser leans toward yes (a guard asks or denies on it), and the queued flag
+  // The guards' recogniser leans toward yes (a guard asks or denies on it), and the queued mark
   // shares it: another tool whose bundle is a `dist/cli.js` with a `job run` command reads as the
-  // kit, so the heavy line beside it runs without the queue. A missed queue, never a guard: one
-  // recogniser for both (hooks-guards.md) is worth that.
-  test("another tool's dist/cli.js job run reads as the kit's own: a missed queue, by design", () => {
+  // kit, so that command is read as queued. A missed queue for that command, never a guard: one
+  // recogniser for both (hooks-guards.md) is worth that. The heavy run beside it is still heavy.
+  test("another tool's dist/cli.js job run reads as the kit's own: a missed queue for that command only", () => {
     const none = weightSourceOf({ "/repo": {} });
     const line = "tsc --noEmit && bun node_modules/other-tool/dist/cli.js job run nightly";
-    expect(runWeight(line, DEFAULT_KINDS, none)).toEqual({ weight: "none" });
+    expect(runWeight(line, DEFAULT_KINDS, none)).toEqual({ kind: "tsc", weight: "heavy" });
     expect(classifyUnqueuedHeavy(line, DEFAULT_KINDS, none)).toBeNull();
   });
 
@@ -2504,11 +2511,13 @@ describe("mixedHeavyLine: heavy work beside commands that are not glue", () => {
     expect(mixed("bun test; git status --short")).toEqual({
       kind: "test:run",
       other: "git status --short",
+      queued: false,
       run: "bun test",
     });
     expect(mixed("echo start; bunx tsc --noEmit && git commit -m x")).toEqual({
       kind: "tsc",
       other: "git commit -m x",
+      queued: false,
       run: "bunx tsc --noEmit",
     });
   });
@@ -2518,6 +2527,7 @@ describe("mixedHeavyLine: heavy work beside commands that are not glue", () => {
     expect(mixed("bun run check && claude plugin validate plugin --strict", check)).toEqual({
       kind: "tsc",
       other: "claude plugin validate plugin --strict",
+      queued: false,
       run: "bun run check",
     });
   });
@@ -2534,6 +2544,7 @@ describe("mixedHeavyLine: heavy work beside commands that are not glue", () => {
     expect(mixed("printf 'bunx tsc --noEmit\\nrm -rf x' | sh")).toEqual({
       kind: "tsc",
       other: "sh",
+      queued: false,
       run: null,
     });
     expect(mixed("bun test; printf 'bunx tsc --noEmit' | sh")?.run).toBe("bun test");
@@ -2571,6 +2582,7 @@ describe("mixedHeavyLine: heavy work beside commands that are not glue", () => {
     expect(mixed("bun run check && git status", mixedBody)).toEqual({
       kind: "tsc",
       other: "git status",
+      queued: false,
       run: "bun run check",
     });
   });
@@ -2584,6 +2596,7 @@ describe("mixedHeavyLine: heavy work beside commands that are not glue", () => {
     expect(mixed("bun run lint && bun test", lint)).toEqual({
       kind: "test:run",
       other: "bun run lint",
+      queued: false,
       run: "bun test",
     });
     expect(mixed("bun test && bun run lint", lint)?.other).toBe("bun run lint");
@@ -2593,6 +2606,7 @@ describe("mixedHeavyLine: heavy work beside commands that are not glue", () => {
     expect(mixed("bun run format; bun run typecheck; git diff --stat", format)).toEqual({
       kind: "tsc",
       other: "bun run format",
+      queued: false,
       run: "bun run typecheck",
     });
     // Alone, it holds no heavy work: nothing to refuse.
@@ -2651,7 +2665,6 @@ describe("wrappedHeavyLine: heavy work handed to a script file", () => {
       kind: "tsc",
       wrapper: "./x.sh tsc",
     });
-    expect(wrapped("bash x.sh tsc && bun test")?.kind).toBe("tsc");
   });
 
   test("the place is the script's first argument, as the line wrote it", () => {
@@ -2674,14 +2687,14 @@ describe("wrappedHeavyLine: heavy work handed to a script file", () => {
     expect(wrapped("echo go && timeout 5 ./x.sh tsc")?.wrapper).toBe("timeout 5 ./x.sh tsc");
   });
 
-  test("the kind is the wrapper's own run, not the first heavy run of the line", () => {
-    expect(wrapped("bunx tsc --noEmit && ./b.sh vitest run")).toEqual({
-      filters: "",
-      heavy: "bunx tsc --noEmit && ./b.sh vitest run",
-      insertAt: 28,
-      kind: "test:run",
-      wrapper: "./b.sh vitest run",
-    });
+  // The named line would leave the other run raw, so the mix refusal names the parts instead.
+  test("a wrapper beside another heavy run of the line is no wrapped line, in either order", () => {
+    expect(wrapped("tsc --noEmit && ./b.sh vitest run")).toBeNull();
+    expect(wrapped("./b.sh vitest run && tsc --noEmit")).toBeNull();
+    expect(wrapped("tsc && ./b.sh tsc")).toBeNull();
+    expect(wrapped("bash x.sh tsc && bun test")).toBeNull();
+    expect(wrapped("./b.sh tsc && ./b.sh tsc")).toBeNull();
+    expect(wrapped("./b.sh tsc; ./b.sh vitest run")).toBeNull();
   });
 
   test("not a wrapped line: nothing handed to a script, or a command beside it that is not glue", () => {
@@ -2777,6 +2790,7 @@ describe("mixedHeavyLine: a wrapper script beside other commands", () => {
     expect(mixed("bash x.sh tsc && git status")).toEqual({
       kind: "tsc",
       other: "git status",
+      queued: false,
       run: "bash x.sh tsc",
     });
     expect(mixed("git status; ./x.sh bunx vitest run")?.other).toBe("git status");
@@ -2796,10 +2810,65 @@ describe("mixedHeavyLine: a wrapper script beside other commands", () => {
     expect(mixed("./x.sh bash -c 'tsc && rm x'")).toEqual({
       kind: "tsc",
       other: "rm x",
+      queued: false,
       run: "./x.sh bash -c 'tsc && rm x'",
     });
     expect(mixed("sudo tsc")).toBeNull();
     expect(mixed("bash -c 'tsc && rm x'")?.other).toBe("rm x");
+  });
+
+  test("a wrapper beside another heavy run is a mix: each part goes on its own line", () => {
+    expect(mixed("tsc --noEmit && ./b.sh vitest run")).toEqual({
+      kind: "tsc",
+      other: "./b.sh vitest run",
+      queued: false,
+      run: "tsc --noEmit",
+    });
+    expect(mixed("./b.sh vitest run && tsc --noEmit")).toEqual({
+      kind: "test:run",
+      other: "tsc --noEmit",
+      queued: false,
+      run: "./b.sh vitest run",
+    });
+    expect(mixed("bash x.sh tsc && bun test")?.other).toBe("bun test");
+    expect(mixed("./b.sh tsc && ./b.sh tsc")?.other).toBe("./b.sh tsc");
+    // Each part, sent on its own line, is one the route takes or names.
+    for (const part of ["tsc --noEmit", "./b.sh vitest run"]) {
+      expect(mixed(part)).toBeNull();
+    }
+  });
+
+  test("the named line of a wrapper beside heavy work still names the heavy run, and is a mix", () => {
+    const named =
+      'tsc --noEmit && ./b.sh "$HOME/.local/bin/cc-smart-dev-kit" job run --kind test:run -- vitest run';
+    const line = mixedHeavyLine(named, DEFAULT_KINDS, read());
+    expect(line?.kind).toBe("tsc");
+    expect(line?.run).toBe("tsc --noEmit");
+    expect(line?.queued).toBe(true);
+    expect(wrappedHeavyLine(named, DEFAULT_KINDS, read())).toBeNull();
+    expect(runWeight(named, DEFAULT_KINDS, read())).toEqual({ kind: "tsc", weight: "heavy" });
+    // The queued wrapper alone asks nothing: the named line of a lone wrapper stays silent.
+    const alone =
+      './b.sh "$HOME/.local/bin/cc-smart-dev-kit" job run --kind test:run -- vitest run';
+    expect(mixedHeavyLine(alone, DEFAULT_KINDS, read())).toBeNull();
+    expect(runWeight(alone, DEFAULT_KINDS, read())).toEqual({ weight: "none" });
+    expect(wrappedHeavyLine(alone, DEFAULT_KINDS, read())).toBeNull();
+  });
+
+  test("a queued command hides no heavy run beside it: the line is a mix, naming the queued command", () => {
+    const queued = '"$HOME/.local/bin/cc-smart-dev-kit" job run --kind tsc -- tsc';
+    expect(mixed(`${queued} && bun test`)).toEqual({
+      kind: "test:run",
+      other: queued,
+      queued: true,
+      run: "bun test",
+    });
+    expect(mixed(`bun test && ${queued}`)?.other).toBe(queued);
+    // Only the queue's own words, with a cd, glue or a filter: nothing to split.
+    expect(mixed(`cd app && ${queued} 2>&1 | tail -5`)).toBeNull();
+    expect(mixed(`FOO=1 ${queued}; echo done`)).toBeNull();
+    // A light run beside a queued one is light: no mix.
+    expect(mixed(`${queued} && tsc --version`)).toBeNull();
   });
 
   test("a wrapper that queues itself is a command of its own: the rest of the line is judged as at base", () => {
@@ -2807,6 +2876,7 @@ describe("mixedHeavyLine: a wrapper script beside other commands", () => {
       {
         kind: "test:run",
         other: "./q.sh tsc -- tsc --noEmit",
+        queued: false,
         run: "bun test",
       },
     );

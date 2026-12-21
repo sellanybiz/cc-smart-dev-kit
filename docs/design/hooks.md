@@ -882,7 +882,7 @@ would not wait for a slot. So the hook denies the call, and the reason names the
 other command and says to run the heavy command on its own line. The refusal is asked only when the
 route gave no queue command, and before the git prefix, so a heavy run never sits raw beside a git
 command. It is a deny whoever is away: the session reads the fix and retries, and nothing is
-parked. A light run, a watch run, a line that queues itself, and a line whose other command sits in
+parked. A light run, a watch run, a line whose heavy runs are all queued already (one queued command hides no other heavy run: `job run -- tsc && bun test` is a mix), and a line whose other command sits in
 a package script's body are no mix. A `<pm> run <script>` that is the line's own command, whose
 body runs heavy work, is queued whole even when a command that is not heavy work comes first in
 the body (`next typegen && tsc --noEmit`). A body that never ends, runs in the background or as
