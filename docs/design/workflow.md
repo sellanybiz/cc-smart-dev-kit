@@ -755,8 +755,9 @@ the local run would have caught.
 - **One push per plan.** Phases merge into the plan branch locally. The branch is pushed after
   the review, its fixes and the full check, right before the pull request opens, so the first run
   is on finished work. The cost: until then the plan is on one machine. So the person can ask for
-  an earlier push, and on a machine that will not last (a cloud session) Claude asks them once. It
-  never pushes unreviewed work by itself: `reviewBeforePush` stands.
+  an earlier push, and on a machine that will not last (a cloud session) Claude asks them once, when
+  the build starts. It never pushes unreviewed work by itself: `reviewBeforePush` stands, so a pull
+  request stacked on an unfinished plan waits.
   An overlap is caught up with a merge, never a rebase: new commit ids break the stack proof
   (`src/tasks/stack-proof.ts`) and, once an issue is marked, drop its `Fixes` line.
 - **After a pull request opens: batch, check, push once.** A push before the pull request opens

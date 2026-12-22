@@ -24,7 +24,8 @@ describes: plan, phase tasks, steps. The phase description is its complete brief
 brief or progress file.
 
 Work on the plan branch in its worktree. Read `cc-smart-dev-kit workflow show` before git
-side effects. Record the plan's starting commit (`base`) and its `branch` on its task, in every
+side effects; on a cloud session, `/cc-smart-dev-kit:commit` § Pushing has one question to ask
+now. Record the plan's starting commit (`base`) and its `branch` on its task, in every
 mode: `herdr plans` judges a blocker's merge and a held plan's files from them, and a stacked
 plan's proof (`/cc-smart-dev-kit:plan-task` § 5). Check each phase's files, contracts and
 blockers. Set `blocked_by` only for a real dependency or a shared file; disjoint phases run
@@ -142,7 +143,7 @@ export names the phase added: two parallel phases that exported one name show up
 copy does not (§ 6's reuse track looks for it). Close all blocking steps (done with evidence,
 dropped with a note), then `task_done` the phase with its commits, checks and evidence; it
 refuses when the recorded branch has no commit past its base or is not in the plan branch.
-Do not push after a phase (`/cc-smart-dev-kit:commit` § Pushing). In the turn you close one,
+Do not push after a phase, unless the person asked for it (`/cc-smart-dev-kit:commit` § Pushing). In the turn you close one,
 start every phase this unblocked (the close answer lists it as "now ready"); do not wait for
 unrelated agents.
 
@@ -233,7 +234,7 @@ plan's pull request names the plans its notes name and the shared files; a plan 
 same.
 
 Once the review and the full check pass, push the plan branch. With `allowPush` off, ask the
-person once, and name the plan's later fix pushes in that question so one yes covers them.
+person once, and name the later pushes of this plan in that question so one yes covers them.
 
 For each GitHub issue a phase's task names as fixed, once that push has succeeded, run
 `cc-smart-dev-kit issue mark-fixed --issue <n> --base <plan branch> --branch <phase branch>

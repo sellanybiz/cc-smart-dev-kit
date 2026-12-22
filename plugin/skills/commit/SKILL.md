@@ -158,16 +158,17 @@ the background.
 - **One push per plan.** A planned build pushes the plan branch once, when the plan's review,
   its fixes and the full check are done, just before its pull request opens. Phases merge
   locally, so until then the work is on this machine alone. Push earlier only when the person
-  asks, or when a pull request stacked on it is about to open. On a machine that will not last (a
-  cloud session), ask the person once, at the start, whether to push early. An early push opens no
-  pull request unless they asked for one.
+  asks; a pull request stacked on this plan waits for that push. On a machine that will not last (a
+  cloud session), ask the person once, when the build starts, whether to push after each merged
+  phase; with nobody to ask, keep the work local and record that. An early push opens no pull
+  request unless they asked for one.
 - **Before the pull request opens,** a push costs no CI only where CI runs on pull requests and
   the default branch alone: read the project's CI triggers before you treat it as free.
 - **After it opens,** a push can start a CI run. Collect every fix of a round (review findings, a
   CI failure, a late finding), commit them, run the full check locally
   (`/cc-smart-dev-kit:verify-change` § 4), then push once. Never one push for each finding.
 - **A draft while work is still coming.** A pull request that opens before its work is complete
-  (the person asks to see it, a stack needs it) opens as a draft, whatever `openPr` says. Its
+  (the person asks to see it) opens as a draft, whatever `openPr` says. Its
   pushes cost the same unless the project's CI skips drafts. When the work is done and checked,
   `openPr` decides the end: `ready`, mark it ready, once; else leave it a draft and tell the person.
 - **No paid red run.** Never push a commit until the full check has passed on that exact

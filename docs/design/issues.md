@@ -20,7 +20,7 @@ the release list (GI2), and the markers the kit trusts (GI4). The research behin
 | `enabled` | `true` | The kit may file issues in the project's repository. On by default since 5.0.0; set it `false` to stop. |
 | `allowPublic` | `false` | It may also file in a **public** repository. A second yes, because everyone reads an issue there. |
 | `foundLabel` | `kit:found` | On every issue the kit files; how it finds the one a fingerprint already filed. |
-| `fixedLabel` | `fixed-unreleased` | An issue whose fix is merged and not released (§ Resolved when it ships). |
+| `fixedLabel` | `fixed-unreleased` | An issue whose fix ships and is not released yet (§ Resolved when it ships). |
 | `readyLabel` | `kit:ready` | An issue a person chose to have built. Only a person adds it. None of the kit's commands adds it: `issue file` refuses it as a `--label`, the three labels must differ (below), and the kit never rewrites the body of an issue that carries it. No command starts work from it since 2.0. |
 | `watch`, `watchMinutes` | | Accepted and ignored since 2.0: nothing reads them, so an older file still loads. |
 

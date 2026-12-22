@@ -10,7 +10,8 @@ Claude now spends fewer CI runs by design. These are instructions, not a hook: n
 - **One push per plan.** Claude used to push a plan's branch after every phase. Now the phases
   merge locally, and the branch is pushed once: after the review, its fixes and the full check,
   right before the pull request opens. Until then the work is only on your machine; ask for an
-  earlier push when you want a copy on GitHub. In a cloud session, Claude asks you once.
+  earlier push when you want a copy on GitHub. In a cloud session, Claude asks you once,
+  when the build starts. A pull request stacked on a plan waits for that plan's push.
 - **A draft while work is still coming.** A pull request that opens before its work is done is a
   draft, whatever `openPr` says. When the work is done, Claude marks it ready once if `openPr` is
   `ready`, and else leaves that to you.

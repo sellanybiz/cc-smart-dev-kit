@@ -2990,7 +2990,7 @@ ship point: the end of the turn that finishes your request, or when you say ship
 or one that carries a reviewed change set, gets a new branch from the default branch for them). The
 follow-up child ships at the same point. A plan is pushed once, after its review and the full check,
 right before its pull request opens; until then it is on your machine alone, and you can ask for an
-earlier push (on a cloud session Claude asks you once). Once a pull request is open, a round of fixes is collected,
+earlier push (in a cloud session Claude asks you once, when the build starts). Once a pull request is open, a round of fixes is collected,
 checked locally and pushed once. A pull request opened before its work is done is a draft, whatever
 `openPr` says; when the work is done, `openPr` decides whether Claude marks it ready or leaves that
 to you. Finished work is pushed only after the full check passed on it. A project that pays for CI
