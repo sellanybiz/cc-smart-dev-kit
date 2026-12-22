@@ -207,6 +207,9 @@ function gitEnv(base) {
   return env;
 }
 
+// src/machine/proc.ts
+var START_TIME_INDEX = 22 - 3;
+
 // src/setup/file-mode.ts
 import { chmodSync, fchmodSync } from "fs";
 function failureIsFatal(platform) {
@@ -554,7 +557,7 @@ import { dirname as dirname5, join as join7 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.1.1",
+  version: "7.2.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -571,7 +574,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "8047bc3012dcf7cf78dfffc30d96db092ab76a545c2160352ad46e95e901b4e6";
+var PARSER_FINGERPRINT = "bb9cffc1d4f34324c86e0b39b27cb400163b1c4a971780cc8392f43f4fcf149a";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -889,13 +892,15 @@ var KIT_BUNDLE = /(?:^|[\\/])(?:dist|entries)[\\/](?:cli|portal)\.(?:js|ts)$/;
 function isKitWord(word) {
   return programName(word) === COMMAND || KIT_BUNDLE.test(word);
 }
-function kitArguments(program, args) {
+function kitArguments(program, args, computed = false) {
   if (programName(program) === COMMAND)
     return [...args];
   if (INERT.has(program))
     return null;
   const at = args.findIndex(isKitWord);
-  return at === -1 ? null : args.slice(at + 1);
+  if (at !== -1)
+    return args.slice(at + 1);
+  return computed && args[0] === "job" && args[1] === "run" ? [...args] : null;
 }
 
 // src/shell/powershell.ts
@@ -923,7 +928,7 @@ var SINGLE = { bash: "'", powershell: "'\u2018\u2019\u201A\u201B" };
 var DOUBLE = { bash: '"', powershell: '"\u201C\u201D\u201E' };
 var oneOf = (chars, char) => char !== "" && chars.includes(char);
 var CONTINUATION = {
-  bash: /\\[ \t]*\r?\n/y,
+  bash: /\\\r?\n/y,
   powershell: /`[ \t]*\r?\n/y
 };
 var SEPARATORS = new Set([`
@@ -944,6 +949,20 @@ function braceSubstitutionClose(text, from) {
   });
   return read.open ? -1 : from + read.end;
 }
+function bracesReserved(current) {
+  if (current.trim() === "" || current.trimEnd().endsWith(" ]]"))
+    return true;
+  return !/[$`]/.test(current) && wordsOf(current).every((word) => BEFORE_BRACE.has(word));
+}
+function definesFunction(current, separator, empty) {
+  if (!`({\r
+`.includes(separator) || /[$`=]/.test(current))
+    return false;
+  const words = wordsOf(current);
+  const from = words.findIndex((word) => !KEYWORDS.has(word));
+  const own = from === -1 ? [] : words.slice(from);
+  return own[0] === "function" ? own.length === 2 : own.length === 1 && empty;
+}
 function lex(text, options) {
   const { blind, dialect, join } = options;
   const bash = dialect === "bash";
@@ -955,13 +974,38 @@ function lex(text, options) {
   const expanded = [];
   const groups = [];
   const starts = [];
+  const functions = [];
+  const joins = [];
   let group = options.outer ?? null;
   const enterGroup = (array = false) => {
     group = { depth: (group?.depth ?? 0) + 1, outer: group, ...array ? { array } : {} };
   };
   const leaveGroup = () => {
-    if (group !== (options.outer ?? null))
-      group = group?.outer ?? null;
+    if (group === (options.outer ?? null))
+      return;
+    const body = bodies.at(-1);
+    if (body?.brace === false && body.level === group)
+      closeBody();
+    group = group?.outer ?? null;
+  };
+  const bodies = [];
+  let functionBodies = 0;
+  let functionHeader = false;
+  let functionLost = false;
+  const openBody = (brace) => {
+    bodies.push({ brace, level: group, ofFunction: functionHeader });
+    if (functionHeader)
+      functionBodies++;
+    functionHeader = false;
+  };
+  const closeBody = () => {
+    if (bodies.pop()?.ofFunction === true)
+      functionBodies--;
+  };
+  const closeBrace = () => {
+    const body = bodies.at(-1);
+    if (body?.brace === true && body.level === group)
+      closeBody();
   };
   const cases = [];
   const owed = [];
@@ -971,12 +1015,13 @@ function lex(text, options) {
   let afterPipe = false;
   let matching = null;
   let semicolons = null;
-  const push = (piece, from, filledIn = false, inner = group, start = null) => {
+  const push = (piece, from, filledIn = false, inner = group, start = null, inFunction = false) => {
     segments.push(piece);
     piped.push(from);
     expanded.push(filledIn);
     groups.push(inner);
     starts.push(start);
+    functions.push(inFunction || functionHeader || functionLost || functionBodies > 0);
   };
   function addInner(inner, body, filledIn = false) {
     const depth = (options.depth ?? 0) + 1;
@@ -991,7 +1036,7 @@ function lex(text, options) {
     if (read.unparsable)
       unparsable = true;
     for (let i = 0;i < read.segments.length; i++) {
-      push(read.segments[i] ?? "", read.piped[i] ?? null, filledIn || read.expanded[i] === true, read.groups[i] ?? outer);
+      push(read.segments[i] ?? "", read.piped[i] ?? null, filledIn || read.expanded[i] === true, read.groups[i] ?? outer, null, read.functions[i] === true);
     }
   }
   function skipBodies() {
@@ -1153,6 +1198,7 @@ function lex(text, options) {
     expanded.length = mark;
     groups.length = mark;
     starts.length = mark;
+    functions.length = mark;
     return raw;
   }
   function hereDocOpener() {
@@ -1194,6 +1240,12 @@ function lex(text, options) {
     if (!substitution.closed)
       open = true;
     return `\${${pipe}${substitution.raw}`;
+  }
+  function closesAtOnce() {
+    let end = at + 1;
+    while (isBlank(text.charAt(end)))
+      end++;
+    return text.charAt(end) === ")";
   }
   function isGroupBrace(char, wordStart) {
     if (char !== "{" && char !== "}")
@@ -1252,7 +1304,9 @@ function lex(text, options) {
         const continuation = CONTINUATION[dialect];
         continuation.lastIndex = at;
         if (continuation.test(text)) {
-          take(" ", true);
+          joins.push([at, continuation.lastIndex]);
+          if (!bash)
+            take(" ", true);
           at = continuation.lastIndex;
           continue;
         }
@@ -1383,6 +1437,13 @@ function lex(text, options) {
       }
       if (SEPARATORS.has(char) || isGroupBrace(char, wordStart) || blind && bash && char === "`" || blind && braceSubstitution()) {
         const pattern = !blind && bash ? casePattern(current, char, next) : false;
+        const emptyGroup = char === "(" && closesAtOnce();
+        if (functionHeader && current.trim() !== "") {
+          functionHeader = false;
+          functionLost = true;
+        } else if (bash && !pattern && definesFunction(current, char, emptyGroup)) {
+          functionHeader = true;
+        }
         push(current, afterPipe ? segments[segments.length - 1] ?? null : null, false, group, currentStart);
         afterPipe = char === "|";
         if (!pattern && closer === ")" && char === ")" && depth === 0) {
@@ -1400,10 +1461,16 @@ function lex(text, options) {
           braces++;
         if (closer === "}" && char === "}" && braces > 0)
           braces--;
-        if (!pattern && char === "(")
+        if (!pattern && char === "(") {
           enterGroup(bash && ARRAY_ASSIGNMENT.test(current));
-        else if (!pattern && char === ")")
+          if (functionHeader && !emptyGroup)
+            openBody(false);
+        } else if (!pattern && char === ")")
           leaveGroup();
+        else if (bash && char === "{" && (functionHeader || bracesReserved(current)))
+          openBody(true);
+        else if (bash && char === "}" && bracesReserved(current))
+          closeBrace();
         current = "";
         stdinShell = null;
         raw += char;
@@ -1415,6 +1482,9 @@ function lex(text, options) {
           skipBodies();
         currentStart = at;
         continue;
+      }
+      if (bash && char === "}" && wordStart && oneOf("<>", next) && bracesReserved(current)) {
+        closeBrace();
       }
       take(char, isBlank(char));
       at++;
@@ -1428,7 +1498,7 @@ function lex(text, options) {
     readBraceSubstitution(0);
   else
     read(null);
-  return { end: at, expanded, groups, open, piped, segments, starts, unparsable };
+  return { end: at, expanded, functions, groups, joins, open, piped, segments, starts, unparsable };
 }
 function shellSteps(command, { blindWhenOpen = false, dialect = "bash", joinLines = false } = {}) {
   const read = lex(command, { blind: false, dialect, join: joinLines });
@@ -1442,6 +1512,7 @@ function shellSteps(command, { blindWhenOpen = false, dialect = "bash", joinLine
       pipedFrom: chosen.piped[index] ?? null,
       ...chosen.groups[index] ? { subshell: chosen.groups[index] } : {},
       ...typeof start === "number" && !joinLines ? { start } : {},
+      ...chosen.functions[index] === true ? { inFunction: true } : {},
       text
     };
   });
@@ -1491,6 +1562,9 @@ var EXPANDS = {
   powershell: /[A-Za-z_0-9{(?$^:]/
 };
 function wordsWithFill(segment, dialect = "bash") {
+  return readWords(segment, dialect);
+}
+function readWords(segment, dialect, starts) {
   const bash = dialect === "bash";
   const escaper = ESCAPE[dialect];
   const single = SINGLE[dialect];
@@ -1499,19 +1573,28 @@ function wordsWithFill(segment, dialect = "bash") {
   const words = [];
   let word = "";
   let inWord = false;
+  let at = 0;
+  let wordStart = 0;
   let quoted = false;
   let filled = false;
   const end = () => {
-    if (inWord)
+    if (inWord) {
       words.push({ text: word, filled });
+      starts?.push(wordStart);
+    }
     word = "";
     inWord = false;
     quoted = false;
     filled = false;
   };
+  const begin = () => {
+    if (!inWord)
+      wordStart = at;
+    inWord = true;
+  };
   const add = (piece) => {
     word += piece;
-    inWord = true;
+    begin();
   };
   const startsExpansion = (after) => expands.test(after) || after === "" || /\s/.test(after) || after === escaper || oneOf(double, after);
   const addExpandable = (char, after) => {
@@ -1543,6 +1626,7 @@ function wordsWithFill(segment, dialect = "bash") {
   };
   let i = 0;
   while (i < segment.length) {
+    at = i;
     const char = segment.charAt(i);
     const next = segment.charAt(i + 1);
     if (/\s/.test(char)) {
@@ -1589,10 +1673,11 @@ function wordsWithFill(segment, dialect = "bash") {
       quoted = true;
       i = close + 1;
     } else if (bash && char === "$" && next === '"') {
+      begin();
       i++;
     } else if (oneOf(single, char)) {
       quoted = true;
-      inWord = true;
+      begin();
       i++;
       while (i < segment.length) {
         const inside = segment.charAt(i);
@@ -1609,7 +1694,7 @@ function wordsWithFill(segment, dialect = "bash") {
       i++;
     } else if (oneOf(double, char)) {
       quoted = true;
-      inWord = true;
+      begin();
       i++;
       while (i < segment.length) {
         const inside = segment.charAt(i);
@@ -1732,7 +1817,19 @@ function powershellParenClose(text, open) {
   }
   return -1;
 }
-var KEYWORDS = new Set(["!", "do", "done", "elif", "else", "fi", "if", "then", "until", "while"]);
+var KEYWORDS = new Set([
+  "!",
+  "do",
+  "done",
+  "elif",
+  "else",
+  "fi",
+  "if",
+  "then",
+  "until",
+  "while"
+]);
+var BEFORE_BRACE = new Set([...KEYWORDS, "-p", "coproc", "esac", "time"]);
 var ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 var CHANGE_DIR = new Set([
   "cd",
@@ -1804,7 +1901,7 @@ var WRAPPERS = {
     short: "ughpCDRTU"
   },
   taskset: { long: ["--cpu-list"], short: "c", skip: CPU_MASK },
-  time: { long: [], short: "" },
+  time: { long: ["--format", "--output"], short: "fo" },
   timeout: { long: ["--signal", "--kill-after"], short: "sk", skip: DURATION },
   unbuffer: { long: [], short: "" },
   xargs: {
@@ -1822,7 +1919,15 @@ var WRAPPERS = {
     short: "adEILnPs"
   }
 };
-var SHELLS = new Set(["bash", "dash", "fish", "ksh", "mksh", "sh", "zsh"]);
+var SHELLS = new Set([
+  "bash",
+  "dash",
+  "fish",
+  "ksh",
+  "mksh",
+  "sh",
+  "zsh"
+]);
 var CLAUDE_PACKAGE = /^@anthropic-ai\/claude-code(?:@[^/]*)?$/;
 var PACKAGE_RUNNERS = new Set(["bunx", "npx", "pnpx"]);
 function packageCommand(program, args) {
@@ -1974,7 +2079,8 @@ function invocationOf(words) {
     args: command?.args ?? list.slice(index + 1),
     computed: isComputedWord(first),
     prefix: [...list.slice(0, index), ...started?.prefix ?? []],
-    program: command?.program ?? program
+    program: command?.program ?? program,
+    word: first
   };
 }
 function isComputedWord(word) {
@@ -2088,9 +2194,13 @@ function startProcess(args) {
 }
 var START_PROCESS = "start-process";
 var WRITING_REDIRECTIONS = new Set([">", ">>", ">|", "&>", "&>>", "<>"]);
-function shellTakesStdin(args) {
+var VALUED_SHELL_OPTION = /^[-+][A-Za-z]*[oO]$/;
+var VALUED_SHELL_LONG_OPTIONS = new Set(["--init-file", "--rcfile"]);
+function shellArgsOf(args) {
+  let command = false;
   let stdin = false;
-  let scriptFile = false;
+  let optionsEnded = false;
+  let operand;
   for (let index = 0;index < args.length; index++) {
     const arg = args[index] ?? "";
     const redirection = REDIRECTION.exec(arg);
@@ -2101,57 +2211,33 @@ function shellTakesStdin(args) {
         stdin = true;
       continue;
     }
-    if (arg === "-") {
-      stdin = true;
+    if (operand !== undefined)
       continue;
-    }
-    if (arg.startsWith("--")) {
-      if (arg === "--init-file" || arg === "--rcfile")
+    if (!optionsEnded && (arg === "--" || arg === "-")) {
+      optionsEnded = true;
+    } else if (!optionsEnded && arg.startsWith("--")) {
+      if (VALUED_SHELL_LONG_OPTIONS.has(arg))
         index++;
-      continue;
-    }
-    if (isShort(arg) || arg.startsWith("+")) {
-      const letters = arg.replace(/^[-+]+/, "");
-      if (letters.includes("c"))
-        return false;
-      if (letters.includes("s"))
-        stdin = true;
-      if (letters === "o")
+    } else if (!optionsEnded && /^[-+]./.test(arg)) {
+      if (arg.startsWith("-")) {
+        command ||= arg.includes("c");
+        stdin ||= arg.includes("s");
+      }
+      if (VALUED_SHELL_OPTION.test(arg))
         index++;
-      continue;
+    } else {
+      operand = index;
     }
-    scriptFile = true;
   }
-  return stdin || !scriptFile;
+  return { command, operand, stdin };
+}
+function shellTakesStdin(args) {
+  const { command, operand, stdin } = shellArgsOf(args);
+  return !command && (stdin || operand === undefined);
 }
 function shellCommandString(args) {
-  let commandMode = false;
-  for (let index = 0;index < args.length; index++) {
-    const arg = args[index] ?? "";
-    if (arg === "--")
-      return commandMode ? args[index + 1] : undefined;
-    const redirection = REDIRECTION.exec(arg);
-    if (redirection !== null) {
-      if ((redirection[2] ?? "") === "")
-        index++;
-      continue;
-    }
-    if (arg.startsWith("--")) {
-      if (arg === "--init-file" || arg === "--rcfile")
-        index++;
-      continue;
-    }
-    if (/^[-+][A-Za-z]+$/.test(arg)) {
-      const letters = arg.slice(1);
-      if (arg.startsWith("-") && letters.includes("c"))
-        commandMode = true;
-      if (/[oO]$/.test(letters))
-        index++;
-      continue;
-    }
-    return commandMode ? arg : undefined;
-  }
-  return;
+  const { command, operand } = shellArgsOf(args);
+  return command && operand !== undefined ? args[operand] : undefined;
 }
 function readsStdinShell(segment) {
   const invocation = invocationOf(wordsOf(segment));
@@ -2481,9 +2567,16 @@ function parallelCommand(args) {
   const lines = [...new Set(parallelLines(args))];
   return lines.length === 0 ? undefined : lines.join(" ; ");
 }
-function jobRunArguments(program, args) {
-  const kit = kitArguments(program, args);
+function jobRunArguments(program, args, computed = false) {
+  const kit = kitArguments(program, args, computed);
   return kit !== null && kit[0] === "job" && kit[1] === "run" ? kit.slice(2) : null;
+}
+function queuedWords(program, args, computed = false) {
+  const queued = jobRunArguments(program, args, computed);
+  if (queued === null)
+    return null;
+  const dashes = queued.indexOf("--");
+  return dashes === -1 ? [] : queued.slice(dashes + 1);
 }
 function nestedCommand(program, args, pipedFrom = null) {
   if (SHELLS.has(program)) {
@@ -2525,11 +2618,8 @@ function afterCommandFlag(program, args, at, quote) {
   return job ?? args.slice(at + 1).join(" ");
 }
 function jobRunLine(program, args, quote = shellQuote) {
-  const queued = jobRunArguments(program, args);
-  if (queued === null)
-    return;
-  const dashes = queued.indexOf("--");
-  return dashes === -1 || dashes === queued.length - 1 ? undefined : queued.slice(dashes + 1).map(quote).join(" ");
+  const queued = queuedWords(program, args);
+  return queued === null || queued.length === 0 ? undefined : queued.map(quote).join(" ");
 }
 function nestedDialect(program) {
   return ["iex", "invoke-expression", "powershell", "pwsh"].includes(program) ? "powershell" : "bash";

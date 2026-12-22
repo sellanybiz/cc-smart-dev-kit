@@ -68,10 +68,17 @@ export function isKitWord(word: string): boolean {
  * The arguments of the kit command a program runs, or null when it runs none: the program
  * is the kit command, or has it among its arguments (`bun …/dist/cli.js workflow …`,
  * `find . -exec cc-smart-dev-kit … \;`) and is not one that only reads its arguments.
+ * `computed`: the program is worked out when the line runs (`"$KIT" job run …` in a script), so
+ * the words `job run` after it are the queue's own, and nothing else says it is the kit.
  */
-export function kitArguments(program: string, args: readonly string[]): string[] | null {
+export function kitArguments(
+  program: string,
+  args: readonly string[],
+  computed = false,
+): string[] | null {
   if (programName(program) === COMMAND) return [...args];
   if (INERT.has(program)) return null;
   const at = args.findIndex(isKitWord);
-  return at === -1 ? null : args.slice(at + 1);
+  if (at !== -1) return args.slice(at + 1);
+  return computed && args[0] === "job" && args[1] === "run" ? [...args] : null;
 }

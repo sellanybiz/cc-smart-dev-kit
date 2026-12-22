@@ -55,11 +55,12 @@
  * host's systemd.
  */
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { cpus } from "node:os";
 import { COMMAND } from "../build-info/names";
 import { TEST_HOST_VAR } from "../machine/host";
 import { type HostFacts, hostFacts } from "../machine/machine";
+import { procPids } from "../machine/proc";
 import {
   LIMIT_PERCENT_MAX,
   LIMIT_PERCENT_MIN,
@@ -158,13 +159,9 @@ export function runSystemdText(
 
 /** True when a `systemd-oomd` process runs (any pid's `comm`); files only. */
 function oomdProcessRuns(): boolean {
-  let pids: string[];
-  try {
-    pids = readdirSync("/proc").filter((name) => /^\d+$/.test(name));
-  } catch {
-    return false;
-  }
-  return pids.some((pid) => realReadText(`/proc/${pid}/comm`)?.trim() === "systemd-oomd");
+  return procPids().some(
+    (pid) => realReadText(`/proc/${String(pid)}/comm`)?.trim() === "systemd-oomd",
+  );
 }
 
 /**
@@ -212,6 +209,24 @@ export function userManagerCgroup(uid: number): string {
 /** The cgroup path (under `/sys/fs/cgroup`) of a slice of user `uid`'s systemd manager. */
 export function userSliceCgroup(uid: number, slice: string): string {
   return `${userManagerCgroup(uid)}/${sliceChain(slice).join("/")}`;
+}
+
+/**
+ * True when a cgroup path (`/user.slice/…/<slice>/<unit>.scope`) is inside `slice`, at any depth.
+ * The slice must be a whole segment of the path: a longer name that ends the same
+ * (`my_<slice>`) is another slice.
+ */
+export function isInSlice(cgroupPath: string, slice = JOBS_SLICE): boolean {
+  return cgroupPath.split("/").includes(slice);
+}
+
+/**
+ * The unit a cgroup path ends in: its last `.scope` or `.service` segment (a service may hold
+ * sub-groups), or the whole path when it names no unit.
+ */
+export function unitOfCgroup(cgroupPath: string): string {
+  const units = cgroupPath.split("/").filter((part) => /\.(scope|service)$/.test(part));
+  return units.at(-1) ?? cgroupPath;
 }
 
 /**
