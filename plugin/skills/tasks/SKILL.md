@@ -105,7 +105,8 @@ Only a finding **outside** the plan leaves it, and it follows these steps.
 
 - Status: a work task is `pending`, `in_progress`, `done` or `dropped`; a deploy task is
   `open`, `done` or `dropped`. Starting work claims it. `task_note` records progress, rulings and
-  decisions as you go; `task_get` reads a task with its notes and history.
+  decisions as you go; `task_get` reads a task with its notes and history. A CI-cost decision is a
+  `Ruling:` note too (`/cc-smart-dev-kit:commit` § Pushing).
 - **Close** with `task_done` and `evidence`: what you ran or checked, and its result. A task
   with open blocking tasks cannot be done until they are. **Drop** with a `note` that gives the
   reason. A step of a phase closes the same way.
