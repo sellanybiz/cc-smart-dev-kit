@@ -106,6 +106,8 @@ const TOOL_USE_ID = /^[a-zA-Z0-9_-]+$/;
  * The one text block of an answer, or of an assistant message on its way to Claude, that
  * held only blocks the router removed. Anthropic refuses an assistant message with no
  * content block (other than the last message), and a text block with no text in it.
+ * Never reword it: in a request it is stored nowhere, yet sent again on every turn before later
+ * thinking blocks, so new words would make the 5.6 models refuse running conversations.
  */
 export const EMPTY_ANSWER_TEXT = "(The fallback model answered with thinking only.)";
 

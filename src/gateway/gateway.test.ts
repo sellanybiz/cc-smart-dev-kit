@@ -2541,11 +2541,27 @@ describe("a slot's Claude target: only the fields it refuses change", () => {
     ]);
   });
 
+  it("a budget that becomes adaptive keeps every other key of thinking", () => {
+    const thinking = {
+      block_binding: { prefix_mismatch_behavior: "drop_block" },
+      budget_tokens: 4000,
+      display: "summarized",
+      type: "enabled",
+    };
+    expect(requestForClaudeFallback({ model: "w", thinking }, "claude-sonnet-5-6").body).toEqual({
+      model: "w",
+      thinking: {
+        block_binding: { prefix_mismatch_behavior: "drop_block" },
+        display: "summarized",
+        type: "adaptive",
+      },
+    });
+  });
+
   it("what a target accepts stays as it is: the same object back, no changes", () => {
     const accepted = {
       model: "cc-smart-dev-kit-worker",
       output_config: { effort: "low" },
-      temperature: 1,
       thinking: { type: "adaptive" },
       tool_choice: { type: "auto" },
     };
@@ -2691,29 +2707,23 @@ describe("a slot's Claude target: only the fields it refuses change", () => {
 
   it.each([
     // Thinking off only up to effort `high`.
-    ["claude-opus-5", "high"],
-    ["claude-haiku-5-5", "high"],
+    ["claude-opus-5", "xhigh", "high"],
+    ["claude-haiku-5-5", "xhigh", "high"],
     // Thinking off at any effort.
-    ["claude-opus-4-7", "xhigh"],
-    ["claude-opus-4-8", "xhigh"],
-    ["claude-sonnet-5", "xhigh"],
-    // Older than every rule of its family.
-    ["claude-opus-4-6", "xhigh"],
-    ["claude-sonnet-4-6", "xhigh"],
-    ["claude-opus-4-5-20251101", "xhigh"],
-    ["claude-haiku-4-5-20251001", "xhigh"],
-  ])("between_tools to %s becomes disabled, effort xhigh sent as %s", (target, effort) => {
-    const body = {
-      model: "w",
-      output_config: { effort: "xhigh" },
-      thinking: { type: "between_tools" },
-    };
+    ["claude-opus-4-7", "xhigh", "xhigh"],
+    ["claude-opus-4-8", "xhigh", "xhigh"],
+    ["claude-sonnet-5", "xhigh", "xhigh"],
+    // Older than every rule of its family: the effort is never touched.
+    ["claude-opus-4-6", "high", "high"],
+    ["claude-sonnet-4-6", "high", "high"],
+    ["claude-opus-4-5-20251101", "high", "high"],
+    ["claude-haiku-4-5-20251001", undefined, undefined],
+  ])("between_tools to %s becomes disabled, effort %s sent as %s", (target, asked, sent) => {
+    const effort = (value: string | undefined) =>
+      value === undefined ? {} : { output_config: { effort: value } };
+    const body = { model: "w", ...effort(asked), thinking: { type: "between_tools" } };
     const out = requestForClaudeFallback(body, target);
-    expect(out.body).toEqual({
-      model: "w",
-      output_config: { effort },
-      thinking: { type: "disabled" },
-    });
+    expect(out.body).toEqual({ model: "w", ...effort(sent), thinking: { type: "disabled" } });
     expect(out.changes[0]).toBe("thinking between_tools -> disabled");
   });
 
@@ -2740,10 +2750,38 @@ describe("a slot's Claude target: only the fields it refuses change", () => {
     expect(out.changes).toEqual(["temperature left out", "top_p left out", "top_k left out"]);
   });
 
+  it.each(["claude-opus-4-7", "claude-sonnet-5-5", "claude-sonnet-5-6"])(
+    "%s: temperature 1, the default, is left out too",
+    (target) => {
+      const out = requestForClaudeFallback({ model: "w", temperature: 1 }, target);
+      expect(out.body).toEqual({ model: "w" });
+      expect(out.changes).toEqual(["temperature left out"]);
+    },
+  );
+
   it("Claude Sonnet 5.5 keeps between_tools as Claude Code sent it", () => {
-    const body = { model: "w", temperature: 1, thinking: { type: "between_tools" } };
+    const body = {
+      model: "w",
+      output_config: { effort: "high" },
+      thinking: { type: "between_tools" },
+    };
     expect(requestForClaudeFallback(body, "claude-sonnet-5-5").body).toBe(body);
   });
+
+  // Sonnet 5.5 takes between_tools only up to effort `high`.
+  it.each(["xhigh", "max"])(
+    "Claude Sonnet 5.5 with between_tools: effort %s becomes high",
+    (effort) => {
+      const body = { model: "w", output_config: { effort }, thinking: { type: "between_tools" } };
+      const out = requestForClaudeFallback(body, "claude-sonnet-5-5");
+      expect(out.body).toEqual({
+        model: "w",
+        output_config: { effort: "high" },
+        thinking: { type: "between_tools" },
+      });
+      expect(out.changes).toEqual([`effort ${effort} -> high`]);
+    },
+  );
 
   it.each(["claude-opus-4-6", "claude-sonnet-4-6"])(
     "%s keeps its sampling fields and thinking off",
@@ -4629,7 +4667,12 @@ describe("earlier turns: what a Claude target is sent on turn n starts with turn
     Response.json({ content, role: "assistant", type: "message" });
   const busy = () => new Response("busy", { status: 503 });
 
-  it("over Claude answers, backend answers and a backend answer of thinking only", async () => {
+  it.each([
+    // The target's own name: the body goes as sent, but for the removed blocks.
+    "claude-opus-5-6",
+    // Another name: the body is also made acceptable to the target.
+    "claude-opus-5-5",
+  ])("a request named %s, over Claude and backend answers, one of thinking only", async (named) => {
     let clock = Date.UTC(2026, 11, 22, 10, 0, 0);
     const cfg = config();
     const { calls, handle } = router(
@@ -4673,7 +4716,7 @@ describe("earlier turns: what a Claude target is sent on turn n starts with turn
     const turn = async (user: unknown) => {
       history.push({ content: user, role: "user" });
       const body = {
-        ...message("claude-opus-5-6"),
+        ...message(named),
         messages: history,
         system: [{ text: "You are Claude Code.", type: "text" }],
         tools: [
@@ -4704,6 +4747,7 @@ describe("earlier turns: what a Claude target is sent on turn n starts with turn
 
     interface Sent {
       messages: unknown[];
+      model: string;
       system: unknown;
       tools: unknown;
     }
@@ -4711,6 +4755,7 @@ describe("earlier turns: what a Claude target is sent on turn n starts with turn
       .filter((call) => call.url.startsWith("https://anthropic.test/"))
       .map((call) => JSON.parse(call.body ?? "") as Sent);
     expect(claude.map((body) => body.messages.length)).toEqual([1, 3, 5, 7, 9]);
+    expect(new Set(claude.map((body) => body.model))).toEqual(new Set(["claude-opus-5-6"]));
     for (let n = 1; n < claude.length; n += 1) {
       const before = claude[n - 1];
       const now = claude[n];

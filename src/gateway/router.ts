@@ -763,7 +763,10 @@ interface ClaudeTargetRules {
   thinkingOff: "between_tools" | "capped" | "left out" | null;
   /** A forced `tool_choice` (`any` / `tool`) → `auto`. */
   forcedToolChoice: boolean;
-  /** A `temperature` other than 1, any `top_p`, any `top_k` → left out. */
+  /**
+   * Any `temperature`, `top_p` or `top_k` → left out. A `temperature` of 1, the default, too:
+   * API version 2026-10-21 refuses the field at any value.
+   */
   sampling: boolean;
 }
 
@@ -776,7 +779,8 @@ interface ClaudeTargetRules {
  * changes). Only what Anthropic's docs state is here. Which `thinking.type` each model refuses
  * (`between_tools` is Sonnet 5.5's alone; Opus 5 and Haiku 5.5 take `disabled` only at effort
  * `high` or below) and the sampling fields (4.7 and later take `temperature` only at 1,
- * `top_p` only at 0.99 and no `top_k`), read 2026-12-22:
+ * `top_p` only at 0.99 and no `top_k`; API version 2026-10-21 takes none of them), read
+ * 2026-12-22:
  * https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration
  * Sources, read 2026-10-17:
  *   - platform.claude.com/docs/en/build-with-claude/extended-thinking ("Claude 4.7 and later
@@ -893,9 +897,9 @@ const CLAUDE_TARGET_RULES: Readonly<
 };
 
 /**
- * A known family at a version below every row of it (4.6 and older): it takes a budget, a
- * forced tool choice, the sampling fields and `disabled` as sent, and refuses only
- * `between_tools`.
+ * A known family at a version below every row of it (4.6 and older). `between_tools` is the
+ * only field the router changes for it. Not translated: `adaptive` thinking, which Opus 4.5
+ * and Haiku 4.5 refuse, and an effort the model does not take.
  */
 const BEFORE_EVERY_ROW: ClaudeTargetRules = {
   budgetToAdaptive: false,
@@ -934,15 +938,16 @@ const ABOVE_HIGH = new Set(["max", "xhigh"]);
  *     or no `thinking` field (Opus 5.5, Sonnet 5.6, Fable: thinking is always on), and, with
  *     no effort named, `output_config.effort: "low"`, the nearest to no thinking; or kept,
  *     with an effort above `high` made `high` (Opus 5, Haiku 5.5);
- *   - `thinking: {type: "between_tools"}`, which only Sonnet 5.5 takes → no `thinking` field
- *     as above for a target that always thinks, else `{type: "disabled"}`, the effort made
- *     `high` where `disabled` takes no more;
- *   - `thinking: {type: "enabled", budget_tokens}` → `{type: "adaptive"}`, its `display`
- *     kept (4.7 and later);
+ *   - `thinking: {type: "between_tools"}`, which only Sonnet 5.5 takes → kept there, its
+ *     effort made `high` as above; for another target, no `thinking` field where it always
+ *     thinks, else `{type: "disabled"}`, the effort made `high` where `disabled` takes no
+ *     more;
+ *   - `thinking: {type: "enabled", budget_tokens}` → `{type: "adaptive"}`, every other key
+ *     kept, `display` and `block_binding` among them (4.7 and later);
  *   - `tool_choice` `any` or `tool` → `{type: "auto"}`, its `disable_parallel_tool_use`
  *     kept;
- *   - a `temperature` other than 1, any `top_p`, any `top_k` → left out, the default (4.7
- *     and later).
+ *   - any `temperature`, `top_p` or `top_k` → left out, so the default applies (4.7 and
+ *     later).
  * Nothing else changes: not `system`, not a message, not a tool, not the field order.
  * The router never calls it for auto mode's safety check (`guard`): the check stays as
  * Claude Code ships it.
@@ -971,7 +976,7 @@ export function requestForClaudeFallback(
   };
   const thinking = body.thinking;
   const type = isJsonObject(thinking) ? thinking.type : undefined;
-  if (type === "disabled" || (type === "between_tools" && rules.thinkingOff !== "between_tools")) {
+  if (type === "disabled" || type === "between_tools") {
     if (rules.thinkingOff === "left out") {
       delete out.thinking;
       changes.push(`thinking ${type} -> left out (always on)`);
@@ -983,8 +988,10 @@ export function requestForClaudeFallback(
         changes.push("effort low (nearest to thinking off)");
       }
     } else if (rules.thinkingOff === "between_tools") {
-      out.thinking = { type: "between_tools" };
-      changes.push("thinking disabled -> between_tools");
+      if (type === "disabled") {
+        out.thinking = { type: "between_tools" };
+        changes.push("thinking disabled -> between_tools");
+      }
       capEffort("");
     } else {
       if (type === "between_tools") {
@@ -994,10 +1001,8 @@ export function requestForClaudeFallback(
       if (rules.thinkingOff === "capped") capEffort(" (thinking off)");
     }
   } else if (isJsonObject(thinking) && thinking.type === "enabled" && rules.budgetToAdaptive) {
-    out.thinking =
-      thinking.display === undefined
-        ? { type: "adaptive" }
-        : { display: thinking.display, type: "adaptive" };
+    const { budget_tokens: _, ...kept } = thinking;
+    out.thinking = { ...kept, type: "adaptive" };
     changes.push("thinking enabled (budget) -> adaptive");
   }
   const toolChoice = body.tool_choice;
@@ -1013,11 +1018,7 @@ export function requestForClaudeFallback(
     changes.push(`tool_choice ${toolChoice.type} -> auto`);
   }
   if (rules.sampling) {
-    if (body.temperature !== undefined && body.temperature !== 1) {
-      delete out.temperature;
-      changes.push("temperature left out");
-    }
-    for (const field of ["top_p", "top_k"]) {
+    for (const field of ["temperature", "top_p", "top_k"]) {
       if (body[field] !== undefined) {
         delete out[field];
         changes.push(`${field} left out`);
