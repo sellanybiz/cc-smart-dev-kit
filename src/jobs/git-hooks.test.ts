@@ -8,9 +8,10 @@ import { join } from "node:path";
 import { gitHookWorld, writeFileIn } from "../testing/git-hook-world";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
 import { runWeight } from "./classify";
-import { HOOK_NAMES, hookDecision, hooksPlace, MAX_HOOK_BYTES, TIMED_OUT } from "./git-hooks";
+import { HOOK_NAMES, hookDecision, hooksPlace, TIMED_OUT } from "./git-hooks";
 import { DEFAULT_KINDS } from "./kinds";
 import { packageScripts } from "./package-scripts";
+import { MAX_SCRIPT_BYTES } from "./script-file";
 import { diskWeightSource } from "./weight-source";
 
 const ENV = cleanGitEnv();
@@ -216,7 +217,7 @@ describe("hookDecision", () => {
     expect(hookDecision("pre-commit", world.repo, DEFAULT_KINDS, packageScripts, ENV)).toBe(
       "direct",
     );
-    writeFileIn(hook, `bun test\n${"#".repeat(MAX_HOOK_BYTES)}\n`, 0o755);
+    writeFileIn(hook, `bun test\n${"#".repeat(MAX_SCRIPT_BYTES)}\n`, 0o755);
     expect(hookDecision("pre-commit", world.repo, DEFAULT_KINDS, packageScripts, ENV)).toBe(
       "direct",
     );
@@ -354,6 +355,127 @@ describe("hookDecision", () => {
     expect(hookDecision("pre-commit", world.repo, DEFAULT_KINDS, packageScripts, ENV)).toEqual({
       queue: "tsc",
     });
+  });
+
+  // The hook hands its words to a wrapper script: the classifier reads them as the command they
+  // form when the script runs them (`classify.ts`), and the wrapper's own text says whether it
+  // queues itself.
+  test("a hook that runs a wrapper script is heavy, unless the wrapper queues itself", () => {
+    const world = gitHookWorld();
+    const hook = join(world.repo, ".git", "hooks", "pre-push");
+    const decide = (cwd = world.repo, env = ENV) =>
+      hookDecision("pre-push", cwd, DEFAULT_KINDS, packageScripts, env);
+    writeFileIn(hook, "#!/bin/sh\nbash scripts/wrap.sh bunx tsc --noEmit\n", 0o755);
+    // A wrapper that is not there: no script runs its words, so they are no command.
+    expect(decide()).toBe("direct");
+    writeFileIn(join(world.repo, "scripts", "wrap.sh"), '#!/bin/sh\nexec "$@"\n', 0o755);
+    expect(decide()).toEqual({ queue: "tsc" });
+    // A script that takes its words as modes does not run them.
+    writeFileIn(join(world.repo, "scripts", "wrap.sh"), '#!/bin/sh\necho "$@"\n', 0o755);
+    expect(decide()).toBe("direct");
+    // A script that queues itself, and also runs its words: queued already.
+    const queues = '#!/bin/sh\ncc-smart-dev-kit job run --kind tsc -- "$@" || "$@"\n';
+    writeFileIn(join(world.repo, "scripts", "wrap.sh"), queues, 0o755);
+    expect(decide()).toBe("direct");
+    // Git runs the hook at the top: the wrapper is the top's, whichever folder the call is in.
+    const deep = join(world.repo, "sub", "deep");
+    mkdirSync(deep, { recursive: true });
+    expect(decide(deep)).toBe("direct");
+  });
+
+  test("a wrapper that forwards its words to one that queues itself is queued once", () => {
+    const world = gitHookWorld();
+    const hook = join(world.repo, ".git", "hooks", "pre-push");
+    writeFileIn(hook, "#!/bin/sh\nbash scripts/outer.sh tsc -- tsc --noEmit\n", 0o755);
+    writeFileIn(
+      join(world.repo, "scripts", "outer.sh"),
+      '#!/bin/sh\nbash scripts/run-queued.sh "$@" || "$@"\n',
+      0o755,
+    );
+    const queues = '#!/bin/sh\n"$KIT" job run --kind tsc -- "$@" || "$@"\n';
+    writeFileIn(join(world.repo, "scripts", "run-queued.sh"), queues, 0o755);
+    expect(hookDecision("pre-push", world.repo, DEFAULT_KINDS, packageScripts, ENV)).toBe("direct");
+    // With a script that does not queue, the outer one still hands its words to another program:
+    // it is no plain wrapper, so they are not read.
+    writeFileIn(join(world.repo, "scripts", "run-queued.sh"), '#!/bin/sh\n"$@"\n', 0o755);
+    expect(hookDecision("pre-push", world.repo, DEFAULT_KINDS, packageScripts, ENV)).toBe("direct");
+    writeFileIn(hook, "#!/bin/sh\nbash scripts/run-queued.sh tsc --noEmit\n", 0o755);
+    expect(hookDecision("pre-push", world.repo, DEFAULT_KINDS, packageScripts, ENV)).toEqual({
+      queue: "tsc",
+    });
+  });
+
+  test("a self-queued wrapper beside other heavy work is direct, as a literal job run is", () => {
+    const world = gitHookWorld();
+    const hook = join(world.repo, ".git", "hooks", "pre-commit");
+    const decide = () => hookDecision("pre-commit", world.repo, DEFAULT_KINDS, packageScripts, ENV);
+    const queues = '#!/bin/sh\ncc-smart-dev-kit job run --kind "$1" -- "$@" || "$@"\n';
+    writeFileIn(join(world.repo, "scripts", "run-queued.sh"), queues, 0o755);
+    writeFileIn(
+      hook,
+      "#!/bin/sh\n./scripts/run-queued.sh tsc -- tsc --noEmit && bun test\n",
+      0o755,
+    );
+    expect(decide()).toBe("direct");
+    // Through a package script whose body holds the step too.
+    writeFileSync(
+      join(world.repo, "package.json"),
+      JSON.stringify({ scripts: { wcheck: "./scripts/run-queued.sh tsc -- tsc && bun test" } }),
+    );
+    writeFileIn(hook, "#!/bin/sh\nbun run wcheck\n", 0o755);
+    expect(decide()).toBe("direct");
+  });
+
+  test("a hook that calls a script with a job run in it is direct, as a literal job run is", () => {
+    const world = gitHookWorld();
+    const hook = join(world.repo, ".git", "hooks", "pre-commit");
+    const script = (name: string, text: string) =>
+      writeFileIn(join(world.repo, "scripts", name), `#!/bin/sh\n${text}\n`, 0o755);
+    const KIT = "cc-smart-dev-kit job run";
+    script("build-first.sh", `${KIT} --kind build -- bun run build\n"$@"`);
+    script("all.sh", `${KIT} "$@"`);
+    script("q.sh", `${KIT} --kind "$1" -- "$@" || "$@"`);
+    script("peak.sh", '/usr/bin/time -f %M -o out.txt "$@"');
+    writeFileSync(
+      join(world.repo, "package.json"),
+      JSON.stringify({ scripts: { verify: "./scripts/build-first.sh bun test" } }),
+    );
+    const decided = (line: string) => {
+      writeFileIn(hook, `#!/bin/sh\n${line}\n`, 0o755);
+      return hookDecision("pre-commit", world.repo, DEFAULT_KINDS, packageScripts, ENV);
+    };
+    for (const line of [
+      `${KIT} --kind build -- bun run build && bun test`,
+      "./scripts/build-first.sh bun test",
+      "bun run verify",
+      "./scripts/all.sh --kind tsc -- tsc --noEmit && bun test",
+      "bash scripts/peak.sh bash scripts/q.sh tsc -- tsc --noEmit && bun test",
+    ]) {
+      expect([line, decided(line)]).toEqual([line, "direct"]);
+    }
+    expect(decided("bash scripts/peak.sh bun test")).toEqual({ queue: "test:run" });
+  });
+
+  test("a wrapper under ~/ is read from the home the environment names, never the real one", () => {
+    const world = gitHookWorld();
+    const home = tempDir("git-hooks-home");
+    const env = { ...ENV, HOME: home };
+    writeFileIn(
+      join(world.repo, ".git", "hooks", "pre-push"),
+      "#!/bin/sh\n~/bin/wrap.sh tsc --noEmit\n",
+      0o755,
+    );
+    expect(hookDecision("pre-push", world.repo, DEFAULT_KINDS, packageScripts, env)).toBe("direct");
+    writeFileIn(join(home, "bin", "wrap.sh"), '#!/bin/sh\nexec "$@"\n', 0o755);
+    expect(hookDecision("pre-push", world.repo, DEFAULT_KINDS, packageScripts, env)).toEqual({
+      queue: "tsc",
+    });
+    writeFileIn(
+      join(home, "bin", "wrap.sh"),
+      '#!/bin/sh\ncc-smart-dev-kit job run -- "$@" || "$@"\n',
+      0o755,
+    );
+    expect(hookDecision("pre-push", world.repo, DEFAULT_KINDS, packageScripts, env)).toBe("direct");
   });
 
   // Git runs a hook at the top of the work tree, so a package script in it is the root's.

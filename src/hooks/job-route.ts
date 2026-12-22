@@ -108,6 +108,8 @@ import {
   routableLine,
   runWeight,
   type WeightSource,
+  type WrappedLine,
+  wrappedHeavyLine,
 } from "../jobs/classify";
 import { hookDecision } from "../jobs/git-hooks";
 import { gitHooksState } from "../jobs/hook-folder";
@@ -189,6 +191,11 @@ export function routedShell(
   return which("bash") ?? "sh";
 }
 
+/** The kit's own words in front of a heavy command: its launcher, `job run`, the kind and `--`. */
+function queueWords(kind: string): string {
+  return `${LAUNCHER_IN_SHELL} job run --kind ${kind} --`;
+}
+
 /**
  * The command that runs `command` through the queue: `cc-smart-dev-kit job run --kind <kind> -- …`.
  * One plain command goes in as its own words; anything else through `shell -c`, so the shell
@@ -200,7 +207,13 @@ export function jobRunCommand(kind: string, command: string, shell: string): str
     words === null
       ? `${shellWord(shell)} -c ${shellQuote(command)}`
       : words.map(shellWord).join(" ");
-  return `${LAUNCHER_IN_SHELL} job run --kind ${kind} -- ${inner}`;
+  return `${queueWords(kind)} ${inner}`;
+}
+
+/** The queue command for a heavy part, with the read-only filters it was piped into after it. */
+function queuedLine(kind: string, heavy: string, filters: string, shell: string): string {
+  const queued = jobRunCommand(kind, heavy, shell);
+  return filters === "" ? queued : `${queued} ${filters}`;
 }
 
 /** The kind a command runs, and the queue command that would run it instead. */
@@ -238,11 +251,7 @@ export function routeHeavyCommand(
 ): null | Routed {
   const line = routableLine(command, kinds, source);
   if (line === null || runWeight(line.heavy, kinds, source).weight !== "heavy") return null;
-  const queued = jobRunCommand(line.kind, line.heavy, shell);
-  return {
-    command: line.filters === "" ? queued : `${queued} ${line.filters}`,
-    kind: line.kind,
-  };
+  return { command: queuedLine(line.kind, line.heavy, line.filters, shell), kind: line.kind };
 }
 
 /** The hooks of a git command that the kit's folder may queue: the ones the command runs. */
@@ -568,31 +577,42 @@ export function bashLineOf(powerShellCommand: string): null | string {
   return words.map(shellWord).join(" ");
 }
 
+/** Why a heavy run waits for a slot, in every refusal's own sentence. */
+const MANY_HEAVY_RUNS = "many heavy runs at once have run machines out of memory";
+
+/** The line that comes before the queue command a refusal names. */
+const RUN_THROUGH_QUEUE = "Run it through the queue instead:";
+
 /**
  * The refusal of a heavy PowerShell line, where heavy commands go through the queue: the queue
  * reads Bash lines only (its rewrite is a Bash line), so run raw here the command would not wait
  * for a slot. The reason names the Bash tool and, for one plain command, the exact Bash line —
- * which the Bash tool then queues. Null when the line runs nothing heavy: a print-only run
- * (`tsc --version`), a run on files that exist (`bun test ./a.test.ts`), a watch run, or a line
- * that queues itself (`heavyRunKind`) needs no slot, so there is nothing to refuse.
+ * which the Bash tool then queues; for one that hands the heavy work to a script file, the line
+ * to send there (`wrappedHeavyLine`), which the Bash tool leaves alone. Null when the line runs
+ * nothing heavy: a print-only run (`tsc --version`), a run on files that exist (`bun test
+ * ./a.test.ts`), a watch run, or a line that queues itself (`heavyRunKind`) needs no slot, so
+ * there is nothing to refuse.
  */
 export function powerShellDenial(
   command: string,
   kinds: Kinds,
   source: WeightSource,
+  shell: string,
 ): HookResult | null {
   const kind = heavyRunKind(command, kinds, source, "powershell");
   if (kind === null) return null;
   const bash = bashLineOf(command);
   const queued = bash !== null && routableLine(bash, kinds, source) !== null;
-  const why = `This is a heavy command (${kind}), and the job queue takes Bash lines only: run in PowerShell it would not wait for a free slot, and many heavy runs at once have run machines out of memory.`;
+  const wrapped = bash !== null && !queued ? wrappedHeavyLine(bash, kinds, source) : null;
+  const named = queued ? bash : wrapped === null ? null : wrappedQueuedLine(wrapped, shell).line;
+  const why = `This is a heavy command (${kind}), and the job queue takes Bash lines only: run in PowerShell it would not wait for a free slot, and ${MANY_HEAVY_RUNS}.`;
   return toolDecision(
     "deny",
-    queued
+    named !== null
       ? [
           why,
           "Run it with the Bash tool instead, where it waits for a slot in the queue:",
-          bash,
+          named,
         ].join("\n")
       : `${why}\nRun it with the Bash tool instead, written for Bash: there a heavy command alone (or after a cd, or piped into a filter such as tail) waits for a slot in the queue.`,
   );
@@ -628,11 +648,87 @@ export function mixedLineDenial(
 ): HookResult | null {
   const mixed = mixedHeavyLine(command, kinds, source);
   if (mixed === null) return null;
+  const heavy = mixed.run === null ? mixed.kind : `${mixed.kind}: ${quoted(mixed.run)}`;
+  const cannotTakeWhole = mixed.queued
+    ? "That command already runs through the job queue, and the queue cannot take the whole line: a job inside a job would wait for the slot its own parent holds"
+    : "The job queue cannot take the whole line without hiding those commands from your permission rules";
   return toolDecision(
     "deny",
     [
-      `This line runs heavy work (${mixed.run === null ? mixed.kind : `${mixed.kind}: ${quoted(mixed.run)}`}) beside other commands (${quoted(mixed.other)}). The job queue cannot take the whole line without hiding those commands from your permission rules, and run raw the heavy part would not wait for a free slot; many heavy runs at once have run machines out of memory.`,
+      `This line runs heavy work (${heavy}) beside other commands (${quoted(mixed.other)}). ${cannotTakeWhole}, and run raw the heavy part would not wait for a free slot; ${MANY_HEAVY_RUNS}.`,
       'Run the heavy command on its own line, where it waits for a slot in the queue: it may keep a cd before it, a redirection, echo or printf around it, and a pipe into tail, head or grep with plain words (no $VAR or $(…) in the reader\'s words, and no file for it to read). Then run the other commands in a separate call. To keep the exit code on one line, write { cmd; echo "exit $?"; } 2>&1 | tail -20.',
+    ].join("\n"),
+  );
+}
+
+/** The line that asks for the call to run with `timeoutMs`, or none: a wait for a slot can outlast the default. */
+function timeoutAsk(timeoutMs: number | null): string[] {
+  return timeoutMs === null
+    ? []
+    : [
+        `Give that call a timeout of ${timeoutMs} ms (the Bash tool's longest): it may wait for a free slot.`,
+      ];
+}
+
+/**
+ * The line to send for a wrapped line, and whether it keeps the script the line's own program.
+ * It does when the line shows where the script's first argument is: the line as written, with
+ * the queue's words put just before that argument, so only the heavy words wait for a slot and
+ * the prefixes (`time -v`, `cd x &&`) and the filters stay where they were. Otherwise (the
+ * command sits in a shell string) it is the whole line in the queue's command, as for any line.
+ */
+function wrappedQueuedLine(
+  wrapped: WrappedLine,
+  shell: string,
+): { keepsScript: boolean; line: string } {
+  const { filters, heavy, insertAt, kind } = wrapped;
+  if (insertAt === null) {
+    return { keepsScript: false, line: queuedLine(kind, heavy, filters, shell) };
+  }
+  const line = `${heavy.slice(0, insertAt)}${queueWords(kind)} ${heavy.slice(insertAt)}`;
+  return { keepsScript: true, line: filters === "" ? line : `${line} ${filters}` };
+}
+
+/**
+ * The refusal of a Bash line that hands heavy work to a script file (`wrappedHeavyLine`,
+ * `src/jobs/classify.ts`: `bash scripts/ci/peak.sh bun run lint:typed`, `./wrap.sh tsc`), or null.
+ * Run raw, the heavy part would not wait for a free slot, and the queue's rewrite would put the
+ * script inside its shell string. So the route names the line to send instead and leaves the
+ * sending to the session, in every mode: the line as written with the queue's words just before
+ * the script's first argument. The script stays the line's first program, so a `Bash(...)` rule
+ * of the person's that names the script, with `*` for its words, matches the named line as it
+ * matched the raw one (Claude Code reads the first program of a line, not the words inside a shell
+ * string); a rule that spells out the script's argument words does not, since the queue's words
+ * come first. A line over several lines is named as one; when the script's first argument cannot
+ * be placed in it, the reason asks for one line and names none. Given a `timeoutMs`, it also asks
+ * for that timeout (`routeDenial` does the same). The caller asks this only when the route gave no
+ * queue command for the line, and before the mix refusal, which names a command the person can
+ * split off, and a wrapper cannot be split from the work it runs.
+ */
+export function wrappedLineDenial(
+  command: string,
+  kinds: Kinds,
+  env: Env,
+  source: WeightSource,
+  timeoutMs: number | null = null,
+): HookResult | null {
+  const wrapped = wrappedHeavyLine(command, kinds, source);
+  if (wrapped === null) return null;
+  const why = `This line hands heavy work (${wrapped.kind}: ${quoted(wrapped.wrapper)}) to a script file. Run raw, it does not wait for a free slot, and ${MANY_HEAVY_RUNS}.`;
+  // The whole-line queue form would hide the script inside a shell string.
+  if (wrapped.joined && wrapped.insertAt === null) {
+    return toolDecision("deny", `${why}\nWrite it on one line and send it again.`);
+  }
+  const { keepsScript, line } = wrappedQueuedLine(wrapped, routedShell(env));
+  return toolDecision(
+    "deny",
+    [
+      why,
+      keepsScript
+        ? "Send this line instead: only the heavy words wait for a slot in the queue, and the script stays the line's first program. A Bash rule of yours that names the script, with * for its words, matches it as it matched this line; a rule that spells out those words does not:"
+        : RUN_THROUGH_QUEUE,
+      line,
+      ...timeoutAsk(timeoutMs),
     ].join("\n"),
   );
 }
@@ -647,14 +743,10 @@ export function routeDenial(routed: Routed, timeoutMs: number | null = null): Ho
   return toolDecision(
     "deny",
     [
-      `This is a heavy command (${routed.kind}): running it raw does not wait for a free slot, and many heavy runs at once have run machines out of memory.`,
-      "Run it through the queue instead:",
+      `This is a heavy command (${routed.kind}): running it raw does not wait for a free slot, and ${MANY_HEAVY_RUNS}.`,
+      RUN_THROUGH_QUEUE,
       routed.command,
-      ...(timeoutMs === null
-        ? []
-        : [
-            `Give that call a timeout of ${timeoutMs} ms (the Bash tool's longest): it may wait for a free slot.`,
-          ]),
+      ...timeoutAsk(timeoutMs),
     ].join("\n"),
   );
 }
@@ -685,10 +777,13 @@ function inputDialect(input: HookInput): Dialect {
 /**
  * The hook: the route.
  *
- * **A Bash line** is, in this order: queued whole (`routeHeavyCommand`), refused when it mixes
- * heavy work with commands that are not glue (`mixedLineDenial`), or given the hooks prefix for
- * a git command whose hook is heavy (`routeGitHooks`). A refusal is a deny whoever is away: the
- * session reads the fix and retries, so nothing is parked.
+ * **A Bash line** is, in this order: queued whole (`routeHeavyCommand`), refused when it hands
+ * heavy work to a script file (`wrappedLineDenial`: the reason names the line to send, in every
+ * mode, because the script cannot be split from the work it runs: the line as written, with the
+ * queue's words before the script's first argument), refused when it mixes heavy work with
+ * commands that are not glue (`mixedLineDenial`), or given the hooks prefix for a git command
+ * whose hook is heavy (`routeGitHooks`). A refusal is a deny whoever is away: the session reads
+ * the fix and retries, so nothing is parked.
  *
  * **The rewrite is Bash only.** Their rewritten line is a Bash command
  * (`routedShell`), and the PowerShell tool cannot run one. So where the route is on, a heavy
@@ -714,10 +809,10 @@ export function jobRoute(
   const dialect = inputDialect(context.input);
   const kinds = mergeKinds(context.project.config?.jobs?.kinds);
   // The Bash tool's shell starts in the input's `cwd`; the classifier follows a `cd`.
-  const source = diskWeightSource(context.cwd);
+  const source = diskWeightSource(context.cwd, context.paths.home);
   if (dialect !== "bash") {
     // The Git Bash lookup reads files, so only a heavy line asks for it.
-    const refused = powerShellDenial(command, kinds, source);
+    const refused = powerShellDenial(command, kinds, source, routedShell(context.env));
     return refused !== null && bashTool(context.env) ? refused : SILENT;
   }
   // A line is queued whole (every command heavy or glue) or refused (heavy work beside any other
@@ -725,14 +820,16 @@ export function jobRoute(
   // because git is no heavy kind and a line with one is no queued line. So each is asked only
   // when the one before it gave nothing: the refusal before the hooks prefix, which would
   // otherwise leave a raw heavy run beside the git command.
+  const timeoutMs = REWRITE_TIMEOUT_SUPPORTED ? routedTimeoutMs(context.env) : null;
   let routed = routeHeavyCommand(command, kinds, routedShell(context.env), source);
   if (routed === null) {
-    const refused = mixedLineDenial(command, kinds, source);
+    const refused =
+      wrappedLineDenial(command, kinds, context.env, source, timeoutGiven(fields, timeoutMs)) ??
+      mixedLineDenial(command, kinds, source);
     if (refused !== null) return refused;
     routed = routeGitHooks(command, context, kinds, platform);
   }
   if (routed === null) return SILENT;
-  const timeoutMs = REWRITE_TIMEOUT_SUPPORTED ? routedTimeoutMs(context.env) : null;
   // Auto mode: the same line, named for the model to send itself. A deny changes no input, so
   // the other calls of the response keep their review.
   if (!REWRITE_SUPPORTED || isAutoMode(context.input)) {

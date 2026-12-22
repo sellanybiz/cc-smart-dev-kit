@@ -168,6 +168,9 @@ function gitEnv(base) {
   return env;
 }
 
+// src/machine/proc.ts
+var START_TIME_INDEX = 22 - 3;
+
 // src/setup/file-mode.ts
 import { chmodSync, fchmodSync } from "fs";
 function failureIsFatal(platform) {
@@ -527,7 +530,7 @@ import { dirname as dirname3, join as join6 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.1.1",
+  version: "7.2.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -544,7 +547,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "8047bc3012dcf7cf78dfffc30d96db092ab76a545c2160352ad46e95e901b4e6";
+var PARSER_FINGERPRINT = "bb9cffc1d4f34324c86e0b39b27cb400163b1c4a971780cc8392f43f4fcf149a";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -921,13 +924,15 @@ var KIT_BUNDLE = /(?:^|[\\/])(?:dist|entries)[\\/](?:cli|portal)\.(?:js|ts)$/;
 function isKitWord(word) {
   return programName(word) === COMMAND || KIT_BUNDLE.test(word);
 }
-function kitArguments(program, args) {
+function kitArguments(program, args, computed = false) {
   if (programName(program) === COMMAND)
     return [...args];
   if (INERT.has(program))
     return null;
   const at = args.findIndex(isKitWord);
-  return at === -1 ? null : args.slice(at + 1);
+  if (at !== -1)
+    return args.slice(at + 1);
+  return computed && args[0] === "job" && args[1] === "run" ? [...args] : null;
 }
 
 // src/shell/powershell.ts
@@ -959,7 +964,7 @@ var SINGLE = { bash: "'", powershell: "'\u2018\u2019\u201A\u201B" };
 var DOUBLE = { bash: '"', powershell: '"\u201C\u201D\u201E' };
 var oneOf = (chars, char) => char !== "" && chars.includes(char);
 var CONTINUATION = {
-  bash: /\\[ \t]*\r?\n/y,
+  bash: /\\\r?\n/y,
   powershell: /`[ \t]*\r?\n/y
 };
 var SEPARATORS = new Set([`
@@ -990,6 +995,20 @@ function braceSubstitutionClose(text, from) {
   });
   return read.open ? -1 : from + read.end;
 }
+function bracesReserved(current) {
+  if (current.trim() === "" || current.trimEnd().endsWith(" ]]"))
+    return true;
+  return !/[$`]/.test(current) && wordsOf(current).every((word) => BEFORE_BRACE.has(word));
+}
+function definesFunction(current, separator, empty) {
+  if (!`({\r
+`.includes(separator) || /[$`=]/.test(current))
+    return false;
+  const words = wordsOf(current);
+  const from = words.findIndex((word) => !KEYWORDS.has(word));
+  const own = from === -1 ? [] : words.slice(from);
+  return own[0] === "function" ? own.length === 2 : own.length === 1 && empty;
+}
 function lex(text, options) {
   const { blind, dialect, join } = options;
   const bash = dialect === "bash";
@@ -1001,13 +1020,38 @@ function lex(text, options) {
   const expanded = [];
   const groups = [];
   const starts = [];
+  const functions = [];
+  const joins = [];
   let group = options.outer ?? null;
   const enterGroup = (array = false) => {
     group = { depth: (group?.depth ?? 0) + 1, outer: group, ...array ? { array } : {} };
   };
   const leaveGroup = () => {
-    if (group !== (options.outer ?? null))
-      group = group?.outer ?? null;
+    if (group === (options.outer ?? null))
+      return;
+    const body = bodies.at(-1);
+    if (body?.brace === false && body.level === group)
+      closeBody();
+    group = group?.outer ?? null;
+  };
+  const bodies = [];
+  let functionBodies = 0;
+  let functionHeader = false;
+  let functionLost = false;
+  const openBody = (brace) => {
+    bodies.push({ brace, level: group, ofFunction: functionHeader });
+    if (functionHeader)
+      functionBodies++;
+    functionHeader = false;
+  };
+  const closeBody = () => {
+    if (bodies.pop()?.ofFunction === true)
+      functionBodies--;
+  };
+  const closeBrace = () => {
+    const body = bodies.at(-1);
+    if (body?.brace === true && body.level === group)
+      closeBody();
   };
   const cases = [];
   const owed = [];
@@ -1017,12 +1061,13 @@ function lex(text, options) {
   let afterPipe = false;
   let matching = null;
   let semicolons = null;
-  const push = (piece, from, filledIn = false, inner = group, start = null) => {
+  const push = (piece, from, filledIn = false, inner = group, start = null, inFunction = false) => {
     segments.push(piece);
     piped.push(from);
     expanded.push(filledIn);
     groups.push(inner);
     starts.push(start);
+    functions.push(inFunction || functionHeader || functionLost || functionBodies > 0);
   };
   function addInner(inner, body, filledIn = false) {
     const depth = (options.depth ?? 0) + 1;
@@ -1037,7 +1082,7 @@ function lex(text, options) {
     if (read.unparsable)
       unparsable = true;
     for (let i = 0;i < read.segments.length; i++) {
-      push(read.segments[i] ?? "", read.piped[i] ?? null, filledIn || read.expanded[i] === true, read.groups[i] ?? outer);
+      push(read.segments[i] ?? "", read.piped[i] ?? null, filledIn || read.expanded[i] === true, read.groups[i] ?? outer, null, read.functions[i] === true);
     }
   }
   function skipBodies() {
@@ -1199,6 +1244,7 @@ function lex(text, options) {
     expanded.length = mark;
     groups.length = mark;
     starts.length = mark;
+    functions.length = mark;
     return raw;
   }
   function hereDocOpener() {
@@ -1240,6 +1286,12 @@ function lex(text, options) {
     if (!substitution.closed)
       open = true;
     return `\${${pipe}${substitution.raw}`;
+  }
+  function closesAtOnce() {
+    let end = at + 1;
+    while (isBlank(text.charAt(end)))
+      end++;
+    return text.charAt(end) === ")";
   }
   function isGroupBrace(char, wordStart) {
     if (char !== "{" && char !== "}")
@@ -1298,7 +1350,9 @@ function lex(text, options) {
         const continuation = CONTINUATION[dialect];
         continuation.lastIndex = at;
         if (continuation.test(text)) {
-          take(" ", true);
+          joins.push([at, continuation.lastIndex]);
+          if (!bash)
+            take(" ", true);
           at = continuation.lastIndex;
           continue;
         }
@@ -1429,6 +1483,13 @@ function lex(text, options) {
       }
       if (SEPARATORS.has(char) || isGroupBrace(char, wordStart) || blind && bash && char === "`" || blind && braceSubstitution()) {
         const pattern = !blind && bash ? casePattern(current, char, next) : false;
+        const emptyGroup = char === "(" && closesAtOnce();
+        if (functionHeader && current.trim() !== "") {
+          functionHeader = false;
+          functionLost = true;
+        } else if (bash && !pattern && definesFunction(current, char, emptyGroup)) {
+          functionHeader = true;
+        }
         push(current, afterPipe ? segments[segments.length - 1] ?? null : null, false, group, currentStart);
         afterPipe = char === "|";
         if (!pattern && closer === ")" && char === ")" && depth === 0) {
@@ -1446,10 +1507,16 @@ function lex(text, options) {
           braces++;
         if (closer === "}" && char === "}" && braces > 0)
           braces--;
-        if (!pattern && char === "(")
+        if (!pattern && char === "(") {
           enterGroup(bash && ARRAY_ASSIGNMENT.test(current));
-        else if (!pattern && char === ")")
+          if (functionHeader && !emptyGroup)
+            openBody(false);
+        } else if (!pattern && char === ")")
           leaveGroup();
+        else if (bash && char === "{" && (functionHeader || bracesReserved(current)))
+          openBody(true);
+        else if (bash && char === "}" && bracesReserved(current))
+          closeBrace();
         current = "";
         stdinShell = null;
         raw += char;
@@ -1461,6 +1528,9 @@ function lex(text, options) {
           skipBodies();
         currentStart = at;
         continue;
+      }
+      if (bash && char === "}" && wordStart && oneOf("<>", next) && bracesReserved(current)) {
+        closeBrace();
       }
       take(char, isBlank(char));
       at++;
@@ -1474,7 +1544,7 @@ function lex(text, options) {
     readBraceSubstitution(0);
   else
     read(null);
-  return { end: at, expanded, groups, open, piped, segments, starts, unparsable };
+  return { end: at, expanded, functions, groups, joins, open, piped, segments, starts, unparsable };
 }
 function shellSteps(command, { blindWhenOpen = false, dialect = "bash", joinLines = false } = {}) {
   const read = lex(command, { blind: false, dialect, join: joinLines });
@@ -1488,9 +1558,18 @@ function shellSteps(command, { blindWhenOpen = false, dialect = "bash", joinLine
       pipedFrom: chosen.piped[index] ?? null,
       ...chosen.groups[index] ? { subshell: chosen.groups[index] } : {},
       ...typeof start === "number" && !joinLines ? { start } : {},
+      ...chosen.functions[index] === true ? { inFunction: true } : {},
       text
     };
   });
+}
+function joinEscapedLines(command) {
+  const { joins } = lex(command, { blind: false, dialect: "bash", join: true });
+  let joined = command;
+  for (const [from, to] of joins.toReversed()) {
+    joined = joined.slice(0, from) + joined.slice(to);
+  }
+  return joined;
 }
 function shellSegments(command, options = {}) {
   return shellSteps(command, options).map((step) => step.text);
@@ -1540,6 +1619,14 @@ var EXPANDS = {
   powershell: /[A-Za-z_0-9{(?$^:]/
 };
 function wordsWithFill(segment, dialect = "bash") {
+  return readWords(segment, dialect);
+}
+function wordStarts(segment, dialect = "bash") {
+  const starts = [];
+  readWords(segment, dialect, starts);
+  return starts;
+}
+function readWords(segment, dialect, starts) {
   const bash = dialect === "bash";
   const escaper = ESCAPE[dialect];
   const single = SINGLE[dialect];
@@ -1548,19 +1635,28 @@ function wordsWithFill(segment, dialect = "bash") {
   const words = [];
   let word = "";
   let inWord = false;
+  let at = 0;
+  let wordStart = 0;
   let quoted = false;
   let filled = false;
   const end = () => {
-    if (inWord)
+    if (inWord) {
       words.push({ text: word, filled });
+      starts?.push(wordStart);
+    }
     word = "";
     inWord = false;
     quoted = false;
     filled = false;
   };
+  const begin = () => {
+    if (!inWord)
+      wordStart = at;
+    inWord = true;
+  };
   const add = (piece) => {
     word += piece;
-    inWord = true;
+    begin();
   };
   const startsExpansion = (after) => expands.test(after) || after === "" || /\s/.test(after) || after === escaper || oneOf(double, after);
   const addExpandable = (char, after) => {
@@ -1592,6 +1688,7 @@ function wordsWithFill(segment, dialect = "bash") {
   };
   let i = 0;
   while (i < segment.length) {
+    at = i;
     const char = segment.charAt(i);
     const next = segment.charAt(i + 1);
     if (/\s/.test(char)) {
@@ -1638,10 +1735,11 @@ function wordsWithFill(segment, dialect = "bash") {
       quoted = true;
       i = close + 1;
     } else if (bash && char === "$" && next === '"') {
+      begin();
       i++;
     } else if (oneOf(single, char)) {
       quoted = true;
-      inWord = true;
+      begin();
       i++;
       while (i < segment.length) {
         const inside = segment.charAt(i);
@@ -1658,7 +1756,7 @@ function wordsWithFill(segment, dialect = "bash") {
       i++;
     } else if (oneOf(double, char)) {
       quoted = true;
-      inWord = true;
+      begin();
       i++;
       while (i < segment.length) {
         const inside = segment.charAt(i);
@@ -1781,7 +1879,19 @@ function powershellParenClose(text, open) {
   }
   return -1;
 }
-var KEYWORDS = new Set(["!", "do", "done", "elif", "else", "fi", "if", "then", "until", "while"]);
+var KEYWORDS = new Set([
+  "!",
+  "do",
+  "done",
+  "elif",
+  "else",
+  "fi",
+  "if",
+  "then",
+  "until",
+  "while"
+]);
+var BEFORE_BRACE = new Set([...KEYWORDS, "-p", "coproc", "esac", "time"]);
 var ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 function isAssignmentOnly(words) {
   return words.length > 0 && words.every((word) => ASSIGNMENT.test(word));
@@ -1861,7 +1971,7 @@ var WRAPPERS = {
     short: "ughpCDRTU"
   },
   taskset: { long: ["--cpu-list"], short: "c", skip: CPU_MASK },
-  time: { long: [], short: "" },
+  time: { long: ["--format", "--output"], short: "fo" },
   timeout: { long: ["--signal", "--kill-after"], short: "sk", skip: DURATION },
   unbuffer: { long: [], short: "" },
   xargs: {
@@ -1879,7 +1989,15 @@ var WRAPPERS = {
     short: "adEILnPs"
   }
 };
-var SHELLS = new Set(["bash", "dash", "fish", "ksh", "mksh", "sh", "zsh"]);
+var SHELLS = new Set([
+  "bash",
+  "dash",
+  "fish",
+  "ksh",
+  "mksh",
+  "sh",
+  "zsh"
+]);
 var CLAUDE_PACKAGE = /^@anthropic-ai\/claude-code(?:@[^/]*)?$/;
 var PACKAGE_RUNNERS = new Set(["bunx", "npx", "pnpx"]);
 function packageCommand(program, args) {
@@ -2031,7 +2149,8 @@ function invocationOf(words) {
     args: command?.args ?? list.slice(index + 1),
     computed: isComputedWord(first),
     prefix: [...list.slice(0, index), ...started?.prefix ?? []],
-    program: command?.program ?? program
+    program: command?.program ?? program,
+    word: first
   };
 }
 function isComputedWord(word) {
@@ -2144,16 +2263,19 @@ function startProcess(args) {
   };
 }
 var START_PROCESS = "start-process";
-function withoutRedirections(args) {
+function nonRedirectionIndices(args) {
   const kept = [];
   for (let index = 0;index < args.length; index++) {
     const redirection = REDIRECTION.exec(args[index] ?? "");
     if (redirection === null)
-      kept.push(args[index] ?? "");
+      kept.push(index);
     else if ((redirection[2] ?? "") === "")
       index++;
   }
   return kept;
+}
+function withoutRedirections(args) {
+  return nonRedirectionIndices(args).map((index) => args[index] ?? "");
 }
 var WRITING_REDIRECTIONS = new Set([">", ">>", ">|", "&>", "&>>", "<>"]);
 function redirectionTargets(words) {
@@ -2181,9 +2303,13 @@ function redirectionTargets(words) {
   }
   return targets;
 }
-function shellTakesStdin(args) {
+var VALUED_SHELL_OPTION = /^[-+][A-Za-z]*[oO]$/;
+var VALUED_SHELL_LONG_OPTIONS = new Set(["--init-file", "--rcfile"]);
+function shellArgsOf(args) {
+  let command = false;
   let stdin = false;
-  let scriptFile = false;
+  let optionsEnded = false;
+  let operand;
   for (let index = 0;index < args.length; index++) {
     const arg = args[index] ?? "";
     const redirection = REDIRECTION.exec(arg);
@@ -2194,57 +2320,33 @@ function shellTakesStdin(args) {
         stdin = true;
       continue;
     }
-    if (arg === "-") {
-      stdin = true;
+    if (operand !== undefined)
       continue;
-    }
-    if (arg.startsWith("--")) {
-      if (arg === "--init-file" || arg === "--rcfile")
+    if (!optionsEnded && (arg === "--" || arg === "-")) {
+      optionsEnded = true;
+    } else if (!optionsEnded && arg.startsWith("--")) {
+      if (VALUED_SHELL_LONG_OPTIONS.has(arg))
         index++;
-      continue;
-    }
-    if (isShort(arg) || arg.startsWith("+")) {
-      const letters = arg.replace(/^[-+]+/, "");
-      if (letters.includes("c"))
-        return false;
-      if (letters.includes("s"))
-        stdin = true;
-      if (letters === "o")
+    } else if (!optionsEnded && /^[-+]./.test(arg)) {
+      if (arg.startsWith("-")) {
+        command ||= arg.includes("c");
+        stdin ||= arg.includes("s");
+      }
+      if (VALUED_SHELL_OPTION.test(arg))
         index++;
-      continue;
+    } else {
+      operand = index;
     }
-    scriptFile = true;
   }
-  return stdin || !scriptFile;
+  return { command, operand, stdin };
+}
+function shellTakesStdin(args) {
+  const { command, operand, stdin } = shellArgsOf(args);
+  return !command && (stdin || operand === undefined);
 }
 function shellCommandString(args) {
-  let commandMode = false;
-  for (let index = 0;index < args.length; index++) {
-    const arg = args[index] ?? "";
-    if (arg === "--")
-      return commandMode ? args[index + 1] : undefined;
-    const redirection = REDIRECTION.exec(arg);
-    if (redirection !== null) {
-      if ((redirection[2] ?? "") === "")
-        index++;
-      continue;
-    }
-    if (arg.startsWith("--")) {
-      if (arg === "--init-file" || arg === "--rcfile")
-        index++;
-      continue;
-    }
-    if (/^[-+][A-Za-z]+$/.test(arg)) {
-      const letters = arg.slice(1);
-      if (arg.startsWith("-") && letters.includes("c"))
-        commandMode = true;
-      if (/[oO]$/.test(letters))
-        index++;
-      continue;
-    }
-    return commandMode ? arg : undefined;
-  }
-  return;
+  const { command, operand } = shellArgsOf(args);
+  return command && operand !== undefined ? args[operand] : undefined;
 }
 function readsStdinShell(segment) {
   const invocation = invocationOf(wordsOf(segment));
@@ -2582,12 +2684,16 @@ function parallelCommand(args) {
   const lines = [...new Set(parallelLines(args))];
   return lines.length === 0 ? undefined : lines.join(" ; ");
 }
-function jobRunArguments(program, args) {
-  const kit = kitArguments(program, args);
+function jobRunArguments(program, args, computed = false) {
+  const kit = kitArguments(program, args, computed);
   return kit !== null && kit[0] === "job" && kit[1] === "run" ? kit.slice(2) : null;
 }
-function isJobRun(program, args) {
-  return jobRunArguments(program, args) !== null;
+function queuedWords(program, args, computed = false) {
+  const queued = jobRunArguments(program, args, computed);
+  if (queued === null)
+    return null;
+  const dashes = queued.indexOf("--");
+  return dashes === -1 ? [] : queued.slice(dashes + 1);
 }
 function nestedCommand(program, args, pipedFrom = null) {
   if (SHELLS.has(program)) {
@@ -2629,15 +2735,13 @@ function afterCommandFlag(program, args, at, quote) {
   return job ?? args.slice(at + 1).join(" ");
 }
 function jobRunLine(program, args, quote = shellQuote) {
-  const queued = jobRunArguments(program, args);
-  if (queued === null)
-    return;
-  const dashes = queued.indexOf("--");
-  return dashes === -1 || dashes === queued.length - 1 ? undefined : queued.slice(dashes + 1).map(quote).join(" ");
+  const queued = queuedWords(program, args);
+  return queued === null || queued.length === 0 ? undefined : queued.map(quote).join(" ");
 }
 function nestedDialect(program) {
   return ["iex", "invoke-expression", "powershell", "pwsh"].includes(program) ? "powershell" : "bash";
 }
+var anyFill = (word) => /[$`]/.test(word);
 
 // src/shell/tool.ts
 var BUN_VALUED = ["--config", "--cwd", "--env-file", "--filter", "--preload", "-c", "-F", "-r"];
@@ -3417,19 +3521,203 @@ function isWatchRun(tool, args) {
   return false;
 }
 
+// src/jobs/script-file.ts
+import { closeSync as closeSync2, openSync as openSync2, readSync, statSync as statSync5 } from "fs";
+
+// src/shell/change-dir.ts
+import { posix, win32 as win322 } from "path";
+var CHANGES_FOLDER = new Set([...CHANGE_DIR, "push-location"]);
+function pathRules(platform) {
+  return platform === "win32" ? win322 : posix;
+}
+function shellTargetPath(path, platform = process.platform, dialect = "bash") {
+  if (platform !== "win32" || dialect !== "bash")
+    return path;
+  const drive = /^\/+([A-Za-z])(?:\/+|$)/.exec(path);
+  return drive === null ? path : `${drive[1]?.toUpperCase()}:/${path.slice(drive[0].length)}`;
+}
+var COMPUTED_PATH = /[$`*?[\]]|%\w+%/;
+function movedTo(program, folder, args, options = {}) {
+  const { dialect = "bash", home, platform = process.platform } = options;
+  if (program === "popd")
+    return null;
+  const target = args.find((arg) => !arg.startsWith("-") && arg.toLowerCase() !== "/d");
+  if (target === undefined)
+    return home === undefined ? null : program === "cd" ? home : folder;
+  const named = home !== undefined && /^~(?=$|[\\/])/.test(target) ? home + target.slice(1) : target;
+  if (/^[~%]/.test(named) || COMPUTED_PATH.test(named))
+    return null;
+  const path = shellTargetPath(named, platform, dialect);
+  const rules = pathRules(platform);
+  if (rules.isAbsolute(path))
+    return rules.resolve(path);
+  return folder === null ? null : rules.resolve(folder, path);
+}
+
+class FolderTracker {
+  folder;
+  outer = [];
+  constructor(start) {
+    this.folder = start;
+  }
+  enter(subshell = null) {
+    const entering = [];
+    let at = subshell;
+    while (at !== null && at.depth > this.outer.length) {
+      entering.push(at);
+      at = at.outer;
+    }
+    while (this.outer.length > (at?.depth ?? 0))
+      this.leave();
+    while (at !== null && this.outer.at(-1)?.group !== at) {
+      entering.push(at);
+      at = at.outer;
+      this.leave();
+    }
+    for (const group of entering.reverse())
+      this.outer.push({ from: this.folder, group });
+    return this.folder;
+  }
+  moveTo(folder) {
+    this.folder = folder;
+  }
+  leave() {
+    const left = this.outer.pop();
+    if (left !== undefined)
+      this.folder = left.from;
+  }
+}
+
+// src/jobs/script-file.ts
+var MAX_SCRIPT_BYTES = 256 * 1024;
+function readScriptText(file) {
+  let fd = null;
+  try {
+    fd = openSync2(file, "r");
+    const size = statSync5(file).size;
+    if (size > MAX_SCRIPT_BYTES)
+      return null;
+    const buffer = Buffer.alloc(size);
+    const read = readSync(fd, buffer, 0, size, 0);
+    const bytes = buffer.subarray(0, read);
+    return bytes.includes(0) ? null : bytes.toString("utf8");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null)
+      closeSync2(fd);
+  }
+}
+function scriptFileIn(folder, path, home) {
+  return movedTo("cd", folder, [path], home === undefined ? {} : { home });
+}
+function readScriptIn(folder, path, home) {
+  const file = scriptFileIn(folder, path, home);
+  return file === null ? null : readScriptText(file);
+}
+function scriptWords(args) {
+  const plain = withoutRedirections(args);
+  return plain[0] === "--" ? plain.slice(1) : plain;
+}
+function shellScript(args) {
+  const { command, operand, stdin } = shellArgsOf(args);
+  if (command || stdin || operand === undefined)
+    return;
+  return { args: scriptWords(args.slice(operand + 1)), file: args[operand] ?? "" };
+}
+function scriptRunOf(invocation) {
+  if (invocation.computed)
+    return;
+  if (SHELLS.has(invocation.program))
+    return shellScript(invocation.args);
+  const { word } = invocation;
+  if (!word.includes("/") || programName(word) !== invocation.program)
+    return;
+  return { args: scriptWords(invocation.args), file: word };
+}
+var ARGUMENT_WORD = /^\$(?:[@*]|\{[@*]\})$/;
+var FORWARDED_WORDS = /^\$(?:[@*]|\{[@*][^}]*\})$/;
+var READS_WORDS = new Set([
+  "[",
+  "[[",
+  "case",
+  "echo",
+  "for",
+  "printf",
+  "test"
+]);
+function setsArguments(args) {
+  const words = withoutRedirections(args);
+  for (let index = 0;index < words.length; index++) {
+    const word = words[index] ?? "";
+    if (word === "--")
+      return true;
+    if (word === "-")
+      return index + 1 < words.length;
+    if (!/^[-+]/.test(word))
+      return true;
+    if (word.includes("o"))
+      index++;
+  }
+  return false;
+}
+function changesArguments(program, args) {
+  return program === "shift" || program === "getopts" || program === "set" && setsArguments(args);
+}
+function runsItsArguments(text) {
+  const steps = shellSteps(text, { blindWhenOpen: true, dialect: "bash", joinLines: true });
+  if (steps.at(-1)?.inFunction === true)
+    return false;
+  let runs = false;
+  let changed = false;
+  for (const step of steps) {
+    if (step.inFunction === true || step.subshell?.array === true)
+      continue;
+    const words = wordsOf(step.text);
+    const invocation = invocationOf(words);
+    if (invocation === undefined)
+      continue;
+    if (ARGUMENT_WORD.test(invocation.word)) {
+      if (runsAsAnotherUser(invocation))
+        return false;
+      runs ||= !changed;
+    } else if (FORWARDED_WORDS.test(invocation.word) || changesArguments(invocation.program, invocation.args)) {
+      changed = true;
+    } else if (invocation.args.some((word) => FORWARDED_WORDS.test(word)) && !READS_WORDS.has(invocation.program)) {
+      return false;
+    }
+  }
+  return runs;
+}
+function firstArgumentAt(step, args) {
+  const words = wordsOf(step);
+  const kept = nonRedirectionIndices(words);
+  const given = kept.slice(Math.max(0, kept.length - args.length));
+  const first = given[0];
+  if (first === undefined || given.length !== args.length)
+    return null;
+  if (!given.every((index, at) => words[index] === args[at]))
+    return null;
+  return wordStarts(step)[first] ?? null;
+}
+
 // src/jobs/classify.ts
 function runOf(source) {
   return {
     source,
     folder: source?.folder ?? null,
     cache: new Map,
+    scripts: new Map,
     runner: undefined,
     extra: undefined,
     compound: false,
     reading: [],
     printOk: false,
     step: "",
-    pipeFed: false
+    pipeFed: false,
+    wrapperOk: false,
+    inScriptText: false,
+    queued: false
   };
 }
 function scriptsAt(run, folder) {
@@ -3487,10 +3775,14 @@ function matchOfCall(call, kinds, scriptOnly) {
 var newScan = () => ({
   found: [],
   background: false,
-  queued: false,
+  queues: 0,
+  holdsQueue: false,
+  queuedStep: null,
+  wrappers: 0,
   stray: null,
   opaque: false,
-  unread: null
+  unread: null,
+  wrapper: null
 });
 var LONE_AMPERSAND = /(?<![&|>])&(?![&>])/;
 function sendsToBackground(command, steps) {
@@ -3576,12 +3868,106 @@ function matchCall(asked, runner, kinds, depth, run, all, out) {
     if (all && hit.printOnly && !run.printOk)
       return false;
     const folder = hit.tool === undefined ? bodies?.folder ?? lookedUpIn : lookedUpIn;
-    out.found.push({ ...hit, call, folder, compound: run.compound, text: run.step });
+    out.found.push({
+      ...hit,
+      call,
+      folder,
+      compound: run.compound,
+      queued: run.queued,
+      text: run.step
+    });
     return true;
   }
   if (!isScript || bodies === null)
     return false;
   return expandScript(call, runner, bodies, lookedUpIn, kinds, depth, run, all, out);
+}
+function factsOfScript(file, kinds, depth, run) {
+  if (run.folder === null)
+    return null;
+  const key = JSON.stringify([depth, run.folder, file]);
+  if (!run.scripts.has(key)) {
+    const text = run.source?.scriptText?.(run.folder, file) ?? null;
+    let facts = null;
+    if (text !== null) {
+      const body = newScan();
+      scan(text, kinds, "bash", depth + 1, { ...run, extra: undefined, inScriptText: true }, false, body);
+      facts = {
+        queues: body.queues > 0,
+        holdsQueue: body.holdsQueue,
+        runsWords: runsItsArguments(text)
+      };
+    }
+    run.scripts.set(key, facts);
+  }
+  return run.scripts.get(key) ?? null;
+}
+function mayHoldOwnWords(words) {
+  return withoutRedirections(words).some(anyFill);
+}
+function readWrapper(step, invocation, kinds, depth, run, all, out) {
+  if (all && !run.wrapperOk || depth >= MAX_NESTING)
+    return "none";
+  const script = scriptRunOf(invocation);
+  const first = script?.args[0];
+  if (script === undefined || first === undefined)
+    return "none";
+  const facts = factsOfScript(script.file, kinds, depth, run);
+  if (facts === null)
+    return "none";
+  if (facts.queues) {
+    if (run.inScriptText && !mayHoldOwnWords(script.args)) {
+      out.holdsQueue = true;
+      return "none";
+    }
+    markQueued(run, out, step);
+    return "read";
+  }
+  if (facts.holdsQueue) {
+    if (run.reading.length > 0 && !run.inScriptText)
+      out.queues++;
+    else
+      out.holdsQueue = true;
+  }
+  if (!facts.runsWords || KEYWORDS.has(first) || isAssignmentOnly([first]))
+    return "none";
+  const words = script.args.map(shellQuote).join(" ");
+  const inside = { ...run, extra: undefined, printOk: true };
+  const given = newScan();
+  const passes = scan(words, kinds, "bash", depth + 1, inside, all, given);
+  if (all && !passes) {
+    const plain = newScan();
+    scan(words, kinds, "bash", depth + 1, { ...inside, wrapperOk: false }, false, plain);
+    if (plain.found.length === 0)
+      return "none";
+    if (given.opaque || given.stray === words)
+      opaque(out, given.unread ?? "not-heavy");
+    else
+      out.stray ??= given.stray;
+    return "failed";
+  }
+  out.holdsQueue ||= given.holdsQueue;
+  out.queues += given.queues;
+  if (given.queues > 0)
+    noteQueuedStep(run, out, null);
+  if (given.found.length === 0)
+    return given.queues > 0 ? "read" : "none";
+  out.found.push(...given.found.map((one) => ({ ...one, text: run.step })));
+  out.background ||= given.background;
+  out.unread ??= given.unread;
+  if (run.reading.length === 0 && run.step !== null) {
+    out.wrappers++;
+    out.wrapper ??= { args: script.args, runs: given.found.length, text: run.step };
+  }
+  return "read";
+}
+function noteQueuedStep(run, out, fallback) {
+  if (run.reading.length === 0)
+    out.queuedStep ??= run.step ?? fallback;
+}
+function markQueued(run, out, step) {
+  out.queues++;
+  noteQueuedStep(run, out, step.text.trim());
 }
 function scan(command, kinds, dialect, depth, run, all, out) {
   const steps = shellSteps(command, { blindWhenOpen: true, dialect, joinLines: true });
@@ -3620,14 +4006,21 @@ function scan(command, kinds, dialect, depth, run, all, out) {
       out.unread ??= "other-user";
     if (!all && isRunnerProgram(program))
       out.unread ??= "runner";
-    if (isJobRun(program, args))
-      out.queued = true;
+    const queued = queuedWords(program, args, run.inScriptText && invocation.computed);
+    const queues = queued !== null;
+    if (queued !== null) {
+      if (!run.inScriptText || mayHoldOwnWords(queued.length > 0 ? queued : args)) {
+        markQueued(run, out, step);
+      } else
+        out.holdsQueue = true;
+    }
     const inner = nestedCommand(program, args, step.pipedFrom);
     const pipeFed = inner !== undefined && step.pipedFrom !== null && nestedCommand(program, args) === undefined;
     const readInner = (line) => depth < MAX_NESTING ? scan(line, kinds, nestedDialect(program), depth + 1, {
       ...run,
       extra: undefined,
       pipeFed: run.pipeFed || pipeFed,
+      queued: run.queued || queues,
       step: pipeFed ? null : run.step
     }, all, out) : opaque(out, "unreadable");
     if (all && inner !== undefined) {
@@ -3639,7 +4032,18 @@ function scan(command, kinds, dialect, depth, run, all, out) {
     }
     const call = toolOf(program, run.extra === undefined ? plain : [...plain, ...run.extra]);
     const before = out.found.length;
+    const queuesBefore = out.queues;
     const heavy = call !== undefined && matchCall(call, program, kinds, depth, run, all, out);
+    if (out.queues > queuesBefore) {
+      for (const one of out.found.slice(before))
+        one.queued = true;
+      noteQueuedStep(run, out, step.text.trim());
+    }
+    const wrapper = heavy || inner !== undefined ? "none" : readWrapper(step, invocation, kinds, depth, run, all, out);
+    if (wrapper === "failed")
+      return false;
+    if (wrapper === "read")
+      continue;
     if (all && !heavy && !(dialect === "bash" && isGlueCommand(step))) {
       if (out.opaque && run.reading.length === 0) {
         const body = newScan();
@@ -3653,7 +4057,10 @@ function scan(command, kinds, dialect, depth, run, all, out) {
           const heavyRuns = body.found.filter((one) => !one.printOnly);
           out.found.length = before;
           out.found.push(...typeof taking === "object" ? [taking, ...heavyRuns.filter((one) => one !== taking)] : heavyRuns);
-          out.queued ||= body.queued;
+          out.queues += body.queues;
+          if (body.queues > 0)
+            for (const one of out.found.slice(before))
+              one.queued = true;
           out.opaque = false;
           out.unread = null;
           continue;
@@ -3672,7 +4079,10 @@ function classifyHeavyCommand(command, kinds, source, dialect = "bash") {
 function readHeavy(command, kinds, source, dialect) {
   const out = newScan();
   scan(command, kinds, dialect, 0, runOf(source), false, out);
-  return { kind: out.found.find((one) => !one.printOnly)?.kind ?? null, queued: out.queued };
+  return {
+    kind: out.found.find((one) => !one.printOnly)?.kind ?? null,
+    queued: out.queues > 0 || out.holdsQueue
+  };
 }
 function classifyUnqueuedHeavy(command, kinds, source, dialect = "bash") {
   const { kind, queued } = readHeavy(command, kinds, source, dialect);
@@ -3691,7 +4101,7 @@ function runWeight(line, kinds, source) {
   const out = newScan();
   const run = runOf(source);
   scan(line, kinds, "bash", 0, run, false, out);
-  const { found } = out;
+  const found = out.found.filter((one) => !one.queued);
   const first = found[0];
   const slot = slotRun(out, kinds, source);
   if (first === undefined || slot === "none")
@@ -3709,11 +4119,11 @@ function canWeigh(source) {
 function takesSlot(out, kinds, source) {
   if (canWeigh(source))
     return typeof slotRun(out, kinds, source) === "object";
-  return out.found.some((one) => !one.printOnly);
+  return out.found.some((one) => !one.printOnly && !one.queued);
 }
 function slotRun(out, kinds, source) {
-  const { found } = out;
-  if (found[0] === undefined || out.queued)
+  const found = out.found.filter((one) => !one.queued);
+  if (found[0] === undefined)
     return "none";
   if (found.some((one) => one.tool !== undefined && isWatchRun(one.tool, one.call.args))) {
     return "none";
@@ -3721,7 +4131,7 @@ function slotRun(out, kinds, source) {
   return found.find((one) => !isLight(one, kinds, source)) ?? "light";
 }
 function everyCommandUnderstood(line, kinds, source, cache) {
-  const run = { ...runOf(source), cache, printOk: true };
+  const run = { ...runOf(source), cache, printOk: true, wrapperOk: true };
   return scan(cutAtFilters(line).heavy, kinds, "bash", 0, run, true, newScan());
 }
 var READS_ONLY = () => true;
@@ -4172,6 +4582,13 @@ function isGlueCommand(step) {
   }
   return isGlueReader(step);
 }
+function trimLineEnd(text) {
+  const trimmed = text.trimEnd();
+  let slashes = 0;
+  while (trimmed.at(-1 - slashes) === "\\")
+    slashes++;
+  return slashes % 2 === 1 ? text.slice(0, trimmed.length + 1) : trimmed;
+}
 function splitAtFilters(line) {
   const steps = shellSteps(line, { blindWhenOpen: true, dialect: "bash", joinLines: true });
   let end = line.length;
@@ -4189,7 +4606,7 @@ function splitAtFilters(line) {
     end = start - 1;
     found++;
   }
-  return found === 0 ? null : { heavy: line.slice(0, end).trimEnd(), filters: line.slice(end) };
+  return found === 0 ? null : { heavy: trimLineEnd(line.slice(0, end)), filters: line.slice(end) };
 }
 function feedsFiltersAlone(heavy) {
   const commands = shellSteps(heavy, { blindWhenOpen: true, dialect: "bash", joinLines: true }).map((step) => wordsOf(step.text)).filter((words) => words.length > 0 && !isAssignmentOnly(words));
@@ -4203,12 +4620,12 @@ function feedsFiltersAlone(heavy) {
   return !changesDir(last) && commands.slice(0, -1).every(changesDir);
 }
 function cutAtFilters(line) {
-  const split = splitAtFilters(line.trim());
+  const split = splitAtFilters(trimLineEnd(line.trimStart()));
   return split !== null && feedsFiltersAlone(split.heavy) ? split : { heavy: line, filters: "" };
 }
 function routableKinds(command, kinds, source) {
   const out = newScan();
-  if (!scan(command, kinds, "bash", 0, runOf(source), true, out) || out.queued)
+  if (!scan(command, kinds, "bash", 0, runOf(source), true, out) || out.queues > 0)
     return null;
   return out.found.map((one) => one.kind);
 }
@@ -4226,12 +4643,54 @@ function mixedHeavyLine(line, kinds, source) {
   if (slot === "none" || slot === "light")
     return null;
   const rule = newScan();
-  scan(line, kinds, "bash", 0, runOf(source), true, rule);
-  return rule.stray === null ? null : { kind: slot.kind, other: rule.stray, run: slot.text };
+  scan(line, kinds, "bash", 0, { ...runOf(source), wrapperOk: true }, true, rule);
+  const { kind, text: run } = slot;
+  if (rule.stray !== null)
+    return { kind, other: rule.stray, queued: false, run };
+  if (rule.queuedStep !== null)
+    return { kind, other: rule.queuedStep, queued: true, run };
+  const { wrapper } = rule;
+  if (wrapper === null || holdsEveryHeavyRun(rule))
+    return null;
+  const beside = rule.found.find((one) => one.text !== run && one.text !== null);
+  return { kind, other: beside?.text ?? wrapper.text, queued: beside?.queued ?? false, run };
+}
+function holdsEveryHeavyRun(out) {
+  return out.wrappers === 1 && out.found.length === out.wrapper?.runs;
+}
+function wrapperArgumentAt(line, wrapper, args) {
+  const step = shellSteps(line, { blindWhenOpen: true, dialect: "bash" }).find((one) => one.start !== undefined && one.text.trim() === wrapper);
+  if (step?.start === undefined)
+    return null;
+  const at = firstArgumentAt(step.text, args);
+  return at !== null && line.startsWith(step.text.slice(0, at), step.start) ? step.start + at : null;
+}
+function wrappedHeavyLine(line, kinds, source) {
+  const oneLine = joinEscapedLines(line);
+  const { heavy, filters } = cutAtFilters(oneLine);
+  const out = newScan();
+  const run = { ...runOf(source), wrapperOk: true };
+  if (!scan(heavy, kinds, "bash", 0, run, true, out) || out.queues > 0 || out.wrapper === null) {
+    return null;
+  }
+  if (!holdsEveryHeavyRun(out))
+    return null;
+  const weight = runWeight(heavy, kinds, source);
+  if (weight.weight !== "heavy")
+    return null;
+  const { args, text } = out.wrapper;
+  return {
+    filters,
+    heavy,
+    insertAt: wrapperArgumentAt(heavy, text, args),
+    joined: oneLine !== line,
+    kind: weight.kind,
+    wrapper: text
+  };
 }
 
 // src/jobs/git-hooks.ts
-import { closeSync as closeSync2, openSync as openSync2, readSync, realpathSync as realpathSync3, statSync as statSync5 } from "fs";
+import { realpathSync as realpathSync3, statSync as statSync6 } from "fs";
 import { basename as basename2, dirname as dirname4, join as join8, resolve as resolve2 } from "path";
 var HOOK_NAMES = [
   "applypatch-msg",
@@ -4262,7 +4721,6 @@ var HOOK_NAMES = [
   "post-index-change"
 ];
 var TIMED_OUT = "timed-out";
-var MAX_HOOK_BYTES = 256 * 1024;
 var HOOKS_PATH_ARGS = [
   "rev-parse",
   "--path-format=absolute",
@@ -4301,27 +4759,9 @@ function isHuskyStubFolder(folder) {
 }
 function isFile(file) {
   try {
-    return statSync5(file).isFile();
+    return statSync6(file).isFile();
   } catch {
     return false;
-  }
-}
-function hookText(file) {
-  let fd = null;
-  try {
-    fd = openSync2(file, "r");
-    const size = statSync5(file).size;
-    if (size > MAX_HOOK_BYTES)
-      return null;
-    const buffer = Buffer.alloc(size);
-    const read = readSync(fd, buffer, 0, size, 0);
-    const bytes = buffer.subarray(0, read);
-    return bytes.includes(0) ? null : bytes.toString("utf8");
-  } catch {
-    return null;
-  } finally {
-    if (fd !== null)
-      closeSync2(fd);
   }
 }
 function hookDecision(name, cwd, kinds, scriptsIn, env = process.env, gitTimeoutMs = GUARD_GIT_TIMEOUT_MS) {
@@ -4336,15 +4776,19 @@ function hookDecision(name, cwd, kinds, scriptsIn, env = process.env, gitTimeout
   const file = isHuskyStubFolder(folder) ? join8(dirname4(folder), name) : join8(folder, name);
   if (!isFile(file))
     return "none";
-  const text = hookText(file);
+  const text = readScriptText(file);
   if (text === null)
     return "direct";
-  const kind = classifyUnqueuedHeavy(text, kinds, { folder: top, scriptsIn });
+  const kind = classifyUnqueuedHeavy(text, kinds, {
+    folder: top,
+    scriptsIn,
+    scriptText: (from, path) => readScriptIn(from, path, env.HOME)
+  });
   return kind === null ? "direct" : { queue: kind };
 }
 
 // src/jobs/hook-folder.ts
-import { accessSync as accessSync2, constants as constants2, existsSync as existsSync5, readdirSync as readdirSync3, readFileSync as readFileSync5, statSync as statSync6 } from "fs";
+import { accessSync as accessSync2, constants as constants2, existsSync as existsSync5, readdirSync as readdirSync3, readFileSync as readFileSync5, statSync as statSync7 } from "fs";
 import { join as join9 } from "path";
 
 // src/setup/launcher.ts
@@ -4467,7 +4911,7 @@ function gitHooksState(paths) {
   const problems = [];
   for (const name of HOOK_NAMES) {
     const file = join9(folder, name);
-    if (!existsSync5(file) || !statSync6(file).isFile())
+    if (!existsSync5(file) || !statSync7(file).isFile())
       problems.push(`${name} is missing`);
     else if (!isExecutable(file))
       problems.push(`${name} is not executable`);
@@ -4483,7 +4927,7 @@ function gitHooksState(paths) {
 }
 
 // src/jobs/package-scripts.ts
-import { existsSync as existsSync6, readFileSync as readFileSync6, statSync as statSync7 } from "fs";
+import { existsSync as existsSync6, readFileSync as readFileSync6, statSync as statSync8 } from "fs";
 import { dirname as dirname5, join as join10, resolve as resolve3 } from "path";
 var NO_FILE_HERE = new Set(["ENOENT", "ENOTDIR", "EISDIR"]);
 function foldersToCheckoutRoot(start) {
@@ -4554,79 +4998,29 @@ function packageJsonAt(dir) {
 }
 function fileExistsIn(folder, word) {
   try {
-    return statSync7(resolve3(folder, word)).isFile();
+    return statSync8(resolve3(folder, word)).isFile();
   } catch {
     return false;
   }
 }
 
 // src/jobs/weight-source.ts
-function diskWeightSource(folder) {
-  return { folder, isFile: fileExistsIn, scriptsIn: packageScripts };
-}
-
-// src/shell/change-dir.ts
-import { posix, win32 as win322 } from "path";
-var CHANGES_FOLDER = new Set([...CHANGE_DIR, "push-location"]);
-function pathRules(platform) {
-  return platform === "win32" ? win322 : posix;
-}
-function shellTargetPath(path, platform = process.platform, dialect = "bash") {
-  if (platform !== "win32" || dialect !== "bash")
-    return path;
-  const drive = /^\/+([A-Za-z])(?:\/+|$)/.exec(path);
-  return drive === null ? path : `${drive[1]?.toUpperCase()}:/${path.slice(drive[0].length)}`;
-}
-var COMPUTED_PATH = /[$`*?[\]]|%\w+%/;
-function movedTo(program, folder, args, options = {}) {
-  const { dialect = "bash", home, platform = process.platform } = options;
-  if (program === "popd")
-    return null;
-  const target = args.find((arg) => !arg.startsWith("-") && arg.toLowerCase() !== "/d");
-  if (target === undefined)
-    return home === undefined ? null : program === "cd" ? home : folder;
-  const named = home !== undefined && /^~(?=$|[\\/])/.test(target) ? home + target.slice(1) : target;
-  if (/^[~%]/.test(named) || COMPUTED_PATH.test(named))
-    return null;
-  const path = shellTargetPath(named, platform, dialect);
-  const rules = pathRules(platform);
-  if (rules.isAbsolute(path))
-    return rules.resolve(path);
-  return folder === null ? null : rules.resolve(folder, path);
-}
-
-class FolderTracker {
-  folder;
-  outer = [];
-  constructor(start) {
-    this.folder = start;
-  }
-  enter(subshell = null) {
-    const entering = [];
-    let at = subshell;
-    while (at !== null && at.depth > this.outer.length) {
-      entering.push(at);
-      at = at.outer;
+import { homedir as homedir2 } from "os";
+function diskWeightSource(folder, home = homedir2()) {
+  const texts = new Map;
+  return {
+    folder,
+    isFile: fileExistsIn,
+    scriptsIn: packageScripts,
+    scriptText: (from, path) => {
+      const file = scriptFileIn(from, path, home);
+      if (file === null)
+        return null;
+      if (!texts.has(file))
+        texts.set(file, readScriptText(file));
+      return texts.get(file) ?? null;
     }
-    while (this.outer.length > (at?.depth ?? 0))
-      this.leave();
-    while (at !== null && this.outer.at(-1)?.group !== at) {
-      entering.push(at);
-      at = at.outer;
-      this.leave();
-    }
-    for (const group of entering.reverse())
-      this.outer.push({ from: this.folder, group });
-    return this.folder;
-  }
-  moveTo(folder) {
-    this.folder = folder;
-  }
-  leave() {
-    const left = this.outer.pop();
-    if (left !== undefined)
-      this.folder = left.from;
-  }
+  };
 }
 
 // src/shell/git-calls.ts
@@ -4774,20 +5168,23 @@ function routedShell(env, which = (command) => Bun.which(command, { PATH: env.PA
     return shell;
   return which("bash") ?? "sh";
 }
+function queueWords(kind) {
+  return `${LAUNCHER_IN_SHELL} job run --kind ${kind} --`;
+}
 function jobRunCommand(kind, command, shell) {
   const words = plainWords(command);
   const inner = words === null ? `${shellWord(shell)} -c ${shellQuote(command)}` : words.map(shellWord).join(" ");
-  return `${LAUNCHER_IN_SHELL} job run --kind ${kind} -- ${inner}`;
+  return `${queueWords(kind)} ${inner}`;
+}
+function queuedLine(kind, heavy, filters, shell) {
+  const queued = jobRunCommand(kind, heavy, shell);
+  return filters === "" ? queued : `${queued} ${filters}`;
 }
 function routeHeavyCommand(command, kinds, shell, source) {
   const line = routableLine(command, kinds, source);
   if (line === null || runWeight(line.heavy, kinds, source).weight !== "heavy")
     return null;
-  const queued = jobRunCommand(line.kind, line.heavy, shell);
-  return {
-    command: line.filters === "" ? queued : `${queued} ${line.filters}`,
-    kind: line.kind
-  };
+  return { command: queuedLine(line.kind, line.heavy, line.filters, shell), kind: line.kind };
 }
 var GIT_COMMAND_HOOKS = {
   commit: ["pre-commit", "commit-msg"],
@@ -4968,17 +5365,21 @@ function bashLineOf(powerShellCommand) {
   }
   return words.map(shellWord).join(" ");
 }
-function powerShellDenial(command, kinds, source) {
+var MANY_HEAVY_RUNS = "many heavy runs at once have run machines out of memory";
+var RUN_THROUGH_QUEUE = "Run it through the queue instead:";
+function powerShellDenial(command, kinds, source, shell) {
   const kind = heavyRunKind(command, kinds, source, "powershell");
   if (kind === null)
     return null;
   const bash = bashLineOf(command);
   const queued = bash !== null && routableLine(bash, kinds, source) !== null;
-  const why = `This is a heavy command (${kind}), and the job queue takes Bash lines only: run in PowerShell it would not wait for a free slot, and many heavy runs at once have run machines out of memory.`;
-  return toolDecision("deny", queued ? [
+  const wrapped = bash !== null && !queued ? wrappedHeavyLine(bash, kinds, source) : null;
+  const named = queued ? bash : wrapped === null ? null : wrappedQueuedLine(wrapped, shell).line;
+  const why = `This is a heavy command (${kind}), and the job queue takes Bash lines only: run in PowerShell it would not wait for a free slot, and ${MANY_HEAVY_RUNS}.`;
+  return toolDecision("deny", named !== null ? [
     why,
     "Run it with the Bash tool instead, where it waits for a slot in the queue:",
-    bash
+    named
   ].join(`
 `) : `${why}
 Run it with the Bash tool instead, written for Bash: there a heavy command alone (or after a cd, or piped into a filter such as tail) waits for a slot in the queue.`);
@@ -4992,20 +5393,51 @@ function mixedLineDenial(command, kinds, source) {
   const mixed = mixedHeavyLine(command, kinds, source);
   if (mixed === null)
     return null;
+  const heavy = mixed.run === null ? mixed.kind : `${mixed.kind}: ${quoted(mixed.run)}`;
+  const cannotTakeWhole = mixed.queued ? "That command already runs through the job queue, and the queue cannot take the whole line: a job inside a job would wait for the slot its own parent holds" : "The job queue cannot take the whole line without hiding those commands from your permission rules";
   return toolDecision("deny", [
-    `This line runs heavy work (${mixed.run === null ? mixed.kind : `${mixed.kind}: ${quoted(mixed.run)}`}) beside other commands (${quoted(mixed.other)}). The job queue cannot take the whole line without hiding those commands from your permission rules, and run raw the heavy part would not wait for a free slot; many heavy runs at once have run machines out of memory.`,
+    `This line runs heavy work (${heavy}) beside other commands (${quoted(mixed.other)}). ${cannotTakeWhole}, and run raw the heavy part would not wait for a free slot; ${MANY_HEAVY_RUNS}.`,
     `Run the heavy command on its own line, where it waits for a slot in the queue: it may keep a cd before it, a redirection, echo or printf around it, and a pipe into tail, head or grep with plain words (no $VAR or $(\u2026) in the reader's words, and no file for it to read). Then run the other commands in a separate call. To keep the exit code on one line, write { cmd; echo "exit $?"; } 2>&1 | tail -20.`
+  ].join(`
+`));
+}
+function timeoutAsk(timeoutMs) {
+  return timeoutMs === null ? [] : [
+    `Give that call a timeout of ${timeoutMs} ms (the Bash tool's longest): it may wait for a free slot.`
+  ];
+}
+function wrappedQueuedLine(wrapped, shell) {
+  const { filters, heavy, insertAt, kind } = wrapped;
+  if (insertAt === null) {
+    return { keepsScript: false, line: queuedLine(kind, heavy, filters, shell) };
+  }
+  const line = `${heavy.slice(0, insertAt)}${queueWords(kind)} ${heavy.slice(insertAt)}`;
+  return { keepsScript: true, line: filters === "" ? line : `${line} ${filters}` };
+}
+function wrappedLineDenial(command, kinds, env, source, timeoutMs = null) {
+  const wrapped = wrappedHeavyLine(command, kinds, source);
+  if (wrapped === null)
+    return null;
+  const why = `This line hands heavy work (${wrapped.kind}: ${quoted(wrapped.wrapper)}) to a script file. Run raw, it does not wait for a free slot, and ${MANY_HEAVY_RUNS}.`;
+  if (wrapped.joined && wrapped.insertAt === null) {
+    return toolDecision("deny", `${why}
+Write it on one line and send it again.`);
+  }
+  const { keepsScript, line } = wrappedQueuedLine(wrapped, routedShell(env));
+  return toolDecision("deny", [
+    why,
+    keepsScript ? "Send this line instead: only the heavy words wait for a slot in the queue, and the script stays the line's first program. A Bash rule of yours that names the script, with * for its words, matches it as it matched this line; a rule that spells out those words does not:" : RUN_THROUGH_QUEUE,
+    line,
+    ...timeoutAsk(timeoutMs)
   ].join(`
 `));
 }
 function routeDenial(routed, timeoutMs = null) {
   return toolDecision("deny", [
-    `This is a heavy command (${routed.kind}): running it raw does not wait for a free slot, and many heavy runs at once have run machines out of memory.`,
-    "Run it through the queue instead:",
+    `This is a heavy command (${routed.kind}): running it raw does not wait for a free slot, and ${MANY_HEAVY_RUNS}.`,
+    RUN_THROUGH_QUEUE,
     routed.command,
-    ...timeoutMs === null ? [] : [
-      `Give that call a timeout of ${timeoutMs} ms (the Bash tool's longest): it may wait for a free slot.`
-    ]
+    ...timeoutAsk(timeoutMs)
   ].join(`
 `));
 }
@@ -5027,21 +5459,21 @@ function jobRoute(context, personal, bashTool = bashToolExists, platform = proce
     return SILENT;
   const dialect = inputDialect(context.input);
   const kinds = mergeKinds(context.project.config?.jobs?.kinds);
-  const source = diskWeightSource(context.cwd);
+  const source = diskWeightSource(context.cwd, context.paths.home);
   if (dialect !== "bash") {
-    const refused = powerShellDenial(command, kinds, source);
+    const refused = powerShellDenial(command, kinds, source, routedShell(context.env));
     return refused !== null && bashTool(context.env) ? refused : SILENT;
   }
+  const timeoutMs = REWRITE_TIMEOUT_SUPPORTED ? routedTimeoutMs(context.env) : null;
   let routed = routeHeavyCommand(command, kinds, routedShell(context.env), source);
   if (routed === null) {
-    const refused = mixedLineDenial(command, kinds, source);
+    const refused = wrappedLineDenial(command, kinds, context.env, source, timeoutGiven(fields, timeoutMs)) ?? mixedLineDenial(command, kinds, source);
     if (refused !== null)
       return refused;
     routed = routeGitHooks(command, context, kinds, platform);
   }
   if (routed === null)
     return SILENT;
-  const timeoutMs = REWRITE_TIMEOUT_SUPPORTED ? routedTimeoutMs(context.env) : null;
   if (!REWRITE_SUPPORTED || isAutoMode(context.input)) {
     return routeDenial(routed, timeoutGiven(fields, timeoutMs));
   }

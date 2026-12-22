@@ -88,9 +88,13 @@ const DOUBLE: Record<Dialect, string> = { bash: '"', powershell: '"\u201C\u201D\
 /** True when `char` is one of `chars`. Past the end of the text `char` is "", which is none. */
 const oneOf = (chars: string, char: string) => char !== "" && chars.includes(char);
 
-/** The escape character at the end of a line: the line goes on in the next. */
+/**
+ * The escape character at the end of a line: the line goes on in the next. In Bash only a
+ * backslash right before the line break does that: before a blank it escapes the blank, and the
+ * line break then ends the command.
+ */
 const CONTINUATION: Record<Dialect, RegExp> = {
-  bash: /\\[ \t]*\r?\n/y,
+  bash: /\\\r?\n/y,
   powershell: /`[ \t]*\r?\n/y,
 };
 
@@ -141,12 +145,19 @@ interface Lexed {
   expanded: boolean[];
   /** For each segment: the innermost `( … )` group or substitution it is inside, else null. */
   groups: (Subshell | null)[];
+  /** For each segment: it is in a bash function's definition (`ShellStep.inFunction`). */
+  functions: boolean[];
   /**
    * For each segment: where its text starts in the text that was lexed, or null when the segment
    * is read out of another text (a here-doc body, a backtick, an arithmetic expansion), whose
    * offsets are not this text's.
    */
   starts: (number | null)[];
+  /**
+   * With `join`: where each escaped line break the reading glued begins and ends, in the text that
+   * was lexed (never in a text read on its own: a here-doc body, a backtick).
+   */
+  joins: (readonly [number, number])[];
   /** Where the reading stopped: the text's end, or just past a `substitution`'s `}`. */
   end: number;
 }
@@ -214,6 +225,29 @@ function braceSubstitutionClose(text: string, from: number): number {
   return read.open ? -1 : from + read.end;
 }
 
+/**
+ * True when a `{` or a `}` after `current`, the text of the command so far, is one of Bash's own
+ * words: nothing stands before it, or only words it may follow (`then {`, `fi }`, `[[ a ]] }`). In
+ * `echo }` it is text.
+ */
+function bracesReserved(current: string): boolean {
+  if (current.trim() === "" || current.trimEnd().endsWith(" ]]")) return true;
+  // A word the shell fills in is no keyword, and reading a substitution again costs a pass.
+  return !/[$`]/.test(current) && wordsOf(current).every((word) => BEFORE_BRACE.has(word));
+}
+
+/**
+ * True when `current` and the separator after it start the definition of a bash function: `name (`
+ * whose parenthesis closes at once (`empty`), or `function name` before its body.
+ */
+function definesFunction(current: string, separator: string, empty: boolean): boolean {
+  if (!"({\r\n".includes(separator) || /[$`=]/.test(current)) return false;
+  const words = wordsOf(current);
+  const from = words.findIndex((word) => !KEYWORDS.has(word));
+  const own = from === -1 ? [] : words.slice(from);
+  return own[0] === "function" ? own.length === 2 : own.length === 1 && empty;
+}
+
 /** One pass over `text`, cutting it into the commands it runs. */
 function lex(text: string, options: LexOptions): Lexed {
   const { blind, dialect, join } = options;
@@ -226,6 +260,8 @@ function lex(text: string, options: LexOptions): Lexed {
   const expanded: boolean[] = [];
   const groups: (Subshell | null)[] = [];
   const starts: (number | null)[] = [];
+  const functions: boolean[] = [];
+  const joins: (readonly [number, number])[] = [];
   /** The innermost `( … )` or `$( … )` the text being read is inside. */
   let group: Subshell | null = options.outer ?? null;
   const enterGroup = (array = false) => {
@@ -233,7 +269,34 @@ function lex(text: string, options: LexOptions): Lexed {
   };
   const leaveGroup = () => {
     // A stray `)` never leaves the group the text itself runs in.
-    if (group !== (options.outer ?? null)) group = group?.outer ?? null;
+    if (group === (options.outer ?? null)) return;
+    const body = bodies.at(-1);
+    if (body?.brace === false && body.level === group) closeBody();
+    group = group?.outer ?? null;
+  };
+  /**
+   * Bash's `{ … }` groups and `( … )` function bodies still open, the innermost last: the group
+   * each stands in (a `( … )` body: the group it is), and whether it is a function's.
+   */
+  const bodies: { brace: boolean; ofFunction: boolean; level: Subshell | null }[] = [];
+  /** How many of `bodies` are a function's. */
+  let functionBodies = 0;
+  /** A function's name was read, its body comes next. */
+  let functionHeader = false;
+  /** A function's body is one whose end is not looked for (`f() if …; fi`). */
+  let functionLost = false;
+  const openBody = (brace: boolean) => {
+    bodies.push({ brace, level: group, ofFunction: functionHeader });
+    if (functionHeader) functionBodies++;
+    functionHeader = false;
+  };
+  const closeBody = () => {
+    if (bodies.pop()?.ofFunction === true) functionBodies--;
+  };
+  /** A `}` that is one of Bash's own words: it closes the group opened last, in the same shell. */
+  const closeBrace = () => {
+    const body = bodies.at(-1);
+    if (body?.brace === true && body.level === group) closeBody();
   };
   /**
    * The `case … in … esac` commands open, each with the group it began in, and whether a
@@ -257,12 +320,14 @@ function lex(text: string, options: LexOptions): Lexed {
     filledIn = false,
     inner: Subshell | null = group,
     start: number | null = null,
+    inFunction = false,
   ): void => {
     segments.push(piece);
     piped.push(from);
     expanded.push(filledIn);
     groups.push(inner);
     starts.push(start);
+    functions.push(inFunction || functionHeader || functionLost || functionBodies > 0);
   };
 
   /** Reads `inner` as text of its own and adds the commands it runs (a substitution, a script). */
@@ -283,6 +348,8 @@ function lex(text: string, options: LexOptions): Lexed {
         read.piped[i] ?? null,
         filledIn || read.expanded[i] === true,
         read.groups[i] ?? outer,
+        null,
+        read.functions[i] === true,
       );
     }
   }
@@ -470,6 +537,7 @@ function lex(text: string, options: LexOptions): Lexed {
     expanded.length = mark;
     groups.length = mark;
     starts.length = mark;
+    functions.length = mark;
     return raw;
   }
 
@@ -517,6 +585,13 @@ function lex(text: string, options: LexOptions): Lexed {
     const substitution = read("}", substitutions + 1);
     if (!substitution.closed) open = true;
     return `\${${pipe}${substitution.raw}`;
+  }
+
+  /** True when the `(` at `at` holds nothing but blanks: `name ()`. */
+  function closesAtOnce(): boolean {
+    let end = at + 1;
+    while (isBlank(text.charAt(end))) end++;
+    return text.charAt(end) === ")";
   }
 
   /** True when the character at `at` is a brace that groups commands, not part of a word. */
@@ -607,7 +682,9 @@ function lex(text: string, options: LexOptions): Lexed {
         const continuation = CONTINUATION[dialect];
         continuation.lastIndex = at;
         if (continuation.test(text)) {
-          take(" ", true);
+          joins.push([at, continuation.lastIndex]);
+          // Bash takes the backslash and the break out, and the word goes on (`src/a\<newline>b`).
+          if (!bash) take(" ", true);
           at = continuation.lastIndex;
           continue;
         }
@@ -782,6 +859,13 @@ function lex(text: string, options: LexOptions): Lexed {
         (blind && braceSubstitution())
       ) {
         const pattern = !blind && bash ? casePattern(current, char, next) : false;
+        const emptyGroup = char === "(" && closesAtOnce();
+        if (functionHeader && current.trim() !== "") {
+          functionHeader = false;
+          functionLost = true;
+        } else if (bash && !pattern && definesFunction(current, char, emptyGroup)) {
+          functionHeader = true;
+        }
         push(
           current,
           afterPipe ? (segments[segments.length - 1] ?? null) : null,
@@ -805,8 +889,13 @@ function lex(text: string, options: LexOptions): Lexed {
         if (closer === "}" && char === "}" && braces > 0) braces--;
         // Bash's array assignment `name=( … )`, `name+=( … )`, `declare -a name=( … )`: what is
         // inside is a list of words, not commands.
-        if (!pattern && char === "(") enterGroup(bash && ARRAY_ASSIGNMENT.test(current));
-        else if (!pattern && char === ")") leaveGroup();
+        if (!pattern && char === "(") {
+          enterGroup(bash && ARRAY_ASSIGNMENT.test(current));
+          if (functionHeader && !emptyGroup) openBody(false);
+        } else if (!pattern && char === ")") leaveGroup();
+        else if (bash && char === "{" && (functionHeader || bracesReserved(current)))
+          openBody(true);
+        else if (bash && char === "}" && bracesReserved(current)) closeBrace();
         current = "";
         stdinShell = null;
         raw += char;
@@ -816,6 +905,10 @@ function lex(text: string, options: LexOptions): Lexed {
         if (char === "\n") skipBodies();
         currentStart = at;
         continue;
+      }
+      // `}>log`: the word goes on in this reading, but the group is closed.
+      if (bash && char === "}" && wordStart && oneOf("<>", next) && bracesReserved(current)) {
+        closeBrace();
       }
       take(char, isBlank(char));
       at++;
@@ -834,7 +927,7 @@ function lex(text: string, options: LexOptions): Lexed {
   if (options.body === true) readDouble(false);
   else if (options.substitution === true) readBraceSubstitution(0);
   else read(null);
-  return { end: at, expanded, groups, open, piped, segments, starts, unparsable };
+  return { end: at, expanded, functions, groups, joins, open, piped, segments, starts, unparsable };
 }
 
 /** How a caller reads a line: its dialect (Bash by default), and the two switches below. */
@@ -893,6 +986,12 @@ export interface ShellStep {
    * body inside a `$( … )` is cut out of `text`, and a comment skipped inside it is gone too.
    */
   start?: number;
+  /**
+   * The command stands in the definition of a bash function, its name included: it runs when the
+   * function is called, with the words of that call. Left out otherwise. A body whose end the reader
+   * cannot find (a text that stops inside it, `f() if …; fi`) goes on to the last step.
+   */
+  inFunction?: boolean;
 }
 
 /**
@@ -915,9 +1014,25 @@ export function shellSteps(
       pipedFrom: chosen.piped[index] ?? null,
       ...(chosen.groups[index] ? { subshell: chosen.groups[index] } : {}),
       ...(typeof start === "number" && !joinLines ? { start } : {}),
+      ...(chosen.functions[index] === true ? { inFunction: true } : {}),
       text,
     };
   });
+}
+
+/**
+ * The Bash line on one line: each escaped line break the reading glues (`joinLines`) taken out, as
+ * the reading takes it out, so a caller can place an offset in the text. A break inside quotes or
+ * a comment stays, and so does one in a here-doc body or a backtick, which are texts of their own.
+ */
+export function joinEscapedLines(command: string): string {
+  const { joins } = lex(command, { blind: false, dialect: "bash", join: true });
+  let joined = command;
+  // From the last break to the first, so an earlier offset is still where it was.
+  for (const [from, to] of joins.toReversed()) {
+    joined = joined.slice(0, from) + joined.slice(to);
+  }
+  return joined;
 }
 
 /** `shellSteps`, the text of each command only. */
@@ -1002,6 +1117,23 @@ const EXPANDS: Record<Dialect, RegExp> = {
  * quotes are gone from `wordsOf`'s words: `'$n'` and `"$n"` read alike there.
  */
 export function wordsWithFill(segment: string, dialect: Dialect = "bash"): ShellWord[] {
+  return readWords(segment, dialect);
+}
+
+/**
+ * The offset in `segment` where each word of `wordsWithFill(segment, dialect)` starts, in the
+ * same order: the first character of the word as written, its opening quote or escape included.
+ * For a caller that edits the line at a word (the queue's words put in front of a script's
+ * first argument).
+ */
+export function wordStarts(segment: string, dialect: Dialect = "bash"): number[] {
+  const starts: number[] = [];
+  readWords(segment, dialect, starts);
+  return starts;
+}
+
+/** The one lexer of `wordsWithFill`; `starts` takes the offset each word starts at. */
+function readWords(segment: string, dialect: Dialect, starts?: number[]): ShellWord[] {
   const bash = dialect === "bash";
   const escaper = ESCAPE[dialect];
   const single = SINGLE[dialect];
@@ -1010,25 +1142,35 @@ export function wordsWithFill(segment: string, dialect: Dialect = "bash"): Shell
   const words: ShellWord[] = [];
   let word = "";
   let inWord = false;
+  /** The offset of the character the loop is at, and where the word so far started. */
+  let at = 0;
+  let wordStart = 0;
   /** The word so far has a quote or an escape: it cannot be a redirection's file number. */
   let quoted = false;
   /** The word so far holds an expansion. */
   let filled = false;
   const end = () => {
-    if (inWord) words.push({ text: word, filled });
+    if (inWord) {
+      words.push({ text: word, filled });
+      starts?.push(wordStart);
+    }
     word = "";
     inWord = false;
     quoted = false;
     filled = false;
   };
+  const begin = () => {
+    if (!inWord) wordStart = at;
+    inWord = true;
+  };
   const add = (piece: string) => {
     word += piece;
-    inWord = true;
+    begin();
   };
   /**
    * A `$` that may expand: one before an expansion's first character, or one the line reader cut
-   * off from what follows (`$\<newline>P` is joined into `$ P`, PowerShell's `${x}` is cut at
-   * its brace), so the word ends in a lone `$` before a space, an escape, a closing quote or
+   * off from what follows (PowerShell joins `` $`<newline>P `` into `$ P`, and its `${x}` is cut
+   * at its brace), so the word ends in a lone `$` before a space, an escape, a closing quote or
    * the end. A lone `$` can become anything, so it counts: the guards read it as filled.
    */
   const startsExpansion = (after: string) =>
@@ -1071,6 +1213,7 @@ export function wordsWithFill(segment: string, dialect: Dialect = "bash"): Shell
   };
   let i = 0;
   while (i < segment.length) {
+    at = i;
     const char = segment.charAt(i);
     const next = segment.charAt(i + 1);
     if (/\s/.test(char)) {
@@ -1134,10 +1277,11 @@ export function wordsWithFill(segment: string, dialect: Dialect = "bash"): Shell
       quoted = true;
       i = close + 1;
     } else if (bash && char === "$" && next === '"') {
+      begin();
       i++; // `$"…"` is a double-quoted string, translated: the same words
     } else if (oneOf(single, char)) {
       quoted = true;
-      inWord = true;
+      begin();
       i++;
       while (i < segment.length) {
         const inside = segment.charAt(i);
@@ -1153,7 +1297,7 @@ export function wordsWithFill(segment: string, dialect: Dialect = "bash"): Shell
       i++;
     } else if (oneOf(double, char)) {
       quoted = true;
-      inWord = true;
+      begin();
       i++;
       while (i < segment.length) {
         const inside = segment.charAt(i);
@@ -1280,7 +1424,20 @@ function powershellParenClose(text: string, open: number): number {
 }
 
 /** Text that is data, not a command: skipped over when a segment is read for its program. */
-const KEYWORDS = new Set(["!", "do", "done", "elif", "else", "fi", "if", "then", "until", "while"]);
+export const KEYWORDS = new Set([
+  "!",
+  "do",
+  "done",
+  "elif",
+  "else",
+  "fi",
+  "if",
+  "then",
+  "until",
+  "while",
+]);
+/** The words Bash reads a `{` or a `}` of its own after. */
+const BEFORE_BRACE: ReadonlySet<string> = new Set([...KEYWORDS, "-p", "coproc", "esac", "time"]);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 
 /**
@@ -1426,7 +1583,9 @@ const WRAPPERS: Record<string, WrapperSpec> = {
     short: "ughpCDRTU",
   },
   taskset: { long: ["--cpu-list"], short: "c", skip: CPU_MASK },
-  time: { long: [], short: "" },
+  // GNU time's, which Bash's own `time` (it takes only `-p`) shares: `\time -o x tsc` runs GNU
+  // time and reads the same here, and Bash's `time -o x tsc` runs nothing at all.
+  time: { long: ["--format", "--output"], short: "fo" },
   timeout: { long: ["--signal", "--kill-after"], short: "sk", skip: DURATION },
   unbuffer: { long: [], short: "" },
   xargs: {
@@ -1446,7 +1605,15 @@ const WRAPPERS: Record<string, WrapperSpec> = {
 };
 
 /** The shells whose script this module reads (`-c`, a here-doc, a here-string, a pipe). */
-const SHELLS = new Set(["bash", "dash", "fish", "ksh", "mksh", "sh", "zsh"]);
+export const SHELLS: ReadonlySet<string> = new Set([
+  "bash",
+  "dash",
+  "fish",
+  "ksh",
+  "mksh",
+  "sh",
+  "zsh",
+]);
 
 /** A package whose binary is Claude Code's own `claude` (`@anthropic-ai/claude-code@2.1.3`). */
 const CLAUDE_PACKAGE = /^@anthropic-ai\/claude-code(?:@[^/]*)?$/;
@@ -1533,6 +1700,11 @@ export function isShort(arg: string): boolean {
 export interface Invocation {
   /** The program: no folder, no `.exe`, lower case. */
   program: string;
+  /**
+   * The word that names the program, as the line wrote it (`./x.sh`, `/usr/bin/git`), after the
+   * wrappers are stepped over and an `env -S` string is split. Not the folder-less `program`.
+   */
+  word: string;
   args: string[];
   /** The words before the program that start nothing of their own: `CI=1`, `sudo -u me`, `env`. */
   prefix: string[];
@@ -1674,6 +1846,7 @@ export function invocationOf(words: readonly string[]): Invocation | undefined {
     computed: isComputedWord(first),
     prefix: [...list.slice(0, index), ...(started?.prefix ?? [])],
     program: command?.program ?? program,
+    word: first,
   };
 }
 
@@ -1846,17 +2019,25 @@ function startProcess(
 export const START_PROCESS = "start-process";
 
 /**
+ * The indices of the words that are no redirection and no redirection's own target (`>` `log`):
+ * the words the program is given.
+ */
+export function nonRedirectionIndices(args: readonly string[]): number[] {
+  const kept: number[] = [];
+  for (let index = 0; index < args.length; index++) {
+    const redirection = REDIRECTION.exec(args[index] ?? "");
+    if (redirection === null) kept.push(index);
+    else if ((redirection[2] ?? "") === "") index++; // its target is the next word
+  }
+  return kept;
+}
+
+/**
  * A command's arguments without its redirections (`git push origin >log 2>&1` gives `push`,
  * `origin`): the program never sees them, so a check that reads its arguments must not.
  */
 export function withoutRedirections(args: readonly string[]): string[] {
-  const kept: string[] = [];
-  for (let index = 0; index < args.length; index++) {
-    const redirection = REDIRECTION.exec(args[index] ?? "");
-    if (redirection === null) kept.push(args[index] ?? "");
-    else if ((redirection[2] ?? "") === "") index++; // its target is the next word
-  }
-  return kept;
+  return nonRedirectionIndices(args).map((index) => args[index] ?? "");
 }
 
 /** The redirection operators that open their target for writing (`<>` reads and writes). */
@@ -1896,14 +2077,36 @@ export function redirectionTargets(words: readonly (string | ShellWord)[]): stri
   return targets;
 }
 
+/** A shell's short options that take the next word as their value (`-o pipefail`, `-O extglob`). */
+const VALUED_SHELL_OPTION = /^[-+][A-Za-z]*[oO]$/;
+
+/** A shell's long options that take the next word as their value. */
+const VALUED_SHELL_LONG_OPTIONS: ReadonlySet<string> = new Set(["--init-file", "--rcfile"]);
+
+/** What a shell's own words say about where its script comes from (`shellArgsOf`). */
+export interface ShellArgs {
+  /**
+   * The index of the first word that is no option and no redirection: the script file, or with
+   * `-c` the command string. Undefined when there is none.
+   */
+  operand: number | undefined;
+  /** `-c` is among the options: the operand is a command string. */
+  command: boolean;
+  /** `-s` or a here-doc redirection says the script is read from standard input. */
+  stdin: boolean;
+}
+
 /**
- * True when a shell takes its script from standard input: no `-c` (its script is the word
- * after that), no script file (`bash script.sh`). `-s` says it outright; a here-doc, a
- * here-string or a pipe then feeds it.
+ * The one walk over a shell's arguments (`bash -eo pipefail x.sh tsc`): its options, the ones
+ * that take a value (`-o x`, `-O x`, `--rcfile x`, `--init-file x`) stepped over, `--` and a bare
+ * `-` ending them, and its redirections set apart. Every word after the operand is the script's
+ * own, except a here-doc redirection, which still feeds the shell.
  */
-export function shellTakesStdin(args: string[]): boolean {
+export function shellArgsOf(args: readonly string[]): ShellArgs {
+  let command = false;
   let stdin = false;
-  let scriptFile = false;
+  let optionsEnded = false;
+  let operand: number | undefined;
   for (let index = 0; index < args.length; index++) {
     const arg = args[index] ?? "";
     const redirection = REDIRECTION.exec(arg);
@@ -1912,25 +2115,33 @@ export function shellTakesStdin(args: string[]): boolean {
       if ((redirection[1] ?? "").startsWith("<<")) stdin = true;
       continue;
     }
-    if (arg === "-") {
-      stdin = true;
-      continue;
+    if (operand !== undefined) continue;
+    // A bare `-` ends the options like `--`: bash runs `bash - x.sh` as it runs `bash -- x.sh`.
+    if (!optionsEnded && (arg === "--" || arg === "-")) {
+      optionsEnded = true;
+    } else if (!optionsEnded && arg.startsWith("--")) {
+      if (VALUED_SHELL_LONG_OPTIONS.has(arg)) index++;
+    } else if (!optionsEnded && /^[-+]./.test(arg)) {
+      if (arg.startsWith("-")) {
+        command ||= arg.includes("c");
+        stdin ||= arg.includes("s");
+      }
+      if (VALUED_SHELL_OPTION.test(arg)) index++;
+    } else {
+      operand = index;
     }
-    if (arg.startsWith("--")) {
-      if (arg === "--init-file" || arg === "--rcfile") index++; // the next word is its value
-      continue;
-    }
-    if (isShort(arg) || arg.startsWith("+")) {
-      const letters = arg.replace(/^[-+]+/, "");
-      if (letters.includes("c")) return false;
-      if (letters.includes("s")) stdin = true;
-      if (letters === "o") index++; // `-o option-name`
-      continue;
-    }
-    // A script file (`bash script.sh`), or with `-s` a positional word: either way not stdin.
-    scriptFile = true;
   }
-  return stdin || !scriptFile;
+  return { command, operand, stdin };
+}
+
+/**
+ * True when a shell takes its script from standard input: no `-c` (its script is the word
+ * after that), no script file (`bash script.sh`). `-s` says it outright; a here-doc, a
+ * here-string or a pipe then feeds it.
+ */
+function shellTakesStdin(args: readonly string[]): boolean {
+  const { command, operand, stdin } = shellArgsOf(args);
+  return !command && (stdin || operand === undefined);
 }
 
 /**
@@ -1939,28 +2150,8 @@ export function shellTakesStdin(args: string[]): boolean {
  * Undefined without `-c`.
  */
 function shellCommandString(args: readonly string[]): string | undefined {
-  let commandMode = false;
-  for (let index = 0; index < args.length; index++) {
-    const arg = args[index] ?? "";
-    if (arg === "--") return commandMode ? args[index + 1] : undefined;
-    const redirection = REDIRECTION.exec(arg);
-    if (redirection !== null) {
-      if ((redirection[2] ?? "") === "") index++;
-      continue;
-    }
-    if (arg.startsWith("--")) {
-      if (arg === "--init-file" || arg === "--rcfile") index++;
-      continue;
-    }
-    if (/^[-+][A-Za-z]+$/.test(arg)) {
-      const letters = arg.slice(1);
-      if (arg.startsWith("-") && letters.includes("c")) commandMode = true;
-      if (/[oO]$/.test(letters)) index++; // `-o pipefail`, `-O extglob`: the option's name
-      continue;
-    }
-    return commandMode ? arg : undefined;
-  }
-  return undefined;
+  const { command, operand } = shellArgsOf(args);
+  return command && operand !== undefined ? args[operand] : undefined;
 }
 
 /**
@@ -2407,11 +2598,31 @@ function parallelCommand(args: readonly string[]): string | undefined {
 /**
  * The words after `job run` when a program runs the kit's `job run`, else null. The kit's
  * command is recognised in one place (`kitArguments`, `kit-invocation.ts`): its name or a path
- * to the launcher, `bunx`, `sh <launcher>`, `bun …/dist/cli.js`, the bun shim.
+ * to the launcher, `bunx`, `sh <launcher>`, `bun …/dist/cli.js`, the bun shim. `computed`: the
+ * program is worked out when the line runs, and may be the kit's command.
  */
-function jobRunArguments(program: string, args: readonly string[]): string[] | null {
-  const kit = kitArguments(program, args);
+function jobRunArguments(
+  program: string,
+  args: readonly string[],
+  computed = false,
+): string[] | null {
+  const kit = kitArguments(program, args, computed);
   return kit !== null && kit[0] === "job" && kit[1] === "run" ? kit.slice(2) : null;
+}
+
+/**
+ * The words a `job run` queues, those after its `--`: null when the step is no `job run`, none
+ * when it names no command. `computed` as `jobRunArguments` reads it.
+ */
+export function queuedWords(
+  program: string,
+  args: readonly string[],
+  computed = false,
+): string[] | null {
+  const queued = jobRunArguments(program, args, computed);
+  if (queued === null) return null;
+  const dashes = queued.indexOf("--");
+  return dashes === -1 ? [] : queued.slice(dashes + 1);
 }
 
 /**
@@ -2507,16 +2718,9 @@ function jobRunLine(
   args: string[],
   quote: (word: string) => string = shellQuote,
 ): string | undefined {
-  const queued = jobRunArguments(program, args);
-  if (queued === null) return undefined;
   // The queue runs the words after `--` as they are: quoted again, they read back the same.
-  const dashes = queued.indexOf("--");
-  return dashes === -1 || dashes === queued.length - 1
-    ? undefined
-    : queued
-        .slice(dashes + 1)
-        .map(quote)
-        .join(" ");
+  const queued = queuedWords(program, args);
+  return queued === null || queued.length === 0 ? undefined : queued.map(quote).join(" ");
 }
 
 /** The dialect of the line `nestedCommand` finds: PowerShell's for `pwsh -c` and `iex`. */

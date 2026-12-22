@@ -17,6 +17,7 @@ import {
   type ScriptSource,
   sedScriptReadsOnly,
   type WeightSource,
+  wrappedHeavyLine,
 } from "./classify";
 import { DEFAULT_KINDS, mergeKinds } from "./kinds";
 
@@ -523,10 +524,11 @@ describe("the tool reader reads a script file: the classifier's answers are the 
     expect(classifyHeavyCommand('bash -c "npx tsc --noEmit"', DEFAULT_KINDS)).toBe("tsc");
   });
 
-  // The classifier reads the tool a command runs, never a script file a shell is given:
-  // a project names `bash`, `python` or `source` as the tool of a kind, and a file a shell or
-  // `node` is given is not the tool of the same name. Each answer below is what the classifier
-  // gave before the tool reader moved.
+  // The file a shell or `node` is given is never the tool of the same name: a project names
+  // `bash`, `python` or `source` as the tool of a kind. The words after a script file are read
+  // as a command (the group "a script file's words are the command it is given"), but one at a
+  // time: a quoted word stays one word. Each answer below is what the classifier gave before the
+  // tool reader moved.
   const PROJECT_KINDS = mergeKinds({
     django: { match: [{ tool: "python", sub: ["manage.py", "test"] }] },
     e2e: { match: [{ tool: "bash", sub: ["scripts/e2e.sh"] }, { tool: "source" }] },
@@ -560,6 +562,317 @@ describe("the tool reader reads a script file: the classifier's answers are the 
     expect(classifyHeavyCommand("node node_modules/vitest/vitest.mjs run", DEFAULT_KINDS)).toBe(
       "test:run",
     );
+  });
+});
+
+describe("a script file's words are the command it is given", () => {
+  const PROJECT = mergeKinds({ "lint:typed": { match: [{ script: "lint:typed" }] } });
+  /** A wrapper's text: it runs the words it is given. */
+  const RUNS_ARGUMENTS = 'exec "$@"\n';
+  const source = (texts: Record<string, string> = {}) =>
+    weightSourceOf({ "/repo": { "lint:typed": "oxlint --type-aware" } }, [], {
+      defaultText: RUNS_ARGUMENTS,
+      texts,
+    });
+  const kindOfWrapped = (command: string, texts: Record<string, string> = {}) =>
+    classifyHeavyCommand(command, PROJECT, source(texts));
+  /** The start of a braced expansion, written apart so no plain string holds a placeholder. */
+  const BRACE = "${";
+
+  test("the line that killed two sessions: a lint handed to a wrapper script", () => {
+    expect(kindOfWrapped("bash scripts/ci/peak.sh bun run lint:typed")).toBe("lint:typed");
+    expect(kindOfWrapped("/usr/bin/time -v bash scripts/ci/peak.sh bun run lint:typed")).toBe(
+      "lint:typed",
+    );
+    expect(kindOfWrapped("bun run lint:typed")).toBe("lint:typed");
+  });
+
+  test.each([
+    ["bash x.sh npx tsc --noEmit", "tsc"],
+    ["sh x.sh tsc", "tsc"],
+    ["./wrap.sh npx tsc --noEmit", "tsc"],
+    ["scripts/x.sh tsc", "tsc"],
+    ["/opt/ci/x tsc", "tsc"],
+    ["CI=1 ./wrap.sh bunx vitest run", "test:run"],
+    ["timeout 600 ./wrap.sh tsc", "tsc"],
+    ["cd app && bash ../x.sh tsc", "tsc"],
+    ["bash -c 'bash x.sh tsc'", "tsc"],
+    ['bash -c "bash x.sh tsc && echo done"', "tsc"],
+    ["bash x.sh next build", "build"],
+    ["env -S './x.sh tsc'", "tsc"],
+  ])("%s runs a %s", (command, kind) => {
+    expect(kindOfWrapped(command)).toBe(kind);
+  });
+
+  test.each([
+    ['exec "$@"'],
+    ['"$@"'],
+    ["$@"],
+    [`"${BRACE}@}"`],
+    ["$*"],
+    ['"$*"'],
+    ['/usr/bin/time -v "$@"'],
+    ['nice -n 5 "$@"'],
+    ['env CI=1 "$@"'],
+    ['set -e\necho start\n"$@"\necho done'],
+    ['if "$@"; then echo ok; fi'],
+  ])("a script that runs its words as a command (%s) is read", (body) => {
+    expect(kindOfWrapped("bash x.sh tsc", { "/repo/x.sh": body })).toBe("tsc");
+  });
+
+  test.each([
+    // The words are modes or data: the script decides what runs, and the reader cannot know.
+    ['case "$1" in vitest) bunx vitest run;; esac\n'],
+    ['echo "$@"\n'],
+    ['mode="$1"; shift; ./deploy "$mode"\n'],
+    ["# runs $@ some day\n"],
+    ["exec bash -c '\"$@\"'\n"],
+    ['eval "$@"\n'],
+    ['bash -c "$*"\n'],
+    ["echo '$@'\n"],
+    ["\n"],
+  ])("a script that does not run its words as a command (%s) is not read", (body) => {
+    expect(kindOfWrapped("./release.sh vitest", { "/repo/release.sh": body })).toBeNull();
+    expect(kindOfWrapped("bash x.sh bun run lint:typed", { "/repo/x.sh": body })).toBeNull();
+  });
+
+  test("a file that cannot be read gives no command: a binary, a missing or oversize file, no folder", () => {
+    const bare = (line: string) =>
+      classifyHeavyCommand(line, DEFAULT_KINDS, weightSourceOf({ "/repo": {} }));
+    // A program written as a path, no script file (`readScriptText` gives null for a binary).
+    for (const line of [
+      "/usr/bin/pkill vitest",
+      "/bin/echo tsc",
+      "./missing.sh tsc",
+      "bash gone.sh tsc",
+    ]) {
+      expect([line, bare(line)]).toEqual([line, null]);
+    }
+    // No reader at all, and a reader of a folder the line moved to somewhere unknown.
+    expect(classifyHeavyCommand("bash x.sh tsc", DEFAULT_KINDS)).toBeNull();
+    expect(classifyHeavyCommand('cd "$X" && ./x.sh tsc', DEFAULT_KINDS, source())).toBeNull();
+  });
+
+  test("the shell's own options before the file are stepped over", () => {
+    for (const command of [
+      "bash -e x.sh tsc",
+      "bash -e -o pipefail x.sh tsc",
+      "bash -eo pipefail x.sh tsc",
+      "bash +o pipefail x.sh tsc",
+      "bash -O extglob x.sh tsc",
+      "bash --norc x.sh tsc",
+      "bash --rcfile my.rc x.sh tsc",
+      "bash --init-file my.rc x.sh tsc",
+      "bash -- x.sh tsc",
+      "bash -e -- x.sh tsc",
+      "zsh -o pipefail ./x.sh tsc",
+    ]) {
+      expect([command, kindOfWrapped(command)]).toEqual([command, "tsc"]);
+    }
+  });
+
+  test("no file, a command string or a script on standard input: no script file is read", () => {
+    for (const command of ["bash", "bash -e", "bash -s tsc", "bash - tsc", "bash x.sh -c"]) {
+      expect([command, kindOfWrapped(command)]).toEqual([command, null]);
+    }
+    // `-c` makes its next word the command: the line is read as it always was.
+    expect(kindOfWrapped("bash -c tsc")).toBe("tsc");
+    expect(kindOfWrapped("bash -c 'x' tsc")).toBeNull();
+  });
+
+  test("no words after the file, or words that are no command", () => {
+    for (const command of [
+      "bash x.sh",
+      "./x.sh",
+      "./deploy.sh build prod",
+      "./x.sh --help",
+      "./x.sh --",
+    ]) {
+      expect([command, kindOfWrapped(command)]).toEqual([command, null]);
+    }
+  });
+
+  test("a leading `--` is the wrapper's own: the words after it are the command", () => {
+    expect(kindOfWrapped("./w.sh -- bun run lint:typed")).toBe("lint:typed");
+    expect(kindOfWrapped("bash w.sh -- tsc --noEmit")).toBe("tsc");
+    // Only one: a second `--` is a word the script runs.
+    expect(kindOfWrapped("./w.sh -- -- tsc")).toBeNull();
+  });
+
+  test("a reserved word first is no program the script's words can run", () => {
+    for (const command of [
+      "./w.sh if tsc",
+      "./w.sh ! tsc",
+      "bash w.sh while tsc",
+      "./w.sh then tsc",
+    ]) {
+      expect([command, kindOfWrapped(command)]).toEqual([command, null]);
+    }
+  });
+
+  test('a quoted word stays one word, as the script\'s "$@" runs it', () => {
+    for (const command of [
+      'bash x.sh "npx tsc --noEmit"',
+      "./x.sh 'bunx vitest run'",
+      "bash x.sh 'tsc && vitest'",
+      'bash x.sh "a; tsc"',
+    ]) {
+      expect([command, kindOfWrapped(command)]).toEqual([command, null]);
+    }
+    // A quoted word that is one tool name is that tool, as an unquoted one is.
+    expect(kindOfWrapped("bash x.sh 'tsc' --noEmit")).toBe("tsc");
+    // Each word is quoted back exactly: a word with a quote in it stays whole.
+    expect(kindOfWrapped('bash x.sh "it\'s" tsc')).toBeNull();
+  });
+
+  test("source, a dot, node, python and bun with a file are not wrapper scripts", () => {
+    for (const command of [
+      "source x.sh tsc",
+      ". x.sh tsc",
+      "node deploy.js tsc",
+      "python3 deploy.py tsc",
+      "bun deploy.ts tsc",
+    ]) {
+      expect([command, kindOfWrapped(command)]).toEqual([command, null]);
+    }
+  });
+
+  test("a tool that is a path is a tool, a path program with no words is nothing", () => {
+    expect(kindOfWrapped("./node_modules/.bin/tsc --noEmit")).toBe("tsc");
+    expect(kindOfWrapped("/usr/bin/git status")).toBeNull();
+    // A Windows path has no `/`: `programName` takes the folder off, so it names no file here.
+    expect(kindOfWrapped("C:\\ci\\x.cmd tsc")).toBeNull();
+  });
+
+  test("a project's own rule for the shell keeps its kind, before the arguments are read", () => {
+    const e2e = mergeKinds({ e2e: { match: [{ tool: "bash", sub: ["scripts/e2e.sh"] }] } });
+    expect(classifyHeavyCommand("bash scripts/e2e.sh tsc", e2e, source())).toBe("e2e");
+    expect(classifyHeavyCommand("bash scripts/other.sh tsc", e2e, source())).toBe("tsc");
+  });
+
+  test("a wrapped run is weighed as job run weighs the words: it names them alone", () => {
+    const files = weightSourceOf({ "/repo": {} }, ["/repo/a.test.ts"], {
+      defaultText: RUNS_ARGUMENTS,
+    });
+    expect(runWeight("./x.sh vitest run a.test.ts", DEFAULT_KINDS, files)).toEqual({
+      weight: "light",
+    });
+    expect(runWeight("bash x.sh tsc --version", DEFAULT_KINDS, files)).toEqual({
+      weight: "light",
+    });
+    expect(runWeight("./x.sh vitest run", DEFAULT_KINDS, files)).toEqual({
+      kind: "test:run",
+      weight: "heavy",
+    });
+    expect(classifyHeavyCommand("./w.sh tsc --version", DEFAULT_KINDS, files)).toBeNull();
+    expect(wrappedHeavyLine("./w.sh tsc --version", DEFAULT_KINDS, files)).toBeNull();
+  });
+
+  test("a PowerShell line hands the same words to the script", () => {
+    expect(classifyHeavyCommand("bash x.sh tsc", DEFAULT_KINDS, source(), "powershell")).toBe(
+      "tsc",
+    );
+    expect(
+      classifyHeavyCommand('bash x.sh "npx tsc"', DEFAULT_KINDS, source(), "powershell"),
+    ).toBeNull();
+  });
+
+  test("the nesting limit holds: a wrapper in the fourth shell is not read", () => {
+    expect(kindOfWrapped("bash -c 'bash -c \"bash x.sh tsc\"'")).toBe("tsc");
+    expect(kindOfWrapped('bash -c \'bash -c "bash -c \\"bash x.sh tsc\\""\'')).toBeNull();
+  });
+
+  // Its own fallback runs the words too: only the queue it holds keeps them from being read.
+  const QUEUES = 'cc-smart-dev-kit job run --kind "$1" -- "$@" || "$@"\n';
+
+  test("a script that queues itself is queued once: no kind to queue, the run still known", () => {
+    const texts = { "/repo/scripts/ci/run-queued.sh": QUEUES };
+    const line = "bash scripts/ci/run-queued.sh tsc -- bun run tsc";
+    expect(classifyHeavyCommand(line, DEFAULT_KINDS, source(texts))).toBeNull();
+    expect(classifyUnqueuedHeavy(line, DEFAULT_KINDS, source(texts))).toBeNull();
+    expect(runWeight(line, DEFAULT_KINDS, source(texts))).toEqual({ weight: "none" });
+  });
+
+  test.each([
+    [
+      "through a variable",
+      `KIT="${BRACE}KIT:-cc-smart-dev-kit}"\n"$KIT" job run --kind tsc -- "$@" || "$@"\n`,
+    ],
+    [
+      "through a variable, after exec",
+      `exec "${BRACE}KIT:-cc-smart-dev-kit}" job run -- "$@" || "$@"\n`,
+    ],
+    [
+      "through its launcher path",
+      'exec "$HOME/.local/bin/cc-smart-dev-kit" job run -- "$@" || "$@"\n',
+    ],
+    ["in a branch", 'if [ -n "$X" ]; then\n  cc-smart-dev-kit job run -- "$@"\nfi\n"$@"\n'],
+  ])("a script that queues itself %s (and also runs its words) is queued once", (_, text) => {
+    const line = "bash scripts/q.sh tsc --noEmit";
+    const read = source({ "/repo/scripts/q.sh": text });
+    expect(classifyUnqueuedHeavy(line, DEFAULT_KINDS, read)).toBeNull();
+    expect(runWeight(line, DEFAULT_KINDS, read)).toEqual({ weight: "none" });
+  });
+
+  test("a script that forwards its words to one that queues itself is queued once, to the depth limit", () => {
+    const texts = {
+      "/repo/outer.sh": 'bash run-queued.sh "$@" || "$@"\n',
+      "/repo/middle.sh": 'bash outer.sh "$@" || "$@"\n',
+      "/repo/far.sh": 'bash middle.sh "$@" || "$@"\n',
+      "/repo/run-queued.sh": QUEUES,
+    };
+    const read = source(texts);
+    for (const line of [
+      "bash outer.sh tsc -- tsc --noEmit",
+      "./outer.sh tsc -- tsc --noEmit",
+      "bash middle.sh tsc -- tsc --noEmit",
+    ]) {
+      expect([line, classifyUnqueuedHeavy(line, DEFAULT_KINDS, read)]).toEqual([line, null]);
+    }
+    const beside = (script: string) =>
+      mixedHeavyLine(`bash ${script} tsc -- tsc && bun test`, DEFAULT_KINDS, read)?.queued;
+    expect(beside("middle.sh")).toBe(true);
+    // One level too deep: the chain is not read to its end, and a script that hands its words to
+    // another is no plain wrapper, so the step is a command like any other.
+    expect(beside("far.sh")).toBe(false);
+    expect(classifyUnqueuedHeavy("bash far.sh tsc -- tsc", DEFAULT_KINDS, read)).toBeNull();
+  });
+
+  test("a script that queues itself is a queued command of the line, as a literal job run is", () => {
+    const read = source({ "/repo/q.sh": QUEUES });
+    const line = "./q.sh tsc -- tsc --noEmit && bun test";
+    expect(classifyHeavyCommand(line, DEFAULT_KINDS, read)).toBe("test:run");
+    expect(classifyUnqueuedHeavy(line, DEFAULT_KINDS, read)).toBeNull();
+    // Only its own step is queued: the run beside it still takes a slot.
+    expect(runWeight(line, DEFAULT_KINDS, read)).toEqual({ kind: "test:run", weight: "heavy" });
+  });
+
+  test("a script that is not queueing is read by its words", () => {
+    const line = "bash scripts/ci/run.sh tsc";
+    const plain = { "/repo/scripts/ci/run.sh": 'echo "start"\nexec "$@"\n' };
+    expect(classifyUnqueuedHeavy(line, DEFAULT_KINDS, source())).toBe("tsc");
+    expect(classifyUnqueuedHeavy(line, DEFAULT_KINDS, source(plain))).toBe("tsc");
+  });
+
+  test("the script's path is read from the folder the line moved to", () => {
+    const texts = { "/repo/app/run.sh": QUEUES };
+    expect(
+      classifyUnqueuedHeavy("cd app && ./run.sh tsc", DEFAULT_KINDS, source(texts)),
+    ).toBeNull();
+    expect(classifyUnqueuedHeavy("./run.sh tsc", DEFAULT_KINDS, source(texts))).toBe("tsc");
+  });
+
+  test("the path is handed to the reader as written, so a `~/` is the reader's to fill in", () => {
+    const asked: string[] = [];
+    const reader: WeightSource = {
+      ...source(),
+      scriptText: (_folder, path) => {
+        asked.push(path);
+        return RUNS_ARGUMENTS;
+      },
+    };
+    expect(classifyUnqueuedHeavy("~/bin/q.sh tsc", DEFAULT_KINDS, reader)).toBe("tsc");
+    expect(asked).toEqual(["~/bin/q.sh"]);
   });
 });
 
@@ -806,13 +1119,23 @@ describe("routableLine: a heavy command piped into read-only filters", () => {
 function weightSourceOf(
   packages: Record<string, Record<string, string> | null>,
   files: readonly string[] = [],
-  options: { packageAt?: Record<string, string>; folder?: string; yarnBerry?: boolean } = {},
+  options: {
+    packageAt?: Record<string, string>;
+    folder?: string;
+    yarnBerry?: boolean;
+    /** Script files by their full path: the text `scriptText` gives. */
+    texts?: Record<string, string>;
+    /** The text of every script file `texts` does not list; without it, such a file is not there. */
+    defaultText?: string;
+  } = {},
 ): WeightSource & { asked: string[] } {
   const asked: string[] = [];
   const present = new Set(files);
   return {
     asked,
     folder: options.folder ?? "/repo",
+    scriptText: (folder, path) =>
+      options.texts?.[resolve(folder, path)] ?? options.defaultText ?? null,
     scriptsIn: (folder) => {
       asked.push(folder);
       const home = options.packageAt?.[folder] ?? folder;
@@ -996,10 +1319,17 @@ describe("a package script is classified by its body", () => {
       "sh /home/user/.local/bin/cc-smart-dev-kit",
       "/opt/plugin/bin/cc-smart-dev-kit-bun.sh /opt/plugin/dist/cli.js",
     ]) {
-      // A heavy command beside the queue's own line: the line that queues itself decides.
-      const line = `bun test && ${kit} job run --kind tsc -- tsc --noEmit`;
-      expect([line, runWeight(line, DEFAULT_KINDS, none)]).toEqual([line, { weight: "none" }]);
+      // The queue's own line holds its run alone: it asks nothing, and hides no run beside it.
+      const alone = `${kit} job run --kind tsc -- tsc --noEmit`;
+      expect([alone, runWeight(alone, DEFAULT_KINDS, none)]).toEqual([alone, { weight: "none" }]);
+      expect([alone, classifyRoutableLine(alone, DEFAULT_KINDS, none)]).toEqual([alone, null]);
+      const line = `bun test && ${alone}`;
+      expect([line, runWeight(line, DEFAULT_KINDS, none)]).toEqual([
+        line,
+        { kind: "test:run", weight: "heavy" },
+      ]);
       expect([line, classifyRoutableLine(line, DEFAULT_KINDS, none)]).toEqual([line, null]);
+      // A git hook holds the whole text, which no split helps: it stays direct.
       expect([line, classifyUnqueuedHeavy(line, DEFAULT_KINDS, none)]).toEqual([line, null]);
     }
     // Another `job` command of the kit queues nothing: a heavy command beside it is still heavy.
@@ -1016,14 +1346,14 @@ describe("a package script is classified by its body", () => {
     });
   });
 
-  // The guards' recogniser leans toward yes (a guard asks or denies on it), and the queued flag
+  // The guards' recogniser leans toward yes (a guard asks or denies on it), and the queued mark
   // shares it: another tool whose bundle is a `dist/cli.js` with a `job run` command reads as the
-  // kit, so the heavy line beside it runs without the queue. A missed queue, never a guard: one
-  // recogniser for both (hooks-guards.md) is worth that.
-  test("another tool's dist/cli.js job run reads as the kit's own: a missed queue, by design", () => {
+  // kit, so that command is read as queued. A missed queue for that command, never a guard: one
+  // recogniser for both (hooks-guards.md) is worth that. The heavy run beside it is still heavy.
+  test("another tool's dist/cli.js job run reads as the kit's own: a missed queue for that command only", () => {
     const none = weightSourceOf({ "/repo": {} });
     const line = "tsc --noEmit && bun node_modules/other-tool/dist/cli.js job run nightly";
-    expect(runWeight(line, DEFAULT_KINDS, none)).toEqual({ weight: "none" });
+    expect(runWeight(line, DEFAULT_KINDS, none)).toEqual({ kind: "tsc", weight: "heavy" });
     expect(classifyUnqueuedHeavy(line, DEFAULT_KINDS, none)).toBeNull();
   });
 
@@ -2177,11 +2507,13 @@ describe("mixedHeavyLine: heavy work beside commands that are not glue", () => {
     expect(mixed("bun test; git status --short")).toEqual({
       kind: "test:run",
       other: "git status --short",
+      queued: false,
       run: "bun test",
     });
     expect(mixed("echo start; bunx tsc --noEmit && git commit -m x")).toEqual({
       kind: "tsc",
       other: "git commit -m x",
+      queued: false,
       run: "bunx tsc --noEmit",
     });
   });
@@ -2191,6 +2523,7 @@ describe("mixedHeavyLine: heavy work beside commands that are not glue", () => {
     expect(mixed("bun run check && claude plugin validate plugin --strict", check)).toEqual({
       kind: "tsc",
       other: "claude plugin validate plugin --strict",
+      queued: false,
       run: "bun run check",
     });
   });
@@ -2207,6 +2540,7 @@ describe("mixedHeavyLine: heavy work beside commands that are not glue", () => {
     expect(mixed("printf 'bunx tsc --noEmit\\nrm -rf x' | sh")).toEqual({
       kind: "tsc",
       other: "sh",
+      queued: false,
       run: null,
     });
     expect(mixed("bun test; printf 'bunx tsc --noEmit' | sh")?.run).toBe("bun test");
@@ -2244,6 +2578,7 @@ describe("mixedHeavyLine: heavy work beside commands that are not glue", () => {
     expect(mixed("bun run check && git status", mixedBody)).toEqual({
       kind: "tsc",
       other: "git status",
+      queued: false,
       run: "bun run check",
     });
   });
@@ -2257,6 +2592,7 @@ describe("mixedHeavyLine: heavy work beside commands that are not glue", () => {
     expect(mixed("bun run lint && bun test", lint)).toEqual({
       kind: "test:run",
       other: "bun run lint",
+      queued: false,
       run: "bun test",
     });
     expect(mixed("bun test && bun run lint", lint)?.other).toBe("bun run lint");
@@ -2266,10 +2602,509 @@ describe("mixedHeavyLine: heavy work beside commands that are not glue", () => {
     expect(mixed("bun run format; bun run typecheck; git diff --stat", format)).toEqual({
       kind: "tsc",
       other: "bun run format",
+      queued: false,
       run: "bun run typecheck",
     });
     // Alone, it holds no heavy work: nothing to refuse.
     expect(mixed("bun run lint", lint)).toBeNull();
     expect(mixed("bun run lint && git status", lint)).toBeNull();
+  });
+});
+
+describe("wrappedHeavyLine: heavy work handed to a script file", () => {
+  const PROJECT = mergeKinds({ "lint:typed": { match: [{ script: "lint:typed" }] } });
+  const RUNS_ARGUMENTS = 'exec "$@"\n';
+  const QUEUES = 'cc-smart-dev-kit job run --kind "$1" -- "$@" || "$@"\n';
+  const source = (files: readonly string[] = [], texts: Record<string, string> = {}) =>
+    weightSourceOf(
+      {
+        "/repo": {
+          "lint:typed": "oxlint --type-aware",
+          "lint:mem": "bash peak.sh bun run lint:typed",
+        },
+      },
+      files,
+      { defaultText: RUNS_ARGUMENTS, texts },
+    );
+  const wrapped = (line: string, s: WeightSource = source()) => wrappedHeavyLine(line, PROJECT, s);
+
+  test("the line that killed two sessions: the kind, the line to queue, the wrapper, the place", () => {
+    expect(wrapped("/usr/bin/time -v bash scripts/ci/peak.sh bun run lint:typed")).toEqual({
+      filters: "",
+      heavy: "/usr/bin/time -v bash scripts/ci/peak.sh bun run lint:typed",
+      insertAt: 41,
+      joined: false,
+      kind: "lint:typed",
+      wrapper: "/usr/bin/time -v bash scripts/ci/peak.sh bun run lint:typed",
+    });
+    expect(wrapped("./wrap.sh npx tsc --noEmit")?.kind).toBe("tsc");
+  });
+
+  test("the rewrite never takes such a line: routableLine and the weight's walk see a command", () => {
+    const line = "bash scripts/ci/peak.sh bun run lint:typed";
+    expect(routableLine(line, PROJECT, source())).toBeNull();
+    expect(runWeight(line, PROJECT, source())).toEqual({ kind: "lint:typed", weight: "heavy" });
+    expect(classifyRoutableLine("./wrap.sh tsc", DEFAULT_KINDS)).toBeNull();
+  });
+
+  test("filters stay outside the line to queue, glue and a cd ride in it", () => {
+    expect(wrapped("bash x.sh tsc --noEmit 2>&1 | tail -40")).toEqual({
+      filters: "| tail -40",
+      heavy: "bash x.sh tsc --noEmit 2>&1",
+      insertAt: 10,
+      joined: false,
+      kind: "tsc",
+      wrapper: "bash x.sh tsc --noEmit 2>&1",
+    });
+    expect(wrapped("cd app && ./x.sh tsc; echo done")).toEqual({
+      filters: "",
+      heavy: "cd app && ./x.sh tsc; echo done",
+      insertAt: 17,
+      joined: false,
+      kind: "tsc",
+      wrapper: "./x.sh tsc",
+    });
+  });
+
+  test("the place is the script's first argument, as the line wrote it", () => {
+    const at = (line: string) => wrapped(line)?.insertAt;
+    // After the quotes of an earlier word, a redirection before the arguments, a leading `--`.
+    expect(at("bash 'my x.sh' tsc")).toBe(15);
+    expect(at('bash "x.sh" tsc')).toBe(12);
+    expect(at("bash x.sh >log tsc")).toBe(15);
+    expect(at("bash x.sh 2>&1 tsc")).toBe(15);
+    expect(at("./w.sh -- bun run lint:typed")).toBe(10);
+    expect(at("CI=1 timeout 5 ./x.sh tsc")).toBe(22);
+    // A line the reader cannot place the words of: no place, the line is named whole.
+    expect(at("bash -c 'bash x.sh tsc'")).toBeNull();
+    expect(at("env -S './x.sh tsc'")).toBeNull();
+    expect(at("echo $(bash x.sh tsc)")).toBe(17);
+  });
+
+  test("the first command of the line that is a wrapper is named, in a shell string too", () => {
+    expect(wrapped("bash -c 'bash x.sh tsc'")?.wrapper).toBe("bash x.sh tsc");
+    expect(wrapped("echo go && timeout 5 ./x.sh tsc")?.wrapper).toBe("timeout 5 ./x.sh tsc");
+  });
+
+  // The named line would leave the other run raw, so the mix refusal names the parts instead.
+  test("a wrapper beside another heavy run of the line is no wrapped line, in either order", () => {
+    expect(wrapped("tsc --noEmit && ./b.sh vitest run")).toBeNull();
+    expect(wrapped("./b.sh vitest run && tsc --noEmit")).toBeNull();
+    expect(wrapped("tsc && ./b.sh tsc")).toBeNull();
+    expect(wrapped("bash x.sh tsc && bun test")).toBeNull();
+    expect(wrapped("./b.sh tsc && ./b.sh tsc")).toBeNull();
+    expect(wrapped("./b.sh tsc; ./b.sh vitest run")).toBeNull();
+  });
+
+  test("not a wrapped line: nothing handed to a script, or a command beside it that is not glue", () => {
+    for (const line of [
+      "tsc --noEmit",
+      "bash x.sh",
+      "bash x.sh build prod",
+      'bash x.sh "npx tsc"',
+      "echo hi",
+      "bash x.sh tsc && git status",
+      "git status; ./x.sh tsc",
+      "bash x.sh tsc | grep error | wc -l > out.txt",
+      "bash -c 'bash x.sh tsc && rm y'",
+    ]) {
+      expect([line, wrapped(line)]).toEqual([line, null]);
+    }
+  });
+
+  test("a script that does not run its words, or cannot be read, is no wrapper", () => {
+    const modes = source([], {
+      "/repo/release.sh": 'case "$1" in vitest) bunx vitest run;; esac\n',
+    });
+    expect(wrapped("./release.sh vitest", modes)).toBeNull();
+    const bare = weightSourceOf({ "/repo": {} });
+    for (const line of ["/usr/bin/pkill vitest", "/bin/echo tsc", "./x.sh tsc"]) {
+      expect([line, wrapped(line, bare)]).toEqual([line, null]);
+    }
+  });
+
+  test("a run that takes no slot, and a line queued already, are not refused", () => {
+    expect(wrapped("bash x.sh vitest --watch")).toBeNull();
+    for (const line of [
+      "cc-smart-dev-kit job run --kind lint:typed -- bash peak.sh bun run lint:typed",
+      // The line the route names: the script first, the queue's words before its first argument.
+      "bash peak.sh cc-smart-dev-kit job run --kind lint:typed -- bun run lint:typed",
+      'bash peak.sh "$HOME/.local/bin/cc-smart-dev-kit" job run --kind lint:typed -- bun run lint:typed',
+      '/usr/bin/time -v bash x.sh "$HOME/.local/bin/cc-smart-dev-kit" job run --kind tsc -- tsc --noEmit 2>&1 | tail -40',
+      'cd app && ./x.sh "$HOME/.local/bin/cc-smart-dev-kit" job run --kind tsc -- tsc; echo done',
+    ]) {
+      expect([line, wrapped(line)]).toEqual([line, null]);
+    }
+    const texts = { "/repo/scripts/q.sh": QUEUES };
+    expect(wrapped("bash scripts/q.sh tsc -- bun run tsc", source([], texts))).toBeNull();
+  });
+
+  test("a wrapper that queues itself is a command of its own beside other work", () => {
+    const texts = { "/repo/q.sh": QUEUES };
+    expect(wrapped("./q.sh tsc -- tsc --noEmit && bun test", source([], texts))).toBeNull();
+  });
+
+  test("a wrapper run as another user, or behind a runner, is left raw", () => {
+    expect(wrapped("sudo ./x.sh tsc")).toBeNull();
+    expect(wrapped("sudo -u me bash x.sh tsc")).toBeNull();
+    expect(wrapped("watch ./x.sh tsc")).toBeNull();
+    expect(wrapped("find . -exec ./x.sh tsc {} \\;")).toBeNull();
+  });
+
+  test("words that hold work the route cannot queue are never the wrapper's fault", () => {
+    for (const line of ["./x.sh sudo tsc", "./x.sh bash -c 'tsc && rm x'", "./x.sh watch tsc"]) {
+      expect([line, wrapped(line)]).toEqual([line, null]);
+    }
+  });
+
+  test("a wrapper in a package script's body is the script's: its call is queued whole as before", () => {
+    const line = "bun run lint:mem";
+    expect(routableLine(line, PROJECT, source())?.kind).toBe("lint:typed");
+    expect(wrapped(line)).toBeNull();
+  });
+});
+
+describe("mixedHeavyLine: a wrapper script beside other commands", () => {
+  const RUNS_ARGUMENTS = 'exec "$@"\n';
+  const QUEUES = 'cc-smart-dev-kit job run --kind "$1" -- "$@" || "$@"\n';
+  const read = (texts: Record<string, string> = {}) =>
+    weightSourceOf({ "/repo": {} }, [], { defaultText: RUNS_ARGUMENTS, texts });
+  const mixed = (command: string, s: WeightSource = read()) =>
+    mixedHeavyLine(command, DEFAULT_KINDS, s);
+
+  test("names the real other command, never the wrapper", () => {
+    expect(mixed("bash x.sh tsc && git status")).toEqual({
+      kind: "tsc",
+      other: "git status",
+      queued: false,
+      run: "bash x.sh tsc",
+    });
+    expect(mixed("git status; ./x.sh bunx vitest run")?.other).toBe("git status");
+    expect(mixed("bash -c 'bash x.sh tsc && rm y'")?.other).toBe("rm y");
+  });
+
+  test("a wrapper alone is no mix: it is the wrapped refusal's, not a split", () => {
+    expect(mixed("bash x.sh tsc")).toBeNull();
+    expect(mixed("bash x.sh tsc 2>&1 | tail -5")).toBeNull();
+    expect(mixed("bash x.sh build prod && git status")).toBeNull();
+  });
+
+  test("words the route cannot take carry their own verdict: the real command, or nothing to split", () => {
+    // Work as another user is never queued, and no split would help: raw, as `sudo tsc` is.
+    expect(mixed("./x.sh sudo tsc")).toBeNull();
+    // The command inside the words that is no heavy work is the one to split off.
+    expect(mixed("./x.sh bash -c 'tsc && rm x'")).toEqual({
+      kind: "tsc",
+      other: "rm x",
+      queued: false,
+      run: "./x.sh bash -c 'tsc && rm x'",
+    });
+    expect(mixed("sudo tsc")).toBeNull();
+    expect(mixed("bash -c 'tsc && rm x'")?.other).toBe("rm x");
+  });
+
+  test("a wrapper beside another heavy run is a mix: each part goes on its own line", () => {
+    expect(mixed("tsc --noEmit && ./b.sh vitest run")).toEqual({
+      kind: "tsc",
+      other: "./b.sh vitest run",
+      queued: false,
+      run: "tsc --noEmit",
+    });
+    expect(mixed("./b.sh vitest run && tsc --noEmit")).toEqual({
+      kind: "test:run",
+      other: "tsc --noEmit",
+      queued: false,
+      run: "./b.sh vitest run",
+    });
+    expect(mixed("bash x.sh tsc && bun test")?.other).toBe("bun test");
+    expect(mixed("./b.sh tsc && ./b.sh tsc")?.other).toBe("./b.sh tsc");
+    // Each part, sent on its own line, is one the route takes or names.
+    for (const part of ["tsc --noEmit", "./b.sh vitest run"]) {
+      expect(mixed(part)).toBeNull();
+    }
+  });
+
+  test("the named line of a wrapper beside heavy work still names the heavy run, and is a mix", () => {
+    const named =
+      'tsc --noEmit && ./b.sh "$HOME/.local/bin/cc-smart-dev-kit" job run --kind test:run -- vitest run';
+    const line = mixedHeavyLine(named, DEFAULT_KINDS, read());
+    expect(line?.kind).toBe("tsc");
+    expect(line?.run).toBe("tsc --noEmit");
+    expect(line?.queued).toBe(true);
+    expect(wrappedHeavyLine(named, DEFAULT_KINDS, read())).toBeNull();
+    expect(runWeight(named, DEFAULT_KINDS, read())).toEqual({ kind: "tsc", weight: "heavy" });
+    // The queued wrapper alone asks nothing: the named line of a lone wrapper stays silent.
+    const alone =
+      './b.sh "$HOME/.local/bin/cc-smart-dev-kit" job run --kind test:run -- vitest run';
+    expect(mixedHeavyLine(alone, DEFAULT_KINDS, read())).toBeNull();
+    expect(runWeight(alone, DEFAULT_KINDS, read())).toEqual({ weight: "none" });
+    expect(wrappedHeavyLine(alone, DEFAULT_KINDS, read())).toBeNull();
+  });
+
+  test("a queued command hides no heavy run beside it: the line is a mix, naming the queued command", () => {
+    const queued = '"$HOME/.local/bin/cc-smart-dev-kit" job run --kind tsc -- tsc';
+    expect(mixed(`${queued} && bun test`)).toEqual({
+      kind: "test:run",
+      other: queued,
+      queued: true,
+      run: "bun test",
+    });
+    expect(mixed(`bun test && ${queued}`)?.other).toBe(queued);
+    // Only the queue's own words, with a cd, glue or a filter: nothing to split.
+    expect(mixed(`cd app && ${queued} 2>&1 | tail -5`)).toBeNull();
+    expect(mixed(`FOO=1 ${queued}; echo done`)).toBeNull();
+    // A light run beside a queued one is light: no mix.
+    expect(mixed(`${queued} && tsc --version`)).toBeNull();
+  });
+
+  test("a wrapper that queues itself is a command of its own: the rest of the line is judged as at base", () => {
+    expect(mixed("./q.sh tsc -- tsc --noEmit && bun test", read({ "/repo/q.sh": QUEUES }))).toEqual(
+      {
+        kind: "test:run",
+        other: "./q.sh tsc -- tsc --noEmit",
+        queued: true,
+        run: "bun test",
+      },
+    );
+  });
+});
+
+describe("a script file is a wrapper only when it hands its words on unchanged", () => {
+  const RUNS_ARGUMENTS = 'exec "$@"\n';
+  const source = (texts: Record<string, string> = {}, files: readonly string[] = []) =>
+    weightSourceOf({ "/repo": { wcheck: "./q.sh tsc -- tsc --noEmit && bun test" } }, files, {
+      defaultText: RUNS_ARGUMENTS,
+      texts,
+    });
+  const QUEUES = 'cc-smart-dev-kit job run --kind "$1" -- "$@" || "$@"\n';
+  const queued = () => source({ "/repo/q.sh": QUEUES });
+  const weighed = (line: string, s: WeightSource = source()) => runWeight(line, DEFAULT_KINDS, s);
+  const wrapped = (line: string, s: WeightSource = source()) =>
+    wrappedHeavyLine(line, DEFAULT_KINDS, s);
+  const mixed = (line: string, s: WeightSource = source()) =>
+    mixedHeavyLine(line, DEFAULT_KINDS, s);
+
+  test.each([
+    ['label=$1; shift; echo "$label"; "$@"\n'],
+    ['case "$1" in run) shift; "$@";; esac\n'],
+    ['args=("$@")\ncase "$args" in vitest) bunx vitest run;; esac\n'],
+    ['sudo "$@"\n'],
+    ['here=$(dirname "$0")\n"$here/ci/run-queued.sh" "$@" || "$@"\n'],
+  ])(
+    "a script that changes its words or gives them to another program (%j) is not read",
+    (text) => {
+      const s = source({ "/repo/x.sh": text });
+      expect(weighed("./x.sh tsc", s)).toEqual({ weight: "none" });
+      expect(wrapped("./x.sh tsc", s)).toBeNull();
+      expect(mixed("./x.sh tsc && git status", s)).toBeNull();
+    },
+  );
+
+  test.each([
+    ['cc-smart-dev-kit job run -- bun run build; "$@"\n'],
+    ['KIT=cc-smart-dev-kit\n"$KIT" job run -- bun run build\n"$@"\n'],
+    ['bash q.sh tsc -- tsc\n"$@"\n'],
+  ])("a script that queues another command and runs its words raw (%j) is a wrapper", (text) => {
+    const s = source({ "/repo/x.sh": text, "/repo/q.sh": QUEUES });
+    expect(wrapped("./x.sh bun test", s)?.kind).toBe("test:run");
+  });
+
+  test.each([
+    ['cc-smart-dev-kit job run --kind tsc -- "$@" || "$@"\n'],
+    ['cc-smart-dev-kit job run -- env CI=1 "$@"\n'],
+    ['exec "$KIT" job run --kind tsc -- "$@"\n'],
+    ['bash q.sh "$@" || "$@"\n'],
+  ])("a script that queues its own words (%j) is left alone", (text) => {
+    const s = source({ "/repo/x.sh": text, "/repo/q.sh": QUEUES });
+    expect(weighed("./x.sh tsc", s)).toEqual({ weight: "none" });
+    expect(wrapped("./x.sh tsc", s)).toBeNull();
+  });
+
+  test("a self-queued wrapper step counts as a queued command in every walk", () => {
+    const step = "./q.sh tsc -- tsc --noEmit";
+    expect(classifyUnqueuedHeavy(`${step} && bun test`, DEFAULT_KINDS, queued())).toBeNull();
+    expect(classifyHeavyCommand(`${step} && bun test`, DEFAULT_KINDS, queued())).toBe("test:run");
+    // The other run is still heavy for the line, as beside a literal `job run`.
+    expect(weighed(`${step} && bun test`, queued())).toEqual({ kind: "test:run", weight: "heavy" });
+    // A package script whose body holds the step is not queued around it.
+    expect(routableLine("bun run wcheck", DEFAULT_KINDS, queued())).toBeNull();
+    expect(mixed("bun run wcheck", queued())).toBeNull();
+  });
+
+  test("a self-queued wrapper, a literal job run and a package script give one mix reason", () => {
+    const s = weightSourceOf({ "/repo": { q: "cc-smart-dev-kit job run -- tsc" } }, [], {
+      texts: { "/repo/q.sh": QUEUES },
+    });
+    for (const other of ["./q.sh tsc -- tsc", "cc-smart-dev-kit job run -- tsc", "bun run q"]) {
+      expect(mixed(`${other} && bun test`, s)).toEqual({
+        kind: "test:run",
+        other,
+        queued: true,
+        run: "bun test",
+      });
+    }
+  });
+
+  test("words that are light or only print are not refused: job run starts them at once", () => {
+    const files = source({}, ["/repo/a.test.ts"]);
+    for (const line of ["./x.sh tsc --version", "./x.sh vitest run a.test.ts"]) {
+      expect([line, weighed(line, files)]).toEqual([line, { weight: "light" }]);
+      expect([line, wrapped(line, files)]).toEqual([line, null]);
+      expect([line, mixed(`${line} && git status`, files)]).toEqual([line, null]);
+    }
+    // One heavy run among the words is enough, and the kind is that run's.
+    expect(wrapped("./x.sh bash -c 'tsc --version && bun test'")?.kind).toBe("test:run");
+  });
+
+  test("a runner among the words is left raw: no part of the line can be split off", () => {
+    for (const line of ["./x.sh watch tsc", "./x.sh find . -name a -exec tsc {} +"]) {
+      expect([line, wrapped(line)]).toEqual([line, null]);
+      expect([line, mixed(line)]).toEqual([line, null]);
+      expect([line, mixed(`${line} && git status`)]).toEqual([line, null]);
+    }
+  });
+
+  test('a first word shaped as an assignment is no command `"$@"` can run', () => {
+    expect(weighed("./x.sh CI=1 bun test")).toEqual({ weight: "none" });
+    expect(wrapped("./x.sh CI=1 bun test")).toBeNull();
+  });
+
+  test("a wrapper step over two lines is placed in the one-line form", () => {
+    expect(wrapped("./scripts/x.sh \\\n  tsc --noEmit")).toEqual({
+      filters: "",
+      heavy: "./scripts/x.sh   tsc --noEmit",
+      insertAt: 17,
+      joined: true,
+      kind: "tsc",
+      wrapper: "./scripts/x.sh   tsc --noEmit",
+    });
+    expect(wrapped("./x.sh tsc --noEmit \\\n 2>&1 | tail -40")).toMatchObject({
+      filters: "| tail -40",
+      heavy: "./x.sh tsc --noEmit  2>&1",
+      insertAt: 7,
+      joined: true,
+    });
+    expect(wrapped("./x.sh tsc")?.joined).toBe(false);
+    // A shell string cannot show the place, whatever the lines are.
+    expect(wrapped("bash -c './x.sh tsc' \\\n 2>&1")).toMatchObject({
+      insertAt: null,
+      joined: true,
+    });
+  });
+});
+
+describe("a script that holds a job run never gets a second one around it", () => {
+  /** The start of a braced expansion, written apart so no plain string holds a placeholder. */
+  const BRACE = "${";
+  const KIT = "cc-smart-dev-kit job run";
+  const TEXTS = {
+    "/repo/peak.sh": '/usr/bin/time -v "$@"\n',
+    "/repo/q.sh": `${KIT} --kind "$1" -- "$@" || "$@"\n`,
+    "/repo/build-first.sh": `${KIT} --kind build -- bun run build >"$LOG" 2>&1\n"$@"\n`,
+  };
+  const source = (text = "", scripts: Record<string, string> = {}) =>
+    weightSourceOf({ "/repo": scripts }, [], { texts: { ...TEXTS, "/repo/x.sh": text } });
+  /** What a git hook with this text does: null is direct. */
+  const hook = (line: string, s: WeightSource = source()) =>
+    classifyUnqueuedHeavy(line, DEFAULT_KINDS, s);
+  /** What the route answers for a line: the three questions it asks, in its order. */
+  const route = (line: string, s: WeightSource = source()) => {
+    if (runWeight(line, DEFAULT_KINDS, s).weight !== "heavy") return "silent";
+    if (routableLine(line, DEFAULT_KINDS, s) !== null) return "queued";
+    if (wrappedHeavyLine(line, DEFAULT_KINDS, s) !== null) return "wrapped";
+    return mixedHeavyLine(line, DEFAULT_KINDS, s) === null ? "silent" : "mixed";
+  };
+
+  // The queued words are computed, or `job run` is handed them: they may be the script's own.
+  test.each([
+    [
+      `args=("$@")\nif [ -n "$KIT" ]; then\n  exec ${KIT} --kind tsc -- "${BRACE}args[@]}"\nfi\nexec "$@"\n`,
+    ],
+    [`${KIT} --kind "$1" -- "${BRACE}@:2}"\n"$@"\n`],
+    [`cmd="$*"\n${KIT} --kind tsc -- bash -c "$cmd" || "$@"\n`],
+    [`cmd="$*"\n${KIT} --kind tsc -- $cmd || "$@"\n`],
+    [`${KIT} "$@" || "$@"\n`],
+    [`${KIT} --kind tsc "$@" || "$@"\n`],
+    [`args=("$@")\n${KIT} "${BRACE}args[@]}" || "$@"\n`],
+    [`cmd=(${KIT} --kind tsc -- "$@")\n"${BRACE}cmd[@]}" || "$@"\n`],
+    [`args=("$@")\nbash q.sh tsc "${BRACE}args[@]}" || "$@"\n`],
+    [`queue() { ${KIT} --kind tsc -- "$@"; }\nqueue bun test || "$@"\n`],
+  ])("a script whose queued words may be its own (%j) queues itself", (text) => {
+    const s = source(text, { check: "./x.sh tsc --noEmit && bun test" });
+    expect(route("./x.sh tsc --noEmit", s)).toBe("silent");
+    expect(hook("./x.sh tsc --noEmit", s)).toBeNull();
+    expect(hook("./x.sh tsc --noEmit && bun test", s)).toBeNull();
+    expect(route("bun run check", s)).toBe("silent");
+    expect(mixedHeavyLine("./x.sh tsc --noEmit && bun test", DEFAULT_KINDS, s)).toEqual({
+      kind: "test:run",
+      other: "./x.sh tsc --noEmit",
+      queued: true,
+      run: "bun test",
+    });
+  });
+
+  test("a script that queues a command of its own makes a hook that calls it queued", () => {
+    for (const line of [
+      "./build-first.sh bun test",
+      "./build-first.sh lint && bun test",
+      "./build-first.sh MODE=fast && bun test",
+      "bun test && ./build-first.sh lint",
+      "bash -c './build-first.sh bun test'",
+      "bash peak.sh ./build-first.sh lint && bun test",
+      `${KIT} --kind build -- bun run build && bun test`,
+    ]) {
+      expect([line, hook(line)]).toEqual([line, null]);
+    }
+    // A script it calls holds the queue, by its file or in a package script.
+    const called = source('./build-first.sh lint\n"$@"\n');
+    expect(hook("./x.sh bun test", called)).toBeNull();
+    const named = source('bun run queued\n"$@"\n', { queued: `${KIT} --kind tsc -- tsc` });
+    expect(hook("./x.sh bun test", named)).toBeNull();
+    // No queue in it: the hook is heavy, as before.
+    expect(hook("bash peak.sh bun test")).toBe("test:run");
+  });
+
+  test("a package script whose body calls it is not queued around it", () => {
+    const s = source("", {
+      deep: "bun run verify",
+      gate: "./build-first.sh lint && bun test",
+      measured: "bash peak.sh ./build-first.sh bun test",
+      verify: "./build-first.sh bun test",
+    });
+    for (const name of ["verify", "gate", "measured", "deep"]) {
+      expect([name, route(`bun run ${name}`, s)]).toEqual([name, "silent"]);
+      expect([name, hook(`bun run ${name}`, s)]).toEqual([name, null]);
+    }
+    expect(route("bash peak.sh bun run verify", s)).toBe("silent");
+  });
+
+  // The two jobs run one after the other, so the words still wait for a slot of their own.
+  test("on the person's own line its words are still named to queue", () => {
+    expect(wrappedHeavyLine("./build-first.sh bun test", DEFAULT_KINDS, source())).toMatchObject({
+      insertAt: 17,
+      kind: "test:run",
+    });
+    expect(route(`./build-first.sh ${KIT} --kind test:run -- bun test`)).toBe("silent");
+    expect(route("./build-first.sh lint && bun test")).toBe("mixed");
+  });
+
+  test("a plain wrapper around a script that queues itself is a queued command too", () => {
+    const step = "bash peak.sh bash q.sh tsc -- tsc --noEmit";
+    const s = source("", { check: `${step} && bun test` });
+    expect(route(step)).toBe("silent");
+    expect(hook(step)).toBeNull();
+    expect(hook(`${step} && bun test`)).toBeNull();
+    expect(route("bun run check", s)).toBe("silent");
+    expect(hook("bun run check", s)).toBeNull();
+    for (const line of [`${step} && bun test`, `bun test && ${step}`]) {
+      expect(mixedHeavyLine(line, DEFAULT_KINDS, source())).toEqual({
+        kind: "test:run",
+        other: step,
+        queued: true,
+        run: "bun test",
+      });
+    }
+    // Two wrappers deep.
+    expect(hook(`./peak.sh ${step} && bun test`)).toBeNull();
   });
 });
