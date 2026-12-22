@@ -3,6 +3,28 @@
 What each release changed, newest first. A release's **What to run** steps are the ones to do
 in your own terminal after the update; the user guide is [README.md](README.md).
 
+## 7.3.0
+
+Claude now spends fewer CI runs by design. These are instructions, not a hook: nothing blocks a push.
+
+- **One push per plan.** Claude used to push a plan's branch after every phase. Now the phases
+  merge locally, and the branch is pushed once: after the review, its fixes and the full check,
+  right before the pull request opens. Until then the work is only on your machine; ask for an
+  earlier push when you want a copy on GitHub.
+- **A draft while work is still coming.** A pull request that opens before its work is done is a
+  draft, whatever `openPr` says, and is marked ready once.
+- **No red run that a local check would have caught.** Claude pushes a commit only after the full
+  check passed on it, and never skips the push hook to get a failing push out. The one skip is the
+  busy machine, as before.
+- **Fewer runs nobody asked for.** A branch is updated from its base only when the merge, a
+  conflict, a required check or you need it. A flaky run is re-run once on the same commit, with no
+  new push. A bigger CI tier, or a label that widens CI, needs a reason.
+- **CI prices, when you want them.** Write your costly tiers, labels and prices in the project's
+  `.claude/cc-smart-dev-kit/commit.md`. Claude then says what each run it starts costs.
+- **Tests that run git:** the kit now tells Claude to run them with no `GIT_*` variable. A git hook
+  sets `GIT_DIR` and others, so a test run from one could write to your real repository.
+- **What to run:** nothing.
+
 ## 7.2.0
 
 - **A heavy command handed to a script no longer runs past the queue.** A line such as

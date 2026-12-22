@@ -2988,8 +2988,12 @@ A plan's archive moves in the plan's own pull request (a commit before the plan'
 review covers it), and the plan task closes in the turn the pull request opens. The small fixes of one session go on one branch and share one pull request at one
 ship point: the end of the turn that finishes your request, or when you say ship now (a plan branch,
 or one that carries a reviewed change set, gets a new branch from the default branch for them). The
-follow-up child ships at the same point. Once a pull request is open, a round of fixes is collected,
-checked locally and pushed once. One pull request per plan stays, and so does a deploy run's small
+follow-up child ships at the same point. A plan is pushed once, after its review and the full check,
+right before its pull request opens. Once a pull request is open, a round of fixes is collected,
+checked locally and pushed once. A pull request opened before its work is done is a draft, whatever
+`openPr` says. No commit is pushed before the full check passed on it. A project that pays for CI
+names its costly tiers, labels and prices in `.claude/cc-smart-dev-kit/commit.md`, and Claude then says
+what a run costs. One pull request per plan stays, and so does a deploy run's small
 pull request of task closes. Nothing blocks a push: these are instructions, not a hook
 ([design](docs/design/workflow.md#fewer-pull-requests)).
 

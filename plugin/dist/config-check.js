@@ -5745,7 +5745,7 @@ var COMMAND = "cc-smart-dev-kit";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.2.0",
+  version: "7.3.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -7906,7 +7906,7 @@ function parseWorkflowText(text, file) {
 }
 
 // src/entries/config-check.ts
-var FINGERPRINT = "bb9cffc1d4f34324c86e0b39b27cb400163b1c4a971780cc8392f43f4fcf149a";
+var FINGERPRINT = "525d35fe7c030994192137b01a836d9eac279e698048db9652510b2f4a77907f";
 function answerOf(parse, isConfigError) {
   try {
     return { ok: true, value: parse(), fingerprint: FINGERPRINT };
