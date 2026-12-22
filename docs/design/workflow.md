@@ -754,21 +754,26 @@ the local run would have caught.
   child `ship`. Until then the child commits each finding and never pushes.
 - **One push per plan.** Phases merge into the plan branch locally. The branch is pushed after
   the review, its fixes and the full check, right before the pull request opens, so the first run
-  is on finished work.
+  is on finished work. The cost: until then the plan is on one machine. So the person can ask for
+  an earlier push, and a machine that will not last (a cloud session) pushes earlier by itself.
+  An overlap is caught up with a merge, never a rebase: new commit ids break the stack proof
+  (`src/tasks/stack-proof.ts`) and drop an issue's `Fixes` line.
 - **After a pull request opens: batch, check, push once.** A push before the pull request opens
   costs no CI only where CI runs on pull requests and the default branch alone; read the
   project's triggers before you treat it as free. Once it is open, a round of fixes (review findings, a CI failure, a late fix
   from a follow-up) is collected, the full check runs locally, and one push follows. Never push
   one fix at a time, and never use CI to find what the local check finds.
 - **A draft while work is still coming.** A pull request opened early is a draft, whatever
-  `openPr` says, and is marked ready once. `openPr` still decides the end state.
-- **No paid red run.** A commit is pushed only after the local check passed on it, and the push
+  `openPr` says, and is marked ready once, by Claude when `openPr` is `ready` and
+  by the person otherwise.
+- **No paid red run.** Finished work is pushed only after the full check passed on that commit
+  (an early push and a deploy run's task files are the exceptions), and the push
   hook is not skipped to get a failing push out: each such push is a run that was red before it
   started. The one skip is the busy machine, where the same full check already passed on that
   commit (`verify-change` § 4).
-- **Runs that start unnoticed.** A branch update from the base, a retarget, a ready mark, a label
-  and a moved base under a stack can each start a run, as the project's CI triggers say. So a
-  branch is updated only when its merge, a conflict, a required check or the person needs it.
+- **Runs that start unnoticed.** A branch update from the base, a retarget, a ready mark and a
+  label can each start a run, as the project's CI triggers say. So a branch is updated only for a
+  conflict, a required check, a merged plan it overlaps or stacks on, or the person.
 - **A flake is re-run, not pushed again.** The failed jobs run once more on the same commit, so
   nothing else runs and no empty commit enters the history. A second red is a real failure.
 - **Costly tiers and prices are the project's.** Its `commit.md` add-on names the tiers, the

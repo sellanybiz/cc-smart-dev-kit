@@ -64,7 +64,7 @@ GitHub closes an issue only when a pull request that names it merges into the **
 branch**: a fix merged into a release branch closes nothing, and a `Fixes` line in a pull
 request into any other branch is ignored. Unless `workflow.issues.enabled` is off (it is on by default), the main
 session labelled each issue a merged phase fixed `fixed-unreleased` (`issue mark-fixed`,
-`/cc-smart-dev-kit:build` § 5); the pull request that ships them lists them. Run
+`/cc-smart-dev-kit:build` § 6); the pull request that ships them lists them. Run
 
 ```
 cc-smart-dev-kit issue fixed --base <default branch> --head <this branch>

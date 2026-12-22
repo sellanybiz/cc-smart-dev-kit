@@ -193,17 +193,19 @@ own reason where it cannot file; the follow-up then goes in the summary.
 GitHub closes an issue only when a pull request that names it (`Fixes #n` in its body, or in a
 commit of it) **merges into the default branch**. A fix merged into a release branch closes
 nothing, and a keyword in a pull request into any other branch is ignored (research:
-`.claude/research/2026-10-25-gi2-closing.md`). So the kit marks at the merge and closes with the
+`.claude/research/2026-10-25-gi2-closing.md`). So the kit marks at the ship and closes with the
 release. The code is `src/issues/fixed.ts`.
 
-**1. At the merge: `issue mark-fixed`.**
+**1. At the ship: `issue mark-fixed`.**
 
 ```
 cc-smart-dev-kit issue mark-fixed --issue <number> --base <branch> --branch <branch> --tip <sha> [--merge <sha>]
 ```
 
-The main session runs it after it merges a fix, once per issue the fix closes (a follow-up child runs it before the merge; § Worked by a follow-up child). `--base` is the
-branch the work merged into, `--branch` the fix's branch, `--tip` that branch's tip at the merge,
+The main session runs it once per issue the fix closes, when the fix ships: a plan build after the
+plan branch is pushed and before its pull request opens (`build` § 6), so the comment never names a
+commit GitHub does not have; a follow-up child at its own ship (§ Worked by a follow-up child).
+`--base` is the branch the work merges into, `--branch` the fix's branch, `--tip` that branch's tip at the merge,
 and `--merge` the commit the base got (a merge or a squash commit; leave it out when it is not
 known). `--tip` and `--merge` are full 40-character commit ids. A line that is not one (no
 positive issue number, an empty branch name, a short commit id) exits 2 with the usage.

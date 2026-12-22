@@ -12,13 +12,17 @@ Claude now spends fewer CI runs by design. These are instructions, not a hook: n
   right before the pull request opens. Until then the work is only on your machine; ask for an
   earlier push when you want a copy on GitHub.
 - **A draft while work is still coming.** A pull request that opens before its work is done is a
-  draft, whatever `openPr` says, and is marked ready once.
-- **No red run that a local check would have caught.** Claude pushes a commit only after the full
-  check passed on it, and never skips the push hook to get a failing push out. The one skip is the
+  draft, whatever `openPr` says. When the work is done, Claude marks it ready once if `openPr` is
+  `ready`, and else leaves that to you.
+- **No red run that a local check would have caught.** Claude pushes finished work only after the
+  full check passed on that commit, and never skips the push hook to get a failing push out. The one skip is the
   busy machine, as before.
 - **Fewer runs nobody asked for.** A branch is updated from its base only when the merge, a
   conflict, a required check or you need it. A flaky run is re-run once on the same commit, with no
   new push. A bigger CI tier, or a label that widens CI, needs a reason.
+- **GitHub issues are marked fixed when the plan is pushed,** not after each phase, so the comment
+  names a commit people can open. A plan that catches up with another one merges the base and no
+  longer rebases: a rebase lost the `Fixes` lines and the link to a plan stacked on it.
 - **CI prices, when you want them.** Write your costly tiers, labels and prices in the project's
   `.claude/cc-smart-dev-kit/commit.md`. Claude then says what each run it starts costs.
 - **Tests that run git:** the kit now tells Claude to run them with no `GIT_*` variable. A git hook

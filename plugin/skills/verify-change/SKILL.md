@@ -42,8 +42,8 @@ queue them. While you build, run only these:
 
 A green run proves only what it covers: know where the project has no tests, and say so.
 
-A test or helper that runs git gets an environment with no `GIT_*` variable. A git hook exports
-`GIT_DIR` and others, so a test run from one would write to the real repository.
+A test or helper that runs git drops every `GIT_*` variable it inherited, then sets its own. A git
+hook can export `GIT_DIR` and others, so a test run from one can write to the real repository.
 
 A bug: write the test that reproduces it first and watch it fail, then fix the code. A test
 that fails: fix the cause (the core instructions' root-cause list). A new test must be able to
@@ -68,7 +68,8 @@ The full check is everything the project's push hook and CI run: the whole type 
 whole lint **including any slower, stricter rule set the push hook adds** (for example
 type-aware lint rules), all the tests, the build. A commit hook that passed does not prove the
 push hook will. Find them in the project's hook configuration, its CI workflow and its package
-scripts. It runs once, when the work is complete:
+scripts. A CI job that cannot run here (another system, a costly tier) stays CI's: say so. The
+full check runs once, when the work is complete:
 
 - **The main session:** before the push, after the plan's second review round and its fixes.
 - **A subagent never runs it** — a builder or any other. The session that launched it runs the
