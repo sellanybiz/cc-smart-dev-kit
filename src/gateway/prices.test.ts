@@ -26,13 +26,21 @@ describe("Claude's list price", () => {
       input: 4,
       output: 20,
     });
-    // $2 / $10 per MTok, cache reads $0.20: a tenth of the input rate, as Sonnet 5's row has.
-    expect(claudePrice("claude-sonnet-5-5")).toEqual({
+    expect(claudePrice("claude-opus-5-6")).toEqual({
       cacheRead: 0.2,
-      cacheWrite: 2.5,
-      input: 2,
-      output: 10,
+      cacheWrite: 5,
+      input: 4,
+      output: 20,
     });
+    // $2 / $10 per MTok, cache reads $0.10: a twentieth of the input rate on both.
+    for (const sonnet of ["claude-sonnet-5-5", "claude-sonnet-5-6"]) {
+      expect(claudePrice(sonnet)).toEqual({
+        cacheRead: 0.1,
+        cacheWrite: 2.5,
+        input: 2,
+        output: 10,
+      });
+    }
     expect(claudePrice("claude-fable-5-2")).toEqual({
       cacheRead: 0.2,
       cacheWrite: 10,
@@ -63,10 +71,12 @@ describe("Claude's list price", () => {
   });
 
   it("costs an answer: input, output, cache read and 5-minute cache write", () => {
-    // (1000×2 + 500×10 + 2000×0.2 + 100×2.5) / 1,000,000 = 0.00765
-    expect(claudeCost("claude-sonnet-5-5", TOKENS)).toEqual({ estimated: true, usd: 0.00765 });
+    // (1000×2 + 500×10 + 2000×0.1 + 100×2.5) / 1,000,000 = 0.00745
+    expect(claudeCost("claude-sonnet-5-5", TOKENS)).toEqual({ estimated: true, usd: 0.00745 });
+    expect(claudeCost("claude-sonnet-5-6", TOKENS)).toEqual({ estimated: true, usd: 0.00745 });
     // (1000×4 + 500×20 + 2000×0.2 + 100×5) / 1,000,000 = 0.0149
     expect(claudeCost("claude-opus-5-5", TOKENS)).toEqual({ estimated: true, usd: 0.0149 });
+    expect(claudeCost("claude-opus-5-6", TOKENS)).toEqual({ estimated: true, usd: 0.0149 });
   });
 
   it("an answer that reported no tokens, or a model with no row, has no cost", () => {
@@ -96,14 +106,11 @@ describe("Claude's list price", () => {
   });
 
   /**
-   * The published cache-read price as a share of the input rate: a tenth of a new token for
-   * every family and version, except the two rows that price caching more cheaply — Claude
-   * Opus 5.5's a twentieth, Claude Fable 5.1's a fortieth. Anthropic's list gives each current
-   * row's cache-read price (`claude-api` › `shared/models.md`, read 2026-10-24): Fable 5.1
-   * $0.25 on $10, Opus 5.5 $0.20 on $4, Sonnet 5.5 and Haiku 5.5 $0.20 and $0.01 on $2 and
-   * $0.10. Every row of the table is held to the share its own row was written from, so a
-   * later edit cannot quietly change one of them — which is how Sonnet 5.5's came to be half
-   * its list price.
+   * The published cache-read price as a share of the input rate, from
+   * https://platform.claude.com/docs/en/about-claude/pricing (read 2026-12-22): a tenth of a
+   * new token, except Claude Opus 5.5 and 5.6 and Claude Sonnet 5.5 and 5.6 (a twentieth)
+   * and Claude Fable 5.1 and 5.2 (a fortieth). Every row of the table is held to its own
+   * share, so a later edit cannot quietly change one of them.
    */
   const CACHE_READ_SHARE: Readonly<Record<string, number>> = {
     "fable 5.0": 0.1,
@@ -120,11 +127,13 @@ describe("Claude's list price", () => {
     "opus 4.8": 0.1,
     "opus 5.0": 0.1,
     "opus 5.5": 0.05,
+    "opus 5.6": 0.05,
     "sonnet 4.0": 0.1,
     "sonnet 4.5": 0.1,
     "sonnet 4.6": 0.1,
     "sonnet 5.0": 0.1,
-    "sonnet 5.5": 0.1,
+    "sonnet 5.5": 0.05,
+    "sonnet 5.6": 0.05,
   };
 
   it("every row's cache read is its family's published share of its input rate", () => {
