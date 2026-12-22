@@ -233,16 +233,17 @@ plan's pull request names the plans its notes name and the shared files; a plan 
 same.
 
 Once the review and the full check pass, push the plan branch. With `allowPush` off, ask the
-person once: the yes covers this plan's later fix pushes too.
+person once, and name the plan's later fix pushes in that question so one yes covers them.
 
 For each GitHub issue a phase's task names as fixed, once that push has succeeded, run
-`cc-smart-dev-kit issue mark-fixed --issue <n> --base <the pull request's base> --branch <plan
-branch> --tip <the phase's merged head>`. It writes the issue's comment and its fixed label, and
+`cc-smart-dev-kit issue mark-fixed --issue <n> --base <plan branch> --branch <phase branch>
+--tip <the phase's merged head>`, with `--merge <merge commit>` when there is one. It writes the issue's comment and its fixed label, and
 needs `workflow.issues.enabled` on. Before the push it would name a commit nobody else can open.
-It never closes the issue: the release's pull request does (`/cc-smart-dev-kit:pull-request`).
+It never closes the issue: the release's pull request does. Only after the marks, take the body's
+`Fixes` lines from `issue fixed` (`/cc-smart-dev-kit:pull-request`): before them it prints nothing.
 
-Then open the one pull request of the plan, as `openPr` and the person's
-permissions allow (`/cc-smart-dev-kit:commit` § Pushing, `/cc-smart-dev-kit:pull-request`).
+Then open the one pull request of the plan, or, when it is already open as an early draft, bring
+its body and its `Fixes` lines up to date, as `openPr` and the person's permissions allow (`/cc-smart-dev-kit:commit` § Pushing, `/cc-smart-dev-kit:pull-request`).
 Include the reviews that ran and the real checks. A fix after it opens (a late review finding,
 a CI failure) follows the batch rule in § Pushing. Before the plan task closes, run
 `cc-smart-dev-kit workflow slop record --plan <slug> --bypassed <n> --drifted <n>`: the counts of confirmed review

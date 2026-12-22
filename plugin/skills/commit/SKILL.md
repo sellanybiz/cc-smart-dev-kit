@@ -73,7 +73,8 @@ against the default branch.
 - **After the lower pull request merges:** bring the stacked branch up to date with the base
   (`git merge origin/<base>`, which also drops the duplicate diff of a squashed copy), retarget
   it with `gh pr edit <pr> --base <default branch>` (GitHub may do this itself when the lower
-  branch is deleted), run the full check, push once, and run `merge-check` again.
+  branch is deleted), run the full check, push once, add the `Fixes` lines its body can carry now
+  (`/cc-smart-dev-kit:pull-request`), and run `merge-check` again.
 - **A lower pull request closed without merging:** the stacked one is not merged, because its
   branch still carries the lower plan's commits, and `merge-check` no longer sees them (only open
   pull requests count). Rebuild it on a new branch from the base without them, and open a new
@@ -147,7 +148,7 @@ land together?
 
 Push when the change set is complete and the second opinion has read it (a small fix skips
 that), as `allowPush` says, or when the person asks. Run the push (its hooks may be slow) and
-any CI watch in the background; write the pull request body while it runs
+any CI watch in the background; write the pull request body while it runs, its `Fixes` lines last
 (`/cc-smart-dev-kit:pull-request`). Open the pull request only after the push succeeded, and as
 `openPr` says: a draft a person marks ready, ready for review, or none at all. Then watch CI in
 the background.
@@ -157,7 +158,9 @@ the background.
 - **One push per plan.** A planned build pushes the plan branch once, when the plan's review,
   its fixes and the full check are done, just before its pull request opens. Phases merge
   locally, so until then the work is on this machine alone. Push earlier only when the person
-  asks, a stack needs the branch, or the machine will not last (a cloud session).
+  asks, or when a pull request stacked on it is about to open. On a machine that will not last (a
+  cloud session), ask the person once, at the start, whether to push early. An early push opens no
+  pull request unless they asked for one.
 - **Before the pull request opens,** a push costs no CI only where CI runs on pull requests and
   the default branch alone: read the project's CI triggers before you treat it as free.
 - **After it opens,** a push can start a CI run. Collect every fix of a round (review findings, a
@@ -168,8 +171,9 @@ the background.
   pushes cost the same unless the project's CI skips drafts. When the work is done and checked,
   `openPr` decides the end: `ready`, mark it ready, once; else leave it a draft and tell the person.
 - **No paid red run.** Never push a commit until the full check has passed on that exact
-  commit. Two pushes need no full check first: an early push (above; say what is not checked yet)
-  and a deploy run's commits of task files alone (`/cc-smart-dev-kit:tasks` § 5). Never skip the
+  commit. Two pushes need no full check first: an early push of unfinished work (above; say what is
+  not checked yet) and a deploy run's commits of task files alone (`/cc-smart-dev-kit:tasks` § 5).
+  When the push hook refuses an early push, tell the person what failed and fix it. Never skip the
   push hook to get a failing push out, with `--no-verify` or a hook runner's own switch (such as
   `LEFTHOOK=0`, `HUSKY=0`, `SKIP=`). The one skip is for a busy machine, as
   `/cc-smart-dev-kit:verify-change` § 4 says. A check that CI runs on every push and the
@@ -178,7 +182,7 @@ the background.
   base then a push): a conflict, a required check, a merged plan it overlaps or stacks on, or the
   person asks for it. Never across many open pull requests at once. A stacked branch gets one
   update push, after its base has settled. A retarget, a ready mark and a label can start runs too.
-- **A flake** (the failed job has nothing to do with the change, and passes locally): when the run
+- **A flake** (the failed job has nothing to do with the change, and passes locally or cannot run here): when the run
   has ended, re-run its failed jobs on the same commit (`gh run rerun <run-id> --failed`), once,
   with no new push and no empty commit, and say so in your reply. Red again: it is a real failure.
   Find its cause; one outside your change goes to the person.

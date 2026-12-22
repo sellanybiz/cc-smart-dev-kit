@@ -2952,7 +2952,7 @@ name: it is a choice of three, not a yes.
 | `issues.enabled` | `true` | GitHub Issues (D67; on by default since 5.0.0): the kit may file findings outside a plan as issues in the project's own repository with `cc-smart-dev-kit issue file`. Set `false` to stop: the command then refuses and says how to turn it on. An issue leaves the machine, so, like the review-gate settings (`allowMerge`, `reviewBeforePush`…), it is read from your own file and the project's file **as committed on the base**, and `workflow set`/`unset` of it refuse inside Claude Code. |
 | `issues.allowPublic` | `false` | Also file in a **public** repository, where everyone reads the issue. Off, `issue file` refuses a public `origin` and names the command that turns this on. Read and protected like `issues.enabled`. |
 | `issues.foundLabel` | `"kit:found"` | The label on every issue the kit files; how it finds the one a fingerprint already filed. A label the repository lacks is created. 1-50 characters, no comma, not starting with `-`. |
-| `issues.fixedLabel` | `"fixed-unreleased"` | The label `issue mark-fixed` adds, with a comment, to an issue whose fix was merged; `issue fixed` lists the open ones for the release's `Fixes #<n>` lines. |
+| `issues.fixedLabel` | `"fixed-unreleased"` | The label `issue mark-fixed` adds, with a comment, to an issue whose fix ships; `issue fixed` lists the open ones for the release's `Fixes #<n>` lines. |
 | `issues.readyLabel` | `"kit:ready"` | The label a person adds to an issue they chose to have built. None of the kit's commands adds it: `issue file` refuses it as a `--label`, and never rewrites the text of a filed issue that carries it. Which label counts is yours alone: read from your own file and the project's file as committed on the base, and `workflow set`/`unset` of it refuse inside Claude Code (`workflow propose` stays open). The three labels must be three different words (compared without case): a file where two are the same does not load, and `workflow set` writes nothing then. |
 | `issues.watch` | — | Accepted and ignored since 2.0: an old file that sets it still loads, nothing reads it, and it is no longer a setting (`workflow show` leaves it out, `workflow set` refuses it). |
 | `issues.watchMinutes` | — | The same as `issues.watch`. |
@@ -2990,7 +2990,7 @@ ship point: the end of the turn that finishes your request, or when you say ship
 or one that carries a reviewed change set, gets a new branch from the default branch for them). The
 follow-up child ships at the same point. A plan is pushed once, after its review and the full check,
 right before its pull request opens; until then it is on your machine alone, and you can ask for an
-earlier push. Once a pull request is open, a round of fixes is collected,
+earlier push (on a cloud session Claude asks you once). Once a pull request is open, a round of fixes is collected,
 checked locally and pushed once. A pull request opened before its work is done is a draft, whatever
 `openPr` says; when the work is done, `openPr` decides whether Claude marks it ready or leaves that
 to you. Finished work is pushed only after the full check passed on it. A project that pays for CI

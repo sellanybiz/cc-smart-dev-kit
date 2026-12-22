@@ -204,8 +204,9 @@ cc-smart-dev-kit issue mark-fixed --issue <number> --base <branch> --branch <bra
 
 The main session runs it once per issue the fix closes, when the fix ships: a plan build after the
 plan branch is pushed and before its pull request opens (`build` § 6), so the comment never names a
-commit GitHub does not have; a follow-up child at its own ship (§ Worked by a follow-up child).
-`--base` is the branch the work merges into, `--branch` the fix's branch, `--tip` that branch's tip at the merge,
+commit GitHub does not have, with the plan branch as `--base` and the phase branch as `--branch`, so
+"merged into" is true before the pull request merges; `issue fixed` runs after it; a follow-up child at its own ship (§ Worked by a follow-up child).
+`--base` is the branch the work merged into (the follow-up child's is its pull request's), `--branch` the fix's branch, `--tip` that branch's tip at the merge,
 and `--merge` the commit the base got (a merge or a squash commit; leave it out when it is not
 known). `--tip` and `--merge` are full 40-character commit ids. A line that is not one (no
 positive issue number, an empty branch name, a short commit id) exits 2 with the usage.
