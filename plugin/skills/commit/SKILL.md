@@ -25,7 +25,7 @@ old key.
 | `allowCommit = false` | Commit when the person asks. At the end of a finished phase, say in one line that it is ready, and carry on. |
 | `allowCommit = true` | Commit each finished phase with no question. Never commit half-built work. |
 | `allowPush = false` | Push when the person asks. |
-| `allowPush = true` | Push your own branch once the change set is complete (a planned build pushes the plan branch after each merged phase: `/cc-smart-dev-kit:build` § 5). **Never straight to the base or main branch:** work reaches them through a pull request. |
+| `allowPush = true` | Push your own branch when § Pushing says. **Never straight to the base or main branch:** work reaches them through a pull request. |
 | `openPr = "off"` | Open a pull request only when the person asks. |
 | `openPr = "draft"` | Open it as a draft; a person marks it ready. |
 | `openPr = "ready"` | Open it ready for review. |
@@ -85,10 +85,7 @@ against the default branch.
   Its caller reviews and merges them through `/cc-smart-dev-kit:build`. This does not allow
   a push, a pull request or a merge into a shared branch. In a planned build a phase branch
   stays local; the plan branch is pushed and has the one pull request (`/cc-smart-dev-kit:build` §§ 5 and 6).
-- **Push and open the pull request** when the change set is complete and the second opinion
-  has read it, or it is a small fix that skips it (§ Pushing says when). Not after each commit. In a planned build
-  the plan branch is pushed after each merged phase, and the pull request waits for the
-  plan's review (two rounds, and a final review when its fixes are big).
+- **Push and open the pull request** when § Pushing says, never after each commit or phase.
 - **The person's word, every time** (no hook checks it; you do): a direct push to the main
   branch (not through a pull request), a deploy to production (staging is Claude's own to run), a force-push or any rewrite of pushed history, `reset --hard`, `clean
   -f`, deleting or renaming a branch that is not merged, and shipping a Warning without its
@@ -148,20 +145,45 @@ land together?
 
 ## Pushing
 
-Push when the change set is complete and the second opinion has read it — as `allowPush` says,
-or when the person asks. Run the push (its hooks may be slow) and any CI watch in the
-background; write the pull request body while it runs (`/cc-smart-dev-kit:pull-request`). Open the
-pull request only after the push succeeded, and as `openPr` says: a draft a person marks ready,
-ready for review, or none at all. Then watch CI in the background. When the machine is too busy
-for the push hook: `/cc-smart-dev-kit:verify-change` § 4 says when it may be skipped.
+Push when the change set is complete and the second opinion has read it (a small fix skips
+that), as `allowPush` says, or when the person asks. Run the push (its hooks may be slow) and
+any CI watch in the background; write the pull request body while it runs
+(`/cc-smart-dev-kit:pull-request`). Open the pull request only after the push succeeded, and as
+`openPr` says: a draft a person marks ready, ready for review, or none at all. Then watch CI in
+the background.
 
 **Pushes cost CI, so time them.** This is the one home for the rule.
 
+- **One push per plan.** A planned build pushes the plan branch once, when the plan's review,
+  its fixes and the full check are done, just before its pull request opens. Phases merge
+  locally. Push earlier only when the person asks.
 - **Before the pull request opens,** a push costs no CI only where CI runs on pull requests and
   the default branch alone: read the project's CI triggers before you treat it as free.
 - **After it opens,** a push can start a CI run. Collect every fix of a round (review findings, a
-  CI failure), run the full check locally (`/cc-smart-dev-kit:verify-change` § 4), then push once.
-  Never push one fix at a time, and never use CI to find what the local check finds.
+  CI failure, a late finding), commit them, run the full check locally
+  (`/cc-smart-dev-kit:verify-change` § 4), then push once. Never one push for each finding.
+- **A draft while work is still coming.** A pull request that opens before its work is complete
+  (the person asks to see it, a stack needs it) opens as a draft, whatever `openPr` says. Mark it
+  ready once, when the work is done and checked.
+- **No paid red run.** Never push a commit until the full check has passed on that exact
+  commit, and never skip the push hook to get a failing push out (`--no-verify`, `LEFTHOOK=0`,
+  `HUSKY=0`, `SKIP=`). The one skip is for a busy machine, as `/cc-smart-dev-kit:verify-change`
+  § 4 says. A check that CI runs and the push hook does not: tell the person the hook is missing
+  it; never leave CI to find it.
+- **Update from the base only when you must** (GitHub's "Update branch", or a merge or rebase
+  then a push): the pull request is about to merge, a conflict or a required check asks for it,
+  or the person says so. Never across many open pull requests at once. A retarget, a ready mark,
+  a label and a moved base under a stack can start runs too: push a stacked branch's update
+  once, after its base has settled.
+- **A flake** (a red run that does not touch the change and passes locally): re-run the failed
+  jobs on the same commit (`gh run rerun <run-id> --failed`), once, with no new push and no
+  empty commit. Red again: it is a failure; fix it like one.
+- **Costly tiers.** Start a bigger CI tier, or add a label that widens CI, only for a reason the
+  person would accept: the change touches what only that tier tests, or they ask. A scheduled
+  run, where the project has one, covers the rest. The add-on names its tiers and labels.
+- **Say the cost** when the add-on gives CI prices: one line for each run you start, with the
+  pushes so far. Save a CI-cost decision (a skipped full tier, a deferred update, a re-run) as a
+  `Ruling:` note on its task.
 - **One ship point for the session.** Its small fixes outside a plan
   (`/cc-smart-dev-kit:review` defines them) and its follow-up child's work
   (`/cc-smart-dev-kit:herdr` § Follow-up child) ship together: at the end of the turn that
