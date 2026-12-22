@@ -39,7 +39,7 @@ var MIN_BUN = "1.4.3";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.2.1",
+  version: "7.3.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -22863,7 +22863,7 @@ function checkedCacheProblem(paths, exists = existsSync23) {
     return `cannot be written${code === undefined ? "" : ` (${code})`}`;
   }
 }
-var PARSER_FINGERPRINT = "ba71b31d97ec93e9f7e50586939237bfe7ca0b17c7d5232fc39e95af6b152200", CHECKED_DIR = "checked", CHECKED_CACHE_LIMIT = 64, CHECKED_FILE_MAX_BYTES, CHECKED_TEMP_MAX_AGE_MS = 60000, ENTRY_FORMAT = 1, TEMP_NAME, PARSE;
+var PARSER_FINGERPRINT = "525d35fe7c030994192137b01a836d9eac279e698048db9652510b2f4a77907f", CHECKED_DIR = "checked", CHECKED_CACHE_LIMIT = 64, CHECKED_FILE_MAX_BYTES, CHECKED_TEMP_MAX_AGE_MS = 60000, ENTRY_FORMAT = 1, TEMP_NAME, PARSE;
 var init_checked_config = __esm(() => {
   init_build_info();
   init_locate();
@@ -35908,7 +35908,7 @@ shape or a value after key, token, secret or password, or a URL with credentials
 its line and column, and nothing is sent. The screen knows those shapes only: read a text before
 you file it.
 
-After merging a fix, the main session runs issue mark-fixed to write its comment and label.
+When a fix ships, the main session runs issue mark-fixed to write its comment and label.
 It never closes the issue. --tip and --merge are full commit ids; omit --merge when unknown.
 
 issue fixed prints one \`Fixes #<n>\` line for each open issue the kit marked fixed (it carries the

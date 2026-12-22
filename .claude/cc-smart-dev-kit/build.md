@@ -25,8 +25,8 @@ note, and the one that merges second catches up (the build skill, § 6 "An overl
 
 ## A plan child, after main moved
 
-A child's pull request goes into `main`. When another plan merged first, the child rebases
-or merges `main`, then:
+A child's pull request goes into `main`. When another plan merged first, the child merges
+`main` (never a rebase: the build skill, § 6), then:
 
 1. raises `version` above main's in the three files (a minor step for a feature);
 2. puts its CHANGELOG entry above main's newest one, as its own version;

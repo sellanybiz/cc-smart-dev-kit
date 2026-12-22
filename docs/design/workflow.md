@@ -723,15 +723,17 @@ away from the person it records a decision and starts no paid audit run unasked.
 ## Fewer pull requests
 
 The settings above decide what the kit may open and merge by itself. Since 5.4.0 the skills also
-keep the number of pull requests, and of CI runs, small. The wording is in the `plan-task`,
-`build`, `commit`, `review` and `pull-request` skills; this is why.
+keep the number of pull requests, and of CI runs, small. The wording is in the skills, with push
+timing in one place, `commit` § Pushing; this is why.
 
 **Why.** CI runs on `pull_request` and on `push` to the default branch only
 (`.github/workflows/ci.yml`, `windows.yml`; a newer push cancels the run before it). A push to a
 branch with no pull request costs nothing here, but another project's triggers may differ. Each pull request costs one run for every push to it,
-and one more run on the default branch when it merges. The waste came from three habits: a pull
-request made only for bookkeeping (a plan's archive, a workflow file), one pull request per small
-fix, and fix rounds pushed one at a time after the pull request opened.
+and one more run on the default branch when it merges. Where CI is paid by the minute, the cost
+is pushes times runs. The waste came from habits: a pull request made only for bookkeeping (a
+plan's archive, a workflow file), one pull request per small fix, fix rounds pushed one at a time
+after the pull request opened, a push after each phase of a plan, and a push that failed a check
+the local run would have caught.
 
 **The rules.**
 
@@ -750,11 +752,35 @@ fix, and fix rounds pushed one at a time after the pull request opened.
   branch. The ship point is the end of the turn that finishes the person's request, or the moment
   the person says to ship now. One pull request opens there, and the lead sends the follow-up
   child `ship`. Until then the child commits each finding and never pushes.
+- **One push per plan.** Phases merge into the plan branch locally. The branch is pushed after
+  the review, its fixes and the full check, right before the pull request opens, so the first run
+  is on finished work. The cost: until then the plan is on one machine. So the person can ask for
+  an earlier push, and on a machine that will not last (a cloud session) Claude asks them once, when
+  the build starts. It never pushes unreviewed work by itself: `reviewBeforePush` stands, so a pull
+  request stacked on an unfinished plan waits.
+  An overlap is caught up with a merge, never a rebase: new commit ids break the stack proof
+  (`src/tasks/stack-proof.ts`) and, once an issue is marked, drop its `Fixes` line.
 - **After a pull request opens: batch, check, push once.** A push before the pull request opens
   costs no CI only where CI runs on pull requests and the default branch alone; read the
   project's triggers before you treat it as free. Once it is open, a round of fixes (review findings, a CI failure, a late fix
   from a follow-up) is collected, the full check runs locally, and one push follows. Never push
   one fix at a time, and never use CI to find what the local check finds.
+- **A draft while work is still coming.** A pull request opened early is a draft, whatever
+  `openPr` says, and is marked ready once, by Claude when `openPr` is `ready` and
+  by the person otherwise.
+- **No paid red run.** Finished work is pushed only after the full check passed on that commit
+  (an early push and a deploy run's task files are the exceptions), and the push
+  hook is not skipped to get a failing push out: each such push is a run that was red before it
+  started. The one skip is the busy machine, where the same full check already passed on that
+  commit (`verify-change` § 4).
+- **Runs that start unnoticed.** A branch update from the base, a retarget, a ready mark and a
+  label can each start a run, as the project's CI triggers say. So a branch is updated only for a
+  conflict, a required check, a merged plan it overlaps or stacks on, or the person.
+- **A flake is re-run, not pushed again.** The failed jobs run once more on the same commit, so
+  nothing else runs and no empty commit enters the history. A second red is a real failure.
+- **Costly tiers and prices are the project's.** Its `commit.md` add-on names the tiers, the
+  labels that widen CI and, when it wants them said, the prices. No config field holds them: a
+  price or a tier name is a sentence for Claude to judge by, and no code reads it.
 
 **What stays as it was.** One pull request per plan, as before. A deploy run's small pull request
 of task closes also stays: those closes must reach the base before the next deploy's

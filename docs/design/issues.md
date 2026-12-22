@@ -20,7 +20,7 @@ the release list (GI2), and the markers the kit trusts (GI4). The research behin
 | `enabled` | `true` | The kit may file issues in the project's repository. On by default since 5.0.0; set it `false` to stop. |
 | `allowPublic` | `false` | It may also file in a **public** repository. A second yes, because everyone reads an issue there. |
 | `foundLabel` | `kit:found` | On every issue the kit files; how it finds the one a fingerprint already filed. |
-| `fixedLabel` | `fixed-unreleased` | An issue whose fix is merged and not released (§ Resolved when it ships). |
+| `fixedLabel` | `fixed-unreleased` | An issue whose fix ships and is not released yet (§ Resolved when it ships). |
 | `readyLabel` | `kit:ready` | An issue a person chose to have built. Only a person adds it. None of the kit's commands adds it: `issue file` refuses it as a `--label`, the three labels must differ (below), and the kit never rewrites the body of an issue that carries it. No command starts work from it since 2.0. |
 | `watch`, `watchMinutes` | | Accepted and ignored since 2.0: nothing reads them, so an older file still loads. |
 
@@ -193,17 +193,20 @@ own reason where it cannot file; the follow-up then goes in the summary.
 GitHub closes an issue only when a pull request that names it (`Fixes #n` in its body, or in a
 commit of it) **merges into the default branch**. A fix merged into a release branch closes
 nothing, and a keyword in a pull request into any other branch is ignored (research:
-`.claude/research/2026-10-25-gi2-closing.md`). So the kit marks at the merge and closes with the
+`.claude/research/2026-10-25-gi2-closing.md`). So the kit marks at the ship and closes with the
 release. The code is `src/issues/fixed.ts`.
 
-**1. At the merge: `issue mark-fixed`.**
+**1. At the ship: `issue mark-fixed`.**
 
 ```
 cc-smart-dev-kit issue mark-fixed --issue <number> --base <branch> --branch <branch> --tip <sha> [--merge <sha>]
 ```
 
-The main session runs it after it merges a fix, once per issue the fix closes (a follow-up child runs it before the merge; § Worked by a follow-up child). `--base` is the
-branch the work merged into, `--branch` the fix's branch, `--tip` that branch's tip at the merge,
+The main session runs it once per issue the fix closes, when the fix ships: a plan build after the
+plan branch is pushed and before its pull request opens (`build` § 6), so the comment never names a
+commit GitHub does not have, with the plan branch as `--base` and the phase branch as `--branch`, so
+"merged into" is true before the pull request merges; `issue fixed` runs after it; a follow-up child at its own ship (§ Worked by a follow-up child).
+`--base` is the branch the work merged into (the follow-up child's is its pull request's), `--branch` the fix's branch, `--tip` that branch's tip at the merge,
 and `--merge` the commit the base got (a merge or a squash commit; leave it out when it is not
 known). `--tip` and `--merge` are full 40-character commit ids. A line that is not one (no
 positive issue number, an empty branch name, a short commit id) exits 2 with the usage.

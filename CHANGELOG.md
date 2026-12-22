@@ -3,6 +3,34 @@
 What each release changed, newest first. A release's **What to run** steps are the ones to do
 in your own terminal after the update; the user guide is [README.md](README.md).
 
+## 7.3.0
+
+Claude now spends fewer CI runs by design. These are instructions, not a hook: nothing blocks a push.
+
+- **One push per plan.** Claude used to push a plan's branch after every phase. Now the phases
+  merge locally, and the branch is pushed once: after the review, its fixes and the full check,
+  right before the pull request opens. Until then the work is only on your machine; ask for an
+  earlier push when you want a copy on GitHub. In a cloud session, Claude asks you once,
+  when the build starts. A pull request stacked on a plan waits for that plan's push.
+- **A draft while work is still coming.** A pull request that opens before its work is done is a
+  draft, whatever `openPr` says. When the work is done, Claude marks it ready once if `openPr` is
+  `ready`, and else leaves that to you.
+- **No red run that a local check would have caught.** Claude pushes finished work only after the
+  full check passed on that commit, and never skips the push hook to get a failing push out. The one skip is the
+  busy machine, as before.
+- **Fewer runs nobody asked for.** A branch is updated from its base only for a
+  conflict, a required check, a merged plan it overlaps or stacks on, or when you ask. A flaky run is re-run once on the same commit, with no
+  new push. A bigger CI tier, or a label that widens CI, needs a reason.
+- **GitHub issues are marked fixed when the plan is pushed,** not after each phase, so the comment
+  names a commit people can open. A stacked plan's pull request gets its `Fixes` lines when it
+  moves to the default branch; before, its issues stayed open. A plan that catches up with another one merges the base and no
+  longer rebases: a rebase lost the `Fixes` lines and the link to a plan stacked on it.
+- **CI prices, when you want them.** Write your costly tiers, labels and prices in the project's
+  `.claude/cc-smart-dev-kit/commit.md`. Claude then says what each run it starts costs.
+- **Tests that run git:** the kit now tells Claude to drop every `GIT_*` variable they inherit. A git
+  hook can set `GIT_DIR` and others, so a test run from one could write to your real repository.
+- **What to run:** nothing.
+
 ## 7.2.1
 
 The gateway supports Claude Opus 5.6 and Claude Sonnet 5.6. With the gateway off, nothing

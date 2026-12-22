@@ -31,7 +31,7 @@ shape or a value after key, token, secret or password, or a URL with credentials
 its line and column, and nothing is sent. The screen knows those shapes only: read a text before
 you file it.
 
-After merging a fix, the main session runs issue mark-fixed to write its comment and label.
+When a fix ships, the main session runs issue mark-fixed to write its comment and label.
 It never closes the issue. --tip and --merge are full commit ids; omit --merge when unknown.
 
 issue fixed prints one \`Fixes #<n>\` line for each open issue the kit marked fixed (it carries the
