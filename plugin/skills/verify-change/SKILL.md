@@ -42,6 +42,9 @@ queue them. While you build, run only these:
 
 A green run proves only what it covers: know where the project has no tests, and say so.
 
+A test or helper that runs git gets an environment with no `GIT_*` variable. A git hook exports
+`GIT_DIR` and others, so a test run from one would write to the real repository.
+
 A bug: write the test that reproduces it first and watch it fail, then fix the code. A test
 that fails: fix the cause (the core instructions' root-cause list). A new test must be able to
 fail: break the code once on purpose and watch it go red, keeping a copy first (`cp path
@@ -75,7 +78,8 @@ scripts. It runs once, when the work is complete:
 
 A check that fails: fix it at the source; never silence it.
 
-**A push hook on a busy machine.** The push hook repeats this full check. When the machine is
+**The one hook skip: a busy machine.** The push hook repeats this full check, and
+`/cc-smart-dev-kit:commit` § Pushing forbids every other way past it. When the machine is
 under heavy load (`cc-smart-dev-kit job status` shows jobs waiting for a slot, or the load
 average stays above the number of CPU cores for a few minutes; native Windows has no load
 average, so there only the queue counts), you may push with `--no-verify` only when all of
