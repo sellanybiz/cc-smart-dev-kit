@@ -3,12 +3,12 @@
  * list price, marked estimated; an affordable backend at the price its own model list gives,
  * when it gives one.
  *
- * The Claude table is Anthropic's published list price in USD per million tokens, read on
- * 2026-10-22 from `https://platform.claude.com/docs/en/about-claude/pricing`. A row is keyed
- * by family and version (`claude-opus-5-5` → opus 5.5), like the router's other model rules
- * (`CLAUDE_TARGET_RULES`), never by one exact id: a newer version of a family gets no price
- * until a row is added, and a request whose model has no row is logged with no cost rather
- * than a guessed one.
+ * The Claude table is Anthropic's published list price in USD per million tokens, read from
+ * `https://platform.claude.com/docs/en/about-claude/pricing` (the dates are at the table).
+ * A row is keyed by family and version (`claude-opus-5-5` → opus 5.5), like the router's
+ * other model rules (`CLAUDE_TARGET_RULES`), never by one exact id: a newer version of a
+ * family gets no price until a row is added, and a request whose model has no row is logged
+ * with no cost rather than a guessed one.
  *
  * Cache writes are priced at the 5-minute rate: an answer's `usage` reports one
  * `cache_creation_input_tokens` total (the parsing `safety-checks.ts` already does), and
@@ -55,9 +55,10 @@ interface ClaudePriceRow {
 
 /**
  * Anthropic's list prices, USD per million tokens: input, output, cache read, 5-minute
- * cache write. Read from the pricing page on 2026-10-22, and the cache reads of the rows
- * below on 2026-10-24 (`claude-api` › `shared/models.md`): a cache read costs a tenth of a
- * new token, except Claude Opus 5.5's (a twentieth) and Claude Fable 5.1's (a fortieth).
+ * cache write. Read from https://platform.claude.com/docs/en/about-claude/pricing on
+ * 2026-10-22; the Opus and Sonnet 5.5 and 5.6 rows and the cache-read shares on 2026-12-22.
+ * A cache read costs a tenth of a new token, except on Claude Opus 5.5 and 5.6 and Claude
+ * Sonnet 5.5 and 5.6 (a twentieth) and Claude Fable 5.1 and 5.2 (a fortieth).
  *
  * Exported so a test walks every row (`prices.test.ts` › "every row's cache read is its
  * family's published share of its input rate").
@@ -81,6 +82,12 @@ export const CLAUDE_PRICES: readonly ClaudePriceRow[] = [
     major: 5,
     minor: 0,
     price: { cacheRead: 1, cacheWrite: 12.5, input: 10, output: 50 },
+  },
+  {
+    family: "opus",
+    major: 5,
+    minor: 6,
+    price: { cacheRead: 0.2, cacheWrite: 5, input: 4, output: 20 },
   },
   {
     family: "opus",
@@ -133,8 +140,14 @@ export const CLAUDE_PRICES: readonly ClaudePriceRow[] = [
   {
     family: "sonnet",
     major: 5,
+    minor: 6,
+    price: { cacheRead: 0.1, cacheWrite: 2.5, input: 2, output: 10 },
+  },
+  {
+    family: "sonnet",
+    major: 5,
     minor: 5,
-    price: { cacheRead: 0.2, cacheWrite: 2.5, input: 2, output: 10 },
+    price: { cacheRead: 0.1, cacheWrite: 2.5, input: 2, output: 10 },
   },
   {
     family: "sonnet",

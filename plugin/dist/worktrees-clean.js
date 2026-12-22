@@ -6222,7 +6222,7 @@ function preprocess(fn, schema) {
 }
 // src/build-info/index.ts
 var info = {
-  version: "7.2.0",
+  version: "7.2.1",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {

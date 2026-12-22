@@ -1089,25 +1089,28 @@ cc-smart-dev-kit gateway slot opus claude                        # Opus answers 
     router's thinking blocks, M sent with none (thinkingForBackend; …)`.
   - **Another Claude model's answer is not touched** (a chain whose target is another
     `claude-…` model): Anthropic drops a thinking block the target model cannot read,
-    without an error ("A block from a model the target model can't read never produces this
-    error: the API drops it",
-    platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting). The model's own
+    without an error, and a dropped block does not count as a change to the conversation
+    (platform.claude.com/docs/en/build-with-claude/preserved-thinking, read 2026-12-22).
+    The model's own
     answers, an answer to a request that named a slot (not a Claude model), and an answer to
     an explicit `<backend>:<model>` are never touched either: their thinking keeps the
     signature its model wrote, so a Claude target later in that conversation may refuse it
     (§ What a Claude target sees).
 
   **Every slot reached by a Claude family gets this**, scout and worker included: their
-  requests carry the real Haiku and Sonnet ids. Removing a backend's block always gives the
-  same history, so a later Claude block, bound by Anthropic to the history before it,
-  stays valid (Anthropic accepts a replayed block "only while the `system` prompt, `tools`,
-  and messages that preceded it are unchanged", the troubleshooting page above). Claude
-  Code compacting the history changes nothing here: the summary request is a request like
-  any other (to a Claude target, the marked blocks leave it), and so is every request after
-  it. A turn that moves from a backend to Claude between a tool call and its
-  result loses that turn's thinking on the Claude side; Anthropic then answers with
-  thinking off for that one request ("Mid-turn conflicts degrade gracefully",
-  platform.claude.com/docs/en/build-with-claude/thinking).
+  requests carry the real Haiku and Sonnet ids. A Claude model checks that nothing before
+  a thinking block it wrote has changed (`system`, `tools`, every message), and Opus 5.6 and
+  Sonnet 5.6 answer 400 when something has
+  (platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks, read
+  2026-12-22). Removing a backend's block always gives the same history, so what a Claude
+  target is sent only ever grows, and its later blocks stay valid
+  (`gateway.test.ts` › "earlier turns: what a Claude target is sent on turn n starts with
+  turn n-1"). Claude Code compacting the history changes nothing here: the summary request
+  is a request like any other (to a Claude target, the marked blocks leave it), and so is
+  every request after it. A turn that moves from a backend to Claude between a tool call and
+  its result loses that turn's thinking on the Claude side, with no error
+  (platform.claude.com/docs/en/build-with-claude/thinking/reference/tool-use, read
+  2026-12-22).
 - **A WARN names a stuck conversation:** when a Claude model answers 400 "Invalid
   `signature`" after another target answered for it since the router started (a history
   from before this version, or the test switch), one WARN names the cause and the way out:
@@ -1541,27 +1544,40 @@ message or a tool. Its rules are kept **by the target's family and the first ver
 hold for** (`CLAUDE_TARGET_RULES`; the version read from the id by `claudeVersion`:
 `claude-opus-4-5-20251101` is 4.5, `claude-sonnet-5` is 5.0, `claude-3-5-haiku-…` is 3.5).
 A target gets the row of its family with the highest version at or below its own, so a
-newer version gets the newest rules with no change here. A version below every row, an id
-with no version, and a family with no row get the body with only `model` changed. The rows
-come from Anthropic's docs, read 2026-10-17: the per-model table in
-platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting, the extended
-thinking page ("Claude 4.7 and later models … reject" a budget; 4.5 and earlier refuse
-`adaptive`), and the migration guides of Sonnet 5.5, Opus 5.5, Haiku 5.5 and Fable 5.1. Fable 5.2's [migration guide](https://platform.claude.com/docs/en/models/fable-5-2/migration-guide), read 2026-11-11, adds its sampling row. A
-newer version that changes a rule shows in the WARN line with Anthropic's reason, and its
-row changes then.
+newer version gets the newest rules with no change here. For a version below every row of
+its family (4.6 and older), `between_tools` is the only field the router changes: it does
+not translate `adaptive` thinking, which Opus 4.5 and Haiku 4.5 refuse, or an effort the
+model does not take. An id with no version, and a family with no row, get the body with
+only `model` changed. The rows come from Anthropic's docs. Which `thinking.type` each
+model refuses is the per-model table in
+platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration, read
+2026-12-22 (`between_tools` is Sonnet 5.5's alone), and so are the sampling fields in that
+page's sampling table (4.7 and later). The rest was read 2026-10-17: the extended thinking
+page ("Claude 4.7 and later models … reject" a budget; 4.5 and earlier refuse `adaptive`),
+and the migration guides of Sonnet 5.5, Opus 5.5, Haiku 5.5 and Fable 5.1. The [Sonnet
+5.6](https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide) and [Opus
+5.6](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide) migration
+guides, read 2026-12-22, add Sonnet 5.6's row: it always thinks. Opus 5.6 has no row of
+its own, since its thinking and tool-choice rules are Opus 5.5's. A newer version that
+changes a rule shows in the WARN line with Anthropic's reason, and its row changes then.
 
 | Field as sent | changed for | becomes |
 |---|---|---|
-| `thinking: {type: "disabled"}` | Sonnet 5.5 and later | `{type: "between_tools"}` (its "thinking off"); an effort of `xhigh` or `max` becomes `high`, the highest it takes with thinking off |
-| | Opus 5.5 and later, Fable 5 and later | no `thinking` field (they always think); with no effort named, `output_config.effort: "low"`, the nearest to no thinking (the Opus guide's own before / after); a named effort is kept |
-| | Opus 5, Haiku 5.5 and later | kept; an effort of `xhigh` or `max` becomes `high` (they take thinking off only up to `high`) |
-| `thinking: {type: "enabled", budget_tokens}` | every family, 4.7 and later | `{type: "adaptive"}`, `display` kept |
-| `temperature` other than 1, `top_p`, `top_k` | Fable 5.2 and later | left out, using the defaults (Fable 5.2 migration guide) |
+| `thinking: {type: "disabled"}` or `{type: "between_tools"}` | Sonnet 5.5 only | `{type: "between_tools"}` (its "thinking off"); an effort of `xhigh` or `max` becomes `high`, the highest it takes with thinking off |
+| `thinking: {type: "disabled"}` or `{type: "between_tools"}` | Sonnet 5.6 and later, Opus 5.5 and later, Fable 5 and later | no `thinking` field (they always think); with no effort named, `output_config.effort: "low"`, the nearest to no thinking (the guides' own before / after); a named effort is kept |
+| `thinking: {type: "disabled"}` | Opus 5, Haiku 5.5 and later | kept; an effort of `xhigh` or `max` becomes `high` (they take thinking off only up to `high`) |
+| `thinking: {type: "between_tools"}` | Opus 5 to 5.4, Haiku 5.5 and later | `{type: "disabled"}`; an effort of `xhigh` or `max` becomes `high` |
+| | Sonnet 5.4 and older, Opus 4.8 and older, Haiku 5.4 and older | `{type: "disabled"}`, the effort as sent |
+| `thinking: {type: "enabled", budget_tokens}` | every family, 4.7 and later | `{type: "adaptive"}`, every other key kept (`display`, `block_binding`) |
 | `tool_choice` `any` or `tool` | Sonnet 5.5, Opus 5.5, Fable 5.1, and later | `{type: "auto"}`, `disable_parallel_tool_use` kept |
-| `temperature` other than 1, any `top_p`, any `top_k` | Sonnet 5.5, Opus 5.5, Haiku 5.5, and later | left out (the default) |
+| any `temperature`, `top_p` or `top_k` | every family, 4.7 and later | left out (the default); API version 2026-10-21 refuses these fields even at their default |
 
 A forced `tool_choice` that becomes `auto` lets the model answer without calling the
 tool: the request then gets a text answer where Claude Code wanted a tool call.
+
+A thinking-off call (`disabled` or `between_tools`) that reaches a model that always thinks
+spends part of `max_tokens`, which the router does not change, on thinking: a small limit
+can end before any text (the Sonnet 5.6 migration guide).
 
 A target written with `[1m]` (`claude-sonnet-5-5[1m]`) is sent under its id alone, as
 Claude Code sends one: `[1m]` is Claude Code's own mark, and Anthropic knows no model by
