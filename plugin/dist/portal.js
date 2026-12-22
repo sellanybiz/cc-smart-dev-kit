@@ -39,7 +39,7 @@ var MIN_BUN = "1.4.3";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.2.0",
+  version: "7.2.1",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -15471,6 +15471,12 @@ var CLAUDE_PRICES = [
   {
     family: "opus",
     major: 5,
+    minor: 6,
+    price: { cacheRead: 0.2, cacheWrite: 5, input: 4, output: 20 }
+  },
+  {
+    family: "opus",
+    major: 5,
     minor: 5,
     price: { cacheRead: 0.2, cacheWrite: 5, input: 4, output: 20 }
   },
@@ -15519,8 +15525,14 @@ var CLAUDE_PRICES = [
   {
     family: "sonnet",
     major: 5,
+    minor: 6,
+    price: { cacheRead: 0.1, cacheWrite: 2.5, input: 2, output: 10 }
+  },
+  {
+    family: "sonnet",
+    major: 5,
     minor: 5,
-    price: { cacheRead: 0.2, cacheWrite: 2.5, input: 2, output: 10 }
+    price: { cacheRead: 0.1, cacheWrite: 2.5, input: 2, output: 10 }
   },
   {
     family: "sonnet",
@@ -17238,7 +17250,7 @@ var CLAUDE_TARGET_RULES = {
       rules: {
         budgetToAdaptive: true,
         forcedToolChoice: false,
-        sampling: false,
+        sampling: true,
         thinkingOff: "left out"
       },
       since: { major: 5, minor: 0 }
@@ -17247,19 +17259,10 @@ var CLAUDE_TARGET_RULES = {
       rules: {
         budgetToAdaptive: true,
         forcedToolChoice: true,
-        sampling: false,
-        thinkingOff: "left out"
-      },
-      since: { major: 5, minor: 1 }
-    },
-    {
-      rules: {
-        budgetToAdaptive: true,
-        forcedToolChoice: true,
         sampling: true,
         thinkingOff: "left out"
       },
-      since: { major: 5, minor: 2 }
+      since: { major: 5, minor: 1 }
     }
   ],
   haiku: [
@@ -17267,7 +17270,7 @@ var CLAUDE_TARGET_RULES = {
       rules: {
         budgetToAdaptive: true,
         forcedToolChoice: false,
-        sampling: false,
+        sampling: true,
         thinkingOff: null
       },
       since: { major: 4, minor: 7 }
@@ -17287,7 +17290,7 @@ var CLAUDE_TARGET_RULES = {
       rules: {
         budgetToAdaptive: true,
         forcedToolChoice: false,
-        sampling: false,
+        sampling: true,
         thinkingOff: null
       },
       since: { major: 4, minor: 7 }
@@ -17296,7 +17299,7 @@ var CLAUDE_TARGET_RULES = {
       rules: {
         budgetToAdaptive: true,
         forcedToolChoice: false,
-        sampling: false,
+        sampling: true,
         thinkingOff: "capped"
       },
       since: { major: 5, minor: 0 }
@@ -17316,7 +17319,7 @@ var CLAUDE_TARGET_RULES = {
       rules: {
         budgetToAdaptive: true,
         forcedToolChoice: false,
-        sampling: false,
+        sampling: true,
         thinkingOff: null
       },
       since: { major: 4, minor: 7 }
@@ -17329,15 +17332,30 @@ var CLAUDE_TARGET_RULES = {
         thinkingOff: "between_tools"
       },
       since: { major: 5, minor: 5 }
+    },
+    {
+      rules: {
+        budgetToAdaptive: true,
+        forcedToolChoice: true,
+        sampling: true,
+        thinkingOff: "left out"
+      },
+      since: { major: 5, minor: 6 }
     }
   ]
+};
+var BEFORE_EVERY_ROW = {
+  budgetToAdaptive: false,
+  forcedToolChoice: false,
+  sampling: false,
+  thinkingOff: null
 };
 function claudeTargetRules(model) {
   const family = claudeFamily(model);
   const version = claudeVersion(model);
   if (family === null || version === null)
     return null;
-  let found = null;
+  let found = BEFORE_EVERY_ROW;
   for (const row of CLAUDE_TARGET_RULES[family] ?? []) {
     if (versionAtLeast(version, row.since))
       found = row.rules;
@@ -17359,24 +17377,33 @@ function requestForClaudeFallback(body, model) {
     }
   };
   const thinking = body.thinking;
-  if (isJsonObject5(thinking) && thinking.type === "disabled") {
+  const type = isJsonObject5(thinking) ? thinking.type : undefined;
+  if (type === "disabled" || type === "between_tools") {
     if (rules.thinkingOff === "left out") {
       delete out.thinking;
-      changes.push("thinking disabled -> left out (always on)");
+      changes.push(`thinking ${type} -> left out (always on)`);
       const outputConfig = isJsonObject5(body.output_config) ? body.output_config : undefined;
       if (outputConfig?.effort === undefined) {
         out.output_config = { ...outputConfig, effort: "low" };
         changes.push("effort low (nearest to thinking off)");
       }
     } else if (rules.thinkingOff === "between_tools") {
-      out.thinking = { type: "between_tools" };
-      changes.push("thinking disabled -> between_tools");
+      if (type === "disabled") {
+        out.thinking = { type: "between_tools" };
+        changes.push("thinking disabled -> between_tools");
+      }
       capEffort("");
-    } else if (rules.thinkingOff === "capped") {
-      capEffort(" (thinking off)");
+    } else {
+      if (type === "between_tools") {
+        out.thinking = { type: "disabled" };
+        changes.push("thinking between_tools -> disabled");
+      }
+      if (rules.thinkingOff === "capped")
+        capEffort(" (thinking off)");
     }
   } else if (isJsonObject5(thinking) && thinking.type === "enabled" && rules.budgetToAdaptive) {
-    out.thinking = thinking.display === undefined ? { type: "adaptive" } : { display: thinking.display, type: "adaptive" };
+    const { budget_tokens: _, ...kept } = thinking;
+    out.thinking = { ...kept, type: "adaptive" };
     changes.push("thinking enabled (budget) -> adaptive");
   }
   const toolChoice = body.tool_choice;
@@ -17385,11 +17412,7 @@ function requestForClaudeFallback(body, model) {
     changes.push(`tool_choice ${toolChoice.type} -> auto`);
   }
   if (rules.sampling) {
-    if (body.temperature !== undefined && body.temperature !== 1) {
-      delete out.temperature;
-      changes.push("temperature left out");
-    }
-    for (const field of ["top_p", "top_k"]) {
+    for (const field of ["temperature", "top_p", "top_k"]) {
       if (body[field] !== undefined) {
         delete out[field];
         changes.push(`${field} left out`);
@@ -23932,7 +23955,7 @@ import {
   unlinkSync as unlinkSync4
 } from "fs";
 import { dirname as dirname16, join as join34 } from "path";
-var PARSER_FINGERPRINT = "bb9cffc1d4f34324c86e0b39b27cb400163b1c4a971780cc8392f43f4fcf149a";
+var PARSER_FINGERPRINT = "ba71b31d97ec93e9f7e50586939237bfe7ca0b17c7d5232fc39e95af6b152200";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;

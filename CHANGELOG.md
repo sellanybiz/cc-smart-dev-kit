@@ -3,6 +3,32 @@
 What each release changed, newest first. A release's **What to run** steps are the ones to do
 in your own terminal after the update; the user guide is [README.md](README.md).
 
+## 7.2.1
+
+The gateway supports Claude Opus 5.6 and Claude Sonnet 5.6. With the gateway off, nothing
+changes for you: `opus` and `sonnet` are family names, and Claude Code picks the version.
+
+- **Prices.** The request history shows what an Opus 5.6 or Sonnet 5.6 request cost. A Sonnet
+  5.5 cache read is counted at $0.10 per million tokens, Anthropic's list price, not $0.20.
+  Costs already in the history stay as they were written.
+- **A Claude model that stands in for another gets only settings it takes.** Before, some of these
+  requests came back with a 400 error:
+  - thinking off is left out for Sonnet 5.6, which always thinks, and the effort is `low` when
+    the request names none. Such a call spends part of its token limit on thinking;
+  - `between_tools`, Sonnet 5.5's own form of thinking off, goes to Sonnet 5.5 alone, at effort
+    `high` or lower;
+  - `temperature`, `top_p` and `top_k` are left out for every Claude model from 4.7 on;
+  - a thinking budget that becomes adaptive thinking keeps the request's other thinking
+    settings (`block_binding`).
+- **Earlier turns stay the same.** The 5.6 models refuse a conversation whose earlier turns
+  changed. The router already sent a Claude model the same earlier turns each time; a test now
+  holds it to that.
+- Not covered: a slot that names Claude 4.6 or older can still get adaptive thinking or an effort
+  that model refuses (`docs/gateway.md`).
+- **What to run:** on a machine that uses the gateway, `cc-smart-dev-kit gateway setup`. The
+  router's code changed, so it asks before it restarts the router (a restart cuts answers in
+  flight). Elsewhere, nothing.
+
 ## 7.2.0
 
 - **A heavy command handed to a script no longer runs past the queue.** A line such as
