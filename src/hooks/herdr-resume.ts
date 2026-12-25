@@ -5,7 +5,7 @@
  * after a restart).
  *
  * Herdr's core (hc) gives each terminal an `OSC7577_TOKEN`. A program that writes an OSC 7577
- * report to the terminal's pty tells hc the command that brings it back, and hc runs that
+ * report to its terminal tells hc the command that brings it back, and hc runs that
  * command after a restart or a power cut. This hook is that program's voice: it reports
  * `claude --resume <session id>` (`resumeArgv`), at every session start (so `/clear` and a
  * resumed start report the new id), when the session's background work starts or ends (the
@@ -25,13 +25,14 @@
  * they were. It adds no context to the prompt and never blocks it.
  *
  * **It acts only for its own Claude.** The token, the terminal id and the core's socket must be
- * set, a person must see the session, and the platform must not be Windows (it has no pty for
- * the report). The owner is `CLAUDE_PID`: it reports only when that process has an interactive
- * session record and a terminal device, so a nested `claude -p` or a hook of another program in
- * the same terminal never reports for it. Anything else is silence.
+ * set and a person must see the session. The owner is `CLAUDE_PID`: it reports only when that
+ * process has an interactive session record and a terminal, so a nested `claude -p` or a hook of
+ * another program in the same terminal never reports for it. Anything else is silence.
  *
- * **Order.** The record first, then the report in one non-blocking `write()` to Claude's own
- * terminal device (a hook cannot open `/dev/tty`: herdr-core issue #510). A record that cannot be
+ * **Order.** The record first, then the report in one write to Claude's own terminal: on Linux and
+ * macOS one non-blocking `write()` to its terminal device (a hook cannot open `/dev/tty`:
+ * herdr-core issue #510), on Windows, which has no such device, one write to the console of
+ * Claude's process (`writeToConsoleOf`). A record that cannot be
  * written sends no report: a report with no record would leave `herdr` unable to find the session
  * when hc no longer lists the terminal. Both happen under the record's lock
  * (`updateResumeRecord`): Claude Code runs the hooks of one event in parallel, and a lead starts
@@ -80,6 +81,7 @@ import {
   resumeCommandOf,
   updateResumeRecord,
 } from "../herdr/resume";
+import { writeToConsoleOf } from "../machine/windows-process";
 import { LockBusyError } from "../setup/lock";
 import { shellQuote } from "../shell/quote";
 import { isAttended } from "./attended";
@@ -124,10 +126,13 @@ export const ENV_FILE_LINES = Object.entries(NEUTRAL_VALUES)
 /** What the hook asks of the machine, so a test hands in fakes and never touches a terminal. */
 export interface ResumeFacts {
   platform: NodeJS.Platform;
-  /** The terminal device of a process (`/dev/pts/3`), or null when it has none. */
+  /**
+   * Where a process's terminal is written to: its device (`/dev/pts/3`), or on Windows its pid,
+   * which names its console. Null when it has none.
+   */
   terminalOf: (pid: number) => string | null;
-  /** The bytes to a terminal device, in one write. Throws when they cannot all be written. */
-  send: (device: string, bytes: string) => void;
+  /** The bytes to that terminal, in one write. Throws when they cannot all be written. */
+  send: (terminal: string, bytes: string) => void;
   /** The time now in milliseconds: read inside the record's lock, for the record and the report. */
   now: () => number;
 }
@@ -213,12 +218,26 @@ export function writeToTerminal(device: string, bytes: string): void {
   }
 }
 
-const MACHINE: ResumeFacts = {
-  platform: process.platform,
-  terminalOf: (pid) => terminalDevice(pid, process.platform, PROBE),
-  send: writeToTerminal,
-  now: Date.now,
-};
+/** This machine's facts; a test names the platform and the console write. */
+export function machineFacts(
+  platform: NodeJS.Platform,
+  toConsole: (pid: number, text: string) => boolean = writeToConsoleOf,
+): ResumeFacts {
+  const windows = platform === "win32";
+  return {
+    platform,
+    terminalOf: (pid) => (windows ? String(pid) : terminalDevice(pid, platform, PROBE)),
+    send: windows
+      ? (pid, bytes) => {
+          if (!toConsole(Number(pid), bytes))
+            throw new Error("the session's console did not take it");
+        }
+      : writeToTerminal,
+    now: Date.now,
+  };
+}
+
+const MACHINE = machineFacts(process.platform);
 
 /** Adds `ENV_FILE_LINES` to the file Claude Code applies before each Bash command, once. */
 function hideFromTools(envFile: string): void {
@@ -359,7 +378,7 @@ function sendReport(
   const frame = osc7577Report({
     pid: terminal.pid,
     time: Math.floor(facts.now() / 1000),
-    argv: resumeArgv(report.sessionId, report.child, command),
+    argv: resumeArgv(facts.platform, report.sessionId, report.child, command),
     cwd: report.cwd,
     token: terminal.token,
   });
@@ -532,7 +551,7 @@ export async function resumeReport(
   const { env, paths } = context;
   const token = env.OSC7577_TOKEN;
   const address = env.HC_TERMINAL_ID;
-  if (!token || !address || !isAttended(env) || facts.platform === "win32") return SILENT;
+  if (!token || !address || !isAttended(env)) return SILENT;
 
   const problems: string[] = [];
   if (event === "SessionStart" && env.CLAUDE_ENV_FILE) {

@@ -54,11 +54,14 @@ test("tolerant shapes and version", () => {
   expect(parseCoreStatus(status)).toEqual({ id: "c2", version: "0.1.22" });
   for (const bad of ["", "not json", "[]", '{"version":"0.1.22"}'])
     expect(parseCoreStatus(bad)).toBeNull();
-  // A core is stopped when its socket file is gone; hc is never run to ask it.
+  // On Linux a core is stopped when its socket file is gone; hc is never run to ask it.
   const socket = join(tempDir(), "core.sock");
-  expect(coreStopped(socket)).toBe(true);
+  const notRun: HcRunner = () => {
+    throw new Error("hc must not run");
+  };
+  expect(coreStopped(socket, "linux", notRun)).toBe(true);
   writeFileSync(socket, "");
-  expect(coreStopped(socket)).toBe(false);
+  expect(coreStopped(socket, "linux", notRun)).toBe(false);
   expect(terminalEnded(new HcError("finished", "x"))).toBe(true);
   expect(terminalEnded(new HcError("not_found", "x"))).toBe(true);
   expect(terminalEnded(new HcError("unreachable", "x"))).toBe(false);
@@ -193,4 +196,21 @@ test("hc that cannot be started is an HcError of kind missing", () => {
     if (path === undefined) delete process.env.PATH;
     else process.env.PATH = path;
   }
+});
+
+test("on Windows a core is stopped when hc's status of it fails: a named pipe is no file", () => {
+  const calls: string[][] = [];
+  const status =
+    (exitCode: number): HcRunner =>
+    (args) => {
+      calls.push(args);
+      return { exitCode, stdout: "", stderr: "" };
+    };
+  const pipe = "\\\\.\\pipe\\herdr-core-user-default.sock";
+  expect(coreStopped(pipe, "win32", status(0))).toBe(false);
+  expect(coreStopped(pipe, "win32", status(9))).toBe(true);
+  expect(calls).toEqual([
+    ["server", "status", "--json"],
+    ["server", "status", "--json"],
+  ]);
 });

@@ -486,10 +486,11 @@ describe("the hook bundles, built as Claude Code runs them", () => {
     "agent-usage": 39_300,
     "builder-finish": 320_000,
     "fable-session": 330_000,
-    // 60.8 KB measured: the resume contract, the session records, the frame and the record's lock
+    // 65.1 KB measured: the resume contract, the session records, the frame and the record's lock
     // (`setup/lock.ts`), the permission mode, the model (and the `/model` reader of the transcript's
-    // tail) and the background tasks of a Stop, no parser.
-    "herdr-resume": 61_800,
+    // tail), the background tasks of a Stop, the Windows console write (`machine/windows-process.ts`)
+    // and the launch forms (`herdr/launch-argv.ts`), no parser.
+    "herdr-resume": 66_100,
     // job-route holds no zod module: its chain was cut (`jobs/kind-defaults`, `workflow/merge`).
     // 177.3 KB measured: the Windows start-time reader (`machine/windows-process.ts`) came in.
     "job-route": 178_500,

@@ -13,8 +13,9 @@ import { TEST_HOST_VAR } from "../machine/host";
 import { withLock } from "../setup/lock";
 import { writeResumeRecord } from "../testing/resume-record";
 import { tempDir } from "../testing/temp";
-import { type HerdrContext, LOGIN_SHELL_SCRIPT, runHerdr } from "./command";
+import { type HerdrContext, runHerdr } from "./command";
 import type { HcRunner } from "./hc";
+import { LOGIN_SHELL_SCRIPT } from "./launch-argv";
 import {
   BACKGROUND_NOTE,
   encodeChildLaunch,
@@ -117,7 +118,12 @@ function world(version = "0.1.23") {
   const ctx: HerdrContext = {
     paths,
     cwd: dir,
-    env: { HOME: dir, HC_TERMINAL_SOCKET: SOCKET },
+    // The whole-command tests are of the Linux form, whatever machine runs them.
+    env: {
+      HOME: dir,
+      HC_TERMINAL_SOCKET: SOCKET,
+      [TEST_HOST_VAR]: JSON.stringify({ platform: "linux" }),
+    },
     nowMs: 1_000,
     now: () => time,
     sleep: async (ms) => {
@@ -247,13 +253,55 @@ test("an hc below the minimum still refuses every verb", async () => {
   expect(w.text()).toContain("0.1.19 is too old");
 });
 
-test("Windows starts a child with no --keep and no env, whatever hc says", async () => {
+const WINDOWS = JSON.stringify({ platform: "win32" });
+
+test("Windows starts claude itself, kept, with its launch facts and read rule in one settings value", async () => {
   const w = world();
-  w.ctx.env[TEST_HOST_VAR] = JSON.stringify({ platform: "win32" });
+  w.ctx.env[TEST_HOST_VAR] = WINDOWS;
+  expect(await runHerdr([...START, "--", "work"], w.ctx)).toBe(0);
+  const args = launched(w);
+  expect(args).toContain("--keep");
+  const command = args.slice(args.indexOf("--") + 1);
+  expect(command.slice(0, 2)).toEqual(["claude", "--settings"]);
+  const settings = JSON.parse(command[2] ?? "");
+  const facts = JSON.parse(settings.env[KIT_HERDR_CHILD]);
+  expect(facts).toMatchObject({ v: 1, model: "sonnet", effort: "high", mode: "manual" });
+  expect(Object.keys(settings.env)).toEqual([KIT_HERDR_CHILD]);
+  expect(settings.permissions.allow).toHaveLength(1);
+  expect(command.slice(3, 11)).toEqual([
+    "--model",
+    "sonnet",
+    "--effort",
+    "high",
+    "--permission-mode",
+    "manual",
+    "-n",
+    "one",
+  ]);
+  expect(args.join(" ")).not.toContain(LOGIN_SHELL_SCRIPT);
+});
+
+test("Windows with a core before the resume version starts claude with no variables and no --keep", async () => {
+  const w = world("0.1.22");
+  w.ctx.env[TEST_HOST_VAR] = WINDOWS;
   expect(await runHerdr([...START, "--", "work"], w.ctx)).toBe(0);
   const args = launched(w);
   expect(args).not.toContain("--keep");
+  expect(args[args.indexOf("--") + 1]).toBe("claude");
   expect(args.join(" ")).not.toContain(KIT_HERDR_CHILD);
+});
+
+test("Windows resume relaunches claude itself with the settings form", async () => {
+  const w = world();
+  w.ctx.env[TEST_HOST_VAR] = WINDOWS;
+  const record = await gone(w, recordOf(w));
+  w.rows.t2 = child("t2", { keep: true, pid: 7 });
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
+  const args = launched(w);
+  const facts = { ...LAUNCH, name: "kit-one", labels: OWNED };
+  expect(args.slice(args.indexOf("--") + 1)).toEqual(
+    resumeArgv("win32", record.sessionId, facts, { background: false, mode: null, model: null }),
+  );
 });
 
 test("the core's own version decides whether a child is kept, not the hc command line's", async () => {
@@ -612,12 +660,12 @@ test("resume of a shell kills and removes it, then runs the recorded conversatio
   expect(args).toContain("kit.lead=core/t1");
   // The facts it is relaunched with name the new terminal and the labels it has now.
   const facts = { ...LAUNCH, name: "kit-one", labels: OWNED };
-  const [program, ...rest] = resumeArgv(record.sessionId, facts, {
+  const command = resumeArgv("linux", record.sessionId, facts, {
     background: true,
     mode: null,
     model: null,
   });
-  expect(args.slice(args.indexOf("kit") + 1)).toEqual([program ?? "", ...rest]);
+  expect(args.slice(args.indexOf("kit") + 1)).toEqual(command);
   // Never an added folder: Claude Code would stop at its trust prompt.
   expect(args).not.toContain("--add-dir");
   // Its record was the old terminal's: the new one starts without one, and the hook writes it.

@@ -18,7 +18,7 @@ import { RESUME_HC_VERSION as HC_RESUME_VERSION, MIN_HC_VERSION } from "./hc";
 import {
   BACKGROUND_NOTE,
   childClaudeFlags,
-  childLaunchEnv,
+  childLaunchVars,
   coreKey,
   encodeChildLaunch,
   type HerdrChildLaunch,
@@ -127,8 +127,8 @@ describe("the child's launch facts", () => {
     expect(parseChildLaunch(encodeChildLaunch(bare))).toEqual(bare);
   });
 
-  test("the env word that carries them is built in one place", () => {
-    expect(childLaunchEnv(CHILD)).toBe(`${KIT_HERDR_CHILD}=${encodeChildLaunch(CHILD)}`);
+  test("the variable that carries them is built in one place", () => {
+    expect(childLaunchVars(CHILD)).toEqual({ [KIT_HERDR_CHILD]: encodeChildLaunch(CHILD) });
   });
 
   test("the terminal's name rides along, and a name that is not text is no child", () => {
@@ -160,6 +160,7 @@ describe("the child's launch facts", () => {
     for (const background of [true, false]) {
       const name = "kit-a-child-name-of-a-fairly-long-length-for-a-test";
       const argv = resumeArgv(
+        "linux",
         "abc",
         { ...CHILD, name, labels },
         { background, mode: "auto", model: null },
@@ -215,44 +216,19 @@ describe("restorableMode", () => {
 });
 
 describe("childClaudeFlags", () => {
-  test("the flags a kit child's claude gets, in the order a start gives them", () => {
-    expect(childClaudeFlags(CHILD)).toEqual([
-      "--settings",
-      '{"permissions":{"allow":["Read(//work/app/**)"]}}',
-      "--model",
-      "sonnet",
-      "--effort",
-      "high",
-    ]);
-  });
-});
-
-describe("the child's read rule for its brief folder", () => {
-  const ruleFor = (addDir: string) =>
-    JSON.parse(childClaudeFlags({ ...CHILD, addDir })[1] ?? "") as unknown;
-
-  test("a folder name with a space, a comma, a quote or a parenthesis stays one rule", () => {
-    expect(ruleFor('/home/a "b", (x) dir/briefs')).toEqual({
-      permissions: { allow: ['Read(//home/a "b", (x) dir/briefs/**)'] },
-    });
-  });
-
-  test("a gitignore pattern character in the folder's name is escaped", () => {
-    expect(ruleFor("/home/a[b]*?\\c/briefs")).toEqual({
-      permissions: { allow: ["Read(//home/a\\[b\\]\\*\\?\\\\c/briefs/**)"] },
-    });
-  });
-
-  test("a Windows folder is named the way Claude Code matches it", () => {
-    expect(ruleFor("C:\\Users\\user\\briefs\\kit-one")).toEqual({
-      permissions: { allow: ["Read(//c/Users/user/briefs/kit-one/**)"] },
+  test("what a kit child's claude is started with: its read folder, then its model and effort", () => {
+    expect(childClaudeFlags(CHILD)).toEqual({
+      readFolder: "/work/app",
+      args: ["--model", "sonnet", "--effort", "high"],
     });
   });
 });
 
 describe("resumeArgv", () => {
   test("a lead that was idle: the resume variables, no prompt, no flags", () => {
-    expect(resumeArgv("abc", null, { background: false, mode: null, model: null })).toEqual([
+    expect(
+      resumeArgv("linux", "abc", null, { background: false, mode: null, model: null }),
+    ).toEqual([
       "env",
       "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1",
       `CLAUDE_CODE_RESUME_PROMPT=${RESUME_NOTE}`,
@@ -264,7 +240,7 @@ describe("resumeArgv", () => {
 
   test("a lead with a model to pass: the flag comes after the session id, before the mode and the note", () => {
     const model = "claude-haiku-5-5";
-    expect(resumeArgv("abc", null, { background: false, mode: "auto", model })).toEqual([
+    expect(resumeArgv("linux", "abc", null, { background: false, mode: "auto", model })).toEqual([
       "env",
       "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1",
       `CLAUDE_CODE_RESUME_PROMPT=${RESUME_NOTE}`,
@@ -276,22 +252,25 @@ describe("resumeArgv", () => {
       "--permission-mode",
       "auto",
     ]);
-    expect(resumeArgv("abc", null, { background: true, mode: null, model }).slice(-4)).toEqual([
-      "abc",
-      "--model",
-      model,
-      BACKGROUND_NOTE,
-    ]);
+    expect(
+      resumeArgv("linux", "abc", null, { background: true, mode: null, model }).slice(-4),
+    ).toEqual(["abc", "--model", model, BACKGROUND_NOTE]);
   });
 
   test("a kit child gets its model from its facts only, never twice", () => {
-    const argv = resumeArgv("abc", CHILD, { background: false, mode: null, model: "other" });
+    const argv = resumeArgv("linux", "abc", CHILD, {
+      background: false,
+      mode: null,
+      model: "other",
+    });
     expect(argv.filter((one) => one === "--model")).toEqual(["--model"]);
     expect(argv).not.toContain("other");
   });
 
   test("a kit child: its facts first, then what a resume does not restore: its read rule, model and effort", () => {
-    expect(resumeArgv("abc", CHILD, { background: false, mode: null, model: null })).toEqual([
+    expect(
+      resumeArgv("linux", "abc", CHILD, { background: false, mode: null, model: null }),
+    ).toEqual([
       "env",
       `${KIT_HERDR_CHILD}=${encodeChildLaunch(CHILD)}`,
       "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1",
@@ -309,14 +288,10 @@ describe("resumeArgv", () => {
   });
 
   test("with background agents: no resume variables, the note is the last element", () => {
-    expect(resumeArgv("abc", null, { background: true, mode: null, model: null })).toEqual([
-      "env",
-      "claude",
-      "--resume",
-      "abc",
-      BACKGROUND_NOTE,
-    ]);
-    const child = resumeArgv("abc", CHILD, { background: true, mode: null, model: null });
+    expect(resumeArgv("linux", "abc", null, { background: true, mode: null, model: null })).toEqual(
+      ["env", "claude", "--resume", "abc", BACKGROUND_NOTE],
+    );
+    const child = resumeArgv("linux", "abc", CHILD, { background: true, mode: null, model: null });
     expect(child.at(-1)).toBe(BACKGROUND_NOTE);
     expect(child.slice(0, 2)).toEqual(["env", `${KIT_HERDR_CHILD}=${encodeChildLaunch(CHILD)}`]);
     expect(child.some((word) => word.startsWith("CLAUDE_CODE_RESUME"))).toBe(false);
@@ -324,7 +299,9 @@ describe("resumeArgv", () => {
   });
 
   test("the session's permission mode comes back, before the note", () => {
-    expect(resumeArgv("abc", null, { background: false, mode: "auto", model: null })).toEqual([
+    expect(
+      resumeArgv("linux", "abc", null, { background: false, mode: "auto", model: null }),
+    ).toEqual([
       "env",
       "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1",
       `CLAUDE_CODE_RESUME_PROMPT=${RESUME_NOTE}`,
@@ -335,7 +312,7 @@ describe("resumeArgv", () => {
       "auto",
     ]);
     expect(
-      resumeArgv("abc", CHILD, { background: true, mode: "plan", model: null }).slice(-7),
+      resumeArgv("linux", "abc", CHILD, { background: true, mode: "plan", model: null }).slice(-7),
     ).toEqual([
       "--model",
       "sonnet",
@@ -349,20 +326,23 @@ describe("resumeArgv", () => {
 
   test("a mode that is not given back leaves the flag out: bypassPermissions, an unknown one", () => {
     for (const mode of ["bypassPermissions", "somethingNew", null])
-      expect(resumeArgv("abc", null, { background: false, mode, model: null })).not.toContain(
-        "--permission-mode",
-      );
+      expect(
+        resumeArgv("linux", "abc", null, { background: false, mode, model: null }),
+      ).not.toContain("--permission-mode");
   });
 
   test("Manual, which a hook names `default`, is given back as `manual`", () => {
     expect(
-      resumeArgv("abc", null, { background: false, mode: "default", model: null }).slice(-2),
+      resumeArgv("linux", "abc", null, { background: false, mode: "default", model: null }).slice(
+        -2,
+      ),
     ).toEqual(["--permission-mode", "manual"]);
   });
 
   test("a start that continues a plan's conversation: this call's facts and mode, its own prompt, no notes", () => {
     const restart = { permissionMode: "acceptEdits", prompt: "Read your brief at /b and do it." };
     const argv = resumeArgv(
+      "linux",
       "abc",
       CHILD,
       { background: false, mode: "auto", model: null },
@@ -370,7 +350,7 @@ describe("resumeArgv", () => {
     );
     expect(argv).toEqual([
       "env",
-      childLaunchEnv(CHILD),
+      `${KIT_HERDR_CHILD}=${encodeChildLaunch(CHILD)}`,
       "claude",
       "--resume",
       "abc",
@@ -401,10 +381,72 @@ describe("resumeArgv", () => {
       expect(
         osc7577Report({
           ...BASE,
-          argv: resumeArgv("abc", CHILD, { background, mode: "auto", model: null }),
+          argv: resumeArgv("linux", "abc", CHILD, { background, mode: "auto", model: null }),
           cwd: "/work/app",
         }),
       ).not.toBeNull();
+  });
+});
+
+describe("resumeArgv on Windows", () => {
+  const settingsOf = (argv: string[]) => JSON.parse(argv[argv.indexOf("--settings") + 1] ?? "");
+
+  test("an idle lead: claude itself, the resume variables in the settings", () => {
+    const argv = resumeArgv("win32", "abc", null, { background: false, mode: null, model: null });
+    expect(argv.slice(0, 4)).toEqual(["claude", "--resume", "abc", "--settings"]);
+    expect(argv).toHaveLength(5);
+    expect(settingsOf(argv)).toEqual({
+      env: { CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "1", CLAUDE_CODE_RESUME_PROMPT: RESUME_NOTE },
+    });
+  });
+
+  test("a kit child: one settings value with its facts, the notes and its read rule, then its flags", () => {
+    const argv = resumeArgv("win32", "abc", CHILD, {
+      background: false,
+      mode: "auto",
+      model: null,
+    });
+    expect(argv.filter((one) => one === "--settings")).toHaveLength(1);
+    expect(settingsOf(argv)).toEqual({
+      env: {
+        [KIT_HERDR_CHILD]: encodeChildLaunch(CHILD),
+        CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "1",
+        CLAUDE_CODE_RESUME_PROMPT: RESUME_NOTE,
+      },
+      permissions: { allow: ["Read(//work/app/**)"] },
+    });
+    expect(argv.slice(5)).toEqual([
+      "--model",
+      "sonnet",
+      "--effort",
+      "high",
+      "--permission-mode",
+      "auto",
+    ]);
+  });
+
+  test("background work: no settings for a lead, and the note is the last element", () => {
+    expect(
+      resumeArgv("win32", "abc", null, { background: true, mode: null, model: "opus" }),
+    ).toEqual(["claude", "--resume", "abc", "--model", "opus", BACKGROUND_NOTE]);
+  });
+
+  test("a report with a full child, a non-ASCII folder and the notes stays inside hc's limits", () => {
+    const folder =
+      "C:\\Users\\Jos\u00e9 & co\\.claude\\cc-smart-dev-kit\\herdr\\briefs\\core\\kit-a-name";
+    const child = {
+      ...CHILD,
+      addDir: folder,
+      worktree: folder,
+      name: "kit-a-child-name-of-a-fairly-long-length-for-a-test",
+      labels: { "kit.lead": "core/t123", "kit.repo": folder, "kit.plan": "a-fairly-long-slug" },
+    };
+    const argv = resumeArgv("win32", "abc", child, {
+      background: false,
+      mode: "auto",
+      model: null,
+    });
+    expect(osc7577Report({ ...BASE, argv, cwd: "/work/app" })).not.toBeNull();
   });
 });
 
@@ -520,15 +562,14 @@ describe("hcVersionAtLeast", () => {
 });
 
 describe("resumeSupported", () => {
-  test("needs a core at the resume version, and not Windows", () => {
-    expect(resumeSupported("linux", "0.1.23")).toBe(true);
-    expect(resumeSupported("darwin", "0.1.24")).toBe(true);
-    expect(resumeSupported("linux", "0.2.0")).toBe(true);
-    expect(resumeSupported("linux", "0.1.22")).toBe(false);
-    expect(resumeSupported("linux", "0.1.9")).toBe(false);
-    expect(resumeSupported("win32", "0.1.23")).toBe(false);
-    expect(resumeSupported("linux", "unknown")).toBe(false);
-    expect(resumeSupported("linux", "")).toBe(false);
+  test("needs a core at the resume version, on every platform", () => {
+    expect(resumeSupported("0.1.23")).toBe(true);
+    expect(resumeSupported("0.1.24")).toBe(true);
+    expect(resumeSupported("0.2.0")).toBe(true);
+    expect(resumeSupported("0.1.22")).toBe(false);
+    expect(resumeSupported("0.1.9")).toBe(false);
+    expect(resumeSupported("unknown")).toBe(false);
+    expect(resumeSupported("")).toBe(false);
   });
 
   test("hc.ts names the same version, beside the verbs' minimum", () => {

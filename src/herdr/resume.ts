@@ -12,6 +12,7 @@ import { messageOf } from "../error-message";
 import { stringField } from "../hooks/io";
 import { LockBusyError, withLock } from "../setup/lock";
 import { writePrivate } from "./brief";
+import { type ClaudeLaunch, launchArgv } from "./launch-argv";
 
 /** The first hc core that resumes a program from an OSC 7577 report. `hc.ts` re-exports it. */
 export const RESUME_HC_VERSION = "0.1.23";
@@ -21,9 +22,9 @@ export function hcVersionAtLeast(version: string, minimum: string): boolean {
   return /^\d+\.\d+\.\d+$/.test(version) && !isOlder(version, minimum);
 }
 
-/** Resume needs hc's report, which Windows has no pty for, and a core at `RESUME_HC_VERSION` or newer. */
-export function resumeSupported(platform: NodeJS.Platform, coreVersion: string): boolean {
-  return platform !== "win32" && hcVersionAtLeast(coreVersion, RESUME_HC_VERSION);
+/** Resume needs hc's report, from a core at `RESUME_HC_VERSION` or newer. */
+export function resumeSupported(coreVersion: string): boolean {
+  return hcVersionAtLeast(coreVersion, RESUME_HC_VERSION);
 }
 
 /** What hc reads: at most this many bytes of one report, and this many argv elements. */
@@ -97,9 +98,9 @@ export function encodeChildLaunch(child: HerdrChildLaunch): string {
   return JSON.stringify(child);
 }
 
-/** The `env` word that hands a child's launch facts to the hook: the one place it is built. */
-export function childLaunchEnv(child: HerdrChildLaunch): string {
-  return `${KIT_HERDR_CHILD}=${encodeChildLaunch(child)}`;
+/** The variable that hands a child's launch facts to the hook: the one place it is built. */
+export function childLaunchVars(child: HerdrChildLaunch): Record<string, string> {
+  return { [KIT_HERDR_CHILD]: encodeChildLaunch(child) };
 }
 
 function childLaunchOf(value: unknown): HerdrChildLaunch | null {
@@ -155,33 +156,14 @@ export const BACKGROUND_NOTE =
   "This session was resumed after a restart or power cut while its background work was running; it stopped. Check what it finished (git, your tasks) and start again what is still needed. If nothing was left, say so in one line and wait.";
 
 /**
- * The settings that let a session read one folder with no prompt, and do nothing else there. A
- * rule names an absolute path with two slashes, and a Windows drive as `//c/`; it is a gitignore
- * pattern, so a pattern character in the folder's name is escaped. It goes in `--settings` and not
- * in `--allowedTools`, which splits a rule at a `)` in the folder's name.
+ * What a kit child's `claude` gets, at a first start and at a resume: read access to its brief
+ * folder, then its model and effort. Never `--add-dir`: Claude Code asks the person to trust an
+ * added folder at every launch, and the child would wait there for an answer.
  */
-function readFolderSettings(folder: string): string {
-  const path = /^[A-Za-z]:[\\/]/.test(folder)
-    ? `/${folder.charAt(0).toLowerCase()}${folder.slice(2).replaceAll("\\", "/")}`
-    : folder;
-  const literal = path.replace(/[\\[\]*?]/g, "\\$&");
-  return JSON.stringify({ permissions: { allow: [`Read(/${literal}/**)`] } });
-}
-
-/**
- * The flags a kit child's `claude` gets, at a first start and at a resume: read access to its
- * brief folder, then its model and effort. Never `--add-dir`: Claude Code asks the person to
- * trust an added folder at every launch, and the child would wait there for an answer.
- */
-export function childClaudeFlags(child: HerdrChildLaunch): string[] {
-  return [
-    "--settings",
-    readFolderSettings(child.addDir),
-    "--model",
-    child.model,
-    "--effort",
-    child.effort,
-  ];
+export function childClaudeFlags(
+  child: HerdrChildLaunch,
+): Pick<ClaudeLaunch, "readFolder" | "args"> {
+  return { readFolder: child.addDir, args: ["--model", child.model, "--effort", child.effort] };
 }
 
 /**
@@ -229,18 +211,19 @@ export interface ResumeCommand {
 }
 
 /**
- * The command hc runs to bring a session back: bare names only (`env`, `claude`), so a plugin
- * update never breaks a saved command. A kit child also carries its launch facts and the flags it
- * was started with (`childClaudeFlags`). Without background work a session cut off mid-turn
- * continues with `RESUME_NOTE` and an idle one comes back idle; with it the session takes one turn
- * on `BACKGROUND_NOTE`, since a finished turn with work running would not continue by itself. The session's permission mode
- * comes back with it (`restorableMode`): a resume does not always restore the mode it ended in.
- * A lead cut before its first turn finished also names its model (`ResumeCommand.model`): a resume
- * restores the model only after a finished turn.
+ * The command hc runs to bring a session back (`launchArgv`): bare names only (`env`, `claude`),
+ * so a plugin update never breaks a saved command. A kit child also carries its launch facts and
+ * what it was started with (`childClaudeFlags`). Without background work a session cut off
+ * mid-turn continues with `RESUME_NOTE` and an idle one comes back idle; with it the session takes
+ * one turn on `BACKGROUND_NOTE`, since a finished turn with work running would not continue by
+ * itself. The session's permission mode comes back with it (`restorableMode`): a resume does not
+ * always restore the mode it ended in. A lead cut before its first turn finished also names its
+ * model (`ResumeCommand.model`): a resume restores the model only after a finished turn.
  * A lead's start that continues the plan's conversation gives `restart` instead: this call's
  * permission mode, and its own first message (the lead's current brief) in place of both notes.
  */
 export function resumeArgv(
+  platform: NodeJS.Platform,
   sessionId: string,
   child: HerdrChildLaunch | null,
   command: ResumeCommand,
@@ -248,21 +231,25 @@ export function resumeArgv(
 ): string[] {
   const noted = !command.background && restart === undefined;
   const mode = restorableMode(command.mode);
-  return [
-    "env",
-    ...(child ? [childLaunchEnv(child)] : []),
-    ...(noted ? [`${RESUME_TURN_ENV}=1`, `${RESUME_PROMPT_ENV}=${RESUME_NOTE}`] : []),
-    "claude",
-    "--resume",
-    sessionId,
-    ...(child ? childClaudeFlags(child) : command.model === null ? [] : ["--model", command.model]),
-    ...(restart
-      ? ["--permission-mode", restart.permissionMode, restart.prompt]
-      : [
-          ...(mode === null ? [] : ["--permission-mode", mode]),
-          ...(command.background ? [BACKGROUND_NOTE] : []),
-        ]),
-  ];
+  const kit = child === null ? null : childClaudeFlags(child);
+  const model = command.model === null ? [] : ["--model", command.model];
+  return launchArgv(platform, {
+    env: {
+      ...(child === null ? {} : childLaunchVars(child)),
+      ...(noted ? { [RESUME_TURN_ENV]: "1", [RESUME_PROMPT_ENV]: RESUME_NOTE } : {}),
+    },
+    head: ["--resume", sessionId],
+    readFolder: kit?.readFolder ?? null,
+    args: [
+      ...(kit?.args ?? model),
+      ...(restart
+        ? ["--permission-mode", restart.permissionMode, restart.prompt]
+        : [
+            ...(mode === null ? [] : ["--permission-mode", mode]),
+            ...(command.background ? [BACKGROUND_NOTE] : []),
+          ]),
+    ],
+  });
 }
 
 /**
