@@ -41,6 +41,159 @@ The plans built on it, all drafts: `.claude/plans/2026-12-25-claude-code-2-1-358
    (`SubagentHandback`).
 7. Whether a session behind the router ever uses the new paths under `/v1/messages/`.
 
+## The test suite on Windows (run 51812721324, 7.3.0)
+
+GitHub's Windows Server 2025, Bun 1.4.3, each test file in its own process. The job hit its 45-minute
+limit before it wrote its summary, so a few files at the end may not have run. **141 of 322 test
+files failed or did not finish.** "none" means the file gave no count (it timed out or did not load).
+Most of these are not proved to be faults of the kit: many tests need `sh`, `/proc` or a `#!/bin/sh`
+fake. Nobody has sorted the real faults out yet. The full logs, kept for a limited time:
+`gh run download 51812721324 -n suite`.
+
+| File that failed | Passed | Failed |
+|---|---|---|
+| `scripts/install.test.ts` | none | none |
+| `scripts/readme-install.test.ts` | 2 | 1 |
+| `src/browser/check.test.ts` | 6 | 1 |
+| `src/browser/chrome.test.ts` | 26 | 1 |
+| `src/browser/doctor.test.ts` | 13 | 2 |
+| `src/browser/launcher.test.ts` | 15 | 4 |
+| `src/browser/legacy.test.ts` | 11 | 5 |
+| `src/build-info/bun.test.ts` | 10 | 2 |
+| `src/cli/cache-miss.test.ts` | 8 | 1 |
+| `src/cli/cli.test.ts` | 49 | 113 |
+| `src/cli/doctor.test.ts` | 23 | 17 |
+| `src/cli/gateway-cli.test.ts` | 44 | 77 |
+| `src/cli/hook-commands.test.ts` | 7 | 2 |
+| `src/cli/launch.test.ts` | 17 | 33 |
+| `src/cli/live-check.test.ts` | 4 | 5 |
+| `src/cli/migrate.test.ts` | 12 | 25 |
+| `src/cli/paths.test.ts` | 5 | 1 |
+| `src/cli/project-checks.test.ts` | 13 | 103 |
+| `src/cli/report.test.ts` | 8 | 1 |
+| `src/cli/restore.test.ts` | 8 | 15 |
+| `src/cli/setup-claude-default.test.ts` | 8 | 11 |
+| `src/cli/setup-model-picker.test.ts` | 5 | 11 |
+| `src/cli/setup-output.test.ts` | 0 | 7 |
+| `src/cli/setup-plans.test.ts` | 0 | 6 |
+| `src/cli/setup-remote-control.test.ts` | 0 | 11 |
+| `src/cli/setup-tasks.test.ts` | 9 | 1 |
+| `src/cli/setup.test.ts` | 3 | 33 |
+| `src/cli/statusline-answer.test.ts` | 7 | 2 |
+| `src/cli/statusline-folder.test.ts` | 2 | 3 |
+| `src/cli/statusline-plans.test.ts` | 0 | 10 |
+| `src/cli/usage.test.ts` | 10 | 1 |
+| `src/cli/usage-window.test.ts` | 7 | 1 |
+| `src/gateway/commands-project.test.ts` | 42 | 16 |
+| `src/gateway/commands.test.ts` | 72 | 24 |
+| `src/gateway/doctor.test.ts` | 15 | 2 |
+| `src/gateway/history-answer.test.ts` | 1 | 7 |
+| `src/gateway/history-read.test.ts` | 6 | 13 |
+| `src/gateway/history.test.ts` | 25 | 7 |
+| `src/gateway/project-state.test.ts` | 39 | 14 |
+| `src/gateway/proxy.test.ts` | 4 | 3 |
+| `src/herdr/brief.test.ts` | 6 | 2 |
+| `src/herdr/command-scenarios.test.ts` | 40 | 79 |
+| `src/herdr/doctor.test.ts` | 4 | 8 |
+| `src/herdr/hc.test.ts` | 4 | 2 |
+| `src/herdr/plans.test.ts` | 4 | 49 |
+| `src/herdr/resume-command.test.ts` | 45 | 3 |
+| `src/herdr/resume.test.ts` | 69 | 1 |
+| `src/herdr/review-fixes.test.ts` | 4 | 5 |
+| `src/hooks/after-merge.test.ts` | 101 | 21 |
+| `src/hooks/bun-shim.test.ts` | 1 | 18 |
+| `src/hooks/fable-session.test.ts` | 27 | 1 |
+| `src/hooks/git.test.ts` | 13 | 1 |
+| `src/hooks/herdr-resume.test.ts` | 125 | 3 |
+| `src/hooks/keep-going.test.ts` | 50 | 35 |
+| `src/hooks/local-files.test.ts` | 10 | 10 |
+| `src/hooks/matrix.test.ts` | 130 | 24 |
+| `src/hooks/playwright-output.test.ts` | 10 | 3 |
+| `src/hooks/review-record.test.ts` | 54 | 27 |
+| `src/hooks/task-start.test.ts` | 15 | 5 |
+| `src/hooks/unsaved-changes.test.ts` | 18 | 5 |
+| `src/hooks/verify-gate.test.ts` | 36 | 2 |
+| `src/hooks/worktree-leftovers.test.ts` | 39 | 5 |
+| `src/issues/doctor.test.ts` | 21 | 1 |
+| `src/jobs/classify.test.ts` | 205 | 71 |
+| `src/jobs/commands.test.ts` | 23 | 10 |
+| `src/jobs/doctor.test.ts` | 12 | 3 |
+| `src/jobs/git-hooks.test.ts` | 21 | 8 |
+| `src/jobs/hook-command.test.ts` | 9 | 1 |
+| `src/jobs/hook-folder.test.ts` | 14 | 21 |
+| `src/jobs/script-file.test.ts` | 160 | 1 |
+| `src/jobs/store.test.ts` | 11 | 1 |
+| `src/machine/claude-mem-retired.test.ts` | 16 | 33 |
+| `src/machine/companions.test.ts` | 0 | 2 |
+| `src/machine/herdr.test.ts` | 2 | 4 |
+| `src/machine/hold-port.test.ts` | 1 | 1 |
+| `src/omniroute/omniroute.test.ts` | 27 | 23 |
+| `src/portal/actions-gateway-key.test.ts` | 10 | 3 |
+| `src/portal/actions.test.ts` | 4 | 6 |
+| `src/portal/api/data.test.ts` | 15 | 5 |
+| `src/portal/api/project-gateway.test.ts` | 1 | 10 |
+| `src/portal/api/projects.test.ts` | 5 | 25 |
+| `src/portal/api/project-tasks.test.ts` | 3 | 8 |
+| `src/portal/api/work.test.ts` | 2 | 5 |
+| `src/portal/cli-child.test.ts` | 11 | 1 |
+| `src/portal/command.test.ts` | 24 | 1 |
+| `src/portal/lifecycle.test.ts` | 24 | 1 |
+| `src/portal/server.test.ts` | 114 | 20 |
+| `src/project/deploy-skill.test.ts` | 40 | 1 |
+| `src/project/generated.test.ts` | 14 | 2 |
+| `src/project/resolve.test.ts` | 25 | 31 |
+| `src/sessions/finished.test.ts` | 9 | 1 |
+| `src/sessions/flow.test.ts` | 22 | 1 |
+| `src/sessions/sessions.test.ts` | 30 | 25 |
+| `src/setup/auto-memory.test.ts` | 54 | 3 |
+| `src/setup/bun-shim.test.ts` | 0 | 8 |
+| `src/setup/herdr.test.ts` | 1 | 2 |
+| `src/setup/instructions.test.ts` | 23 | 15 |
+| `src/setup/launcher.test.ts` | 8 | 13 |
+| `src/setup/lock.test.ts` | 13 | 8 |
+| `src/setup/managed-folder.test.ts` | 10 | 5 |
+| `src/setup/managed-json.test.ts` | 54 | 3 |
+| `src/setup/marketplace-access.test.ts` | 29 | 6 |
+| `src/setup/restore.test.ts` | 20 | 3 |
+| `src/setup/user-json.test.ts` | 5 | 1 |
+| `src/shell/change-dir.test.ts` | 4 | 1 |
+| `src/tasks/command-deploy.test.ts` | 3 | 36 |
+| `src/tasks/command.test.ts` | 1 | 4 |
+| `src/tasks/context.test.ts` | 3 | 5 |
+| `src/tasks/deploy/deploy.test.ts` | 50 | 4 |
+| `src/tasks/files-check.test.ts` | 6 | 1 |
+| `src/tasks/mcp.test.ts` | 4 | 1 |
+| `src/tasks/ops-checkout.test.ts` | 0 | 3 |
+| `src/tasks/ops-deploy.test.ts` | 5 | 3 |
+| `src/tasks/release-check-ci.test.ts` | 0 | 1 |
+| `src/tasks/requires-gate.test.ts` | 1 | 3 |
+| `src/tasks/stack-proof.test.ts` | 7 | 18 |
+| `src/tasks/work/adopt.test.ts` | 0 | 7 |
+| `src/tasks/work/files.test.ts` | 19 | 9 |
+| `src/tasks/work/history.test.ts` | 7 | 1 |
+| `src/tasks/work/reserve.test.ts` | 25 | 36 |
+| `src/tasks/work/stacked.test.ts` | 1 | 10 |
+| `src/tasks/work/store.test.ts` | 5 | 2 |
+| `src/tasks/work/swap.test.ts` | 0 | 4 |
+| `src/testing/setup.test.ts` | 9 | 1 |
+| `src/update/retired-repos.test.ts` | 3 | 6 |
+| `src/update/update.test.ts` | 31 | 52 |
+| `src/user-away/state.test.ts` | 18 | 1 |
+| `src/workflow/claims.test.ts` | 54 | 2 |
+| `src/workflow/commands.test.ts` | 94 | 38 |
+| `src/workflow/merge-check.test.ts` | 70 | 14 |
+| `src/workflow/propose.test.ts` | 1 | 39 |
+| `src/workflow/review-cover.test.ts` | 56 | 1 |
+| `src/workflow/reviews.test.ts` | 25 | 1 |
+| `src/workflow/slop.test.ts` | 32 | 2 |
+| `src/workflow/write.test.ts` | 9 | 1 |
+| `src/worktrees/against.test.ts` | 13 | 23 |
+| `src/worktrees/branch-sweep.test.ts` | 5 | 15 |
+| `src/worktrees/leftover-folders.test.ts` | 8 | 3 |
+| `src/worktrees/owner-children.test.ts` | 4 | 15 |
+| `src/worktrees/paths.test.ts` | 13 | 1 |
+| `src/worktrees/worktrees.test.ts` | 32 | 59 |
+
 ## Two dates
 
 - **5 January 2027 or later:** paid plans behind a proxy or custom CA send some model requests to paths
