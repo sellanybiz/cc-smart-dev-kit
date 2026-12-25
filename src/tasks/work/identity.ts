@@ -9,23 +9,28 @@ import {
 } from "../../hooks/sessions";
 import {
   ancestorPids,
+  ancestorsBy,
   type ParentReader,
   readProcStat,
   type StatReader,
 } from "../../jobs/ancestry";
+import { startTicks, parentOf as windowsKernelParentOf } from "../../machine/windows-process";
 import { type RunningProgram, runningPrograms } from "../../worktrees/machine-facts";
 import type { ClaimProcess, Who, WorkClaim } from "./types";
 
 /**
- * The parent of a process off Linux, from one listing of the running processes, made on the
- * first question (`runningPrograms`); a listing that fails answers null for every pid. Linux
- * reads `/proc` instead (`ancestorPids`).
+ * The parent of a process from one listing of the running processes, made on the first question
+ * (`runningPrograms`); a listing that fails answers null for every pid. macOS's reader, and
+ * Windows' where kernel32 cannot be asked. Linux reads `/proc` instead (`ancestorPids`).
  */
-function listedParentOf(platform: NodeJS.Platform): ParentReader {
+function listedParentOf(
+  platform: NodeJS.Platform,
+  programs: NonNullable<CallerFacts["programs"]> = () => runningPrograms(platform),
+): ParentReader {
   let listed: Map<number, RunningProgram> | null = null;
   return (pid) => {
     if (listed === null) {
-      const found = runningPrograms(platform);
+      const found = programs();
       listed = new Map(found === "unknown" ? [] : found.map((one) => [one.pid, one]));
     }
     return listed.get(pid)?.parentPid ?? null;
@@ -120,6 +125,35 @@ export const CLAIM_PROCESS: ClaimProcess = {
   gone: (claim) => claimGone(claim),
   ended: (claim) => sessionEnded(claim),
 };
+/**
+ * The Windows parent reader: kernel32's, about 5 ms a level. Where kernel32 cannot be asked (no
+ * `bun:ffi`, as on Windows on ARM: not even this process has a start time), one listing instead.
+ */
+function windowsParentOf(pid: number, facts: CallerFacts): ParentReader {
+  return (facts.startTicks ?? startTicks)(pid) === null
+    ? listedParentOf("win32", facts.programs)
+    : (facts.parentOf ?? windowsKernelParentOf);
+}
+
+/**
+ * The record of the nearest session at or above `parent`; a process's parent is asked for only
+ * while none is found. The chain alone names the session: `CLAUDE_PID` may be inherited from an
+ * outer session this process runs under, and would name that one.
+ */
+function nearestRecord(
+  parent: number,
+  parentOf: ParentReader,
+  recordOf: (pid: number) => SessionRecord | null,
+): SessionRecord | null {
+  let record = recordOf(parent);
+  ancestorsBy(parent, (child) => {
+    if (record !== null) return null;
+    const next = parentOf(child);
+    if (next !== null && next !== 0) record = recordOf(next);
+    return next;
+  });
+  return record;
+}
 export interface CallerFacts {
   claudeConfigDir?: string;
   env?: Record<string, string | undefined>;
@@ -128,7 +162,11 @@ export interface CallerFacts {
   cwd?: string;
   platform?: NodeJS.Platform;
   readStat?: StatReader;
+  /** One process's parent: kernel32's on Windows, or instead of the listing on macOS. */
   parentOf?: ParentReader;
+  /** The listing of the running processes (`runningPrograms`). */
+  programs?: () => "unknown" | RunningProgram[];
+  startTicks?: (pid: number) => string | null;
   running?: (pid: number) => boolean;
 }
 /** Keep only process identity in the cache; a session record is never cached. */
@@ -145,12 +183,7 @@ export function callerOf(
   // Only the caller's own record is read, never every running session's: an unrelated session's
   // record, unreadable at this moment, must not blank the caller's rows. The caller's own
   // unreadable record still throws.
-  const recordOf = (p: number) =>
-    sessionRecordOf(config, p, {
-      readStat,
-      platform,
-      ...(facts.running ? { running: facts.running } : {}),
-    });
+  const recordOf = (p: number) => sessionRecordOf(config, p, { ...facts, readStat, platform });
   const previous = cached.get(cacheKey);
   const remembered = previous ? recordOf(previous.pid) : null;
   let record =
@@ -159,15 +192,21 @@ export function callerOf(
       : null;
   if (!record) {
     const parent = facts.ppid ?? process.ppid;
-    const grandparent =
-      platform === "linux" ? null : (facts.parentOf ?? listedParentOf(platform))(parent);
-    const pids =
-      platform === "linux"
-        ? ancestorPids(pid, readStat)
-        : [parent, ...(grandparent ? [grandparent] : [])];
-    for (const p of pids) {
-      record = recordOf(p);
-      if (record !== null) break;
+    if (platform === "win32") {
+      record = nearestRecord(parent, windowsParentOf(pid, facts), recordOf);
+    } else {
+      const grandparent =
+        platform === "linux"
+          ? null
+          : (facts.parentOf ?? listedParentOf(platform, facts.programs))(parent);
+      const pids =
+        platform === "linux"
+          ? ancestorPids(pid, readStat)
+          : [parent, ...(grandparent ? [grandparent] : [])];
+      for (const p of pids) {
+        record = recordOf(p);
+        if (record !== null) break;
+      }
     }
   }
   if (record) {

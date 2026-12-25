@@ -164,3 +164,99 @@ test("sessionEnded: a record that cannot be read is not an end, and no session i
   expect(sessionEnded(claim, { ...folder, running: () => true, sessions })).toBe(false);
   expect(reads).toEqual([]);
 });
+
+/** A creation time as Claude Code writes it on Windows: FILETIME units, no prefix. */
+const WINDOWS_START = "134091234567890123";
+
+/**
+ * A Windows caller: pid 20 under process 10, 10 under 9, and so on up. `records` are the
+ * processes that are Claude sessions, each named after its pid.
+ */
+function windowsCaller(records: number[], parents: Record<number, number>) {
+  const dir = tempDir();
+  mkdirSync(join(dir, "sessions"));
+  for (const pid of records)
+    writeFileSync(
+      join(dir, "sessions", `${pid}.json`),
+      JSON.stringify({
+        pid,
+        sessionId: `session-${pid}`,
+        cwd: "/work",
+        name: "n",
+        procStart: WINDOWS_START,
+      }),
+    );
+  const asked: number[] = [];
+  let listings = 0;
+  return {
+    asked,
+    listings: () => listings,
+    facts: {
+      claudeConfigDir: dir,
+      pid: 20,
+      ppid: 10,
+      platform: "win32" as const,
+      running: () => true,
+      startTicks: (): string | null => WINDOWS_START,
+      parentOf: (pid: number) => {
+        asked.push(pid);
+        return parents[pid] ?? null;
+      },
+      programs: () => {
+        listings += 1;
+        return Object.entries(parents).map(([pid, parentPid]) => ({
+          pid: Number(pid),
+          parentPid,
+          path: "program",
+        }));
+      },
+      env: {} as Record<string, string>,
+    },
+  };
+}
+
+test("on Windows callerOf walks the whole parent chain, and stops at the first session", () => {
+  const world = windowsCaller([7], { 10: 9, 9: 8, 8: 7, 7: 6, 6: 5 });
+  expect(callerOf(world.facts)).toEqual({
+    pid: 7,
+    procStart: WINDOWS_START,
+    sessionId: "session-7",
+    cwd: "/work",
+    name: "n",
+  });
+  expect(world.asked).toEqual([10, 9, 8]);
+  expect(world.listings()).toBe(0);
+});
+
+test("a parent that is the session asks Windows for no other parent", () => {
+  const world = windowsCaller([10], { 10: 9 });
+  expect(callerOf(world.facts)?.sessionId).toBe("session-10");
+  expect(world.asked).toEqual([]);
+  expect(world.listings()).toBe(0);
+});
+
+test("an inherited CLAUDE_PID of a session outside the chain is refused", () => {
+  const world = windowsCaller([77], { 10: 9, 9: 8 });
+  expect(callerOf({ ...world.facts, env: { CLAUDE_PID: "77" } })).toBeNull();
+  // No listing: kernel32 answered, the caller is simply under no session.
+  expect(world.listings()).toBe(0);
+});
+
+test("CLAUDE_PID of an outer session never wins over the nearer one", () => {
+  // A nested claude (9) inside an outer one (7) may inherit the outer value.
+  const world = windowsCaller([9, 7], { 10: 9, 9: 8, 8: 7 });
+  expect(callerOf({ ...world.facts, env: { CLAUDE_PID: "7" } })?.sessionId).toBe("session-9");
+});
+
+test("where kernel32 cannot be asked, one listing gives the whole chain", () => {
+  const world = windowsCaller([7], { 10: 9, 9: 8, 8: 7 });
+  const facts = { ...world.facts, startTicks: () => null };
+  expect(callerOf(facts)?.sessionId).toBe("session-7");
+  expect(world.listings()).toBe(1);
+  expect(world.asked).toEqual([]);
+});
+
+test("a chain that loops ends without a session", () => {
+  const world = windowsCaller([], { 10: 9, 9: 10 });
+  expect(callerOf(world.facts)).toBeNull();
+});
