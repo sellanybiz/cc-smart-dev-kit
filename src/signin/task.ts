@@ -7,7 +7,7 @@
  * inherits it. No restart rule: Task Scheduler never restarts a program that exits with an error,
  * and a second run would open sessions again.
  */
-import { existsSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, renameSync, rmSync } from "node:fs";
 import { win32 } from "node:path";
 import { COMMAND } from "../build-info/names";
 import { type CliPaths, tildify } from "../cli/paths";
@@ -74,16 +74,6 @@ export function signinTaskXml(paths: CliPaths, who: SigninAccount): string {
     restartOnFailure: null,
     triggers: [{ kind: "logon" }],
   });
-}
-
-/** The definition the kit last wrote, or null when it wrote none. */
-export function registeredSigninTask(stateDir: string): string | null {
-  try {
-    return readFileSync(signinFiles(stateDir).task, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw error;
-  }
 }
 
 /**

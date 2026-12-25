@@ -7,14 +7,8 @@ import { COMMAND } from "../build-info/names";
 import type { CliPaths } from "../cli/paths";
 import type { Runner } from "../gateway/service";
 import { currentAccount } from "../machine/windows-task";
-import { readAnswer } from "./state";
-import {
-  registeredSigninTask,
-  registerSigninTask,
-  SIGNIN_TASK_NAME,
-  signinTaskXml,
-  systemRootOf,
-} from "./task";
+import { readAnswer, signinFiles, textOf } from "./state";
+import { registerSigninTask, SIGNIN_TASK_NAME, signinTaskXml, systemRootOf } from "./task";
 
 export interface SetupSignin {
   /** Runs PowerShell, for the task. */
@@ -57,7 +51,8 @@ export function planSigninStep(
   }
   if (signin.account === null) return "register";
   const wanted = signinTaskXml(paths, who(paths, signin, env));
-  return registeredSigninTask(paths.stateDir) === wanted ? "none" : "register";
+  // The kept file is what was registered last (`registerSigninTask`).
+  return textOf(signinFiles(paths.stateDir).task) === wanted ? "none" : "register";
 }
 
 /** Registers the task and keeps the yes; the line that says so. */

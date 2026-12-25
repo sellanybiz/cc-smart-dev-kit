@@ -28,7 +28,7 @@ export function signinFiles(stateDir: string) {
 }
 
 /** A file's text, or null when there is none. Any other read error is the caller's. */
-function textOf(file: string): string | null {
+export function textOf(file: string): string | null {
   try {
     return readFileSync(file, "utf8");
   } catch (error) {
