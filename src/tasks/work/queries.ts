@@ -842,10 +842,11 @@ export function deletedHistory(db: WorkDb, project: string, ref: string): WorkEv
 /**
  * True when `who` holds the claim: the one test of a claim against a caller, everywhere.
  *
- * A claim belongs to the Claude process, not its session id: the same pid, and on Linux the same
- * process start time, so `/clear` and a resume keep the process's own tasks its own. Off Linux
- * there is no start time (`callerOf`), and a later process may get a dead claimer's pid. So when
- * either side has no start time, the claim's session id must also be the caller's.
+ * A claim belongs to the Claude process, not its session id: the same pid and the same process
+ * start time (Linux and Windows), so `/clear` and a resume keep the process's own tasks its own.
+ * Where there is no start time (macOS, a claim or a session record without one), a later process
+ * may get a dead claimer's pid. So when either side has none, the claim's session id must also
+ * be the caller's.
  */
 export function claimHeldBy(claim: WorkClaim | null, who: Who | null | undefined): boolean {
   if (!claim || !who || who.pid === null || claim.pid !== who.pid) return false;

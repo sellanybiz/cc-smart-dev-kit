@@ -9,23 +9,28 @@ import {
 } from "../../hooks/sessions";
 import {
   ancestorPids,
+  ancestorsBy,
   type ParentReader,
   readProcStat,
   type StatReader,
 } from "../../jobs/ancestry";
+import { startTicks, parentOf as windowsKernelParentOf } from "../../machine/windows-process";
 import { type RunningProgram, runningPrograms } from "../../worktrees/machine-facts";
 import type { ClaimProcess, Who, WorkClaim } from "./types";
 
 /**
- * The parent of a process off Linux, from one listing of the running processes, made on the
- * first question (`runningPrograms`); a listing that fails answers null for every pid. Linux
- * reads `/proc` instead (`ancestorPids`).
+ * The parent of a process from one listing of the running processes, made on the first question
+ * (`runningPrograms`); a listing that fails answers null for every pid. macOS's reader, and
+ * Windows' where kernel32 cannot be asked. Linux reads `/proc` instead (`ancestorPids`).
  */
-function listedParentOf(platform: NodeJS.Platform): ParentReader {
+function listedParentOf(
+  platform: NodeJS.Platform,
+  programs: NonNullable<CallerFacts["programs"]> = () => runningPrograms(platform),
+): ParentReader {
   let listed: Map<number, RunningProgram> | null = null;
   return (pid) => {
     if (listed === null) {
-      const found = runningPrograms(platform);
+      const found = programs();
       listed = new Map(found === "unknown" ? [] : found.map((one) => [one.pid, one]));
     }
     return listed.get(pid)?.parentPid ?? null;
@@ -35,17 +40,18 @@ function listedParentOf(platform: NodeJS.Platform): ParentReader {
 export interface ClaimFacts {
   platform?: NodeJS.Platform;
   readStat?: StatReader;
+  startTicks?: (pid: number) => string | null;
   running?: (pid: number) => boolean;
 }
 
 /**
  * Whether a claim's Claude process still runs: the one test the server, the command and the
- * hooks use. On Linux the process's start time must match, so a reused pid is not the claimer;
- * elsewhere the pid alone answers, the same evidence `callerOf` had when the claim was made.
+ * hooks use. On Linux the process's start time must match, so a reused pid is not the claimer.
+ * Elsewhere a claim is live until its end is proved (`claimGone`): Windows compares start times
+ * too, and there an unreadable one proves nothing; macOS has none, so the pid alone answers.
  */
 export function claimLive(claim: WorkClaim, facts: ClaimFacts = {}): boolean {
-  const platform = facts.platform ?? process.platform;
-  if (platform !== "linux") return (facts.running ?? isRunning)(claim.pid);
+  if ((facts.platform ?? process.platform) !== "linux") return !claimGone(claim, facts);
   return (
     claim.procStart !== null &&
     sessionIdentityProved(
@@ -56,25 +62,21 @@ export function claimLive(claim: WorkClaim, facts: ClaimFacts = {}): boolean {
         cwd: "",
         name: "",
       },
-      { platform, ...(facts.readStat ? { readStat: facts.readStat } : {}) },
+      facts,
     )
   );
 }
 /**
  * Whether a claim's Claude process is proved to have ended: its pid no longer runs, or on Linux
- * the pid now has another start time (a reused pid). A running pid whose start time cannot be
- * compared (none on the claim, or `/proc` unreadable) is not gone: only a proved end lets a
+ * and Windows the pid now has another start time (a reused pid). A running pid whose start time
+ * cannot be compared (none on the claim, or none readable) is not gone: only a proved end lets a
  * resumed session move the claim (`resumedClaim`), so two live processes of one conversation
  * never pass a claim back and forth.
  */
 export function claimGone(claim: WorkClaim, facts: ClaimFacts = {}): boolean {
   if (!(facts.running ?? isRunning)(claim.pid)) return true;
-  const platform = facts.platform ?? process.platform;
-  if (platform !== "linux" || claim.procStart === null) return false;
-  const start = processStart(claim.pid, {
-    platform,
-    ...(facts.readStat ? { readStat: facts.readStat } : {}),
-  });
+  if (claim.procStart === null) return false;
+  const start = processStart(claim.pid, facts);
   return start !== undefined && start !== claim.procStart;
 }
 export interface SessionEndFacts extends ClaimFacts {
@@ -101,13 +103,7 @@ export function sessionEnded(claim: WorkClaim, facts: SessionEndFacts = {}): boo
   if (claim.sessionId === null) return true;
   try {
     const dir = facts.claudeConfigDir ?? cliPaths(facts.env ?? process.env).claudeConfigDir;
-    const records = facts.sessions
-      ? facts.sessions(dir)
-      : liveSessions(dir, {
-          ...(facts.platform ? { platform: facts.platform } : {}),
-          ...(facts.readStat ? { readStat: facts.readStat } : {}),
-          ...(facts.running ? { running: facts.running } : {}),
-        });
+    const records = facts.sessions ? facts.sessions(dir) : liveSessions(dir, facts);
     return !records.some((record) => record.sessionId === claim.sessionId);
   } catch {
     // An unreadable record may be the running session's own: not ended.
@@ -120,6 +116,35 @@ export const CLAIM_PROCESS: ClaimProcess = {
   gone: (claim) => claimGone(claim),
   ended: (claim) => sessionEnded(claim),
 };
+/**
+ * The Windows parent reader: kernel32's, about 5 ms a level. Where kernel32 cannot be asked (no
+ * `bun:ffi`, as on Windows on ARM: not even this process has a start time), one listing instead.
+ */
+function windowsParentOf(pid: number, facts: CallerFacts): ParentReader {
+  return (facts.startTicks ?? startTicks)(pid) === null
+    ? listedParentOf("win32", facts.programs)
+    : (facts.parentOf ?? windowsKernelParentOf);
+}
+
+/**
+ * The record of the nearest session at or above `parent`; a process's parent is asked for only
+ * while none is found. The chain alone names the session: `CLAUDE_PID` may be inherited from an
+ * outer session this process runs under, and would name that one.
+ */
+function nearestRecord(
+  parent: number,
+  parentOf: ParentReader,
+  recordOf: (pid: number) => SessionRecord | null,
+): SessionRecord | null {
+  let record = recordOf(parent);
+  ancestorsBy(parent, (child) => {
+    if (record !== null) return null;
+    const next = parentOf(child);
+    if (next !== null && next !== 0) record = recordOf(next);
+    return next;
+  });
+  return record;
+}
 export interface CallerFacts {
   claudeConfigDir?: string;
   env?: Record<string, string | undefined>;
@@ -128,7 +153,11 @@ export interface CallerFacts {
   cwd?: string;
   platform?: NodeJS.Platform;
   readStat?: StatReader;
+  /** One process's parent: kernel32's on Windows, or instead of the listing on macOS. */
   parentOf?: ParentReader;
+  /** The listing of the running processes (`runningPrograms`). */
+  programs?: () => "unknown" | RunningProgram[];
+  startTicks?: (pid: number) => string | null;
   running?: (pid: number) => boolean;
 }
 /** Keep only process identity in the cache; a session record is never cached. */
@@ -145,12 +174,7 @@ export function callerOf(
   // Only the caller's own record is read, never every running session's: an unrelated session's
   // record, unreadable at this moment, must not blank the caller's rows. The caller's own
   // unreadable record still throws.
-  const recordOf = (p: number) =>
-    sessionRecordOf(config, p, {
-      readStat,
-      platform,
-      ...(facts.running ? { running: facts.running } : {}),
-    });
+  const recordOf = (p: number) => sessionRecordOf(config, p, { ...facts, readStat, platform });
   const previous = cached.get(cacheKey);
   const remembered = previous ? recordOf(previous.pid) : null;
   let record =
@@ -159,15 +183,21 @@ export function callerOf(
       : null;
   if (!record) {
     const parent = facts.ppid ?? process.ppid;
-    const grandparent =
-      platform === "linux" ? null : (facts.parentOf ?? listedParentOf(platform))(parent);
-    const pids =
-      platform === "linux"
-        ? ancestorPids(pid, readStat)
-        : [parent, ...(grandparent ? [grandparent] : [])];
-    for (const p of pids) {
-      record = recordOf(p);
-      if (record !== null) break;
+    if (platform === "win32") {
+      record = nearestRecord(parent, windowsParentOf(pid, facts), recordOf);
+    } else {
+      const grandparent =
+        platform === "linux"
+          ? null
+          : (facts.parentOf ?? listedParentOf(platform, facts.programs))(parent);
+      const pids =
+        platform === "linux"
+          ? ancestorPids(pid, readStat)
+          : [parent, ...(grandparent ? [grandparent] : [])];
+      for (const p of pids) {
+        record = recordOf(p);
+        if (record !== null) break;
+      }
     }
   }
   if (record) {

@@ -9,6 +9,7 @@ import { uptime } from "node:os";
 import { join } from "node:path";
 import type { StatReader } from "../jobs/ancestry";
 import { readProcFile, startTimeFromStat } from "../machine/proc";
+import { startTicks } from "../machine/windows-process";
 
 export interface SessionRecord {
   pid: number;
@@ -43,11 +44,22 @@ export function parseSessionRecord(json: string): SessionRecord | null {
   };
 }
 
-type SessionIdentityFacts = { readStat?: StatReader; platform?: NodeJS.Platform };
+type SessionIdentityFacts = {
+  readStat?: StatReader;
+  platform?: NodeJS.Platform;
+  /** Windows: a process's creation time (`startTicks`); tests fake it. */
+  startTicks?: (pid: number) => string | null;
+};
 
-/** A process's start time from `/proc` on Linux; undefined elsewhere, or when it cannot be read. */
+/**
+ * A process's start time as Claude Code writes `procStart`: clock ticks from `/proc` on Linux,
+ * a bare FILETIME on Windows. Undefined on macOS, or when it cannot be read: that is "unknown",
+ * never "gone". Windows has no PowerShell fallback here: hooks ask this at every prompt.
+ */
 export function processStart(pid: number, facts: SessionIdentityFacts): string | undefined {
-  if ((facts.platform ?? process.platform) !== "linux") return undefined;
+  const platform = facts.platform ?? process.platform;
+  if (platform === "win32") return (facts.startTicks ?? startTicks)(pid) ?? undefined;
+  if (platform !== "linux") return undefined;
   const stat = facts.readStat === undefined ? readProcFile(pid, "stat") : facts.readStat(pid);
   return (stat === null ? null : startTimeFromStat(stat)) ?? undefined;
 }
@@ -71,17 +83,13 @@ export function isRunning(pid: number): boolean {
   }
 }
 
-type LiveFacts = {
-  running?: (pid: number) => boolean;
-  readStat?: StatReader;
-  platform?: NodeJS.Platform;
-};
+type LiveFacts = SessionIdentityFacts & { running?: (pid: number) => boolean };
 
 /**
  * The record of one running session, or null when that pid has none that counts: no file, a
  * process that is gone, a record written before the machine started (its pid may now be another
- * program's), or, on Linux, a proved process-start mismatch. An unproved identity stays live:
- * absence needs proof before adoption or cleanup.
+ * program's), or, on Linux and Windows, a proved process-start mismatch. An unproved identity
+ * stays live: absence needs proof before adoption or cleanup.
  *
  * Throws when a RUNNING process's record cannot be read: then nobody can say where that
  * session works, and a caller that needs to know must not guess.
@@ -109,7 +117,7 @@ export function sessionRecordOf(
       `the record of running session ${pid} in ${dir} cannot be read, so it is unknown where it works`,
     );
   }
-  if ((facts.platform ?? process.platform) === "linux" && record.procStart !== undefined) {
+  if (record.procStart !== undefined) {
     const start = processStart(pid, facts);
     // Only a proved mismatch establishes pid reuse. An unproved identity stays live.
     if (start !== undefined && record.procStart !== start) return null;
