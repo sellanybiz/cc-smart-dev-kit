@@ -128,7 +128,10 @@ export function signinEnv(env: Record<string, string | undefined>): Env {
       return !(inSession && name.startsWith("CLAUDE") && name !== "CLAUDE_CONFIG_DIR");
     },
   );
-  return Object.fromEntries(kept);
+  return Object.fromEntries(
+    // Windows reads names in any case; a copy does not, and doctor's check asks for `SystemRoot`.
+    kept.map(([name, value]) => [name.toUpperCase() === "SYSTEMROOT" ? "SystemRoot" : name, value]),
+  );
 }
 
 /** Whether the conversation's end holds a turn that finished after `since`. */
@@ -433,7 +436,7 @@ async function openPlainSessions(
     });
     return false;
   }
-  const terminal = { wt: deps.which("wt.exe"), systemRoot: systemRootOf(deps.env) };
+  const terminal = { wt: deps.which("wt.exe"), systemRoot: systemRootOf(env) };
   if (terminal.wt === null) {
     say({ mark: "info", text: "Windows Terminal is not installed: each session gets a window." });
   }

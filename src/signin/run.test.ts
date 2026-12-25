@@ -617,6 +617,11 @@ describe("what signin starts programs with", () => {
     });
   });
 
+  // Windows reads names in any case; a copy of the environment does not.
+  test("the system root keeps the one spelling the checks read", () => {
+    expect(signinEnv({ SYSTEMROOT: "D:\\Windows" })).toEqual({ SystemRoot: "D:\\Windows" });
+  });
+
   test("npm's claude.cmd runs through cmd, and every semicolon is escaped", () => {
     const argv = tabArgv("C:\\a;b\\claude.cmd", ["--resume", ID], "C:\\x;y", {
       wt: WT,
