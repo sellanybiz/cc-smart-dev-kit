@@ -12,11 +12,12 @@ import { applyManagedJson } from "../setup/managed-json";
 import { restore } from "../setup/restore";
 import { retryWatchdogDeclinedFile } from "../setup/retry-watchdog";
 import { listBackups, readChanged, writeManagedFile } from "../setup/write";
+import { readAnswer } from "../signin/state";
 import { capturePrinted, changeLines, printed, world } from "../testing/fake-machine";
 import { takenOverRecord, writeOwnedRecords } from "../testing/owned-records";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
 import { cliPaths } from "./paths";
-import { pathStep, statuslineDeclinedFile } from "./setup";
+import { pathStep, type SetupOptions, statuslineDeclinedFile } from "./setup";
 
 capturePrinted();
 
@@ -787,5 +788,106 @@ describe("pathStep", () => {
       text: "Add /opt/kit/bin to your PATH, so the cc-smart-dev-kit command works: add this line to ~/.bashrc, then open a new terminal:",
       command: 'export PATH="/opt/kit/bin:$PATH"',
     });
+  });
+});
+
+describe("setup on Windows: the sign-in task", () => {
+  /** A fake PowerShell that takes every task command, and what it was given. */
+  function signinWorld(answer: boolean | null) {
+    const scripts: string[] = [];
+    const questions: string[] = [];
+    const w = world({ platform: "win32" });
+    const task = { refused: false };
+    const signin = {
+      runner: (argv: string[]) => {
+        scripts.push(argv.at(-1) ?? "");
+        return task.refused
+          ? { exitCode: 1, output: "Access is denied" }
+          : { exitCode: 0, output: "" };
+      },
+      account: "PC\\me",
+      confirm:
+        answer === null
+          ? null
+          : (question: string) => {
+              questions.push(question);
+              return answer;
+            },
+    };
+    const setup = async (extra: Partial<SetupOptions> = {}) => {
+      printed.length = 0;
+      await w.setup({ signin, ...extra });
+      return printed.join("\n");
+    };
+    const registered = () =>
+      scripts.filter((script) => script.startsWith("Register-ScheduledTask")).length;
+    return { paths: w.paths, questions, registered, scripts, setup, task };
+  }
+
+  test("asked once with yes: the task is registered, and a later setup leaves it alone", async () => {
+    const s = signinWorld(true);
+    expect(await s.setup()).toContain(
+      "task cc-smart-dev-kit-signin: your sessions come back at your next sign-in",
+    );
+    expect(s.questions).toEqual(["Bring your sessions back when you sign in to Windows?"]);
+    expect(s.registered()).toBe(1);
+    expect(readAnswer(s.paths.stateDir)).toBe("yes");
+    expect(await s.setup()).not.toContain("cc-smart-dev-kit-signin");
+    expect(s.questions).toHaveLength(1);
+    expect(s.registered()).toBe(1);
+  });
+
+  test("no is kept: nothing is registered and it is not asked again", async () => {
+    const s = signinWorld(false);
+    expect(await s.setup()).toContain("left off (you said no)");
+    expect(readAnswer(s.paths.stateDir)).toBe("no");
+    await s.setup();
+    await s.setup({ yes: true });
+    expect(s.questions).toHaveLength(1);
+    expect(s.scripts).toEqual([]);
+  });
+
+  test("--yes takes the default without asking", async () => {
+    const s = signinWorld(null);
+    await s.setup({ yes: true });
+    expect(s.registered()).toBe(1);
+  });
+
+  test("no terminal: not asked, not registered, and asked at a later setup", async () => {
+    const s = signinWorld(null);
+    expect(await s.setup()).toContain("not asked without a terminal");
+    expect(s.scripts).toEqual([]);
+    expect(readAnswer(s.paths.stateDir)).toBeNull();
+  });
+
+  test("--dry-run says it would ask, and asks and writes nothing", async () => {
+    const s = signinWorld(true);
+    expect(await s.setup({ dryRun: true })).toContain("would ask (yes is the default)");
+    expect(await s.setup({ dryRun: true, yes: true })).toContain(
+      "the task that brings your sessions back at sign-in",
+    );
+    expect(s.questions).toEqual([]);
+    expect(s.scripts).toEqual([]);
+    expect(readAnswer(s.paths.stateDir)).toBeNull();
+  });
+
+  test("a refused registration is a failure with its fix, and the next setup asks again", async () => {
+    const s = signinWorld(true);
+    s.task.refused = true;
+    const text = await s.setup();
+    expect(text).toContain("Access is denied");
+    expect(text).toContain("cc-smart-dev-kit signin on");
+    expect(readAnswer(s.paths.stateDir)).toBeNull();
+    s.task.refused = false;
+    await s.setup();
+    expect(s.questions).toHaveLength(2);
+    expect(s.registered()).toBe(2);
+  });
+
+  test("on another system there is no question", async () => {
+    const s = signinWorld(true);
+    await s.setup({ machine: world().machine });
+    expect(s.questions).toEqual([]);
+    expect(s.scripts).toEqual([]);
   });
 });
