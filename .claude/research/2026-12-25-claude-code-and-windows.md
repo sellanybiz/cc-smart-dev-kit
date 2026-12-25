@@ -51,6 +51,10 @@ The plans built on it, all drafts: `.claude/plans/2026-12-25-claude-code-2-1-358
   its Windows parent, so the installed command (`~/.local/bin/cc-smart-dev-kit`, a script) cannot walk
   up to Claude or to its terminal; `herdr report` from the child was refused. A program started
   straight from the Bash tool, and a hook's script, keep a whole chain.
+  Fixed the same day (`src/jobs/ancestry.ts` joins a proved `CLAUDE_PID`): a child's report through a
+  script reached its lead word for word.
+- **A Herdr core started by hand inside a Claude session hands that session's `CLAUDE*` variables**,
+  `CLAUDE_PID` with them, to every terminal it opens.
 
 ## Open: prove on the Windows PC before code rests on it
 
