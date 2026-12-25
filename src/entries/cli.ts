@@ -326,6 +326,11 @@ async function main(argv: string[]): Promise<number> {
         tavilyKeyStdin = value;
       }
       return runSetup(paths, {
+        signin: {
+          runner,
+          account,
+          confirm: prompts === null ? null : (question) => prompts.confirm(question, true),
+        },
         herdr: !rest.includes(NO_HERDR_FLAG),
         dryRun: rest.includes("--dry-run"),
         tavilyKeyStdin,

@@ -104,6 +104,14 @@ import { applyTaskPermissions } from "../setup/task-tools";
 import { readUserJson } from "../setup/user-json";
 import { retireNotifications } from "../setup/user-notify-hook";
 import { atomicWrite, realTarget } from "../setup/write";
+import {
+  applySigninStep,
+  planSigninStep,
+  type SetupSignin,
+  SIGNIN_DISCLOSURE,
+  SIGNIN_QUESTION,
+} from "../signin/setup-step";
+import { writeAnswer } from "../signin/state";
 import { TASK_TOOLS_ALLOW_RULE, TODO_TOOLS_KEY } from "../tasks/words";
 import { retiredRepoLines } from "../update/retired-repos";
 import { groupTitle } from "./check";
@@ -163,6 +171,8 @@ export interface SetupOptions {
    * command line is readable in `/proc` and lands in the shell's history.
    */
   tavilyKeyStdin: null | string;
+  /** The sign-in task's question and runner (Windows); left out, setup leaves the task alone. */
+  signin?: SetupSignin;
   /** Where the report prints: this process's terminal when left out (a test passes its own). */
   out?: Out;
 }
@@ -254,6 +264,7 @@ export const SETUP_SECTIONS = [
   { id: "mcp", title: groupTitle("mcp") },
   { id: "browser", title: groupTitle("browser") },
   { id: "projects", title: "Projects" },
+  { id: "signin", title: "At sign-in" },
   { id: "terminal", title: "Terminal" },
 ] as const;
 
@@ -985,7 +996,32 @@ export async function runSetup(paths: CliPaths, options: SetupOptions): Promise<
     report.push(reportLine("terminal", herdr.kind === "install" ? herdr.disclosure : herdr.note));
   }
 
+  // The sign-in task, on Windows only: read here, asked below, registered after the files.
+  const signin = machine.platform === "win32" ? options.signin : undefined;
+  let signinPlan =
+    signin === undefined ? "none" : planSigninStep(paths, signin, options.env, options.yes);
+  if (signinPlan === "no-terminal") {
+    report.push({
+      section: "signin",
+      mark: "info",
+      text: `not asked without a terminal; to turn it on, run: ${COMMAND} signin on`,
+    });
+  }
+
   if (options.dryRun) {
+    if (signinPlan === "ask") {
+      report.push({
+        section: "signin",
+        mark: "info",
+        text: `would ask (yes is the default): ${SIGNIN_QUESTION}`,
+      });
+    } else if (signinPlan === "register") {
+      report.push({
+        section: "signin",
+        mark: "created",
+        text: "the task that brings your sessions back at sign-in",
+      });
+    }
     if (
       machine.confirm === null &&
       (applyTaskPermissions(paths, true, true)[1]?.added.length ?? 0) > 0
@@ -1081,6 +1117,20 @@ export async function runSetup(paths: CliPaths, options: SetupOptions): Promise<
         ),
       );
   }
+  let signinDeclined = false;
+  if (signinPlan === "ask" && signin?.confirm) {
+    out.say(SIGNIN_DISCLOSURE);
+    screen.spoke = true;
+    signinDeclined = !signin.confirm(SIGNIN_QUESTION);
+    signinPlan = signinDeclined ? "none" : "register";
+    if (signinDeclined) {
+      report.push({
+        section: "signin",
+        mark: "info",
+        text: `left off (you said no); to turn it on, run: ${COMMAND} signin on`,
+      });
+    }
+  }
   const declined = askStatusline(paths, asking, managed, options.yes);
   // `--no-retry-watchdog` is a "no": remembered, so a later plain setup leaves the keys out.
   const watchdogDeclined = options.retryWatchdog === false;
@@ -1127,6 +1177,7 @@ export async function runSetup(paths: CliPaths, options: SetupOptions): Promise<
         recordApplied(paths.stateDir, mcp, now);
         // cc-smart-dev-kit's own state, like the lock: not a user file, so no backup.
         if (declined) atomicWrite(statuslineDeclinedFile(paths.stateDir), "no\n", 0o600);
+        if (signinDeclined) writeAnswer(paths.stateDir, "no");
         if (watchdogDeclined) {
           atomicWrite(retryWatchdogDeclinedFile(paths.stateDir), "no\n", 0o600);
         }
@@ -1151,6 +1202,24 @@ export async function runSetup(paths: CliPaths, options: SetupOptions): Promise<
     ...written.files.lines,
   );
   if (!written.mcp.ok || written.files.claudeMem.incomplete) ok = false;
+
+  // After the files: the task runs the launcher they hold.
+  if (signin !== undefined && signinPlan === "register") {
+    try {
+      const done = await out.progress("Registering the sign-in task…", async () =>
+        applySigninStep(paths, signin, options.env),
+      );
+      report.push({ section: "signin", mark: "created", text: done });
+    } catch (error) {
+      report.push({
+        section: "signin",
+        mark: "fail",
+        text: messageOf(error),
+        fix: `${COMMAND} signin on`,
+      });
+      ok = false;
+    }
+  }
 
   if (herdrAccepted) {
     const installed = await out.progress("Installing the latest Herdr GUI…", () =>

@@ -7,7 +7,7 @@
  * inherits it. No restart rule: Task Scheduler never restarts a program that exits with an error,
  * and a second run would open sessions again.
  */
-import { rmSync } from "node:fs";
+import { readFileSync, renameSync, rmSync } from "node:fs";
 import { win32 } from "node:path";
 import { COMMAND } from "../build-info/names";
 import type { CliPaths } from "../cli/paths";
@@ -59,10 +59,9 @@ export function signinTaskAction(input: {
   };
 }
 
-/** Writes the definition and registers it, then keeps the person's yes. */
-export function registerSigninTask(paths: CliPaths, runner: Runner, who: SigninAccount): void {
-  const file = signinFiles(paths.stateDir).task;
-  const xml = renderTaskXml({
+/** The task's definition for this account. */
+export function signinTaskXml(paths: CliPaths, who: SigninAccount): string {
+  return renderTaskXml({
     account: who.account,
     action: signinTaskAction({ ...who, binDir: paths.binDir }),
     comment: [
@@ -74,8 +73,32 @@ export function registerSigninTask(paths: CliPaths, runner: Runner, who: SigninA
     restartOnFailure: null,
     triggers: [{ kind: "logon" }],
   });
-  atomicWrite(file, xml, 0o600);
-  registerWindowsTask(runner, SIGNIN_TASK_NAME, file);
+}
+
+/** The definition the kit last wrote, or null when it wrote none. */
+export function registeredSigninTask(stateDir: string): string | null {
+  try {
+    return readFileSync(signinFiles(stateDir).task, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+/**
+ * Writes the definition and registers it, then keeps the person's yes. The kept file is replaced
+ * only once Task Scheduler took the new one, so it always holds what is registered.
+ */
+export function registerSigninTask(paths: CliPaths, runner: Runner, who: SigninAccount): void {
+  const file = signinFiles(paths.stateDir).task;
+  const next = `${file}.new`;
+  atomicWrite(next, signinTaskXml(paths, who), 0o600);
+  try {
+    registerWindowsTask(runner, SIGNIN_TASK_NAME, next);
+    renameSync(next, file);
+  } finally {
+    rmSync(next, { force: true });
+  }
   writeAnswer(paths.stateDir, "yes");
 }
 
