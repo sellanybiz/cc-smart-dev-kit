@@ -55,6 +55,9 @@ The plans built on it, all drafts: `.claude/plans/2026-12-25-claude-code-2-1-358
   script reached its lead word for word.
 - **A Herdr core started by hand inside a Claude session hands that session's `CLAUDE*` variables**,
   `CLAUDE_PID` with them, to every terminal it opens.
+- **A window closed with the X runs SessionEnd** (an idle session in a console window, closed by the
+  window's own close message), with the reason `other`: the hook started 1.4 s after the close and was cut about 1.3 s later,
+  so a hook that needs longer never finishes there. The Claude process ended by itself.
 
 ## Open: prove on the Windows PC before code rests on it
 
