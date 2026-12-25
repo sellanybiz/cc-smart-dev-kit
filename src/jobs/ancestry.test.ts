@@ -5,12 +5,16 @@
  * Every expected value is written by hand.
  */
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { procPids, readProcFile } from "../machine/proc";
+import { tempDir } from "../testing/temp";
 import {
   cgroupPathFrom,
   commandNameFromStat,
   groupMembers,
   parentPidFromStat,
+  processAncestors,
   processGroupFromStat,
   readProcStat,
 } from "./ancestry";
@@ -111,5 +115,128 @@ describe.if(process.platform === "linux")("the real /proc", () => {
     expect(text).not.toBeNull();
     const path = cgroupPathFrom(text ?? "");
     expect(path === null || path.startsWith("/")).toBe(true);
+  });
+});
+
+/*
+ * Windows. A Claude session (50, started at 100, under terminal 40) ran a script in Git Bash:
+ * the script (sh, 70) kept a parent that has ended (60), and runs bun (80).
+ */
+const CUT: Record<number, number> = { 80: 70, 70: 60, 50: 40 };
+const WHOLE: Record<number, number> = { 80: 70, 70: 50, 50: 40 };
+const STARTED: Record<number, string> = { 40: "50", 50: "100", 70: "200", 80: "300" };
+
+function windows(
+  change: {
+    parents?: Record<number, number>;
+    started?: Record<number, string>;
+    /** The start time Claude Code recorded for 50; null writes no record. */
+    recorded?: string | null;
+    env?: Record<string, string>;
+  } = {},
+) {
+  const { parents = CUT, started = STARTED, recorded = "100" } = change;
+  const dir = tempDir("ancestry");
+  mkdirSync(join(dir, "sessions"));
+  if (recorded !== null) {
+    writeFileSync(
+      join(dir, "sessions", "50.json"),
+      JSON.stringify({ pid: 50, sessionId: "s", cwd: "/work", procStart: recorded }),
+    );
+  }
+  return {
+    env: change.env ?? { CLAUDE_PID: "50" },
+    claudeConfigDir: dir,
+    snapshot: () => (pid: number) => parents[pid] ?? null,
+    startTicks: (pid: number) => started[pid] ?? null,
+    // A process with no start time here has ended.
+    running: (pid: number) => pid in started,
+  };
+}
+
+const noListing = () => {
+  throw new Error("kernel32 answered: no listing");
+};
+const above = (facts: ReturnType<typeof windows>) =>
+  processAncestors(80, "win32", noListing, facts);
+
+describe("the ancestors on Windows", () => {
+  test("a whole chain is read as it is, with or without CLAUDE_PID", () => {
+    expect(above(windows({ parents: WHOLE }))).toEqual([70, 50, 40]);
+    expect(above(windows({ parents: WHOLE, env: {} }))).toEqual([70, 50, 40]);
+  });
+
+  test("a cut chain is joined to the session CLAUDE_PID names, and to its ancestors", () => {
+    expect(above(windows())).toEqual([70, 60, 50, 40]);
+  });
+
+  test("a cut chain stays cut with no CLAUDE_PID, or one that names no process", () => {
+    expect(above(windows({ env: {} }))).toEqual([70, 60]);
+    expect(above(windows({ env: { CLAUDE_PID: "soon" } }))).toEqual([70, 60]);
+  });
+
+  test("CLAUDE_PID is refused when its process has ended", () => {
+    const { 50: _ended, ...left } = STARTED;
+    expect(above(windows({ started: left }))).toEqual([70, 60]);
+  });
+
+  test("CLAUDE_PID is refused when its process has another start time than the record", () => {
+    expect(above(windows({ recorded: "99" }))).toEqual([70, 60]);
+  });
+
+  test("CLAUDE_PID is refused with no session record, or one with no start time", () => {
+    expect(above(windows({ recorded: null }))).toEqual([70, 60]);
+    const facts = windows();
+    writeFileSync(
+      join(facts.claudeConfigDir, "sessions", "50.json"),
+      JSON.stringify({ pid: 50, sessionId: "s", cwd: "/work" }),
+    );
+    expect(above(facts)).toEqual([70, 60]);
+    writeFileSync(join(facts.claudeConfigDir, "sessions", "50.json"), "{half");
+    expect(above(facts)).toEqual([70, 60]);
+  });
+
+  test("CLAUDE_PID is refused when it is younger than the top of the chain", () => {
+    expect(above(windows({ started: { ...STARTED, 50: "250" }, recorded: "250" }))).toEqual([
+      70, 60,
+    ]);
+  });
+
+  test("a whole chain up to the desktop refuses a CLAUDE_PID another terminal left", () => {
+    // 70 is a shell under the desktop (30), which started before any session.
+    const facts = windows({
+      parents: { 80: 70, 70: 30, 30: 20 },
+      started: { ...STARTED, 30: "10" },
+    });
+    expect(above(facts)).toEqual([70, 30, 20]);
+  });
+
+  test("an unreadable start time joins nothing", () => {
+    const unread = (pid: number) => {
+      const facts = windows();
+      return {
+        ...facts,
+        startTicks: (one: number) => (one === pid ? null : facts.startTicks(one)),
+      };
+    };
+    // The top of the chain, then the session's own.
+    expect(above(unread(70))).toEqual([70, 60]);
+    expect(above(unread(50))).toEqual([70, 60]);
+  });
+
+  test("where kernel32 cannot be asked, the chain comes from one listing", () => {
+    let listings = 0;
+    const programs = () => {
+      listings += 1;
+      return Object.entries(WHOLE).map(([pid, parentPid]) => ({
+        pid: Number(pid),
+        parentPid,
+        path: "program",
+      }));
+    };
+    const facts = { ...windows(), snapshot: () => null };
+    expect(processAncestors(80, "win32", programs, facts)).toEqual([70, 50, 40]);
+    expect(listings).toBe(1);
+    expect(processAncestors(80, "win32", () => "unknown", facts)).toEqual([]);
   });
 });

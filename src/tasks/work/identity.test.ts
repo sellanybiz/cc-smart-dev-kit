@@ -187,10 +187,10 @@ function windowsCaller(records: number[], parents: Record<number, number>) {
         procStart: WINDOWS_START,
       }),
     );
-  const asked: number[] = [];
+  let snapshots = 0;
   let listings = 0;
   return {
-    asked,
+    snapshots: () => snapshots,
     listings: () => listings,
     facts: {
       claudeConfigDir: dir,
@@ -198,10 +198,10 @@ function windowsCaller(records: number[], parents: Record<number, number>) {
       ppid: 10,
       platform: "win32" as const,
       running: () => true,
-      startTicks: (): string | null => WINDOWS_START,
-      parentOf: (pid: number) => {
-        asked.push(pid);
-        return parents[pid] ?? null;
+      startTicks: (_pid: number): string | null => WINDOWS_START,
+      snapshot: (): ((pid: number) => number | null) | null => {
+        snapshots += 1;
+        return (pid) => parents[pid] ?? null;
       },
       programs: () => {
         listings += 1;
@@ -216,8 +216,8 @@ function windowsCaller(records: number[], parents: Record<number, number>) {
   };
 }
 
-test("on Windows callerOf walks the whole parent chain, and stops at the first session", () => {
-  const world = windowsCaller([7], { 10: 9, 9: 8, 8: 7, 7: 6, 6: 5 });
+test("on Windows callerOf walks the whole parent chain, from one snapshot", () => {
+  const world = windowsCaller([7], { 20: 10, 10: 9, 9: 8, 8: 7, 7: 6, 6: 5 });
   expect(callerOf(world.facts)).toEqual({
     pid: 7,
     procStart: WINDOWS_START,
@@ -225,40 +225,53 @@ test("on Windows callerOf walks the whole parent chain, and stops at the first s
     cwd: "/work",
     name: "n",
   });
-  expect(world.asked).toEqual([10, 9, 8]);
+  expect(world.snapshots()).toBe(1);
   expect(world.listings()).toBe(0);
 });
 
-test("a parent that is the session asks Windows for no other parent", () => {
-  const world = windowsCaller([10], { 10: 9 });
+test("a parent that is the session asks Windows for no snapshot", () => {
+  const world = windowsCaller([10], { 20: 10, 10: 9 });
   expect(callerOf(world.facts)?.sessionId).toBe("session-10");
-  expect(world.asked).toEqual([]);
+  expect(world.snapshots()).toBe(0);
   expect(world.listings()).toBe(0);
 });
 
-test("an inherited CLAUDE_PID of a session outside the chain is refused", () => {
-  const world = windowsCaller([77], { 10: 9, 9: 8 });
-  expect(callerOf({ ...world.facts, env: { CLAUDE_PID: "77" } })).toBeNull();
-  // No listing: kernel32 answered, the caller is simply under no session.
+test("an inherited CLAUDE_PID of a session outside a whole chain is refused", () => {
+  const world = windowsCaller([77], { 20: 10, 10: 9 });
+  // The top of the chain (9, the desktop) is older than the session.
+  const startTicks = (pid: number) => (pid === 9 ? "1" : WINDOWS_START);
+  expect(callerOf({ ...world.facts, startTicks, env: { CLAUDE_PID: "77" } })).toBeNull();
   expect(world.listings()).toBe(0);
+});
+
+test("a chain cut by Git Bash is joined to the session CLAUDE_PID names", () => {
+  // 10 is the script's shell; its parent (9) has ended.
+  const world = windowsCaller([77], { 20: 10, 10: 9 });
+  const startTicks = (pid: number) => (pid === 77 ? WINDOWS_START : "134091234567899999");
+  const facts = {
+    ...world.facts,
+    startTicks,
+    running: (pid: number) => pid !== 9,
+    env: { CLAUDE_PID: "77" },
+  };
+  expect(callerOf(facts)?.sessionId).toBe("session-77");
 });
 
 test("CLAUDE_PID of an outer session never wins over the nearer one", () => {
   // A nested claude (9) inside an outer one (7) may inherit the outer value.
-  const world = windowsCaller([9, 7], { 10: 9, 9: 8, 8: 7 });
+  const world = windowsCaller([9, 7], { 20: 10, 10: 9, 9: 8, 8: 7 });
   expect(callerOf({ ...world.facts, env: { CLAUDE_PID: "7" } })?.sessionId).toBe("session-9");
 });
 
 test("where kernel32 cannot be asked, one listing gives the whole chain", () => {
-  const world = windowsCaller([7], { 10: 9, 9: 8, 8: 7 });
-  const facts = { ...world.facts, startTicks: () => null };
+  const world = windowsCaller([7], { 20: 10, 10: 9, 9: 8, 8: 7 });
+  const facts = { ...world.facts, snapshot: () => null };
   expect(callerOf(facts)?.sessionId).toBe("session-7");
   expect(world.listings()).toBe(1);
-  expect(world.asked).toEqual([]);
 });
 
 test("a chain that loops ends without a session", () => {
-  const world = windowsCaller([], { 10: 9, 9: 10 });
+  const world = windowsCaller([], { 20: 10, 10: 9, 9: 10 });
   expect(callerOf(world.facts)).toBeNull();
 });
 

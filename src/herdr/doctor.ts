@@ -45,7 +45,9 @@ export function resumeProofOf(
   paths: { stateDir: string; claudeConfigDir: string },
   pid: number = process.pid,
 ): ResumeProof {
-  const ancestors = processAncestors(pid);
+  const ancestors = processAncestors(pid, process.platform, undefined, {
+    claudeConfigDir: paths.claudeConfigDir,
+  });
   return {
     stateDir: paths.stateDir,
     ancestors,
