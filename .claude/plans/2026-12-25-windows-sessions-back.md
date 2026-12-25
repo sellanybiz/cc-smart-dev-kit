@@ -131,7 +131,7 @@ contract rows, and a page of steps for the person's own PC.
 - `src/herdr/command.ts`, `src/herdr/resume.ts`, `src/herdr/hc.ts`, `src/herdr/pane-life.ts`, `src/herdr/doctor.ts`, `src/herdr/launch-argv.ts`, `src/hooks/herdr-resume.ts`, and their tests
 - `src/sessions/open-records.ts`, `src/sessions/command.ts`, `src/sessions/saved-sessions.ts`, `src/hooks/specs/herdr-resume.ts`, `plugin/hooks/hooks.json`, `src/hooks/entries.test.ts`, `src/hooks/matrix.test.ts`
 - `src/signin/`, `src/entries/cli.ts`, `src/cli/setup.ts`, `src/cli/restore.ts`, `src/cli/doctor.ts`
-- `.github/workflows/windows.yml`, `scripts/windows-herdr-proof.ps1`, `docs/`, `README.md`, `CHANGELOG.md`, `.claude/rules/hooks.md`, `.claude/rules/session-start.md`, `.claude/rules/setup-commands.md` (its "the default is no" gets this one exception), `.claude/CLAUDE.md` (the layout row), `plugin/dist/`, the version files
+- `.github/workflows/windows.yml`, `scripts/windows-herdr-proof/`, `docs/`, `README.md`, `CHANGELOG.md`, `.claude/rules/hooks.md`, `.claude/rules/session-start.md`, `.claude/rules/setup-commands.md` (its "the default is no" gets this one exception), `.claude/CLAUDE.md` (the layout row), `plugin/dist/`, the version files
 
 ## Phases
 
@@ -197,7 +197,7 @@ only after start and resume work on Windows, which is most of this plan.
 ## How we prove it
 
 - Tests for each piece, run on Linux with fakes and on the Windows CI job for real.
-- `scripts/windows-herdr-proof.ps1` in the Windows CI job: a real Herdr install, the kit's real
+- `scripts/windows-herdr-proof/` in the Windows CI job: a real Herdr install, the kit's real
   start command and hook with a stand-in for `claude`, two stops and starts, the same sessions back.
 - With the person, on their PC: a Herdr session and two plain ones, a restart, a hard power-off, a
   shutdown overnight; then `signin off`.
