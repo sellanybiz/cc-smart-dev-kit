@@ -250,7 +250,11 @@ function projectRecords(
  * The `launch` options that give a resumed session the route it had (`had`), where a plain
  * `claude` would take `plain`; none when both agree. Null when no option can: another address.
  */
-function launchRoute(had: string | null, plain: string | null, routerUrl: string): string[] | null {
+export function launchRoute(
+  had: string | null,
+  plain: string | null,
+  routerUrl: string,
+): string[] | null {
   const was = urlMeaning(had, routerUrl);
   const is = urlMeaning(plain, routerUrl);
   const anthropic = (state: string) => state === "default" || state === "off";
@@ -345,11 +349,17 @@ export function markOpened(stateDir: string, id: string, now: number): void {
  * is the variable hc's client reads). A socket that is gone is a core that is down, and hc is not
  * run: it starts a stopped core, and a read of the sessions must not.
  */
-export function hcOnSocket(socket: string): HcRunner {
+export function hcOnSocket(
+  socket: string,
+  env: Record<string, string | undefined> = process.env,
+  runnerWith: typeof hcRunnerWith = hcRunnerWith,
+  platform: NodeJS.Platform = process.platform,
+): HcRunner {
+  const on = runnerWith({ ...env, HC_SOCKET: socket });
   return (args, opts) => {
-    if (coreStopped(socket))
+    if (coreStopped(socket, platform, on))
       throw new HcError("unreachable", `The core at ${socket} is not running.`);
-    return hcRunnerWith({ ...process.env, HC_SOCKET: socket })(args, opts);
+    return on(args, opts);
   };
 }
 
@@ -435,7 +445,7 @@ function isLinkedChild(record: ResumeRecord, answered: Record<string, string>): 
  * core has not brought back for `PIN_HOURS` is no longer listed. The record's own age is no
  * measure: a lead's record is written only when its session starts or its agents change.
  */
-function readHerdr(
+export function readHerdr(
   records: readonly ResumeRecord[],
   candidates: ReadonlySet<string>,
   hcOn: (socket: string) => HcRunner,

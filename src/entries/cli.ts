@@ -64,6 +64,7 @@ import { pluginFolderBeside } from "../setup/bun-config";
 import { instructionsFolder } from "../setup/instructions";
 import { MAX_SUBAGENTS_FLAG, parseMaxSubagents } from "../setup/max-subagents";
 import { NO_RETRY_WATCHDOG_FLAG, RETRY_WATCHDOG_FLAG } from "../setup/retry-watchdog";
+import { realRunDeps, runSignin } from "../signin/command";
 import { runUser } from "../user-away/command";
 import { runWorkflow } from "../workflow/commands";
 import { runWorktrees } from "../worktrees/command";
@@ -765,6 +766,14 @@ async function main(argv: string[]): Promise<number> {
         },
       );
     }
+    case "signin":
+      return runSignin(paths, rest, {
+        platform: process.platform,
+        env: process.env,
+        account,
+        runner,
+        run: realRunDeps(process.env),
+      });
     case "worktrees": {
       const removeAt = rest.indexOf("--remove");
       const removeTarget = removeAt === -1 ? null : (rest[removeAt + 1] ?? "");

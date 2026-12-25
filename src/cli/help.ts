@@ -38,6 +38,7 @@ import {
   RETRY_WATCHDOG_ENV,
   RETRY_WATCHDOG_FLAG,
 } from "../setup/retry-watchdog";
+import { SIGNIN_USAGE } from "../signin/words";
 import { TASK_USAGE } from "../tasks/command";
 import { USER_USAGE } from "../user-away/words";
 import { WORKFLOW_USAGE } from "../workflow/commands";
@@ -328,6 +329,7 @@ export const COMMAND_HELP: readonly CommandHelp[] = [
   { name: "migrate", listed: "more", help: MIGRATE_HELP },
   { name: "launch", listed: "more", help: LAUNCH_USAGE },
   { name: "sessions", listed: "more", help: SESSIONS_HELP },
+  { name: "signin", listed: "more", help: SIGNIN_USAGE },
   { name: "worktrees", listed: "more", help: WORKTREES_HELP },
   { name: "usage", listed: "more", help: USAGE_HELP },
   { name: "report", listed: "more", help: REPORT_USAGE },
