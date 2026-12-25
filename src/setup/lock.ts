@@ -25,6 +25,9 @@ const LOCK_FILE = "lock";
 /** The claim a run holds while it removes a stale lock, so two runs never both remove one. */
 const TAKEOVER_SUFFIX = ".takeover";
 
+/** What marks a start time Windows read: `win:<ticks>`. Values of two systems never compare. */
+export const WINDOWS_START_PREFIX = "win:";
+
 /** A process that holds something: a lock, or a job's lease (`src/jobs/`). */
 export interface ProcessHolder {
   pid: number;
@@ -115,9 +118,9 @@ export function processStartTime(
   ticksOf: (pid: number) => string | null = startTicks,
 ): string | null {
   // Windows first: it has neither /proc nor ps, and kernel32 answers without starting a program.
-  if (like === undefined || like.startsWith("win:")) {
+  if (like === undefined || like.startsWith(WINDOWS_START_PREFIX)) {
     const ticks = ticksOf(pid);
-    if (ticks !== null) return `win:${ticks}`;
+    if (ticks !== null) return `${WINDOWS_START_PREFIX}${ticks}`;
   }
   if (like === undefined || like.startsWith("proc:")) {
     const proc = procStartTime(pid);

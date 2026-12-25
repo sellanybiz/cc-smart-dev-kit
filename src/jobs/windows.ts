@@ -32,7 +32,12 @@
 
 import { spawnSync } from "node:child_process";
 import { startTicks } from "../machine/windows-process";
-import { currentHolder, processStartTime, type StartTimeReader } from "../setup/lock";
+import {
+  currentHolder,
+  processStartTime,
+  type StartTimeReader,
+  WINDOWS_START_PREFIX,
+} from "../setup/lock";
 
 /**
  * How long one PowerShell or `taskkill` call may take. Both answer in a moment on a
@@ -40,9 +45,6 @@ import { currentHolder, processStartTime, type StartTimeReader } from "../setup/
  * or a stop.
  */
 const WINDOWS_CALL_TIMEOUT_MS = 10_000;
-
-/** What marks a start time Windows read: `win:<ticks>`. Values of two systems never compare. */
-export const WINDOWS_START_PREFIX = "win:";
 
 /** What the queue asks of Windows: the calls it needs. Replaced in the tests. */
 export interface WindowsFacts {

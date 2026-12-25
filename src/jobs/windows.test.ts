@@ -8,14 +8,13 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { hostname } from "node:os";
 import { startTicks } from "../machine/windows-process";
-import { processStartTime } from "../setup/lock";
+import { processStartTime, WINDOWS_START_PREFIX } from "../setup/lock";
 import {
   endJobTree,
   leaseHolder,
   processIsGone,
   realWindowsFacts,
   startTimeReader,
-  WINDOWS_START_PREFIX,
   type WindowsFacts,
   windowsStartTicks,
   windowsStartTime,

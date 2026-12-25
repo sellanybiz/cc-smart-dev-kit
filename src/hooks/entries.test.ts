@@ -491,7 +491,8 @@ describe("the hook bundles, built as Claude Code runs them", () => {
     // tail) and the background tasks of a Stop, no parser.
     "herdr-resume": 61_800,
     // job-route holds no zod module: its chain was cut (`jobs/kind-defaults`, `workflow/merge`).
-    "job-route": 176_000,
+    // 177.3 KB measured: the Windows start-time reader (`machine/windows-process.ts`) came in.
+    "job-route": 178_500,
     "keep-going": 350_000,
     // 10 KB: it imports no spec and no frame, only the hook's own few modules.
     "playwright-output": 12_000,
