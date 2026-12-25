@@ -136,47 +136,55 @@ export function startTicks(pid: number, load: Kernel32Source = realKernel32): st
   }
 }
 
-/** The parent pid Windows recorded for `pid`, from a snapshot of every process. */
-function recordedParent(kernel: Kernel32, pid: number): number | null {
+/** The parent pid Windows recorded for each process, from one snapshot; null when it gives none. */
+function recordedParents(kernel: Kernel32): Map<number, number> | null {
   const snapshot = kernel.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
   if (snapshot === INVALID_HANDLE) return null;
   try {
     const bytes = new Uint8Array(ENTRY_BYTES);
     const entry = new DataView(bytes.buffer);
     entry.setUint32(0, ENTRY_BYTES, true);
+    const parents = new Map<number, number>();
     for (
       let more = kernel.Process32FirstW(snapshot, bytes);
       more;
       more = kernel.Process32NextW(snapshot, bytes)
     ) {
-      if (entry.getUint32(ENTRY_PID, true) === pid) {
-        return entry.getUint32(ENTRY_PARENT_PID, true) || null;
-      }
+      parents.set(entry.getUint32(ENTRY_PID, true), entry.getUint32(ENTRY_PARENT_PID, true));
     }
-    return null;
+    return parents.size === 0 ? null : parents;
   } finally {
     kernel.CloseHandle(snapshot);
   }
 }
 
 /**
- * The process that made `pid`, or `null` when it cannot be told. Windows keeps the number
- * after the parent ends and then gives it to a new process: a "parent" that started after
- * its child is that newer process, so it is no parent.
+ * Which process made each process, from one snapshot taken now, so a whole chain costs one.
+ * The answer is `null` for a parent that cannot be told. Windows keeps the number after the
+ * parent ends and then gives it to a new process: a "parent" that started after its child is
+ * that newer process, so it is no parent. No reader at all where Windows cannot be asked.
  */
-export function parentOf(pid: number, load: Kernel32Source = realKernel32): number | null {
+export function parentReader(
+  load: Kernel32Source = realKernel32,
+): ((pid: number) => number | null) | null {
   const kernel = load();
   if (kernel === null) return null;
+  let recorded: Map<number, number> | null;
   try {
-    const parent = recordedParent(kernel, pid);
-    if (parent === null) return null;
+    recorded = recordedParents(kernel);
+  } catch {
+    return null;
+  }
+  if (recorded === null) return null;
+  const parents = recorded;
+  return (pid) => {
+    const parent = parents.get(pid);
+    if (parent === undefined || parent === 0) return null;
     const child = startTicks(pid, load);
     const older = startTicks(parent, load);
     if (child !== null && older !== null && BigInt(older) > BigInt(child)) return null;
     return parent;
-  } catch {
-    return null;
-  }
+  };
 }
 
 /** Writes `text` to the console this process is attached to, escape sequences acted on. */

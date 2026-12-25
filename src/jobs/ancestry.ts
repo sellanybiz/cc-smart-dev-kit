@@ -18,7 +18,11 @@
  * through `cc-smart-dev-kit job run` (docs/jobs.md § Limits).
  */
 
+import { cliPaths } from "../cli/paths";
+import { sessionPid } from "../hooks/session-pid";
+import { isRunning, sessionIdentityProved, sessionRecordOf } from "../hooks/sessions";
 import { procPids, readProcFile, statFieldsAfterName } from "../machine/proc";
+import { parentReader, startTicks } from "../machine/windows-process";
 import { type RunningProgram, runningPrograms } from "../worktrees/machine-facts";
 
 /** The text of `/proc/<pid>/stat`, or null when that process is gone or unreadable. */
@@ -80,20 +84,80 @@ export function ancestorPids(pid: number, readStat: StatReader): number[] {
   });
 }
 
+/** What the Windows walk asks; tests fake it. */
+export interface WindowsAncestry {
+  env?: Record<string, string | undefined>;
+  claudeConfigDir?: string;
+  /** The parents, from one snapshot (`parentReader`); null where kernel32 cannot be asked. */
+  snapshot?: () => ParentReader | null;
+  startTicks?: (pid: number) => string | null;
+  running?: (pid: number) => boolean;
+}
+
 /**
- * Every ancestor of `pid`, nearest first: from `/proc` on Linux, from the process list
- * (`runningPrograms`) elsewhere. An unreadable process list gives none.
+ * The session process `CLAUDE_PID` names, when the chain lost its link to it: Git Bash's fork
+ * and exec can leave a script with a parent that has already ended. The value is inherited, so
+ * it counts only when that process is proved to be the session it names (a live record whose
+ * start time matches) and is older than the highest process the chain still reaches. A whole
+ * chain ends at the desktop, older than any session, so another terminal's value is refused.
+ * Anything unreadable refuses.
+ */
+function cutOffSession(chain: readonly number[], facts: WindowsAncestry): number | null {
+  const env = facts.env ?? process.env;
+  // 0: no parent stands in for a missing value.
+  const claude = sessionPid(env, 0);
+  if (claude === null || chain.includes(claude)) return null;
+  const running = facts.running ?? isRunning;
+  const session = {
+    platform: "win32" as const,
+    startTicks: facts.startTicks ?? startTicks,
+    running,
+  };
+  const top = chain.findLast((one) => running(one));
+  const topStart = top === undefined ? null : session.startTicks(top);
+  if (topStart === null) return null;
+  try {
+    const dir = facts.claudeConfigDir ?? cliPaths(env).claudeConfigDir;
+    const record = sessionRecordOf(dir, claude, session);
+    return record?.procStart !== undefined &&
+      sessionIdentityProved(record, session) &&
+      BigInt(topStart) > BigInt(record.procStart)
+      ? claude
+      : null;
+  } catch {
+    // A record that cannot be read proves nothing.
+    return null;
+  }
+}
+
+/** The parents from one listing of the running processes; null when it cannot be read. */
+function listedParents(programs: () => "unknown" | RunningProgram[]): ParentReader | null {
+  const rows = programs();
+  if (rows === "unknown") return null;
+  const parents = new Map(rows.map((p) => [p.pid, p.parentPid]));
+  return (pid) => parents.get(pid) ?? null;
+}
+
+/**
+ * Every ancestor of `pid`, nearest first: from `/proc` on Linux, from kernel32 on Windows, from
+ * the process list (`runningPrograms`) on macOS and where kernel32 cannot be asked. An
+ * unreadable process list gives none. On Windows a chain cut below the Claude session is joined
+ * to it (`cutOffSession`).
  */
 export function processAncestors(
   pid: number,
   platform: NodeJS.Platform = process.platform,
   programs: () => "unknown" | RunningProgram[] = runningPrograms,
+  windows: WindowsAncestry = {},
 ): number[] {
   if (platform === "linux") return ancestorPids(pid, readProcStat);
-  const rows = programs();
-  if (rows === "unknown") return [];
-  const parents = new Map(rows.map((p) => [p.pid, p.parentPid]));
-  return ancestorsBy(pid, (p) => parents.get(p) ?? null);
+  const native = platform === "win32" ? (windows.snapshot ?? parentReader)() : null;
+  const parents = native ?? listedParents(programs);
+  if (parents === null) return [];
+  const ancestors = ancestorsBy(pid, parents);
+  if (platform !== "win32") return ancestors;
+  const claude = cutOffSession([pid, ...ancestors], windows);
+  return claude === null ? ancestors : [...ancestors, claude, ...ancestorsBy(claude, parents)];
 }
 
 export interface NestingFacts {
