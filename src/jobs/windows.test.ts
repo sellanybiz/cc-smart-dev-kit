@@ -1,17 +1,19 @@
 /**
- * The Windows side of the queue (`windows.ts`): a process's start time through PowerShell
- * (one call per check, `win:<ticks>`), the fail-safe that keeps a holder nobody can judge,
+ * The Windows side of the queue (`windows.ts`): a process's start time from kernel32, with
+ * PowerShell when that gives none (`win:<ticks>`), the fail-safe that keeps a holder nobody can judge,
  * the platform-aware reader the lease store uses, and ending a job's process tree with
  * `taskkill`. No test starts PowerShell, `taskkill` or a real Windows process: the facts
  * are fakes, and the only real children are `sleep`s on this machine.
  */
 import { describe, expect, spyOn, test } from "bun:test";
 import { hostname } from "node:os";
+import { startTicks } from "../machine/windows-process";
 import { processStartTime } from "../setup/lock";
 import {
   endJobTree,
   leaseHolder,
   processIsGone,
+  realWindowsFacts,
   startTimeReader,
   WINDOWS_START_PREFIX,
   type WindowsFacts,
@@ -120,6 +122,28 @@ describe("a process's start time on Windows", () => {
       expect(windowsStartTime(4242, like, windows)).toBe(like);
     }
     expect(asked).toEqual([]); // and no PowerShell call is wasted on it
+  });
+});
+
+describe("kernel32 answers first", () => {
+  test("its number is the lease's value, and PowerShell is not asked", () => {
+    const { windows, asked } = facts({ 4242: "1000" });
+    const native = { ...windows, startTicks: () => "134426892523052508" };
+    expect(windowsStartTime(4242, undefined, native)).toBe(
+      `${WINDOWS_START_PREFIX}134426892523052508`,
+    );
+    expect(asked).toEqual([]);
+  });
+
+  test("no answer from it asks PowerShell, as before", () => {
+    const { windows, asked } = facts({ 4242: "1000" });
+    const native = { ...windows, startTicks: () => null };
+    expect(windowsStartTime(4242, undefined, native)).toBe(`${WINDOWS_START_PREFIX}1000`);
+    expect(asked).toEqual([START_TIME_SCRIPT(4242)]);
+  });
+
+  test("the real facts hold the kernel32 reader", () => {
+    expect(realWindowsFacts.startTicks).toBe(startTicks);
   });
 });
 

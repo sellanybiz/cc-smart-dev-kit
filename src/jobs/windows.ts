@@ -1,16 +1,17 @@
 /**
  * The Windows side of the queue: what Linux and macOS read from `/proc`, from `ps` and
- * from process groups, Windows answers through PowerShell and `taskkill`.
+ * from process groups, Windows answers through kernel32, PowerShell and `taskkill`.
  *
  * WHY
  *   A lease names its holder — a pid, that process's start time, this host, a pid
  *   namespace (`src/setup/lock.ts`) — and `job run` watches the job's processes while it
  *   ends. Windows has no `/proc` and no signals:
  *
- *   - **A process's start time** comes from PowerShell, one call per check:
- *     `(Get-Process -Id <pid>).StartTime.ToFileTimeUtc()` — the kernel's own creation
- *     time. The lease stores it as `win:<ticks>`: the same text for the same process,
- *     another text for another process that took the pid (the pid was reused).
+ *   - **A process's start time** is the kernel's own creation time, asked of kernel32
+ *     (`src/machine/windows-process.ts`) and, when that gives no answer, of PowerShell:
+ *     `(Get-Process -Id <pid>).StartTime.ToFileTimeUtc()`. Both print the same number. The
+ *     lease stores it as `win:<ticks>`: the same text for the same process, another text
+ *     for another process that took the pid (the pid was reused).
  *   - **Liveness** is `process.kill(pid, 0)`, Node's platform-independent existence test:
  *     it sends nothing, also on Windows, and throws when the process is gone.
  *   - **Stopping a job** is ending its process tree (`taskkill /PID <pid> /T /F`). Windows
@@ -18,18 +19,19 @@
  *     SIGTERM and SIGKILL), and the tree is where a job's memory lives: its workers too.
  *
  * FAIL SAFE: never run a job on top of memory someone may still hold
- *   A start time that cannot be read (no PowerShell, or a process it may not open) does
- *   NOT mean the holder is gone: the recorded value is handed back, so the holder counts
+ *   A start time that cannot be read (no answer from either, or a process they may not
+ *   open) does NOT mean the holder is gone: the recorded value is handed back, so the holder counts
  *   as alive and a waiting job keeps waiting. A dead pid is still judged dead at once:
  *   `process.kill(pid, 0)` answers that without PowerShell. (A pid reused inside one
  *   Windows clock tick — about 16 ms — could still look like the same process; that
  *   mistake makes a job wait, never run on top.)
  *
  * Everything here takes its facts as an argument (`WindowsFacts`), so the tests inject a
- * fake PowerShell and a fake `taskkill`, and no test starts one.
+ * fake kernel32 answer, a fake PowerShell and a fake `taskkill`, and no test starts one.
  */
 
 import { spawnSync } from "node:child_process";
+import { startTicks } from "../machine/windows-process";
 import { currentHolder, processStartTime, type StartTimeReader } from "../setup/lock";
 
 /**
@@ -42,8 +44,10 @@ const WINDOWS_CALL_TIMEOUT_MS = 10_000;
 /** What marks a start time Windows read: `win:<ticks>`. Values of two systems never compare. */
 export const WINDOWS_START_PREFIX = "win:";
 
-/** What the queue asks of Windows: the two calls it needs. Replaced in the tests. */
+/** What the queue asks of Windows: the calls it needs. Replaced in the tests. */
 export interface WindowsFacts {
+  /** The start time from kernel32, in under a millisecond; none or null asks PowerShell. */
+  startTicks?: (pid: number) => string | null;
   /** One PowerShell call: its stdout when it exited 0, else null. */
   powershell: (script: string) => string | null;
   /** `taskkill`'s exit code: 0 ended the tree, 128 it was already gone, -1 it did not run. */
@@ -65,6 +69,7 @@ function exitCode(argv: readonly [string, ...string[]]): number {
 }
 
 export const realWindowsFacts: WindowsFacts = {
+  startTicks,
   powershell: (script) => {
     const run = spawnSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], {
       stdio: ["ignore", "pipe", "ignore"],
@@ -82,6 +87,8 @@ function startTimeScript(pid: number): string {
 
 /** A Windows process's start time, in ticks, or null when it cannot be read. */
 export function windowsStartTicks(pid: number, facts: WindowsFacts): string | null {
+  const native = facts.startTicks?.(pid);
+  if (native != null) return native;
   const ticks = facts.powershell(startTimeScript(pid))?.trim() ?? "";
   return /^\d+$/.test(ticks) ? ticks : null;
 }
@@ -113,7 +120,7 @@ export function startTimeReader(
 
 /**
  * What a lease records as its holder: this process (pid, host, pid namespace), with its
- * start time — `/proc` or `ps` where there is one, PowerShell on Windows.
+ * start time — `/proc` or `ps` where there is one, Windows' own creation time there.
  */
 export function leaseHolder(
   platform: NodeJS.Platform,
