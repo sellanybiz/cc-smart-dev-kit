@@ -37,7 +37,8 @@ The plans built on it, all drafts: `.claude/plans/2026-12-25-claude-code-2-1-358
   process's creation time in FILETIME units (100 ns since 1601), as a decimal string; it equals
   `startedAt`. There is no `procStartFt`. It also holds `kind`, `entrypoint`, `status` and
   `pidDomain` (`win32:<host>`). `GetProcessTimes` gives the same number, so no conversion is needed.
-  The worktree lock reason is still open.
+- **Open point 2, the lock reason:** an agent worktree's lock reads `claude agent agent-<id> (pid <pid>)`,
+  with no start time. A reused pid shows only when its process started after the lock file was written.
 
 ## Open: prove on the Windows PC before code rests on it
 

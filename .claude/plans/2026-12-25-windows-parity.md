@@ -27,9 +27,10 @@ fixes them and makes the Windows CI job run the whole test suite, so it stays tr
 **1. `worktrees`.** `mountPoints` answers for Windows: a folder mounted inside a worktree is a
 reparse point, found by walking the folder's own links; a volume mount or a junction that leads
 outside keeps the worktree. `lockPlatform` accepts Windows: a lock whose process is gone, or whose
-pid now has another start time (`windows-process.ts`), is released, and `--remove` works for the
+pid now belongs to a process that started after the lock was written (`windows-process.ts`; the lock
+itself holds only the pid there, proved), is released, and `--remove` works for the
 session that owns the worktree. `src/worktrees/agent-lock.ts` builds `proc:<start>` itself and reads
-parents from `/proc`: it takes the platform's reader too, and `claude.exe` counts as `claude`. A live run first records what Claude Code writes in a lock there.
+parents from `/proc`: it takes the platform's reader too, and `claude.exe` counts as `claude`.
 
 **2. `jobs`.** A job starts without its own console window on Windows (`detached` off,
 `windowsHide` on; the tree is still ended with `taskkill`). On Windows a nested `job run` is known by its
