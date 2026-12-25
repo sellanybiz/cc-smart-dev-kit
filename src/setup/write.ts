@@ -35,6 +35,17 @@ const CHANGED_FILE = "changed.json";
 /** How many symlinks realTarget follows before it gives up (a loop). */
 const MAX_LINKS = 40;
 
+/** The waits before each new try of a rename Windows refused, in ms: 630 in all. */
+const RENAME_RETRY_MS = [10, 20, 40, 80, 160, 320];
+/** What Windows answers while the target is held open. */
+const RENAME_HELD = new Set(["EPERM", "EACCES", "EBUSY"]);
+
+/** The rename and the platform it runs on; tests fake them. */
+export interface RenameFacts {
+  platform?: NodeJS.Platform;
+  rename?: (from: string, to: string) => void;
+}
+
 /** A UTC stamp that sorts by time as text: 20261015T143005123Z. */
 export function utcStamp(date = new Date()): string {
   return date.toISOString().replace(/[-:.]/g, "");
@@ -101,6 +112,26 @@ function writeTemp(file: string, content: string, mode: number): string {
 }
 
 /**
+ * Renames `from` over `to`. Windows cannot replace a file another process holds open (a second
+ * hook reading the record, a virus scanner), so there a refusal is normal and passes in
+ * moments: it is tried again, for a bounded time, then the error stands.
+ */
+function renameOver(from: string, to: string, facts: RenameFacts): void {
+  const rename = facts.rename ?? renameSync;
+  const waits = (facts.platform ?? process.platform) === "win32" ? RENAME_RETRY_MS : [];
+  for (const wait of waits) {
+    try {
+      rename(from, to);
+      return;
+    } catch (error) {
+      if (!RENAME_HELD.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      Bun.sleepSync(wait);
+    }
+  }
+  rename(from, to);
+}
+
+/**
  * Writes `content` to `file` atomically: a temp file in the same folder, fsync, then rename.
  * A reader sees the old file or the new one, never half of one.
  *
@@ -112,11 +143,12 @@ export function atomicWrite(
   content: string,
   mode: number,
   beforeRename?: () => void,
+  facts: RenameFacts = {},
 ): void {
   const temp = writeTemp(file, content, mode);
   try {
     beforeRename?.();
-    renameSync(temp, file);
+    renameOver(temp, file, facts);
   } catch (error) {
     if (existsSync(temp)) unlinkSync(temp);
     throw error;
