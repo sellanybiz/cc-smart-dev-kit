@@ -20,6 +20,7 @@
  * machine started were closed by the shutdown (`docs/windows-setup.md` says what that costs).
  */
 
+import { KIT_HERDR_CHILD, RESUME_PROMPT_ENV, RESUME_TURN_ENV } from "../herdr/resume";
 import { shellWord } from "../shell/quote";
 import { worktreesFolder } from "../worktrees/paths";
 
@@ -269,6 +270,58 @@ export function windowsTerminalCommand(
 ): null | string[] {
   if (!isSessionId(session.id)) return null;
   return ["wt.exe", "-d", mainCheckout, "cmd", "/k", words.join(" ")];
+}
+
+/**
+ * What a Claude Code session, or a Herdr terminal, sets for the programs it starts. A list, not
+ * a `CLAUDE_CODE_` prefix: a person sets many of those names (`CLAUDE_CODE_USE_BEDROCK`).
+ */
+const SESSION_VARIABLES: readonly string[] = [
+  "CLAUDECODE",
+  "CLAUDE_CODE_BRIDGE_SESSION_ID",
+  "CLAUDE_CODE_CHILD_NOTES_DIR",
+  "CLAUDE_CODE_CHILD_SESSION",
+  "CLAUDE_CODE_ENTRYPOINT",
+  "CLAUDE_CODE_EXECPATH",
+  "CLAUDE_CODE_MESSAGING_SOCKET",
+  "CLAUDE_CODE_MESSAGING_TOKEN",
+  "CLAUDE_CODE_SESSION_ATTENDED",
+  "CLAUDE_CODE_SESSION_ID",
+  "CLAUDE_CODE_SESSION_KIND",
+  "CLAUDE_CODE_SSE_PORT",
+  "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
+  "CLAUDE_EFFORT",
+  "CLAUDE_ENV_FILE",
+  "CLAUDE_PID",
+  "CLAUDE_PLUGIN_DATA",
+  "CLAUDE_PLUGIN_ROOT",
+  "CLAUDE_PROJECT_DIR",
+  "HC_SCOPE",
+  "HC_TERMINAL_ID",
+  "HC_TERMINAL_SOCKET",
+  KIT_HERDR_CHILD,
+  "OSC7577_TOKEN",
+];
+/** A person may set these; inside a session they hold that session's own route and resume. */
+const SET_BY_THE_SESSION_INSIDE_ONE: readonly string[] = [
+  "ANTHROPIC_BASE_URL",
+  RESUME_PROMPT_ENV,
+  RESUME_TURN_ENV,
+];
+
+/**
+ * The environment a window that resumes a session is started with: `env` without the variables
+ * of the session or terminal that opens it. Similar to
+ * `src/hooks/herdr-resume.ts:withoutResumeVariables`; not shared yet: that one keeps a token
+ * from a program the hook starts, this one starts a new session (code-structure § 5).
+ */
+export function withoutSessionVariables(
+  env: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+  const kept = { ...env };
+  for (const name of SESSION_VARIABLES) delete kept[name];
+  if (env.CLAUDECODE) for (const name of SET_BY_THE_SESSION_INSIDE_ONE) delete kept[name];
+  return kept;
 }
 
 /** Where `--open` brings sessions back: XFCE Terminal or Windows Terminal windows, or nowhere. */

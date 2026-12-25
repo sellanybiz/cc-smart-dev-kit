@@ -26,6 +26,8 @@ const TWO = "66666666-7777-8888-9999-000000000000";
 /** 2026-01-01T00:00:00Z, and the same moment as a Windows FILETIME. */
 const MIDNIGHT = 1_767_225_600_000;
 const MIDNIGHT_FILETIME = "134116992000000000";
+/** Eleven hours after `MIDNIGHT`, as a Windows FILETIME. */
+const ELEVEN_FILETIME = "134117388000000000";
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
@@ -157,19 +159,48 @@ describe("the sweep", () => {
     };
   }
   const sweep = (stateDir: string, known: SweepFacts) => sweepOpenRecords(stateDir, known, 1000);
-  const ended = { at: NOW, reason: "gone", shutdown: false };
+  /** A first sighting: gone, with nothing yet known of a shutdown. */
+  const seen = { at: NOW, reason: "gone", shutdown: null };
+  const own = (over: Partial<SweepFacts> = {}) =>
+    facts({ 7: MIDNIGHT_FILETIME }, { ownPid: 7, ...over });
 
-  test("Windows: the calling session ran before the record was last written, so its end is the person's", async () => {
+  test("Windows: the first sighting marks a record gone, and leaves open whether a shutdown did it", async () => {
     const stateDir = await stateWith(record());
-    await sweep(stateDir, facts({ 7: MIDNIGHT_FILETIME }, { ownPid: 7 }));
-    expect(readOpenRecord(stateDir, ONE)?.end).toEqual(ended);
+    await sweep(stateDir, own());
+    expect(readOpenRecord(stateDir, ONE)?.end).toEqual(seen);
+  });
+
+  test("Windows: a sweep 60 s later, the PC still on, confirms the person closed it", async () => {
+    const stateDir = await stateWith(record());
+    await sweep(stateDir, own());
+    await sweep(stateDir, own({ now: NOW + 60_000 }));
+    expect(readOpenRecord(stateDir, ONE)?.end).toEqual({
+      at: NOW,
+      reason: "gone",
+      shutdown: false,
+    });
+  });
+
+  test("Windows: 59 s later it is not confirmed yet", async () => {
+    const stateDir = await stateWith(record());
+    await sweep(stateDir, own());
+    await sweep(stateDir, own({ now: NOW + 59_000 }));
+    expect(readOpenRecord(stateDir, ONE)?.end).toEqual(seen);
+  });
+
+  test("Windows: a restart between the two sightings keeps the session coming back", async () => {
+    const stateDir = await stateWith(record());
+    await sweep(stateDir, own());
+    // The only process that runs now started after the sighting.
+    await sweep(stateDir, facts({ 8: ELEVEN_FILETIME }, { ownPid: 8, now: NOW + 2 * HOUR }));
+    expect(readOpenRecord(stateDir, ONE)?.end).toEqual(seen);
   });
 
   test("Windows: another open record that still runs proves it too", async () => {
     const other = record({ sessionId: TWO, pid: 200 });
     const stateDir = await stateWith(record(), other);
     await sweep(stateDir, facts({ 200: MIDNIGHT_FILETIME }));
-    expect(readOpenRecord(stateDir, ONE)?.end).toEqual(ended);
+    expect(readOpenRecord(stateDir, ONE)?.end).toEqual(seen);
     expect(readOpenRecord(stateDir, TWO)).toEqual(other);
   });
 
@@ -177,10 +208,8 @@ describe("the sweep", () => {
     // Fast Startup: the uptime says the PC never stopped, and it did.
     const before = record({ at: MIDNIGHT - HOUR });
     const stateDir = await stateWith(before);
-    await sweep(
-      stateDir,
-      facts({ 7: MIDNIGHT_FILETIME }, { ownPid: 7, uptimeSeconds: 10 * 24 * 3600 }),
-    );
+    await sweep(stateDir, own({ uptimeSeconds: 10 * 24 * 3600 }));
+    await sweep(stateDir, own({ uptimeSeconds: 10 * 24 * 3600, now: NOW + 60_000 }));
     expect(readOpenRecord(stateDir, ONE)).toEqual(before);
   });
 
@@ -196,15 +225,39 @@ describe("the sweep", () => {
       record({ sessionId: TWO, pid: 200, at: NOW - 3 * HOUR }),
     );
     await sweep(stateDir, facts({}, { platform: "linux", uptimeSeconds: 2 * 3600 }));
-    expect(readOpenRecord(stateDir, ONE)?.end).toEqual(ended);
+    expect(readOpenRecord(stateDir, ONE)?.end).toEqual(seen);
     expect(readOpenRecord(stateDir, TWO)?.end).toBeNull();
   });
 
-  test("an end already written is left alone", async () => {
-    const shutdown = record({ end: { at: MIDNIGHT + 7 * HOUR, reason: "other", shutdown: true } });
-    const stateDir = await stateWith(shutdown);
-    await sweep(stateDir, facts({ 7: MIDNIGHT_FILETIME }, { ownPid: 7 }));
-    expect(readOpenRecord(stateDir, ONE)).toEqual(shutdown);
+  test("Linux and macOS: the files decide between the two sightings, then it is closed", async () => {
+    const stateDir = await stateWith(record({ at: NOW - HOUR }));
+    const linux = { platform: "linux" as const, uptimeSeconds: 2 * 3600 };
+    const says = () => returnOf(readOpenRecord(stateDir, ONE) ?? record(), "linux");
+    await sweep(stateDir, facts({}, linux));
+    expect(says()).toBe("guess");
+    await sweep(stateDir, facts({}, { ...linux, now: NOW + 60_000 }));
+    expect(says()).toBe("closed");
+  });
+
+  test("Linux and macOS: a record from before the start still comes back, as with no sweep", async () => {
+    const before = record({ at: NOW - 3 * HOUR });
+    const stateDir = await stateWith(before);
+    const linux = { platform: "linux" as const, uptimeSeconds: 2 * 3600 };
+    await sweep(stateDir, facts({}, linux));
+    await sweep(stateDir, facts({}, { ...linux, now: NOW + 60_000 }));
+    expect(readOpenRecord(stateDir, ONE)).toEqual(before);
+    expect(returnOf(before, "linux")).toBe("back");
+  });
+
+  test.each([
+    ["a shutdown's end", true],
+    ["a SessionEnd cut off before its answer", null],
+  ])("an end SessionEnd wrote is never changed: %s", async (_name, shutdown) => {
+    const written = record({ end: { at: MIDNIGHT + 7 * HOUR, reason: "other", shutdown } });
+    const stateDir = await stateWith(written);
+    await sweep(stateDir, own());
+    await sweep(stateDir, own({ now: NOW + 60_000 }));
+    expect(readOpenRecord(stateDir, ONE)).toEqual(written);
   });
 
   test("a gone process's record goes after 14 days; a running one's stays however old", async () => {

@@ -751,9 +751,10 @@ async function main(argv: string[]): Promise<number> {
           now: Date.now(),
           platform: process.platform,
           sleep: (ms) => Bun.sleep(ms),
-          spawnDetached: (argv) => {
+          spawnDetached: (argv, env) => {
             const child = Bun.spawn(argv, {
               detached: true,
+              env,
               stdio: ["ignore", "ignore", "ignore"],
             });
             child.unref();

@@ -489,13 +489,14 @@ describe("the hook bundles, built as Claude Code runs them", () => {
     "agent-usage": 39_300,
     "builder-finish": 320_000,
     "fable-session": 330_000,
-    // 79.0 KB measured: the resume contract, the session records, the frame and the record's lock
+    // 79.8 KB measured: the resume contract, the session records, the frame and the record's lock
     // (`setup/lock.ts`), the permission mode, the model (and the `/model` reader of the transcript's
     // tail), the background tasks of a Stop, the Windows console write
     // and start time (`machine/windows-process.ts`), the launch forms (`herdr/launch-argv.ts`), the
     // open-session records of plain terminals (`sessions/open-records.ts`: write, sweep and end)
-    // and Windows' shutdown question (`machine/windows-shutdown.ts`), no parser.
-    "herdr-resume": 80_000,
+    // and Windows' shutdown question (`machine/windows-shutdown.ts`), the private write's retry of
+    // a rename Windows refuses (`setup/write.ts`), no parser.
+    "herdr-resume": 80_800,
     // job-route holds no zod module: its chain was cut (`jobs/kind-defaults`, `workflow/merge`).
     // 177.3 KB measured: the Windows start-time reader (`machine/windows-process.ts`) came in.
     "job-route": 178_500,

@@ -220,6 +220,7 @@ describe("the hooks' bun shim", () => {
         "PostToolUseFailure",
         "CwdChanged",
         "PostModelSwitch",
+        "SessionEnd",
         "SessionStart",
         "Stop",
         "SubagentStart",

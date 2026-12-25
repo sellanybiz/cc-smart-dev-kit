@@ -10,7 +10,12 @@ import { cliPaths } from "../cli/paths";
 import { tempDir } from "../testing/temp";
 import { runSessions, type SessionsDeps } from "./command";
 import { type OpenRecord, openRecordPath, withOpenRecords, writeOpenRecord } from "./open-records";
-import { projectFolderName, type SavedSession, xfceTerminalCommand } from "./saved-sessions";
+import {
+  projectFolderName,
+  type SavedSession,
+  withoutSessionVariables,
+  xfceTerminalCommand,
+} from "./saved-sessions";
 
 const NOW = Date.UTC(2026, 11, 26, 8, 0, 0);
 const HOUR = 3_600_000;
@@ -57,6 +62,7 @@ function world() {
     );
   const run = async (open: boolean, over: Partial<SessionsDeps> = {}) => {
     const opened: string[][] = [];
+    const environments: Record<string, string | undefined>[] = [];
     const out: string[] = [];
     const deps: SessionsDeps = {
       command: "cc-smart-dev-kit",
@@ -65,8 +71,9 @@ function world() {
       platform: "win32",
       processes: { running: () => false, startTicks: () => null },
       sleep: () => Promise.resolve(),
-      spawnDetached: (argv) => {
+      spawnDetached: (argv, env) => {
         opened.push(argv);
+        environments.push(env);
         return { exited: Promise.resolve(0) };
       },
       uptimeSeconds: HOUR / 1000,
@@ -78,7 +85,7 @@ function world() {
     });
     try {
       const code = await runSessions(paths, { dryRun: false, open }, deps, project);
-      return { code, opened, text: out.join("\n") };
+      return { code, opened, environments, text: out.join("\n") };
     } finally {
       print.mockRestore();
     }
@@ -187,6 +194,24 @@ describe("sessions --open with open-session records", () => {
     expect(opened).toEqual([window(w.project, `${start}--resume ${ID}`)]);
   });
 
+  test("opened from inside a session, the window inherits nothing of that session", async () => {
+    const w = world();
+    w.saved(ID, STARTED - 1000);
+    await w.record();
+    const { opened, environments } = await w.run(true, {
+      env: {
+        ANTHROPIC_BASE_URL: ROUTER,
+        CLAUDECODE: "1",
+        CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "0",
+        CLAUDE_CODE_RESUME_PROMPT: "",
+        CLAUDE_CODE_USE_BEDROCK: "1",
+        CLAUDE_PID: "77",
+      },
+    });
+    expect(environments).toEqual([{ CLAUDE_CODE_USE_BEDROCK: "1" }]);
+    expect(opened).toEqual([window(w.project, `claude --resume ${ID}`)]);
+  });
+
   test("a session on an address nothing can set again is named, not opened", async () => {
     const w = world();
     w.saved(ID, STARTED - 1000);
@@ -228,6 +253,31 @@ describe("sessions --open with open-session records", () => {
     expect(text).toContain(`Not opened: kit work was open in ${w.project}`);
     expect(text).not.toContain("empty");
     expect(opened).toEqual([]);
+  });
+
+  test("a window keeps the person's own variables and drops a session's and a terminal's", () => {
+    const own = {
+      ANTHROPIC_BASE_URL: ROUTER,
+      CLAUDE_CODE_GIT_BASH_PATH: "C:/Git/bin/bash.exe",
+      CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: "8",
+      CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "1",
+      CLAUDE_CODE_USE_VERTEX: "1",
+      CLAUDE_CONFIG_DIR: "/home/user/.claude-work",
+      PATH: "/usr/bin",
+    };
+    const session = {
+      CLAUDE_CODE_ENTRYPOINT: "cli",
+      CLAUDE_CODE_SESSION_ID: ID,
+      CLAUDE_EFFORT: "high",
+      CLAUDE_ENV_FILE: "/tmp/env",
+      HC_SCOPE: "a",
+      HC_TERMINAL_ID: "t-1",
+      HC_TERMINAL_SOCKET: "/run/hc/core.sock",
+      KIT_HERDR_CHILD: "{}",
+      OSC7577_TOKEN: "dummy-token-replace-me",
+    };
+    // With no CLAUDECODE the base URL and the resume setting are the person's own.
+    expect(withoutSessionVariables({ ...own, ...session })).toEqual(own);
   });
 
   test("XFCE quotes a word the shell would read", () => {

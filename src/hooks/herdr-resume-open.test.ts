@@ -232,7 +232,7 @@ describe("the open-session record of a plain terminal", () => {
     await w.put(otherRecord());
     await w.put(otherRecord({ sessionId: early, at: NOW - 120_000 }));
     await w.run("SessionStart", { source: "startup" });
-    expect(w.record(NEXT)?.end).toEqual({ at: NOW, reason: "gone", shutdown: false });
+    expect(w.record(NEXT)?.end).toEqual({ at: NOW, reason: "gone", shutdown: null });
     expect(w.record(early)?.end).toBeNull();
   });
 

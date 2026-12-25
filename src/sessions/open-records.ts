@@ -26,7 +26,8 @@ export interface OpenEnd {
   reason: string;
   /**
    * Whether Windows was shutting down or signing out. Null when nothing answered: a system with
-   * no such question, or a Windows end that was cut off before the answer.
+   * no such question, a Windows end that was cut off before the answer, or a `gone` end that no
+   * later sweep has confirmed.
    */
   shutdown: boolean | null;
 }
@@ -70,6 +71,12 @@ export type OpenProcessFacts = NonNullable<Parameters<typeof processStart>[1]> &
   running?: (pid: number) => boolean;
   uptimeSeconds?: number;
 };
+
+/**
+ * A `gone` end counts as closed only when a sweep this much later finds the PC still on: a
+ * process killed by a shutdown is gone before the shutdown is over.
+ */
+const GONE_CONFIRM_MS = 60_000;
 
 /** A record whose process is gone is dropped this long after its end, or its last write. */
 const OPEN_RECORD_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
@@ -273,8 +280,8 @@ export function returnOf(
 ): "back" | "closed" | "guess" {
   if (record.end === null || record.end.shutdown === true) return "back";
   if (record.end.shutdown === false) return "closed";
-  // On Windows the end is written before the shutdown question, which a shutdown may cut off:
-  // no answer brings the session back. Elsewhere there is no question to answer.
+  // No answer yet: on Windows a shutdown may have cut the question off, or a `gone` end is not
+  // confirmed, so the session comes back. Elsewhere nothing asks, and the files decide.
   return platform === "win32" ? "back" : "guess";
 }
 
@@ -323,17 +330,25 @@ function sweepChanges(records: readonly OpenRecord[], facts: SweepFacts): SweepC
   return gone.flatMap((record): SweepChange[] => {
     const { sessionId } = record;
     if (openRecordExpired(record, facts.now)) return [{ sessionId, next: null }];
-    // Written after `since`, so its process ran while the PC stayed on, and ended then too.
-    if (record.end !== null || since === null || record.at <= since) return [];
-    const end = { at: facts.now, reason: "gone", shutdown: false };
-    return [{ sessionId, next: { ...record, end } }];
+    // Written after `since`, so its process ran while the PC stayed on. An older record may be
+    // a restart's, and keeps what it has.
+    if (since === null || record.at <= since) return [];
+    const { end } = record;
+    if (end === null) {
+      const seen = { at: facts.now, reason: "gone", shutdown: null };
+      return [{ sessionId, next: { ...record, end: seen } }];
+    }
+    if (end.reason !== "gone" || end.shutdown !== null || facts.now - end.at < GONE_CONFIRM_MS)
+      return [];
+    return [{ sessionId, next: { ...record, end: { ...end, shutdown: false } } }];
   });
 }
 
 /**
  * Gives an end to each record whose process died while the PC stayed on (a closed window, a
- * kill: the person's to reopen, not a restart's), and drops the expired ones. Takes the lock
- * only when there is something to change.
+ * kill: the person's to reopen, not a restart's), in two sightings: the first marks it `gone`,
+ * with no answer about a shutdown, and one `GONE_CONFIRM_MS` later closes it. Drops the expired
+ * ones. Takes the lock only when there is something to change.
  */
 export async function sweepOpenRecords(
   stateDir: string,

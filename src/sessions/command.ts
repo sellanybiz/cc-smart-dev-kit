@@ -77,6 +77,7 @@ import {
   sessionsToReopen,
   stoppedByRestart,
   windowsTerminalCommand,
+  withoutSessionVariables,
   worktreeProjectFolders,
   xfceTerminalCommand,
 } from "./saved-sessions";
@@ -464,7 +465,10 @@ export interface SessionsDeps {
   hcOnSocket?: (socket: string) => HcRunner;
   runClaude?: (args: string[]) => number;
   /** Runs a command and says whether it worked; the opener never reads a terminal. */
-  spawnDetached: (argv: string[]) => { exited: Promise<number> };
+  spawnDetached: (
+    argv: string[],
+    env: Record<string, string | undefined>,
+  ) => { exited: Promise<number> };
   which: (command: string) => null | string;
   sleep: (ms: number) => Promise<void>;
   /** The command a person runs (the launcher), for the "run this again" lines. */
@@ -481,6 +485,7 @@ export interface SessionsDeps {
 /** Opens a terminal window and waits for its launch or handover result. */
 async function openOnDesktop(
   command: string[],
+  env: Record<string, string | undefined>,
   options: { outlivesCommand: boolean },
   deps: SessionsDeps,
 ): Promise<boolean> {
@@ -488,7 +493,7 @@ async function openOnDesktop(
     outlivesCommand: options.outlivesCommand,
     systemdRun: deps.which("systemd-run") !== null,
   });
-  const child = deps.spawnDetached(launch);
+  const child = deps.spawnDetached(launch, env);
   const outcome = await Promise.race([child.exited, deps.sleep(HANDOVER_MS).then(() => "showing")]);
   return outcome === "showing" || outcome === 0;
 }
@@ -726,6 +731,8 @@ export async function runSessions(
           ),
         ].filter((session) => !openedRecently(paths.stateDir, session.id, deps.now));
 
+  // What a new window inherits: nothing of the session this command may run in.
+  const windowEnv = withoutSessionVariables(deps.env ?? process.env);
   let gateway: ProjectGatewayState | null = null;
   /** What reopens a session; `blocked` when it ran on a base URL nothing here can set again. */
   function reopening(id: string): { words: string[]; blocked: boolean } {
@@ -736,9 +743,7 @@ export async function runSessions(
       configPath: paths.gatewayConfigFile,
       settingsFile: paths.settingsFile,
     });
-    const env = deps.env ?? process.env;
-    // Inside a session the variable is that session's own, not what a new window gets.
-    const shell = env.CLAUDECODE ? null : env.ANTHROPIC_BASE_URL || null;
+    const shell = windowEnv.ANTHROPIC_BASE_URL || null;
     const route = launchRoute(record.baseUrl, gateway.effective.url ?? shell, gateway.routerUrl);
     return { words: resumeWords(id, record, route ?? [], deps.command), blocked: route === null };
   }
@@ -884,7 +889,8 @@ export async function runSessions(
       reopenIn === "windows-terminal"
         ? windowsTerminalCommand(session, mainCheckout, words)
         : xfceTerminalCommand(session, mainCheckout, words);
-    const opened = argv !== null && (await openOnDesktop(argv, { outlivesCommand: false }, deps));
+    const opened =
+      argv !== null && (await openOnDesktop(argv, windowEnv, { outlivesCommand: false }, deps));
     failed ||= !opened;
     // Only what really opened is marked: a failed window has to be openable again right away.
     if (opened) markOpened(paths.stateDir, session.id, deps.now);
