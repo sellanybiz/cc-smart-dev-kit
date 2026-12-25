@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "../../testing/temp";
-import { callerOf, claimGone, sessionEnded } from "./identity";
+import { callerOf, claimGone, claimLive, sessionEnded } from "./identity";
+import { claimHeldBy, resumedClaim } from "./queries";
 
 test("identity re-reads a live record after clear and worktree move", () => {
   const dir = tempDir();
@@ -259,4 +260,52 @@ test("where kernel32 cannot be asked, one listing gives the whole chain", () => 
 test("a chain that loops ends without a session", () => {
   const world = windowsCaller([], { 10: 9, 9: 10 });
   expect(callerOf(world.facts)).toBeNull();
+});
+
+test("on Windows a claim is live or gone by its process's start time, as on Linux", () => {
+  const claim = { pid: 7, procStart: WINDOWS_START, sessionId: "s" };
+  const windows = (start: string | null) => ({
+    platform: "win32" as const,
+    running: () => true,
+    startTicks: () => start,
+  });
+  // The same start: the claimer's own process.
+  expect(claimLive(claim, windows(WINDOWS_START))).toBe(true);
+  expect(claimGone(claim, windows(WINDOWS_START))).toBe(false);
+  // Another start: the pid was reused.
+  expect(claimLive(claim, windows("1"))).toBe(false);
+  expect(claimGone(claim, windows("1"))).toBe(true);
+  // Unreadable is unknown, never gone.
+  expect(claimLive(claim, windows(null))).toBe(true);
+  expect(claimGone(claim, windows(null))).toBe(false);
+  // An older claim holds no start time: judged by its pid.
+  const older = { ...claim, procStart: null };
+  expect(claimLive(older, windows("1"))).toBe(true);
+  expect(claimGone(older, windows("1"))).toBe(false);
+  expect(claimLive(older, { ...windows("1"), running: () => false })).toBe(false);
+  expect(claimGone(older, { ...windows("1"), running: () => false })).toBe(true);
+});
+
+test("on Windows a claim stays with its process across /clear, and moves to a resumed one", () => {
+  const claim = { pid: 7, procStart: WINDOWS_START, sessionId: "before" };
+  const cleared = { sessionId: "after", pid: 7, procStart: WINDOWS_START, crewId: null };
+  expect(claimHeldBy(claim, cleared)).toBe(true);
+  // A resume keeps the session id in a new process. Here Windows gave it no new pid to tell
+  // them apart, only the start time.
+  const resumed = { sessionId: "before", pid: 7, procStart: "2", crewId: null };
+  const isGone = (one: Parameters<typeof claimGone>[0]) =>
+    claimGone(one, { platform: "win32", running: () => true, startTicks: () => "2" });
+  expect(claimHeldBy(claim, resumed)).toBe(false);
+  expect(resumedClaim(claim, resumed, isGone)).toBe(true);
+});
+
+test("sessionEnded on Windows: a reused pid ends the claim, unless the session runs again", () => {
+  const claim = { pid: 5, procStart: WINDOWS_START, sessionId: "child" };
+  const facts = (folder: ReturnType<typeof sessionsFolder>) => ({
+    ...folder,
+    platform: "win32" as const,
+    startTicks: () => "1",
+  });
+  expect(sessionEnded(claim, facts(sessionsFolder([], [5])))).toBe(true);
+  expect(sessionEnded(claim, facts(sessionsFolder([[77, "child"]], [5, 77])))).toBe(false);
 });

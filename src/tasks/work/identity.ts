@@ -40,17 +40,18 @@ function listedParentOf(
 export interface ClaimFacts {
   platform?: NodeJS.Platform;
   readStat?: StatReader;
+  startTicks?: (pid: number) => string | null;
   running?: (pid: number) => boolean;
 }
 
 /**
  * Whether a claim's Claude process still runs: the one test the server, the command and the
- * hooks use. On Linux the process's start time must match, so a reused pid is not the claimer;
- * elsewhere the pid alone answers, the same evidence `callerOf` had when the claim was made.
+ * hooks use. On Linux the process's start time must match, so a reused pid is not the claimer.
+ * Elsewhere a claim is live until its end is proved (`claimGone`): Windows compares start times
+ * too, and there an unreadable one proves nothing; macOS has none, so the pid alone answers.
  */
 export function claimLive(claim: WorkClaim, facts: ClaimFacts = {}): boolean {
-  const platform = facts.platform ?? process.platform;
-  if (platform !== "linux") return (facts.running ?? isRunning)(claim.pid);
+  if ((facts.platform ?? process.platform) !== "linux") return !claimGone(claim, facts);
   return (
     claim.procStart !== null &&
     sessionIdentityProved(
@@ -61,25 +62,21 @@ export function claimLive(claim: WorkClaim, facts: ClaimFacts = {}): boolean {
         cwd: "",
         name: "",
       },
-      { platform, ...(facts.readStat ? { readStat: facts.readStat } : {}) },
+      facts,
     )
   );
 }
 /**
  * Whether a claim's Claude process is proved to have ended: its pid no longer runs, or on Linux
- * the pid now has another start time (a reused pid). A running pid whose start time cannot be
- * compared (none on the claim, or `/proc` unreadable) is not gone: only a proved end lets a
+ * and Windows the pid now has another start time (a reused pid). A running pid whose start time
+ * cannot be compared (none on the claim, or none readable) is not gone: only a proved end lets a
  * resumed session move the claim (`resumedClaim`), so two live processes of one conversation
  * never pass a claim back and forth.
  */
 export function claimGone(claim: WorkClaim, facts: ClaimFacts = {}): boolean {
   if (!(facts.running ?? isRunning)(claim.pid)) return true;
-  const platform = facts.platform ?? process.platform;
-  if (platform !== "linux" || claim.procStart === null) return false;
-  const start = processStart(claim.pid, {
-    platform,
-    ...(facts.readStat ? { readStat: facts.readStat } : {}),
-  });
+  if (claim.procStart === null) return false;
+  const start = processStart(claim.pid, facts);
   return start !== undefined && start !== claim.procStart;
 }
 export interface SessionEndFacts extends ClaimFacts {
@@ -106,13 +103,7 @@ export function sessionEnded(claim: WorkClaim, facts: SessionEndFacts = {}): boo
   if (claim.sessionId === null) return true;
   try {
     const dir = facts.claudeConfigDir ?? cliPaths(facts.env ?? process.env).claudeConfigDir;
-    const records = facts.sessions
-      ? facts.sessions(dir)
-      : liveSessions(dir, {
-          ...(facts.platform ? { platform: facts.platform } : {}),
-          ...(facts.readStat ? { readStat: facts.readStat } : {}),
-          ...(facts.running ? { running: facts.running } : {}),
-        });
+    const records = facts.sessions ? facts.sessions(dir) : liveSessions(dir, facts);
     return !records.some((record) => record.sessionId === claim.sessionId);
   } catch {
     // An unreadable record may be the running session's own: not ended.
