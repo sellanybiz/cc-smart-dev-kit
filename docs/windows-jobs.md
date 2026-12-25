@@ -17,7 +17,9 @@ A lease names its writer: a pid, that process's start time, the host name, the p
 (`src/jobs/store.ts`). Linux and macOS read the start time from `/proc`, then from `ps`.
 Windows has neither, so (`src/jobs/windows.ts`):
 
-- **The start time comes from PowerShell**, one call per check:
+- **The start time comes from Windows itself** (`GetProcessTimes` in `kernel32.dll`, through
+  `bun:ffi`: `src/machine/windows-process.ts`), with no program to start. Where Bun has no
+  `bun:ffi` (Windows on ARM), PowerShell answers, one call per check:
 
   ```text
   (Get-Process -Id <pid> -ErrorAction Stop).StartTime.ToFileTimeUtc()
@@ -36,7 +38,7 @@ Windows has neither, so (`src/jobs/windows.ts`):
   `processIsGone` for it and for the running process); a different code fails that job before a
   release.
 - **Fail safe: a holder nobody can judge counts as alive.** A start time that cannot be read —
-  no PowerShell on the machine, or a process it may not open — hands the recorded value back,
+  no way to ask, or a process it may not open — hands the recorded value back,
   so the holder counts as held and a waiting job keeps waiting. It never runs on top of a slot
   someone may still hold. A start time another system wrote (a lease Linux or macOS wrote)
   cannot be compared on Windows either: it counts as alive too.

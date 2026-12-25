@@ -615,10 +615,12 @@ leave hc a gone folder, for hc opens a shell there). The frame is
 the body and the token, made in the hook's own process: the token never reaches a command line, a
 log or a file. A hook has no controlling terminal, so the frame goes in one non-blocking `write()`
 to Claude's own terminal device, found from `CLAUDE_PID` (`/proc/<pid>/fd/0` on Linux, `ps` on macOS).
+Windows has no such device: there the hook attaches to Claude's console and writes the frame to it
+(`writeToConsoleOf` in `src/machine/windows-process.ts`).
 
 The hook acts only for its own Claude. The token, the terminal id and the core's socket
-(`HC_TERMINAL_SOCKET`) must be set, a person must see the session (not `claude -p`), the platform
-must not be Windows, and `CLAUDE_PID` must hold an interactive session record with a terminal (a
+(`HC_TERMINAL_SOCKET`) must be set, a person must see the session (not `claude -p`), and
+`CLAUDE_PID` must hold an interactive session record with a terminal (a
 `CLAUDE_PID` with no record yet is one stderr line, which tells a live proof that the hook ran
 before Claude Code wrote its record). Only a session start may change the session the terminal
 holds: any other event acts only when its session id is the one Claude's own record names, so a
@@ -765,7 +767,7 @@ that was **working** continues by itself, the lead too:
 
 **Kept terminals.** `herdr start` adds `--keep` to every child whose core can resume: locally, a core
 at 0.1.23 or newer, judged by the core's own version (`hc server status --json`, never the `hc`
-command line's), and not Windows; with `--on`, that machine's own core status and `uname -s`, read in
+command line's); with `--on`, that machine's own core status and `uname -s`, read in
 the same login shell as its `claude` and kit checks. Each answer is the last line that reads, so a
 banner the login shell prints before it does no harm. An hc or a uname it cannot run, or an answer
 that cannot be read (noise, no answer), starts the child without `--keep`, with a `warn` line and
@@ -926,7 +928,8 @@ fix. With no record, or one that names another plan, it starts fresh as before (
 lists the terminal as coming back or running that session ("Herdr brings it back"), and when that
 core cannot be asked ("Herdr brings it back when its core starts"). It asks each core once, through
 the socket the record names, and runs no `hc` when the socket file is gone: that would start a
-stopped core. A session with no record (a machine with no Herdr) is offered as before. The rules:
+stopped core. (A Windows core has a named pipe and no file, so there it asks `hc server status`,
+which starts nothing.) A session with no record (a machine with no Herdr) is offered as before. The rules:
 
 - A terminal that runs Claude counts only for the session the record names: Claude Code's own record
   of its process (`<config>/sessions/<pid>.json`, by the pid hc gives) must not name another
@@ -959,9 +962,26 @@ stopped core. A session with no record (a machine with no Herdr) is offered as b
   a record only for a session used in the last 48 hours and asks a core only when its socket file is
   there.
 
+**Who a session is on Windows.** A command finds its Claude session and its Herdr terminal by walking
+up its parent processes (`processAncestors` in `src/jobs/ancestry.ts`). Git Bash can cut that chain: a
+script started from Claude's Bash tool, the kit's own launcher among them, has a parent that has
+already ended. The walk then joins the process `CLAUDE_PID` names, with its ancestors, only when that
+process runs, its session record proves its start time, and it is older than the highest process the
+chain still reaches. A whole chain ends at the desktop, older than any session, so a value inherited
+in another terminal is refused, and so is anything that cannot be read.
+
 **Limits.**
 
-- **Windows:** no `--keep` and no report. Resume is for Linux and macOS.
+- **Windows** has no `sh` and no `env` to start `claude` through, so hc's command there is `claude`
+  itself, and the variables a child or a resume needs travel in one `--settings` JSON (`env`, and the
+  brief folder's read permission). `launchArgv` in `src/herdr/launch-argv.ts` picks the form for a
+  start, a resume and a relaunch. The JSON writes `%`, `!`, `&`, `;`, `<`, `>`, `^`, `|` and every
+  character outside plain ASCII as `\uXXXX`, so no shell on the way can read one. hc resumes there
+  only through PowerShell, with a core that does not run as administrator; `doctor` names each. A
+  remote Windows machine (`--on`) is still refused.
+- **A core started by hand inside a Claude session** gives that session's `CLAUDE*` variables to every
+  terminal it opens. On Windows a plain shell in one of them then counts as that session while it
+  lives (§ Who a session is on Windows).
 - **A lead started with `cc-smart-dev-kit launch --profile` or `--gateway`** comes back as a plain
   `claude --resume`: the person's settings decide its model path. A lead's command has no
   `--effort`, and no `--model` once a turn has finished (Claude Code then restores it). A lead cut
@@ -1050,7 +1070,7 @@ These are policy checks, not a sandbox; keep that limit explicit.
 | `herdr resume` and the recorded folder is gone, or the session runs in another terminal | Refused: it names the folder, or says to stop the other one. |
 | `herdr resume` and the launch fails, or the new child has not reported yet | The record and the task binding stay (a `warn` line says so); the retry works without the old terminal. The old record goes only if the launch check sees the new child run Claude; otherwise it stays until the seven-day prune. |
 | `herdr stop` | Final: the terminal and its resume record go. If another run keeps the record's lock for 5 seconds, a `warn` line says the record stays until the seven-day prune. |
-| A child started before the hook, or on hc below 0.1.23 or on Windows | No `--keep` and no record (every verb still works): `gone`, and `herdr resume` refuses with the fresh-start fix. |
+| A child started before the hook, or on hc below 0.1.23 | No `--keep` and no record (every verb still works): `gone`, and `herdr resume` refuses with the fresh-start fix. |
 | A pane made before hc 0.1.23, or on a root core | No token: the hook does nothing and writes no record. `doctor` says `hc update` for a core below 0.1.23; for a missing token it reads this terminal's record: under a Claude session with no record of its own it warns that this session has not reported yet and says to restart Claude in the pane first, then to open a new Herdr pane if it persists. |
 | A Claude session that was open when the kit updated to 7.1.0 | It runs the hooks it started with, so it reports nothing and has no record until Claude restarts in its pane: after the update, restart Claude in every open Herdr pane. A power cut before then brings it back as a shell. |
 | A lead's pane is not kept | `doctor` says `hc keep <address>` (and `hc update` first on a core below 0.1.23); after a loss the person starts a lead and runs `herdr adopt`. |
@@ -1065,8 +1085,9 @@ These are policy checks, not a sandbox; keep that limit explicit.
 Real doctor checks hc discovery/version. Inside a Herdr terminal it also reads that one terminal
 and its core's version, and skips both when the core's socket file is gone (so it does not start a
 stopped core; `coreStopped` in `hc.ts` is that rule's one home, which `sessions` uses too), and says
-whether the terminal comes back. Kept, a core at 0.1.23 or newer and not Windows come from hc
-(`resumeSupported`; on Windows it says no resume report exists). The token comes from the resume
+whether the terminal comes back. Kept, and a core at 0.1.23 or newer, come from hc
+(`resumeSupported`); on Windows it also names an administrator core and a shell that is not
+PowerShell. The token comes from the resume
 hook's record, never from doctor's own environment, which the hook hides from Claude's commands: a
 record of this terminal whose Claude pid is one of doctor's ancestors, and whose report went out
 (`reported` is set), proves a session reports for it. A record of this session whose report did not

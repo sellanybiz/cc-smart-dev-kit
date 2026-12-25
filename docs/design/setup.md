@@ -44,7 +44,7 @@ The guarantees:
 - **A lock** against two runs at once. It holds the pid, that process's start time and
   the host name. It is stale only when the pid is dead, or alive with a different start
   time (the pid was reused). When the holder cannot be judged, it is stale after 10
-  minutes: neither `/proc` nor `ps` gives the start time, the lock was written on
+  minutes: nothing gives the start time (`/proc`, `ps`, or Windows itself), the lock was written on
   another host (a home folder shared between machines), or the lock cannot be read.
   Otherwise a live holder is never taken over, and there is no refresh timer. A run
   that removes a stale lock first takes a claim file, `lock.takeover` (O_EXCL), so it

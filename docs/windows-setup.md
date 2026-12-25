@@ -198,12 +198,13 @@ The gateway and the heavy-job queue have Windows answers of their own (`windows-
   no `xdg-open` on Windows. One home for that rule (`src/machine/open-url.ts`), used by the
   portal and by `sessions` alike.
 - **`sessions --open`** brings sessions back in a **Windows Terminal** window each:
-  `wt.exe -d <main checkout> cmd /k "claude --resume <id>"`. `cmd /k` keeps the window open
-  after Claude exits. With no Windows Terminal it prints each resume command instead.
-- **A clean shutdown**: Windows' own shutdown log (`wevtutil qe System`) is not read. The sign
-  every platform uses is the time one — several sessions that closed in the same moment before
-  the machine started were closed by the shutdown. One session alone still cannot be told from
-  one closed with `/exit`, on Windows too.
+  `wt.exe -d <main checkout> cmd /k "claude --resume <id>"`, with the session's own mode and route
+  added. `cmd /k` keeps the window open after Claude exits. With no Windows Terminal it prints each resume command instead.
+- **A clean shutdown**: the session's own end hook asks Windows whether it is shutting down, and the
+  open-session record keeps the answer (`docs/design/sessions.md` § Which plain sessions are open).
+  So one session alone is told from one closed with `/exit` or with the X. A session with no record
+  (older than the hook) is judged by times, as before: several sessions that closed in the same
+  moment before the machine started were closed by the shutdown.
 - **`worktrees`** already branches for Windows where it matters: the process scan goes through
   PowerShell, `hostPath()` converts drive-letter paths, and a worktree is **moved** before it is
   deleted, because a folder a program still uses cannot be renamed on Windows — so the move

@@ -7,13 +7,14 @@ asked for (`src/sessions/`, `src/worktrees/`):
 - **`cc-smart-dev-kit sessions`** reads Claude Code's own session files
   (`<config folder>/projects/<project folder>/*.jsonl`): the name is the last `agent-name` or
   `ai-title` entry, the folder and worktree come from the last `cwd`, `relocated` or
-  `worktree-state` entry, and a session that ended cleanly ends with `cost-state`. Nothing is
-  tracked on the side, so a crash cannot leave half a record — except `--open`'s own marker:
-  one small file per session it just opened (a few minutes, in the state folder), because a
+  `worktree-state` entry, and a session that ended cleanly ends with `cost-state`. Two things are
+  tracked on the side: which sessions in a plain terminal are open (§ Which plain sessions are
+  open), and `--open`'s own marker: one small file per session it just opened (a few minutes, in the state folder), because a
   resumed session takes a moment to write to its file and a quick second run would otherwise
   open a second copy. `--open` reopens what was open
-  when the machine last went down or a window closed; the whole rule, and why one session
-  alone cannot be told from `/exit`, is in the file's header. Which terminal does the opening
+  when the machine last went down or a window closed. The record decides; a session without one
+  is judged by its file's times, and why one session alone cannot be told from `/exit` that way is
+  in the header of `saved-sessions.ts`. Which terminal does the opening
   is picked from the machine (XFCE Terminal on Linux, Windows Terminal on Windows), and
   a session already running is never opened twice. A session belongs to the project when its
   folder is the main checkout, a folder under `<repo>/.claude/worktrees/`, or the exact folder of
@@ -90,6 +91,39 @@ asked for (`src/sessions/`, `src/worktrees/`):
     in the line. The listing (the sweep's `list` mode) applies the same keeps as `--clean`, in
     the same order, so it never says a branch goes that `--clean` keeps.
     A kept branch's line names the ref it was compared with (`origin/<base>`, `comparedWith`).
+
+### Which plain sessions are open
+
+The `herdr-resume` hook keeps one record for each Claude session a person started in a terminal that
+is not Herdr's: `<stateDir>/open-sessions/<session id>.json` (`src/sessions/open-records.ts`). It holds
+the folder, the main checkout, the name, the permission mode, the model, whether a turn or background
+work runs, the base URL (never one that may hold a secret) and the Claude process (pid and start
+time). The VS Code panel, the desktop app, background sessions and `claude -p` get none, and a start
+in Herdr or another app removes the session's record.
+
+How the session ended decides what a restart does with it:
+
+| The end | The record | After a restart |
+|---|---|---|
+| `/exit`, a logout, an in-session `/resume` of another session | removed | stays closed |
+| `/clear` | the new session writes over it | the new session comes back |
+| Its window closed with the X | the end, with `shutdown: false` | stays closed |
+| Windows shut down or signed out | the end, with `shutdown: true` | comes back |
+| Nothing said so (a power cut, a kill, an end cut off) | no end, or `shutdown: null` | comes back on Windows; on Linux and macOS a missing end comes back and a `null` leaves it to the files' times |
+
+- **SessionEnd is short**: Claude Code gives a plugin's hook 1.5 seconds. The hook writes the end
+  first and only then asks Windows whether it is shutting down (`src/machine/windows-shutdown.ts`):
+  that call loads `user32.dll`, which may not return during a shutdown.
+- **A process that died with no end** while the PC stayed on is closed too, in two sightings a minute
+  apart (`sweepOpenRecords`). One sighting is not enough: a shutdown can kill one session just before
+  a hook of another runs. On Windows only a process that still runs proves the PC stayed on, since
+  Fast Startup keeps the uptime across a shutdown.
+- **One lock for the folder**, since a `/clear` changes two records. A record is dropped 14 days after
+  its end. A damaged one is skipped and `sessions` names it.
+- `sessions --open` gives a session its permission mode back, its model when its first turn never
+  finished, and its route (`cc-smart-dev-kit launch`) when a plain `claude` would take another. The
+  new window gets none of the variables of a Claude session the command runs in
+  (`withoutSessionVariables`).
 
 ### Finished background sessions
 
