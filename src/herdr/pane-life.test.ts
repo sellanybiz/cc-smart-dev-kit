@@ -206,3 +206,30 @@ test("a kept pane in Herdr's own recovery step holds its session, so no lead tak
     ),
   ).toBe(false);
 });
+
+test("claude.exe is Claude, by the name hc gives it or by its Windows path", () => {
+  const running = (foreground: Record<string, unknown>) =>
+    paneLife(terminal({ keep: true, pid: 77, foreground }));
+  expect(running({ name: "claude.exe", argv: ["claude.exe"] })).toBe("claude");
+  expect(running({ argv: ["C:\\Users\\a b\\.local\\bin\\claude.exe", "--resume", "x"] })).toBe(
+    "claude",
+  );
+  // A Windows start runs claude as the terminal's own program, before hc has read the foreground.
+  expect(
+    paneLife(terminal({ keep: true, pid: 77, argv: ["C:\\bin\\claude.exe"], foreground: null })),
+  ).toBe("claude");
+});
+
+test("on Windows hc's resume helper in front is a launch step, and PowerShell at its prompt is a shell", () => {
+  const prompt = ["powershell.exe", "-NoExit", "-Command", "function global:prompt { }"];
+  const at = (foreground: Record<string, unknown>) =>
+    terminal({ keep: true, pid: 6052, argv: prompt, foreground });
+  const resumed = at({
+    name: "hc.exe",
+    argv: ["C:\\hc.exe", "__resume", "C:\\state\\resume-3.json", "--first"],
+    pid: 9112,
+  });
+  expect(paneLife(resumed)).toBe("claude");
+  expect(holdsClaudeSession(resumed)).toBe(true);
+  expect(paneLife(at({ name: "powershell.exe", argv: prompt, pid: 6052 }))).toBe("shell");
+});

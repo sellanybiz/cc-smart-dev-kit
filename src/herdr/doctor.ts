@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { COMMAND } from "../build-info/names";
 import type { Check } from "../cli/check";
 import { messageOf } from "../error-message";
@@ -5,6 +7,7 @@ import type { Env } from "../hooks/run";
 import { sessionRecordOf } from "../hooks/sessions";
 import { processAncestors } from "../jobs/ancestry";
 import { hostPlatform } from "../machine/host";
+import { programName } from "../shell/program-name";
 import {
   coreId,
   coreStatus,
@@ -57,6 +60,64 @@ function runsSession(claudeConfigDir: string, pid: number): boolean {
   }
 }
 
+/** What stops a resume on Windows that hc does not report: doctor asks the machine. */
+export interface WindowsResumeFacts {
+  /** Whether doctor, and so the core that holds its terminal, runs as administrator. */
+  elevated: () => boolean;
+  /** The program Herdr's config names as the `shell` of its terminals, or null when it names none. */
+  configuredShell: () => string | null;
+}
+
+/** The mandatory levels of an elevated process, as `whoami /groups` lists them: high and system. */
+const ELEVATED_LEVELS = /S-1-16-(?:12288|16384)\b/;
+
+/** `WindowsResumeFacts` of this machine. A file or a program that cannot be read blocks nothing. */
+function windowsResumeFacts(env: Env): WindowsResumeFacts {
+  return {
+    elevated: () => {
+      const root = env.SystemRoot;
+      if (!root) return false;
+      // By its full path: a Git Bash `PATH` finds another `whoami` first, which knows no groups.
+      const run = Bun.spawnSync([join(root, "System32", "whoami.exe"), "/groups"], {
+        stdout: "pipe",
+        stderr: "ignore",
+        timeout: 5000,
+        windowsHide: true,
+      });
+      return ELEVATED_LEVELS.test(run.stdout.toString());
+    },
+    configuredShell: () => (env.APPDATA ? configuredShellOf(env.APPDATA) : null),
+  };
+}
+
+/** The first word of `shell = [...]` in `<appData>/herdr-core/config.toml`, or null. */
+export function configuredShellOf(appData: string): string | null {
+  let config: unknown;
+  try {
+    config = Bun.TOML.parse(readFileSync(join(appData, "herdr-core", "config.toml"), "utf8"));
+  } catch {
+    return null; // no file, or one hc cannot read either: that is hc's to report
+  }
+  const shell = (config as { shell?: unknown }).shell;
+  return Array.isArray(shell) && typeof shell[0] === "string" ? shell[0] : null;
+}
+
+/** Why hc cannot bring a Claude session back on this Windows machine, with its fix; else null. */
+function windowsBlocker(facts: WindowsResumeFacts): { why: string; fix: string } | null {
+  if (facts.elevated())
+    return {
+      why: "Herdr's core runs as administrator",
+      fix: "Close Herdr, then start it from a window that is not run as administrator.",
+    };
+  const shell = facts.configuredShell();
+  if (shell !== null && !["powershell", "pwsh"].includes(programName(shell)))
+    return {
+      why: `Herdr's shell is ${programName(shell)}, and it resumes only in PowerShell`,
+      fix: "Remove the shell line from %APPDATA%\\herdr-core\\config.toml, or set it to PowerShell.",
+    };
+  return null;
+}
+
 /**
  * Whether this terminal, the one the session runs in, comes back after a restart: its core keeps
  * it (`hc keep`) and is new enough to resume a session, and, under Claude, a session of this
@@ -68,9 +129,11 @@ function resumeCheck(
   env: Env,
   target: string,
   readProof: (() => ResumeProof) | undefined,
+  windows: WindowsResumeFacts,
 ): { check: Check; read: boolean } {
   const socket = env.HC_TERMINAL_SOCKET;
-  if (socket && coreStopped(socket))
+  const platform = hostPlatform(env);
+  if (socket && coreStopped(socket, platform, r))
     return {
       read: false,
       check: {
@@ -100,17 +163,13 @@ function resumeCheck(
     read: true,
     check: { ok: true, warn: true, text, fix },
   });
-  const platform = hostPlatform(env);
-  if (platform === "win32")
-    return {
-      read: true,
-      check: {
-        ok: true,
-        info: true,
-        text: "Herdr: a Claude session does not come back after a restart on Windows (it has no resume report).",
-      },
-    };
-  const resumes = resumeSupported(platform, coreVersion);
+  const blocker = platform === "win32" ? windowsBlocker(windows) : null;
+  if (blocker !== null)
+    return warn(
+      `Herdr: ${blocker.why}, so a Claude session does not come back after a restart.`,
+      blocker.fix,
+    );
+  const resumes = resumeSupported(coreVersion);
   if (terminal.keep !== true)
     return warn(
       `Herdr: this terminal (${terminal.address}) is not kept, so Herdr does not bring it back after a restart.`,
@@ -157,6 +216,7 @@ export function herdrChecks(
   r: HcRunner = defaultHcRunner,
   env: Env = process.env,
   readProof?: () => ResumeProof,
+  windows: WindowsResumeFacts = windowsResumeFacts(env),
 ): Check[] {
   let version: string;
   try {
@@ -180,7 +240,9 @@ export function herdrChecks(
       },
     ];
   const result: Check[] = [{ ok: true, text: `Herdr: hc ${version} is new enough.` }];
-  const own = env.HC_TERMINAL_ID ? resumeCheck(r, env, env.HC_TERMINAL_ID, readProof) : null;
+  const own = env.HC_TERMINAL_ID
+    ? resumeCheck(r, env, env.HC_TERMINAL_ID, readProof, windows)
+    : null;
   if (own !== null) result.push(own.check);
   // Owed live proof: with Herdr closed, verify whether hc server status starts a core.
   if (r === defaultHcRunner) {

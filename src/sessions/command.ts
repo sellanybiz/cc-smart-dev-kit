@@ -258,15 +258,19 @@ interface HerdrView {
 /**
  * Whether the Claude process of a terminal that runs Claude runs another session than the one
  * the record names. Claude Code's own record of that process (`<config>/sessions/<pid>.json`)
- * says which session it runs. A process with no record there, one whose record cannot be read,
- * and a terminal hc gives no process for (a launch on its way) are no proof of another session.
+ * says which session it runs. The processes hc names come first, then the one the resume record
+ * was made for: after a resume on Windows hc shows only its own helper in front, never Claude.
+ * A process with no record there and one whose record cannot be read are no proof of another
+ * session.
  */
 function runsOtherSession(
   record: ResumeRecord,
   terminal: Terminal,
   claudeConfigDir: string,
 ): boolean {
-  const pids = new Set([terminal.foreground?.pid, terminal.pid].filter((pid) => pid != null));
+  const pids = new Set(
+    [terminal.foreground?.pid, terminal.pid, record.pid].filter((pid) => pid != null),
+  );
   for (const pid of pids) {
     try {
       const running = sessionRecordOf(claudeConfigDir, pid);

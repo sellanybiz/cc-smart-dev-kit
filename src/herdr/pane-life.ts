@@ -3,9 +3,10 @@
  * verb, `doctor` and `sessions --open` share. It has its own small module so that the sessions
  * code, which the portal bundle carries, does not pull in the plan code.
  */
-import { basename } from "node:path";
+import { win32 } from "node:path";
 import { COMMAND } from "../build-info/names";
 import { runsCommandString } from "../shell/command";
+import { programName } from "../shell/program-name";
 import type { Terminal } from "./hc";
 import { CLAUDE_CODE_APP } from "./labels";
 
@@ -17,9 +18,14 @@ function runsClaude(t: Terminal): boolean {
   return (
     t.state === "live" &&
     (t.status?.app === CLAUDE_CODE_APP ||
-      t.foreground?.name === "claude" ||
-      basename(t.foreground?.argv?.[0] ?? "") === "claude")
+      isClaudeProgram(t.foreground?.name) ||
+      isClaudeProgram(t.foreground?.argv?.[0]))
   );
+}
+
+/** `claude`, or `claude.exe` as hc names it on Windows, with or without its folder. */
+function isClaudeProgram(program: string | null | undefined): boolean {
+  return programName(program ?? "") === "claude";
 }
 
 /**
@@ -34,11 +40,13 @@ export type PaneLife = "claude" | "coming-back" | "shell" | "gone";
 /**
  * Whether this command line is a step of a launch on its way to Claude, not a shell at a prompt:
  * a shell given a command string (the login-shell launch of a start, and of `herdr resume`; hc's
- * own recovery, `<shell> -lic '… __resume …'`), the `env` that execs Claude, or hc's resume
- * helper. A shell left behind runs with only login and interactive flags (`zsh -l`, `zsh -li`).
+ * own recovery, `<shell> -lic '… __resume …'`), the `env` that execs Claude, hc's resume
+ * helper, or `claude` itself, which a Windows start runs as the terminal's program. A shell left
+ * behind runs with only login and interactive flags (`zsh -l`, `zsh -li`).
  */
 function launchStep(argv: readonly string[] | undefined): boolean {
-  const program = basename(argv?.[0] ?? "");
+  if (isClaudeProgram(argv?.[0])) return true;
+  const program = win32.basename(argv?.[0] ?? "");
   if (program === "env" || argv?.includes("__resume")) return true;
   return runsCommandString(program, argv?.slice(1) ?? []);
 }

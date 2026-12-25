@@ -17,6 +17,7 @@ import {
   RESUME_PROMPT_ENV,
   RESUME_TURN_ENV,
   readResumeRecord,
+  resumeArgv,
   resumeLockFolder,
   resumeRecordPath,
 } from "../herdr/resume";
@@ -30,6 +31,7 @@ import { GUARD_BUDGET_ENV } from "./budget";
 import {
   ENV_FILE_LINES,
   HERDR_RESUME_HOOK_TIMEOUT_MS,
+  machineFacts,
   type PsRunner,
   type ResumeFacts,
   type TerminalProbe,
@@ -188,7 +190,6 @@ describe("when it stays silent: nothing is sent and nothing is kept", () => {
     ],
     ["no terminal id", { env: { HC_TERMINAL_ID: undefined } }],
     ["a session nobody watches (claude -p)", { env: { CLAUDE_CODE_SESSION_ATTENDED: "0" } }],
-    ["Windows", { platform: "win32" as const }],
     ["a session record that is not interactive", { session: { kind: "sdk-cli" } }],
     ["a session record with no kind", { session: { kind: undefined } }],
     ["a process with no terminal", { terminal: null }],
@@ -1789,5 +1790,55 @@ describe("the hook's time", () => {
       .map((hook) => (hook.timeout ?? 0) * 1000);
     expect(timeouts).toHaveLength(herdrResumeSpec().events.length);
     expect(timeouts.every((one) => one === HERDR_RESUME_HOOK_TIMEOUT_MS)).toBe(true);
+  });
+});
+
+describe("on Windows", () => {
+  test("a session start reports claude itself, with the resume variables in its settings", async () => {
+    const w = world({ platform: "win32" });
+    expect(await w.run("SessionStart", { source: "startup" })).toEqual({});
+    const argv = resumeArgv("win32", SESSION, null, {
+      background: false,
+      mode: null,
+      model: null,
+    });
+    expect(argv[0]).toBe("claude");
+    expect(w.sent.map((one) => one.bytes)).toEqual([report(argv, w.repo)]);
+  });
+
+  test("a console that does not take the report is a failed send, sent again at the next event", async () => {
+    const w = world({ platform: "win32" });
+    w.failures.left = 1;
+    expect(await w.run("SessionStart", { source: "startup" })).toMatchObject({
+      exitCode: 0,
+      stderr: expect.stringContaining("the resume report cannot be sent"),
+    });
+    expect(w.record()?.reported).toBeNull();
+    expect(await w.run("UserPromptSubmit")).toEqual({});
+    expect(w.sent).toHaveLength(1);
+  });
+
+  test("the machine writes to the console of Claude's process, and a false answer is a failure", () => {
+    const written: [number, string][] = [];
+    let answer = true;
+    const facts = machineFacts("win32", (pid, text) => {
+      written.push([pid, text]);
+      return answer;
+    });
+    expect(facts.terminalOf(4242)).toBe("4242");
+    facts.send("4242", "frame");
+    expect(written).toEqual([[4242, "frame"]]);
+    answer = false;
+    expect(() => facts.send("4242", "frame")).toThrow("the session's console did not take it");
+  });
+
+  test("Linux and macOS write to the terminal device, never to a console", () => {
+    const never = () => {
+      throw new Error("no console write off Windows");
+    };
+    const file = join(tempDir("device"), "pty");
+    writeFileSync(file, "");
+    machineFacts("linux", never).send(file, "frame");
+    expect(readFileSync(file, "utf8")).toBe("frame");
   });
 });

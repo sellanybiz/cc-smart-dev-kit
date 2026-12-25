@@ -81,6 +81,7 @@ import {
   pickLabels,
   validChildName,
 } from "./labels";
+import { launchArgv, loginShellArgv, terminalArgv } from "./launch-argv";
 import { writeLaunchRecord } from "./launch-record";
 import { MachinesFileError, machineRule, readMachines, writeMachines } from "./machines";
 import {
@@ -106,7 +107,7 @@ import {
 } from "./plans";
 import {
   childClaudeFlags,
-  childLaunchEnv,
+  childLaunchVars,
   type HerdrChildLaunch,
   pruneResumeRecords,
   RESUME_RECORD_MAX_AGE_MS,
@@ -146,10 +147,6 @@ export const WORKTREE_BIND_WAIT_MS = 10_000;
 /** Like `LAUNCH_POLL_LIMIT`: a finite number of looks, so a stationary clock cannot spin forever. */
 const WORKTREE_BIND_POLL_LIMIT = Math.ceil(WORKTREE_BIND_WAIT_MS / LAUNCH_POLL_MS) + 1;
 export const LAUNCH_SCREEN_LINES = 12;
-export const LOGIN_SHELL_SCRIPT = `case "\${SHELL##*/}" in sh|bash|zsh|dash|ksh) exec "$SHELL" -lic 'exec "$0" "$@"' "$@";; *) exec sh -lc 'exec "$0" "$@"' "$@";; esac`;
-export function loginShellArgv(program: string, ...args: string[]): string[] {
-  return ["sh", "-c", LOGIN_SHELL_SCRIPT, "kit", program, ...args];
-}
 export const SCREEN_LINES = 120;
 export interface WaitFact {
   terminal: string;
@@ -1089,21 +1086,25 @@ function remoteResumable(ctx: HerdrContext, r: HcRunner, machine: string): boole
     );
     return false;
   }
-  return resumeSupported(platform, core.version);
+  return resumeSupported(core.version);
 }
 /**
- * The command a resume runs, as hc would (`resumeArgv`), through the login shell like every
- * launch. `restart`: a start that continues a plan's conversation with the lead's current facts.
+ * The command a resume runs, as hc would (`resumeArgv`), started like every launch
+ * (`terminalArgv`). `restart`: a start that continues a plan's conversation with the lead's
+ * current facts.
  */
 function resumeLaunchArgv(
+  platform: NodeJS.Platform,
   record: ResumeRecord,
   restart?: { child: HerdrChildLaunch; permissionMode: string; prompt: string },
 ): string[] {
   const command = resumeCommandOf(record);
-  const [program = "env", ...rest] = restart
-    ? resumeArgv(record.sessionId, restart.child, command, restart)
-    : resumeArgv(record.sessionId, record.child, command);
-  return loginShellArgv(program, ...rest);
+  return terminalArgv(
+    platform,
+    restart
+      ? resumeArgv(platform, record.sessionId, restart.child, command, restart)
+      : resumeArgv(platform, record.sessionId, record.child, command),
+  );
 }
 /**
  * A record's child facts for a relaunch, with the new terminal's name and the kit labels it has
@@ -1466,7 +1467,13 @@ async function resumeChild(
     cwd: record.cwd,
     labels: recordLabelsOf(labels),
   });
-  args.push("--", ...resumeLaunchArgv({ ...record, child: relaunchFacts(record, name, labels) }));
+  args.push(
+    "--",
+    ...resumeLaunchArgv(hostPlatform(ctx.env), {
+      ...record,
+      child: relaunchFacts(record, name, labels),
+    }),
+  );
   const launched = await launchChild(ctx, r, run, args, (gone) => resumedChildExited(ctx, gone));
   if (!launched.ok) return launched.code;
   const child = launched.child;
@@ -1504,6 +1511,8 @@ async function startChild(
   forced: ResumeRecord | null,
 ): Promise<number> {
   let resumable = a.on ? false : localResumable;
+  // A remote machine is Linux or macOS: a Windows one is not supported.
+  const platform = a.on ? "linux" : hostPlatform(ctx.env);
   const me = a.independent ? (ctx.env.HC_TERMINAL_ID ? identity(ctx, r) : null) : identity(ctx, r);
   if (!a.asked && (a.model === "fable" || (a.model === "opus" && a.effort === "max")))
     return refuse(ctx, "This model and effort need the person's approval (--asked).");
@@ -1772,7 +1781,7 @@ async function startChild(
   // old conversation hands it this call's brief, model, effort and mode: a child that died idle
   // would otherwise come back with nothing to do.
   if (forced !== null)
-    launching = resumeLaunchArgv({
+    launching = resumeLaunchArgv(platform, {
       ...forced,
       child: relaunchFacts(forced, terminalName, labels),
     });
@@ -1812,24 +1821,25 @@ async function startChild(
       labels: pickLabels(labels, KIT_LABEL_NAMES),
     };
     if (continuing !== null)
-      launching = resumeLaunchArgv(continuing, {
+      launching = resumeLaunchArgv(platform, continuing, {
         child: facts,
         permissionMode: cliModeFlag(a.mode),
         prompt: first,
       });
     else {
-      const programArgs = [
-        ...childClaudeFlags(facts),
-        "--permission-mode",
-        cliModeFlag(a.mode),
-        "-n",
-        name,
-      ];
+      const flags = childClaudeFlags(facts);
+      const programArgs = [...flags.args, "--permission-mode", cliModeFlag(a.mode), "-n", name];
       if (gitRoot && !resumeInFolder) programArgs.push("-w", worktreeName);
       programArgs.push(first);
-      launching = resumable
-        ? loginShellArgv("env", childLaunchEnv(facts), "claude", ...programArgs)
-        : loginShellArgv("claude", ...programArgs);
+      launching = terminalArgv(
+        platform,
+        launchArgv(platform, {
+          env: resumable ? childLaunchVars(facts) : null,
+          head: [],
+          readFolder: flags.readFolder,
+          args: programArgs,
+        }),
+      );
     }
   }
   const args = runArgs({
@@ -2127,8 +2137,7 @@ export async function runHerdr(args: string[], ctx: HerdrContext): Promise<numbe
     // Every verb checks that the core answers, even independent starts. Its own version, not the
     // `hc` command line's, says whether it brings a kept child back.
     const core = coreStatus(r);
-    if (parsed.verb === "start")
-      return await start(parsed, ctx, r, resumeSupported(hostPlatform(ctx.env), core.version));
+    if (parsed.verb === "start") return await start(parsed, ctx, r, resumeSupported(core.version));
     if (parsed.verb === "report") return await report(parsed.text, ctx, r);
     if (parsed.verb === "list" && parsed.all) {
       const rows = terminals(r, {}, true).filter(kit);
