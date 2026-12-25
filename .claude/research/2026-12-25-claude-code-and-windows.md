@@ -39,6 +39,18 @@ The plans built on it, all drafts: `.claude/plans/2026-12-25-claude-code-2-1-358
   `pidDomain` (`win32:<host>`). `GetProcessTimes` gives the same number, so no conversion is needed.
 - **Open point 2, the lock reason:** an agent worktree's lock reads `claude agent agent-<id> (pid <pid>)`,
   with no start time. A reused pid shows only when its process started after the lock file was written.
+- **The resume report, live, with the new code** (a private Herdr core, `HC_SESSION=<name>`, and the
+  built plugin through `--plugin-dir`): the SessionStart hook wrote its record 0.4 s after the start
+  and hc took the report. The core was stopped in the middle of a `sleep 100` and started again: the
+  same conversation came back in its terminal and went on with the command, with nobody typing.
+- `hc server status` against a stopped core answers `unavailable`, exits with an error and starts
+  nothing: what `coreStopped` rests on.
+- **`herdr start` works**: a linked child ran 5 seconds after the command, with `%`, `&` and `;` in its
+  brief.
+- **Git Bash cuts the parent chain.** A shell script started from Claude's Bash tool has a dead pid as
+  its Windows parent, so the installed command (`~/.local/bin/cc-smart-dev-kit`, a script) cannot walk
+  up to Claude or to its terminal; `herdr report` from the child was refused. A program started
+  straight from the Bash tool, and a hook's script, keep a whole chain.
 
 ## Open: prove on the Windows PC before code rests on it
 
