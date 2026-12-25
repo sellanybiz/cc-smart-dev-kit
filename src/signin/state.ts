@@ -6,9 +6,7 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWrite } from "../setup/write";
-
-/** The log is cut back to this half once it grows past it twice. */
-const LOG_KEPT = 64 * 1024;
+import { appendLogLine } from "../update/state";
 
 export function signinFiles(stateDir: string) {
   const folder = join(stateDir, "signin");
@@ -126,15 +124,8 @@ export function writeLastRun(stateDir: string, run: LastRun): void {
   write(signinFiles(stateDir).lastRun, `${JSON.stringify(run)}\n`);
 }
 
-/** Adds lines to the one log, and cuts it back when it has grown. */
+/** Adds a run's lines to the one log. */
 export function appendLog(stateDir: string, at: number, lines: readonly RunLine[]): void {
   const { log } = signinFiles(stateDir);
-  const stamp = new Date(at).toISOString();
-  const added = lines.map((line) => `${stamp} ${line.text}\n`).join("");
-  const before = textOf(log) ?? "";
-  const kept =
-    before.length > 2 * LOG_KEPT
-      ? before.slice(before.indexOf("\n", before.length - LOG_KEPT) + 1)
-      : before;
-  write(log, `${kept}${added}`);
+  for (const line of lines) appendLogLine(log, line.text, at);
 }
