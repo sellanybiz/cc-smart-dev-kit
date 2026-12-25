@@ -56,7 +56,9 @@ test("on Windows a reused pid is not a live session, and an unreadable start tim
   );
   const facts = { platform: "win32" as const, running: () => true };
   expect(sessionRecordOf(config, 300, { ...facts, startTicks: () => "1" })).toBeNull();
-  expect(sessionRecordOf(config, 300, { ...facts, startTicks: () => WINDOWS_START })).not.toBeNull();
+  expect(
+    sessionRecordOf(config, 300, { ...facts, startTicks: () => WINDOWS_START }),
+  ).not.toBeNull();
   expect(sessionRecordOf(config, 300, { ...facts, startTicks: () => null })).not.toBeNull();
 });
 
