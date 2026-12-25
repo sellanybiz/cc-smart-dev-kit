@@ -11,7 +11,7 @@ import { tempDir } from "../testing/temp";
 import {
   type Kernel32,
   kernel32Source,
-  parentOf,
+  parentReader,
   startTicks,
   writeToConsoleOf,
 } from "./windows-process";
@@ -128,6 +128,10 @@ function fake(options: FakeOptions = {}) {
 /** Binds nothing: what a machine with no `bun:ffi` gives. */
 const none = () => null;
 
+/** One process's parent, from a snapshot of its own. */
+const parentOf = (pid: number, load?: Parameters<typeof parentReader>[0]) =>
+  parentReader(load)?.(pid) ?? null;
+
 describe("when a process started", () => {
   test("the creation time as decimal text, asked with the least access, and the handle closed", () => {
     const windows = fake({ processes: { 42: { created: 134426892523052508n, parent: 1 } } });
@@ -194,11 +198,29 @@ describe("the process that made a process", () => {
     expect(parentOf(20, windows.load)).toBe(10);
   });
 
-  test("null with no kernel32, and when no snapshot can be taken", () => {
-    expect(parentOf(20, none)).toBeNull();
+  test("one snapshot answers a whole chain", () => {
+    const windows = fake({
+      processes: { 10: { created: 1n, parent: 0 }, 20: { created: 2n, parent: 10 } },
+    });
+    let snapshots = 0;
+    const take = windows.kernel.CreateToolhelp32Snapshot;
+    windows.kernel.CreateToolhelp32Snapshot = (flags, pid) => {
+      snapshots += 1;
+      return take(flags, pid);
+    };
+    const parents = parentReader(windows.load);
+    expect([parents?.(20), parents?.(10)]).toEqual([10, null]);
+    expect(snapshots).toBe(1);
+    expect(windows.open.size).toBe(0);
+  });
+
+  test("no reader at all with no kernel32, or when no snapshot can be taken", () => {
+    expect(parentReader(none)).toBeNull();
     const windows = fake({ processes: { 20: { created: 2n, parent: 10 } } });
     windows.kernel.CreateToolhelp32Snapshot = () => -1n;
-    expect(parentOf(20, windows.load)).toBeNull();
+    expect(parentReader(windows.load)).toBeNull();
+    // A snapshot that lists nothing tells nothing either.
+    expect(parentReader(fake().load)).toBeNull();
   });
 });
 
