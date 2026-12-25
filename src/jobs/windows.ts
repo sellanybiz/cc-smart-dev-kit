@@ -20,8 +20,8 @@
  *
  * FAIL SAFE: never run a job on top of memory someone may still hold
  *   A start time that cannot be read (no answer from either, or a process they may not
- *   open) does NOT mean the holder is gone: the recorded value is handed back, so the holder counts
- *   as alive and a waiting job keeps waiting. A dead pid is still judged dead at once:
+ *   open) does NOT mean the holder is gone: the recorded value is handed back, so the holder
+ *   counts as alive and a waiting job keeps waiting. A dead pid is still judged dead at once:
  *   `process.kill(pid, 0)` answers that without PowerShell. (A pid reused inside one
  *   Windows clock tick — about 16 ms — could still look like the same process; that
  *   mistake makes a job wait, never run on top.)

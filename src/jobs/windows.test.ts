@@ -1,8 +1,8 @@
 /**
  * The Windows side of the queue (`windows.ts`): a process's start time from kernel32, with
- * PowerShell when that gives none (`win:<ticks>`), the fail-safe that keeps a holder nobody can judge,
- * the platform-aware reader the lease store uses, and ending a job's process tree with
- * `taskkill`. No test starts PowerShell, `taskkill` or a real Windows process: the facts
+ * PowerShell when that gives none (`win:<ticks>`), the fail-safe that keeps a holder nobody
+ * can judge, the platform-aware reader the lease store uses, and ending a job's process tree
+ * with `taskkill`. No test starts PowerShell, `taskkill` or a real Windows process: the facts
  * are fakes, and the only real children are `sleep`s on this machine.
  */
 import { describe, expect, spyOn, test } from "bun:test";
