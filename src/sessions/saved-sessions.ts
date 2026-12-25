@@ -7,8 +7,9 @@
  * programs, never the sessions: `claude --resume <id>` brings one back with its history.
  * What was missing is a quick way to know WHICH ids, and to get them all back in their tabs.
  *
- * Everything here is worked out from those files. Nothing is tracked on the side, so there is
- * nothing to keep in step and nothing a crash can leave half-written.
+ * Everything here is worked out from those files: it is the guess for a session with no
+ * open-session record (`open-records.ts`), which the `herdr-resume` hook keeps for a session in a
+ * plain terminal.
  *
  * The functions in this file take plain values and touch no disk, so they can be tested.
  * `command.ts` does the reading, the writing and the opening.
@@ -19,6 +20,8 @@
  * machine started were closed by the shutdown (`docs/windows-setup.md` says what that costs).
  */
 
+import { KIT_HERDR_CHILD, RESUME_PROMPT_ENV, RESUME_TURN_ENV } from "../herdr/resume";
+import { shellWord } from "../shell/quote";
 import { worktreesFolder } from "../worktrees/paths";
 
 /** One saved session, as far as its file tells. */
@@ -227,9 +230,14 @@ export function isSessionId(id: string): boolean {
  * terminal: in the main checkout, resuming it. A window per session, not
  * a tab, because a click on a Claude Code notification raises a window. A login shell, so
  * `claude` is on PATH; it stays open after Claude exits, for another command. Null for an id
- * that is not a session's — it goes into a shell command.
+ * that is not a session's — it goes into a shell command. `words` is the command it runs, when
+ * it is more than a plain resume (`sessions --open` with an open-session record).
  */
-export function xfceTerminalCommand(session: SavedSession, mainCheckout: string): null | string[] {
+export function xfceTerminalCommand(
+  session: SavedSession,
+  mainCheckout: string,
+  words: readonly string[] = ["claude", "--resume", session.id],
+): null | string[] {
   if (!isSessionId(session.id)) return null;
   return [
     "xfce4-terminal",
@@ -242,7 +250,7 @@ export function xfceTerminalCommand(session: SavedSession, mainCheckout: string)
     "--execute",
     "bash",
     "-lc",
-    `claude --resume ${session.id}; exec bash -l`,
+    `${words.map(shellWord).join(" ")}; exec bash -l`,
   ];
 }
 
@@ -252,14 +260,68 @@ export function xfceTerminalCommand(session: SavedSession, mainCheckout: string)
  * resuming it. `wt.exe` makes a window when the person has none open and a tab in the
  * window they have, which is what a person asking for their sessions back wants. `cmd /k`
  * keeps the window open after Claude exits, for another command. Null for an id that is not a
- * session's — it goes into a command line.
+ * session's — it goes into a command line. `words` is the command it runs, as
+ * `xfceTerminalCommand` takes it: plain words only, since `cmd` reads them as one line.
  */
 export function windowsTerminalCommand(
   session: SavedSession,
   mainCheckout: string,
+  words: readonly string[] = ["claude", "--resume", session.id],
 ): null | string[] {
   if (!isSessionId(session.id)) return null;
-  return ["wt.exe", "-d", mainCheckout, "cmd", "/k", `claude --resume ${session.id}`];
+  return ["wt.exe", "-d", mainCheckout, "cmd", "/k", words.join(" ")];
+}
+
+/**
+ * What a Claude Code session, or a Herdr terminal, sets for the programs it starts. A list, not
+ * a `CLAUDE_CODE_` prefix: a person sets many of those names (`CLAUDE_CODE_USE_BEDROCK`).
+ */
+const SESSION_VARIABLES: readonly string[] = [
+  "CLAUDECODE",
+  "CLAUDE_CODE_BRIDGE_SESSION_ID",
+  "CLAUDE_CODE_CHILD_NOTES_DIR",
+  "CLAUDE_CODE_CHILD_SESSION",
+  "CLAUDE_CODE_ENTRYPOINT",
+  "CLAUDE_CODE_EXECPATH",
+  "CLAUDE_CODE_MESSAGING_SOCKET",
+  "CLAUDE_CODE_MESSAGING_TOKEN",
+  "CLAUDE_CODE_SESSION_ATTENDED",
+  "CLAUDE_CODE_SESSION_ID",
+  "CLAUDE_CODE_SESSION_KIND",
+  "CLAUDE_CODE_SSE_PORT",
+  "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
+  "CLAUDE_EFFORT",
+  "CLAUDE_ENV_FILE",
+  "CLAUDE_PID",
+  "CLAUDE_PLUGIN_DATA",
+  "CLAUDE_PLUGIN_ROOT",
+  "CLAUDE_PROJECT_DIR",
+  "HC_SCOPE",
+  "HC_TERMINAL_ID",
+  "HC_TERMINAL_SOCKET",
+  KIT_HERDR_CHILD,
+  "OSC7577_TOKEN",
+];
+/** A person may set these; inside a session they hold that session's own route and resume. */
+const SET_BY_THE_SESSION_INSIDE_ONE: readonly string[] = [
+  "ANTHROPIC_BASE_URL",
+  RESUME_PROMPT_ENV,
+  RESUME_TURN_ENV,
+];
+
+/**
+ * The environment a window that resumes a session is started with: `env` without the variables
+ * of the session or terminal that opens it. Similar to
+ * `src/hooks/herdr-resume.ts:withoutResumeVariables`; not shared yet: that one keeps a token
+ * from a program the hook starts, this one starts a new session (code-structure § 5).
+ */
+export function withoutSessionVariables(
+  env: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+  const kept = { ...env };
+  for (const name of SESSION_VARIABLES) delete kept[name];
+  if (env.CLAUDECODE) for (const name of SET_BY_THE_SESSION_INSIDE_ONE) delete kept[name];
+  return kept;
 }
 
 /** Where `--open` brings sessions back: XFCE Terminal or Windows Terminal windows, or nowhere. */

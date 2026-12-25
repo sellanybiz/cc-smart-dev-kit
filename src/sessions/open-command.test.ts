@@ -1,0 +1,298 @@
+/**
+ * `sessions --open` with open-session records: which sessions it brings back, with what command,
+ * and which it names and leaves. The records and session files are real files in temp folders;
+ * the processes are fakes and nothing is opened.
+ */
+import { describe, expect, spyOn, test } from "bun:test";
+import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { cliPaths } from "../cli/paths";
+import { tempDir } from "../testing/temp";
+import { runSessions, type SessionsDeps } from "./command";
+import { type OpenRecord, openRecordPath, withOpenRecords, writeOpenRecord } from "./open-records";
+import {
+  projectFolderName,
+  type SavedSession,
+  withoutSessionVariables,
+  xfceTerminalCommand,
+} from "./saved-sessions";
+
+const NOW = Date.UTC(2026, 11, 26, 8, 0, 0);
+const HOUR = 3_600_000;
+/** The machine started an hour ago. */
+const STARTED = NOW - HOUR;
+const ID = "aaaaaaaa-1111-2222-3333-444444444444";
+const OTHER = "bbbbbbbb-1111-2222-3333-444444444444";
+const ROUTER = "http://127.0.0.1:20100";
+const PID = 4242;
+
+function world() {
+  const home = tempDir("open-sessions");
+  const paths = cliPaths({ CLAUDE_CONFIG_DIR: join(home, ".claude"), HOME: home });
+  const project = tempDir("open-project");
+  const folder = join(paths.projectsDir, projectFolderName(project));
+  mkdirSync(folder, { recursive: true });
+  /** The saved conversation of one session, last written at `writtenAt`. */
+  const saved = (id: string, writtenAt: number, name = "Fix the login bug") => {
+    const file = join(folder, `${id}.jsonl`);
+    writeFileSync(file, `${JSON.stringify({ type: "agent-name", agentName: name })}\n`);
+    utimesSync(file, new Date(writtenAt), new Date(writtenAt));
+  };
+  const record = (over: Partial<OpenRecord> = {}) =>
+    withOpenRecords(paths.stateDir, () =>
+      writeOpenRecord(paths.stateDir, {
+        sessionId: ID,
+        pid: PID,
+        procStart: "134000000000000000",
+        at: STARTED - HOUR,
+        cwd: project,
+        mainCheckout: project,
+        name: "kit work",
+        mode: null,
+        model: null,
+        finished: true,
+        turn: false,
+        agents: [],
+        tasks: 0,
+        baseUrl: null,
+        configDir: paths.claudeConfigDir,
+        end: null,
+        ...over,
+      }),
+    );
+  const run = async (open: boolean, over: Partial<SessionsDeps> = {}) => {
+    const opened: string[][] = [];
+    const environments: Record<string, string | undefined>[] = [];
+    const out: string[] = [];
+    const deps: SessionsDeps = {
+      command: "cc-smart-dev-kit",
+      env: {},
+      now: NOW,
+      platform: "win32",
+      processes: { running: () => false, startTicks: () => null },
+      sleep: () => Promise.resolve(),
+      spawnDetached: (argv, env) => {
+        opened.push(argv);
+        environments.push(env);
+        return { exited: Promise.resolve(0) };
+      },
+      uptimeSeconds: HOUR / 1000,
+      which: (name) => (name === "wt.exe" || name === "xfce4-terminal" ? name : null),
+      ...over,
+    };
+    const print = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      out.push(args.join(" "));
+    });
+    try {
+      const code = await runSessions(paths, { dryRun: false, open }, deps, project);
+      return { code, opened, environments, text: out.join("\n") };
+    } finally {
+      print.mockRestore();
+    }
+  };
+  const settings = (url: string) => {
+    mkdirSync(paths.claudeConfigDir, { recursive: true });
+    writeFileSync(paths.settingsFile, JSON.stringify({ env: { ANTHROPIC_BASE_URL: url } }));
+  };
+  return { paths, project, saved, record, run, settings };
+}
+
+/** The window `--open` asks Windows Terminal for, running `command` in `project`. */
+function window(project: string, command: string): string[] {
+  return ["wt.exe", "-d", project, "cmd", "/k", command];
+}
+
+describe("sessions --open with open-session records", () => {
+  test("a session with no end comes back however long ago it was used, with its mode", async () => {
+    const w = world();
+    w.saved(ID, NOW - 72 * HOUR);
+    await w.record({ mode: "auto" });
+    const { code, opened, text } = await w.run(true);
+    expect(code).toBe(0);
+    expect(text).toContain("and older ones left open");
+    expect(text).toContain("STOPPED while open — not resumed yet");
+    expect(opened).toEqual([window(w.project, `claude --resume ${ID} --permission-mode auto`)]);
+  });
+
+  test("an end by a shutdown brings it back", async () => {
+    const w = world();
+    w.saved(ID, STARTED - 30 * HOUR);
+    await w.record({ end: { at: STARTED - 30 * HOUR, reason: "other", shutdown: true } });
+    const { opened, text } = await w.run(true);
+    expect(text).toContain("CLOSED by the shutdown — not resumed yet");
+    expect(opened).toEqual([window(w.project, `claude --resume ${ID}`)]);
+  });
+
+  test("any other end leaves it closed, where the file alone would look killed", async () => {
+    const w = world();
+    w.saved(ID, STARTED - 1000);
+    await w.record({ end: { at: STARTED - 1000, reason: "other", shutdown: false } });
+    const { opened, text } = await w.run(true);
+    expect(text).toContain("· closed");
+    expect(text).toContain("Nothing to bring back");
+    expect(opened).toEqual([]);
+  });
+
+  test("off Windows an end with no shutdown answer keeps the guess from the files", async () => {
+    const w = world();
+    w.saved(ID, STARTED - 1000);
+    w.saved(OTHER, STARTED - 30 * HOUR);
+    const end = { at: STARTED - 1000, reason: "other", shutdown: null };
+    await w.record({ end });
+    await w.record({ sessionId: OTHER, end });
+    const { opened } = await w.run(true, { platform: "linux" });
+    // The guess takes the one killed within 12 hours of the start, and not the older one.
+    expect(opened).toHaveLength(1);
+    expect(opened[0]?.at(-1)).toBe(`claude --resume ${ID}; exec bash -l`);
+  });
+
+  test("a session whose recorded process still runs is open now, never opened again", async () => {
+    const w = world();
+    w.saved(ID, NOW - 72 * HOUR);
+    await w.record();
+    const { opened, text } = await w.run(true, {
+      processes: { running: () => true, startTicks: () => "134000000000000000" },
+    });
+    expect(text).toContain("open now");
+    expect(opened).toEqual([]);
+  });
+
+  test("a session cut before its first turn finished names its model", async () => {
+    const w = world();
+    w.saved(ID, STARTED - 1000);
+    await w.record({ finished: false, turn: true, model: "claude-opus-5" });
+    const { opened } = await w.run(true);
+    expect(opened).toEqual([window(w.project, `claude --resume ${ID} --model claude-opus-5`)]);
+  });
+
+  test.each([
+    [
+      "a session on the gateway, where a plain claude is not",
+      ROUTER,
+      null,
+      "cc-smart-dev-kit launch --gateway -- ",
+    ],
+    [
+      "a session on a profile",
+      `${ROUTER}/p/cheap`,
+      null,
+      "cc-smart-dev-kit launch --profile cheap -- ",
+    ],
+    [
+      "a plain session, where a plain claude now takes the gateway",
+      null,
+      ROUTER,
+      "cc-smart-dev-kit launch --no-gateway -- ",
+    ],
+    ["a session on the path a plain claude takes", ROUTER, ROUTER, "claude "],
+  ])("%s", async (_name, had, settings, start) => {
+    const w = world();
+    w.saved(ID, STARTED - 1000);
+    if (settings !== null) w.settings(settings);
+    await w.record({ baseUrl: had });
+    const { opened } = await w.run(true);
+    expect(opened).toEqual([window(w.project, `${start}--resume ${ID}`)]);
+  });
+
+  test("opened from inside a session, the window inherits nothing of that session", async () => {
+    const w = world();
+    w.saved(ID, STARTED - 1000);
+    await w.record();
+    const { opened, environments } = await w.run(true, {
+      env: {
+        ANTHROPIC_BASE_URL: ROUTER,
+        CLAUDECODE: "1",
+        CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "0",
+        CLAUDE_CODE_RESUME_PROMPT: "",
+        CLAUDE_CODE_USE_BEDROCK: "1",
+        CLAUDE_PID: "77",
+      },
+    });
+    expect(environments).toEqual([{ CLAUDE_CODE_USE_BEDROCK: "1" }]);
+    expect(opened).toEqual([window(w.project, `claude --resume ${ID}`)]);
+  });
+
+  test("a session on an address nothing can set again is named, not opened", async () => {
+    const w = world();
+    w.saved(ID, STARTED - 1000);
+    await w.record({ baseUrl: "https://proxy.example.com" });
+    const { opened, text } = await w.run(true);
+    expect(text).toContain("--open leaves it alone: it ran on another base URL");
+    expect(text).not.toContain("Nothing to bring back");
+    expect(opened).toEqual([]);
+  });
+
+  test("a damaged record is named and skipped, and the others open", async () => {
+    const w = world();
+    w.saved(ID, STARTED - 1000);
+    await w.record();
+    const damaged = openRecordPath(w.paths.stateDir, OTHER) ?? "";
+    writeFileSync(damaged, "{");
+    const { opened, text } = await w.run(true);
+    expect(text).toContain(`Skipped a damaged open-session record: ${damaged}`);
+    expect(opened).toHaveLength(1);
+  });
+
+  test("another project's record and an expired one are not listed", async () => {
+    const w = world();
+    w.saved(ID, NOW - 400 * HOUR);
+    w.saved(OTHER, NOW - 72 * HOUR);
+    await w.record({ at: NOW - 15 * 24 * HOUR });
+    await w.record({ sessionId: OTHER, mainCheckout: "/home/user/other-app" });
+    const { opened, text } = await w.run(true);
+    expect(text).toContain("No Claude session of this project");
+    expect(opened).toEqual([]);
+  });
+
+  test("an open session with a turn and no conversation here is named", async () => {
+    const w = world();
+    await w.record();
+    // One never prompted has nothing to bring back, and is not named.
+    await w.record({ sessionId: OTHER, name: "empty", finished: false });
+    const { opened, text } = await w.run(true);
+    expect(text).toContain(`Not opened: kit work was open in ${w.project}`);
+    expect(text).not.toContain("empty");
+    expect(opened).toEqual([]);
+  });
+
+  test("a window keeps the person's own variables and drops a session's and a terminal's", () => {
+    const own = {
+      ANTHROPIC_BASE_URL: ROUTER,
+      CLAUDE_CODE_GIT_BASH_PATH: "C:/Git/bin/bash.exe",
+      CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: "8",
+      CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "1",
+      CLAUDE_CODE_USE_VERTEX: "1",
+      CLAUDE_CONFIG_DIR: "/home/user/.claude-work",
+      PATH: "/usr/bin",
+    };
+    const session = {
+      CLAUDE_CODE_ENTRYPOINT: "cli",
+      CLAUDE_CODE_SESSION_ID: ID,
+      CLAUDE_EFFORT: "high",
+      CLAUDE_ENV_FILE: "/tmp/env",
+      HC_SCOPE: "a",
+      HC_TERMINAL_ID: "t-1",
+      HC_TERMINAL_SOCKET: "/run/hc/core.sock",
+      KIT_HERDR_CHILD: "{}",
+      OSC7577_TOKEN: "dummy-token-replace-me",
+    };
+    // With no CLAUDECODE the base URL and the resume setting are the person's own.
+    expect(withoutSessionVariables({ ...own, ...session })).toEqual(own);
+  });
+
+  test("XFCE quotes a word the shell would read", () => {
+    const session: SavedSession = {
+      branch: null,
+      endedCleanly: false,
+      folder: null,
+      id: ID,
+      lastWrite: NOW,
+      model: null,
+      name: "kit work",
+    };
+    const words = ["claude", "--resume", ID, "--model", "claude-opus-5[1m]"];
+    expect(xfceTerminalCommand(session, "/home/user/my-app", words)?.at(-1)).toBe(
+      `claude --resume ${ID} --model 'claude-opus-5[1m]'; exec bash -l`,
+    );
+  });
+});

@@ -1,4 +1,8 @@
-/** Lists saved sessions and reopens stopped sessions in a supported terminal. */
+/**
+ * Lists saved sessions and reopens stopped sessions in a supported terminal. Which were open comes
+ * from the open-session records first (`open-records.ts`), and from the session files' times for
+ * the sessions that have none.
+ */
 import {
   closeSync,
   existsSync,
@@ -15,6 +19,12 @@ import { createOut } from "../cli/ui/out";
 import { terminalPrompts } from "../cli/ui/prompt";
 import { currentTerminal } from "../cli/ui/terminal";
 import {
+  type ProjectGatewayState,
+  projectGatewayState,
+  urlMeaning,
+} from "../gateway/project-state";
+import { normalizedBaseUrl } from "../gateway/settings";
+import {
   coreStopped,
   HcError,
   type HcRunner,
@@ -25,7 +35,13 @@ import {
 } from "../herdr/hc";
 import { KIT_INDEPENDENT, KIT_LEAD } from "../herdr/labels";
 import { holdsClaudeSession } from "../herdr/pane-life";
-import { listResumeRecords, type ResumeRecord } from "../herdr/resume";
+import {
+  listResumeRecords,
+  modelToken,
+  type ResumeRecord,
+  restorableMode,
+  resumeCommandOf,
+} from "../herdr/resume";
 import { type ListedWorktree, listWorktrees, realPath } from "../hooks/git";
 import { liveSessions, sessionRecordOf } from "../hooks/sessions";
 import { callClaude, findClaude } from "../machine/claude";
@@ -39,6 +55,14 @@ import {
   sessionsClaudeDeps,
 } from "./finished";
 import {
+  listOpenRecords,
+  type OpenProcessFacts,
+  type OpenRecord,
+  openProcessGone,
+  openRecordExpired,
+  returnOf,
+} from "./open-records";
+import {
   belongsToRepo,
   closedWithWindow,
   describeSession,
@@ -47,11 +71,13 @@ import {
   type HerdrHold,
   isSessionId,
   pickReopenTerminal,
+  projectFolderName,
   type SavedSession,
   sessionLabel,
   sessionsToReopen,
   stoppedByRestart,
   windowsTerminalCommand,
+  withoutSessionVariables,
   worktreeProjectFolders,
   xfceTerminalCommand,
 } from "./saved-sessions";
@@ -155,32 +181,112 @@ export function sessionWorkFolders(projectsDir: string): string[] {
  * for the project: the caller reads it (the command with `listWorktrees`, the portal without
  * blocking), so a worktree a project's own WorktreeCreate hook put outside `.claude/worktrees`
  * still counts, by its exact folder, also when it is reached through a link. Null when git could
- * not say: then only the main checkout and the default folder count.
+ * not say: then only the main checkout and the default folder count. `recorded` names sessions
+ * (by id, with the name their open-session record holds) listed whatever their age or title.
  */
 export function savedSessions(
   projectsDir: string,
   mainCheckout: string,
   since: number,
   listed: readonly ListedWorktree[] | null = null,
+  recorded: ReadonlyMap<string, string> = new Map(),
 ): SavedSession[] {
   if (!existsSync(projectsDir)) return [];
   const sessions: SavedSession[] = [];
-  const worktrees = worktreeProjectFolders(
-    (listed ?? []).flatMap((one) => [one.path, realPath(one.path)]),
-  );
+  const worktrees = worktreeFolders(listed);
   for (const folder of readdirSync(projectsDir)) {
     if (!belongsToRepo(folder, mainCheckout, worktrees)) continue;
     for (const file of sessionFiles(projectsDir, folder)) {
-      if (file.lastWrite < since) continue;
+      const known = recorded.get(file.id);
+      if (known === undefined && file.lastWrite < since) continue;
       const session = readSession(file);
+      const name = session.name ?? known ?? null;
       // A session Claude never titled is a one-shot run (`claude -p`), not one to come back to.
       // The id must be a session id (letters, digits and dashes): it goes into a shell command
       // (`xfceTerminalCommand`) and names `--open`'s marker file, and a file
       // name on disk is not a promise about its content.
-      if (session.name !== null && isSessionId(session.id)) sessions.push(session);
+      if (name !== null && isSessionId(session.id)) sessions.push({ ...session, name });
     }
   }
   return sessions.sort((a, b) => b.lastWrite - a.lastWrite);
+}
+
+/** The project folder names of git's listed worktrees, each also by its real path. */
+function worktreeFolders(listed: readonly ListedWorktree[] | null): Set<string> {
+  return worktreeProjectFolders((listed ?? []).flatMap((one) => [one.path, realPath(one.path)]));
+}
+
+/**
+ * The open-session records of this project's sessions, by session id. A record too old to matter
+ * whose process is gone is left out.
+ */
+function projectRecords(
+  records: readonly OpenRecord[],
+  mainCheckout: string,
+  listed: readonly ListedWorktree[] | null,
+  facts: OpenProcessFacts,
+  now: number,
+): Map<string, OpenRecord> {
+  // The main checkout among them, so a drive letter or a slash spelled another way still counts.
+  const folders = new Set([
+    ...worktreeFolders(listed),
+    ...worktreeProjectFolders([mainCheckout, realPath(mainCheckout)]),
+  ]);
+  return new Map(
+    records
+      .filter(
+        (record) =>
+          belongsToRepo(
+            projectFolderName(record.mainCheckout ?? record.cwd),
+            mainCheckout,
+            folders,
+          ) && !(openRecordExpired(record, now) && openProcessGone(record, facts)),
+      )
+      .map((record) => [record.sessionId, record]),
+  );
+}
+
+/**
+ * The `launch` options that give a resumed session the route it had (`had`), where a plain
+ * `claude` would take `plain`; none when both agree. Null when no option can: another address.
+ */
+function launchRoute(had: string | null, plain: string | null, routerUrl: string): string[] | null {
+  const was = urlMeaning(had, routerUrl);
+  const is = urlMeaning(plain, routerUrl);
+  const anthropic = (state: string) => state === "default" || state === "off";
+  if (anthropic(was.state)) return anthropic(is.state) ? [] : ["--no-gateway"];
+  if (was.state === "on") {
+    if (is.state === "on" && is.profile === was.profile) return [];
+    return was.profile === null ? ["--gateway"] : ["--profile", was.profile];
+  }
+  return had !== null && plain !== null && normalizedBaseUrl(had) === normalizedBaseUrl(plain)
+    ? []
+    : null;
+}
+
+/**
+ * What reopens a session: Claude's own resume, through `launch` when `route` names one. A record
+ * gives the permission mode back, and the model of a session cut before its first turn finished.
+ * Every word is a plain token: they go into a command line.
+ */
+function resumeWords(
+  id: string,
+  record: OpenRecord | undefined,
+  route: readonly string[],
+  command: string,
+): string[] {
+  const mode = restorableMode(record?.mode);
+  const model =
+    record === undefined ? null : modelToken(resumeCommandOf({ ...record, child: null }).model);
+  const claude = [
+    "--resume",
+    id,
+    ...(model === null ? [] : ["--model", model]),
+    ...(mode === null ? [] : ["--permission-mode", mode]),
+  ];
+  return route.length === 0
+    ? ["claude", ...claude]
+    : [command, "launch", ...route, "--", ...claude];
 }
 
 /** Time allowed for the terminal to hand a window to an existing process. */
@@ -359,7 +465,10 @@ export interface SessionsDeps {
   hcOnSocket?: (socket: string) => HcRunner;
   runClaude?: (args: string[]) => number;
   /** Runs a command and says whether it worked; the opener never reads a terminal. */
-  spawnDetached: (argv: string[]) => { exited: Promise<number> };
+  spawnDetached: (
+    argv: string[],
+    env: Record<string, string | undefined>,
+  ) => { exited: Promise<number> };
   which: (command: string) => null | string;
   sleep: (ms: number) => Promise<void>;
   /** The command a person runs (the launcher), for the "run this again" lines. */
@@ -367,11 +476,16 @@ export interface SessionsDeps {
   now: number;
   platform: NodeJS.Platform;
   uptimeSeconds: number;
+  /** The shell's own variables; left out, this process's. */
+  env?: Record<string, string | undefined>;
+  /** What judges a recorded session's process; left out, the machine is asked. */
+  processes?: Omit<OpenProcessFacts, "platform">;
 }
 
 /** Opens a terminal window and waits for its launch or handover result. */
 async function openOnDesktop(
   command: string[],
+  env: Record<string, string | undefined>,
   options: { outlivesCommand: boolean },
   deps: SessionsDeps,
 ): Promise<boolean> {
@@ -379,7 +493,7 @@ async function openOnDesktop(
     outlivesCommand: options.outlivesCommand,
     systemdRun: deps.which("systemd-run") !== null,
   });
-  const child = deps.spawnDetached(launch);
+  const child = deps.spawnDetached(launch, env);
   const outcome = await Promise.race([child.exited, deps.sleep(HANDOVER_MS).then(() => "showing")]);
   return outcome === "showing" || outcome === 0;
 }
@@ -555,11 +669,21 @@ export async function runSessions(
   } catch {
     // Outside git, or git cannot list: the main checkout and the default folder still count.
   }
+  const facts: OpenProcessFacts = { ...deps.processes, platform: deps.platform };
+  const open = listOpenRecords(paths.stateDir);
+  for (const file of open.damaged) console.log(`Skipped a damaged open-session record: ${file}`);
+  const recorded = projectRecords(open.records, mainCheckout, listed, facts, deps.now);
+  // The ones a record says to bring back are listed however long ago they were used.
+  const owed = [...recorded.values()].filter(
+    (record) => returnOf(record, deps.platform) === "back",
+  );
+  const since = deps.now - PIN_HOURS * 3_600_000;
   const sessions = savedSessions(
     projectsDir,
     mainCheckout,
-    deps.now - PIN_HOURS * 3_600_000,
+    since,
     listed,
+    new Map(owed.map((record) => [record.sessionId, record.name])),
   );
 
   /**
@@ -569,7 +693,11 @@ export async function runSessions(
    */
   function openNow(): null | Set<string> {
     try {
-      return new Set(liveSessions(paths.claudeConfigDir).map((session) => session.sessionId));
+      const live = liveSessions(paths.claudeConfigDir).map((session) => session.sessionId);
+      const held = [...recorded.values()].filter(
+        (record) => record.procStart !== null && !openProcessGone(record, facts),
+      );
+      return new Set([...live, ...held.map((record) => record.sessionId)]);
     } catch {
       return null;
     }
@@ -583,21 +711,57 @@ export async function runSessions(
     deps.hcOnSocket ?? hcOnSocket,
     paths.claudeConfigDir,
   );
-  // A session this command opened a moment ago is left out: it is running now, or starting,
-  // and opening it again starts a second copy of it.
+  /** What the session's record says; undefined with no record, or for a session open now. */
+  function recordSays(id: string): ReturnType<typeof returnOf> | undefined {
+    const record = recorded.get(id);
+    if (record === undefined || running === null || running.has(id)) return undefined;
+    return returnOf(record, deps.platform);
+  }
+
+  // The record decides first, the guess for the rest. A session this command opened a moment ago
+  // is left out: it is running now, or starting, and opening it again starts a second copy of it.
+  const held = new Set(herdr.holds.keys());
   const stoppedToOpen =
     running === null
       ? []
-      : sessionsToReopen(
-          sessions,
-          running,
-          new Set(herdr.holds.keys()),
-          machineStartedAt,
-          RESTORE_HOURS,
-        ).filter((session) => !openedRecently(paths.stateDir, session.id, deps.now));
+      : [
+          ...sessions.filter((one) => recordSays(one.id) === "back" && !held.has(one.id)),
+          ...sessionsToReopen(sessions, running, held, machineStartedAt, RESTORE_HOURS).filter(
+            (one) => (recordSays(one.id) ?? "guess") === "guess",
+          ),
+        ].filter((session) => !openedRecently(paths.stateDir, session.id, deps.now));
+
+  // What a new window inherits: nothing of the session this command may run in.
+  const windowEnv = withoutSessionVariables(deps.env ?? process.env);
+  let gateway: ProjectGatewayState | null = null;
+  /** What reopens a session; `blocked` when it ran on a base URL nothing here can set again. */
+  function reopening(id: string): { words: string[]; blocked: boolean } {
+    const record = recorded.get(id);
+    if (record === undefined)
+      return { words: resumeWords(id, record, [], deps.command), blocked: false };
+    gateway ??= projectGatewayState(mainCheckout, {
+      configPath: paths.gatewayConfigFile,
+      settingsFile: paths.settingsFile,
+    });
+    const shell = windowEnv.ANTHROPIC_BASE_URL || null;
+    const route = launchRoute(record.baseUrl, gateway.effective.url ?? shell, gateway.routerUrl);
+    return { words: resumeWords(id, record, route ?? [], deps.command), blocked: route === null };
+  }
+
   // A lead's child comes back with `herdr resume`, which keeps its link; a plain window loses it.
-  const toOpen = stoppedToOpen.filter((session) => !herdr.linked.has(session.id));
+  const plain = stoppedToOpen.filter((session) => !herdr.linked.has(session.id));
+  const toOpen = plain.filter((session) => !reopening(session.id).blocked);
+  const blocked = plain.length - toOpen.length;
   const toResume = stoppedToOpen.filter((session) => herdr.linked.has(session.id));
+  // A session that had a turn and was open, with no conversation in this project's folders (it
+  // started in a subfolder): said, never dropped in silence.
+  const listedIds = new Set(sessions.map((session) => session.id));
+  const unfound = owed.filter(
+    (record) =>
+      !listedIds.has(record.sessionId) &&
+      running?.has(record.sessionId) === false &&
+      (record.finished || record.turn),
+  );
   const withWindow = new Set(
     running === null
       ? []
@@ -616,6 +780,11 @@ export async function runSessions(
         ),
   );
 
+  for (const record of unfound) {
+    console.log(
+      `Not opened: ${record.name} was open in ${record.cwd}, and no conversation of it is in this project's folders.`,
+    );
+  }
   if (sessions.length === 0) {
     console.log(
       `No Claude session of this project was used in the last ${String(PIN_HOURS)} hours.`,
@@ -627,6 +796,13 @@ export async function runSessions(
     if (running?.has(session.id) === true) return "open now";
     const hold = herdr.holds.get(session.id);
     if (hold !== undefined) return HERDR_HOLD_WORDS[hold];
+    const says = recordSays(session.id);
+    if (says === "closed") return "closed";
+    if (says === "back") {
+      return recorded.get(session.id)?.end?.shutdown === true
+        ? "CLOSED by the shutdown — not resumed yet"
+        : "STOPPED while open — not resumed yet";
+    }
     if (withWindow.has(session)) return "CLOSED with its window — not resumed yet";
     if (session.lastWrite >= machineStartedAt) return "used since this machine started";
     if (stopped.has(session)) {
@@ -637,7 +813,10 @@ export async function runSessions(
     return session.endedCleanly ? "closed" : "not closed cleanly, a while ago";
   }
 
-  console.log(`Claude sessions of this project, used in the last ${String(PIN_HOURS)} hours\n`);
+  const older = sessions.some((session) => session.lastWrite < since);
+  console.log(
+    `Claude sessions of this project, used in the last ${String(PIN_HOURS)} hours${older ? ", and older ones left open" : ""}\n`,
+  );
   for (const session of sessions) {
     console.log(`  ${sessionLabel(session)}`);
     console.log(`      last used ${clock(session.lastWrite)} · ${stateOf(session)}`);
@@ -647,11 +826,19 @@ export async function runSessions(
     // and for `--open`.
     if (!herdr.holds.has(session.id)) {
       const child = herdr.linked.get(session.id);
-      console.log(
-        child === undefined
-          ? `      claude --resume ${session.id}     (run it in ${mainCheckout})`
-          : `      ${deps.command} herdr resume ${child}     (a lead's child: run it in its lead's own session, where it keeps its link; anywhere else it is refused. --open leaves it alone)`,
-      );
+      if (child !== undefined) {
+        console.log(
+          `      ${deps.command} herdr resume ${child}     (a lead's child: run it in its lead's own session, where it keeps its link; anywhere else it is refused. --open leaves it alone)`,
+        );
+      } else {
+        const again = reopening(session.id);
+        console.log(`      ${again.words.join(" ")}     (run it in ${mainCheckout})`);
+        if (again.blocked) {
+          console.log(
+            "      --open leaves it alone: it ran on another base URL, which cannot be set again here.",
+          );
+        }
+      }
     }
     console.log("");
   }
@@ -683,7 +870,7 @@ export async function runSessions(
     return 0;
   }
   if (toOpen.length === 0) {
-    if (toResume.length === 0)
+    if (toResume.length === 0 && blocked === 0 && unfound.length === 0)
       console.log(
         "Nothing to bring back: no session was open when the machine last went down or when a window closed, or each one is open again.",
       );
@@ -697,11 +884,13 @@ export async function runSessions(
 
   let failed = false;
   for (const session of toOpen) {
+    const { words } = reopening(session.id);
     const argv =
       reopenIn === "windows-terminal"
-        ? windowsTerminalCommand(session, mainCheckout)
-        : xfceTerminalCommand(session, mainCheckout);
-    const opened = argv !== null && (await openOnDesktop(argv, { outlivesCommand: false }, deps));
+        ? windowsTerminalCommand(session, mainCheckout, words)
+        : xfceTerminalCommand(session, mainCheckout, words);
+    const opened =
+      argv !== null && (await openOnDesktop(argv, windowEnv, { outlivesCommand: false }, deps));
     failed ||= !opened;
     // Only what really opened is marked: a failed window has to be openable again right away.
     if (opened) markOpened(paths.stateDir, session.id, deps.now);
@@ -709,7 +898,7 @@ export async function runSessions(
   }
   if (failed) {
     console.log(
-      "Run this in a terminal on the desktop, or start each one with its `claude --resume` line above.",
+      "Run this in a terminal on the desktop, or start each one with its resume line above.",
     );
   }
   // A window that did not open is this command's failure, so a script around it can tell
