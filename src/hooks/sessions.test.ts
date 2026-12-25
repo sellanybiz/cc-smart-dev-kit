@@ -20,7 +20,44 @@ test("session identity is proved only by a matching readable start", () => {
   expect(sessionIdentityProved(noStart, facts)).toBe(false);
   expect(sessionIdentityProved(record, { ...facts, readStat: () => null })).toBe(false);
   expect(sessionIdentityProved({ ...record, procStart: "11" }, facts)).toBe(false);
-  expect(sessionIdentityProved(record, { ...facts, platform: "win32" })).toBe(false);
+  expect(sessionIdentityProved(record, { ...facts, platform: "darwin" })).toBe(false);
+});
+
+/** A creation time as Claude Code writes it on Windows: FILETIME units, no prefix. */
+const WINDOWS_START = "134091234567890123";
+
+test("on Windows the start time is the process's FILETIME, compared as a string", () => {
+  const record = {
+    pid: 300,
+    sessionId: "lead",
+    cwd: "/project",
+    name: "lead",
+    procStart: WINDOWS_START,
+  };
+  const facts = { platform: "win32" as const, startTicks: () => WINDOWS_START };
+  expect(sessionIdentityProved(record, facts)).toBe(true);
+  expect(sessionIdentityProved(record, { ...facts, startTicks: () => "1" })).toBe(false);
+  // Unreadable: nothing is proved either way.
+  expect(sessionIdentityProved(record, { ...facts, startTicks: () => null })).toBe(false);
+});
+
+test("on Windows a reused pid is not a live session, and an unreadable start time keeps it", () => {
+  const config = tempDir("session-windows");
+  mkdirSync(join(config, "sessions"));
+  writeFileSync(
+    join(config, "sessions", "300.json"),
+    JSON.stringify({
+      pid: 300,
+      sessionId: "old-lead",
+      cwd: "/project",
+      name: "lead",
+      procStart: WINDOWS_START,
+    }),
+  );
+  const facts = { platform: "win32" as const, running: () => true };
+  expect(sessionRecordOf(config, 300, { ...facts, startTicks: () => "1" })).toBeNull();
+  expect(sessionRecordOf(config, 300, { ...facts, startTicks: () => WINDOWS_START })).not.toBeNull();
+  expect(sessionRecordOf(config, 300, { ...facts, startTicks: () => null })).not.toBeNull();
 });
 
 test("a stat line with no closing bracket proves no identity and does not throw", () => {
