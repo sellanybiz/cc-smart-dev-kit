@@ -379,6 +379,7 @@ async function main(argv: string[]): Promise<number> {
           browser: realBrowserDoctorDeps(realMachine(process.env, null), paths.home),
           bun: { path: process.execPath, version: Bun.version },
           herdr: defaultHcRunner,
+          signin: { platform: process.platform, runner },
           gateway: {
             bundle: routerBundle(),
             runner,
