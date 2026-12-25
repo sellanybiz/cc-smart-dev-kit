@@ -235,6 +235,23 @@ export function openProcessGone(record: OpenRecord, facts: OpenProcessFacts): bo
   return start !== undefined && start !== record.procStart;
 }
 
+/**
+ * Whether a record is of this same Claude process, so a new session of it replaces the record.
+ * With no start time to compare, a record from before `bootedAt` may hold a reused pid.
+ */
+export function sameProcess(
+  record: OpenRecord,
+  pid: number,
+  procStart: string | null,
+  bootedAt: number,
+): boolean {
+  return (
+    record.pid === pid &&
+    record.procStart === procStart &&
+    (procStart !== null || record.at >= bootedAt)
+  );
+}
+
 /** Whether a record is too old to matter. Ask it only of a record whose process is gone. */
 export function openRecordExpired(record: OpenRecord, now: number): boolean {
   return now - (record.end?.at ?? record.at) > OPEN_RECORD_MAX_AGE_MS;
