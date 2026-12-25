@@ -1,7 +1,7 @@
 # Windows: Herdr and Claude sessions, and everything back at sign-in
 
-> **Status: draft, not approved.** Two second reads are worked in (2026-12-25). The owner still has to
-> approve it. What was proved and what was not: `.claude/research/2026-12-25-claude-code-and-windows.md`.
+> **Status: draft, not approved.** Two second reads are worked in (2026-12-25), and the proofs on the
+> owner's Windows 11 PC (2026-12-26). The owner still has to approve it. What was proved and what was not: `.claude/research/2026-12-25-claude-code-and-windows.md`.
 
 **Summary.** On native Windows the kit cannot start or resume a Herdr session today: the start goes
 through `sh`, the resume through `env`, and the resume hook is switched off there. This plan makes
@@ -22,7 +22,7 @@ After a restart, a power cut or a plain shutdown of a Windows PC, the person sig
 |---|---|
 | Everything comes back at sign-in, with an off switch | The person's choice. Work cut off mid-turn goes on and uses plan usage |
 | Windows' own calls through `bun:ffi`, PowerShell when they fail | Measured on Windows Server 2025: a start time in 0.7 ms with the same value PowerShell gives in 625 ms to 2.2 s. Hooks run at every prompt |
-| On Windows, Herdr starts `claude` itself, and the kit's variables travel in `--settings` (`env`) | `env` and `sh` do not exist there. No program of the kit sits above a session: a `.cmd` launcher shares one temp file between starts in the same second, breaks when setup rewrites it, and holds a process in the plugin's version folder. **Half proved** (§ 3) |
+| On Windows, Herdr starts `claude` itself, and the kit's variables travel in `--settings` (`env`) | `env` and `sh` do not exist there. No program of the kit sits above a session: a `.cmd` launcher shares one temp file between starts in the same second, breaks when setup rewrites it, and holds a process in the plugin's version folder. **Proved** on Windows 11 (§ 3) |
 | The kit records which plain sessions are open | Guessing from file times fails: Fast Startup does not reset the machine's uptime, and today's 12-hour limit loses a PC that was off overnight |
 | Linux and macOS get the record, not the sign-in task | The record makes `sessions --open` exact everywhere. The person asked for the task on Windows |
 
@@ -36,9 +36,16 @@ After a restart, a power cut or a plain shutdown of a Windows PC, the person sig
 - A task that runs `conhost.exe --headless hc.exe server start` shows no window, and the core it
   started was still up more than three minutes after the task ended.
 - On Linux, 2.1.358: a variable in `--settings` `env` reached the SessionStart hook
-  (`KIT_HERDR_CHILD`). Claude Code hides its two resume variables from hooks however they are set, so
-  whether they work from `--settings` is **not** known.
-- Not proved: a real `claude`, a power cut, a real sign-in, a PC with Herdr's window open.
+  (`KIT_HERDR_CHILD`). Claude Code hides its two resume variables from hooks however they are set.
+- On the owner's Windows 11 PC, 2.1.358, a real interactive `claude` in a Herdr terminal: killed by
+  force in the middle of a tool call, then `claude --resume <id> --settings` with the two resume
+  variables in `env` (none in the process) sent the note by itself and answered it. **The two
+  variables work from `--settings`.**
+- On that PC, Claude Code's `~/.claude/sessions/<pid>.json` holds `procStart` as the process's
+  creation time in FILETIME units (100 ns since 1601), a decimal string, the value
+  `GetProcessTimes` gives. There is no `procStartFt`.
+- Not proved: a power cut, a real sign-in, Windows Terminal tabs opened by a task, `SessionEnd` at a
+  shutdown.
 
 ## Approach
 
@@ -51,23 +58,19 @@ After a restart, a power cut or a plain shutdown of a Windows PC, the person sig
   triggers, priority and restart rule as inputs. The router's driver becomes a caller, and its definition
   stays byte for byte the same in this plan.
 
-**2. `claims`: who a session is (#703).** `processStart` answers `win:<ticks>` on Windows.
+**2. `claims`: who a session is.** `processStart` answers on Windows with the creation time from
+`GetProcessTimes` as a decimal string: the exact form of Claude Code's `procStart` there (proved), so
+`sessionIdentityProved` keeps comparing two strings and nothing converts.
 `callerOf` walks the whole parent chain (cheap with `bun:ffi`) and takes `CLAUDE_PID` only when it is
 in that chain: a nested `claude` could inherit another live session's value. It asks for a listing only
-when a cheaper answer fails. Two values of different kinds (`win:<ticks>` and Claude Code's own text)
-mean "unknown", never "gone"; one place converts Claude Code's format. `claimLive`, `claimGone` and `sessionRecordOf` compare start times
-on Windows as on Linux. The setup lock and the update's session register use the same reader. A
-live run first shows what Claude Code's session record holds there (`procStart`, `procStartFt`).
+when a cheaper answer fails. `claimLive`, `claimGone` and `sessionRecordOf` compare start times
+on Windows as on Linux. The setup lock and the update's session register use the same reader.
 A claim made by an older kit has no start time: it is judged by its pid, as today.
 
 **3. `herdr`: start and resume.**
-- **Prove first, in an interactive session on Windows:** a session killed in the middle of a turn goes
-  on when `CLAUDE_CODE_RESUME_INTERRUPTED_TURN` and `CLAUDE_CODE_RESUME_PROMPT` come from
-  `--settings`. If yes, hc's command is `claude --resume <id> --settings <JSON with env>` and nothing
-  of the kit runs above the session.
-- If not: a small `session-run` program, copied to the kit's data folder as the router is, started by
-  bun directly, never through the `.cmd`. It accepts only `claude` and the kit's own variables, reads
-  `v: 1` for good, leaves Ctrl+C to Claude and passes the exit code on.
+- hc's command on Windows is `claude --resume <id> --settings <JSON with env>`, and nothing of the
+  kit runs above the session. Proved on Windows 11: a session killed in the middle of a turn goes on
+  when `CLAUDE_CODE_RESUME_INTERRUPTED_TURN` and `CLAUDE_CODE_RESUME_PROMPT` come from `--settings`.
 - `launchArgv(platform, …)` is the one place that picks the form: `sh` and `env` on Linux and
   macOS (unchanged), the direct form on Windows. Start, resume and relaunch use it.
 - `resumeSupported` accepts Windows; the hook's `send` uses `writeToConsoleOf`. `coreStopped`
@@ -198,7 +201,8 @@ only after start and resume work on Windows, which is most of this plan.
   start command and hook with a stand-in for `claude`, two stops and starts, the same sessions back.
 - With the person, on their PC: a Herdr session and two plain ones, a restart, a hard power-off, a
   shutdown overnight; then `signin off`.
-- Closes kit task #703, and says what of #708 stays owed.
+- Says what of the old Windows proof task (smoke and the Herdr platform install, "needs the person's
+  yes") stays owed. The task numbers the drafts used did not survive the move to this PC.
 - Review: two rounds by `cc-smart-dev-kit:senior-engineer` (`opus`, xhigh), and a final review.
 
 ## Research

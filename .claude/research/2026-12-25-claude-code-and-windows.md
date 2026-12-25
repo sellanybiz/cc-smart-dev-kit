@@ -25,6 +25,20 @@ The plans built on it, all drafts: `.claude/plans/2026-12-25-claude-code-2-1-358
   from the process or from the settings.
 - `--allowedTools` takes every word after it: put the prompt before it.
 
+## Proved on the Windows PC (Windows 11, Claude Code 2.1.358, Herdr 0.1.23, 2026-12-26)
+
+- **Open point 1: yes.** An interactive `claude --model haiku` in a Herdr terminal, in a new trusted
+  temp folder, ran `sleep 120`; its process was force-killed mid-command (the transcript ended on the
+  tool call, with no result). `claude --resume <id> --settings '{"env":{"CLAUDE_CODE_RESUME_INTERRUPTED_TURN":"1","CLAUDE_CODE_RESUME_PROMPT":"<note>"}}'`,
+  with neither variable in the process environment, sent the note by itself and answered as it asked.
+  So on Windows hc's command can be `claude --resume <id> --settings <JSON>`: no `session-run`
+  program is needed (plan `windows-sessions-back` § 3, the "if not" branch drops).
+- **Open point 2, the session record:** `~/.claude/sessions/<pid>.json` holds `procStart` as the
+  process's creation time in FILETIME units (100 ns since 1601), as a decimal string; it equals
+  `startedAt`. There is no `procStartFt`. It also holds `kind`, `entrypoint`, `status` and
+  `pidDomain` (`win32:<host>`). `GetProcessTimes` gives the same number, so no conversion is needed.
+  The worktree lock reason is still open.
+
 ## Open: prove on the Windows PC before code rests on it
 
 1. A turn killed in the middle goes on when the two resume variables come from `--settings`, in an
