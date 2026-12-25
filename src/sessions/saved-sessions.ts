@@ -7,8 +7,9 @@
  * programs, never the sessions: `claude --resume <id>` brings one back with its history.
  * What was missing is a quick way to know WHICH ids, and to get them all back in their tabs.
  *
- * Everything here is worked out from those files. Nothing is tracked on the side, so there is
- * nothing to keep in step and nothing a crash can leave half-written.
+ * Everything here is worked out from those files: it is the guess for a session with no
+ * open-session record (`open-records.ts`), which the `herdr-resume` hook keeps for a session in a
+ * plain terminal.
  *
  * The functions in this file take plain values and touch no disk, so they can be tested.
  * `command.ts` does the reading, the writing and the opening.
@@ -19,6 +20,7 @@
  * machine started were closed by the shutdown (`docs/windows-setup.md` says what that costs).
  */
 
+import { shellWord } from "../shell/quote";
 import { worktreesFolder } from "../worktrees/paths";
 
 /** One saved session, as far as its file tells. */
@@ -227,9 +229,14 @@ export function isSessionId(id: string): boolean {
  * terminal: in the main checkout, resuming it. A window per session, not
  * a tab, because a click on a Claude Code notification raises a window. A login shell, so
  * `claude` is on PATH; it stays open after Claude exits, for another command. Null for an id
- * that is not a session's — it goes into a shell command.
+ * that is not a session's — it goes into a shell command. `words` is the command it runs, when
+ * it is more than a plain resume (`sessions --open` with an open-session record).
  */
-export function xfceTerminalCommand(session: SavedSession, mainCheckout: string): null | string[] {
+export function xfceTerminalCommand(
+  session: SavedSession,
+  mainCheckout: string,
+  words: readonly string[] = ["claude", "--resume", session.id],
+): null | string[] {
   if (!isSessionId(session.id)) return null;
   return [
     "xfce4-terminal",
@@ -242,7 +249,7 @@ export function xfceTerminalCommand(session: SavedSession, mainCheckout: string)
     "--execute",
     "bash",
     "-lc",
-    `claude --resume ${session.id}; exec bash -l`,
+    `${words.map(shellWord).join(" ")}; exec bash -l`,
   ];
 }
 
@@ -252,14 +259,16 @@ export function xfceTerminalCommand(session: SavedSession, mainCheckout: string)
  * resuming it. `wt.exe` makes a window when the person has none open and a tab in the
  * window they have, which is what a person asking for their sessions back wants. `cmd /k`
  * keeps the window open after Claude exits, for another command. Null for an id that is not a
- * session's — it goes into a command line.
+ * session's — it goes into a command line. `words` is the command it runs, as
+ * `xfceTerminalCommand` takes it: plain words only, since `cmd` reads them as one line.
  */
 export function windowsTerminalCommand(
   session: SavedSession,
   mainCheckout: string,
+  words: readonly string[] = ["claude", "--resume", session.id],
 ): null | string[] {
   if (!isSessionId(session.id)) return null;
-  return ["wt.exe", "-d", mainCheckout, "cmd", "/k", `claude --resume ${session.id}`];
+  return ["wt.exe", "-d", mainCheckout, "cmd", "/k", words.join(" ")];
 }
 
 /** Where `--open` brings sessions back: XFCE Terminal or Windows Terminal windows, or nowhere. */

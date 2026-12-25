@@ -206,6 +206,14 @@ describe("the open-session record of a plain terminal", () => {
     expect(w.all()).toEqual([]);
   });
 
+  test("a start in another app removes it: the session is no terminal's to reopen", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    w.env.CLAUDE_CODE_ENTRYPOINT = "claude-vscode";
+    await w.run("SessionStart", { source: "resume" });
+    expect(w.all()).toEqual([]);
+  });
+
   test.each([
     ["the VS Code panel", { env: { CLAUDE_CODE_ENTRYPOINT: "claude-vscode" } }],
     ["the desktop app", { env: { CLAUDE_CODE_ENTRYPOINT: "claude-desktop" } }],

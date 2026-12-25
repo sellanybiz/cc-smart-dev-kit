@@ -7,12 +7,12 @@
  *
  * **The open-session record** is for a session a person started from a terminal: Claude Code's
  * record says `interactive`, the entry point is `cli`, and the terminal is not Herdr's (never the
- * VS Code panel, the desktop app or a background session). A start inside Herdr removes the
- * session's plain record. SessionEnd marks how it ended: ended by the person, the record goes;
- * after a `/clear` the new session writes over it; anything else stays with its time, and on
- * Windows with whether the PC was shutting down. Claude Code gives the hook 1.5 seconds there, so
- * that event writes the record first and starts nothing. Every other run also gives an end to the
- * records of processes that died while the PC stayed on (`sweepOpenRecords`).
+ * VS Code panel, the desktop app or a background session). A start inside Herdr or in another
+ * app removes the session's plain record. SessionEnd marks how it ended: ended by the person, the
+ * record goes; after a `/clear` the new session writes over it; anything else stays with its time,
+ * and on Windows with whether the PC was shutting down. Claude Code gives the hook 1.5 seconds
+ * there, so that event writes the record first and starts nothing. Every other run also gives an
+ * end to the records of processes that died while the PC stayed on (`sweepOpenRecords`).
  *
  * **Herdr.**
  * Herdr's core (hc) gives each terminal an `OSC7577_TOKEN`. A program that writes an OSC 7577
@@ -693,8 +693,9 @@ async function followOpenRecords(
   const waitMs = Math.max(0, budget.timeFor(LOCK_WAIT_MS));
   const sessionId = stringField(input.session_id);
   const file = sessionId === null ? null : openRecordPath(paths.stateDir, sessionId);
-  if (env.HC_TERMINAL_ID) {
-    // Herdr brings this session back itself: a plain record of it goes.
+  if (env.HC_TERMINAL_ID || env.CLAUDE_CODE_ENTRYPOINT !== "cli") {
+    // Herdr brings its sessions back itself, and a session that now runs in another app is no
+    // terminal's to reopen: a plain record of it goes.
     if (event === "SessionStart" && sessionId !== null && file !== null && existsSync(file)) {
       await withOpenRecords(
         paths.stateDir,
@@ -702,7 +703,7 @@ async function followOpenRecords(
         waitMs,
       );
     }
-  } else if (env.CLAUDE_CODE_ENTRYPOINT === "cli" && pid !== null && file !== null) {
+  } else if (pid !== null && file !== null) {
     const session = sessionRecordOf(paths.claudeConfigDir, pid);
     // Only a session start may change which session the process holds.
     if (
