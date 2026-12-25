@@ -7,10 +7,11 @@
  * inherits it. No restart rule: Task Scheduler never restarts a program that exits with an error,
  * and a second run would open sessions again.
  */
-import { readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { win32 } from "node:path";
 import { COMMAND } from "../build-info/names";
-import type { CliPaths } from "../cli/paths";
+import { type CliPaths, tildify } from "../cli/paths";
+import { messageOf } from "../error-message";
 import type { Runner } from "../gateway/service";
 import {
   checkTaskPath,
@@ -116,4 +117,34 @@ export function removeSigninTask(paths: CliPaths, runner: Runner): "absent" | "r
   rmSync(signinFiles(paths.stateDir).task, { force: true });
   writeAnswer(paths.stateDir, "no");
   return registered ? "removed" : "absent";
+}
+
+/**
+ * `restore`'s part: the task the kit registered, and the kept answer, so that the next setup
+ * asks again. A machine with neither runs nothing. The lines to print; `ok` false when the task
+ * is still there.
+ */
+export function restoreSigninTask(
+  paths: CliPaths,
+  runner: Runner,
+): { lines: string[]; ok: boolean } {
+  const { task, answer } = signinFiles(paths.stateDir);
+  const lines: string[] = [];
+  if (existsSync(task)) {
+    try {
+      removeSigninTask(paths, runner);
+    } catch (error) {
+      return {
+        lines: [
+          `! ${messageOf(error)}: the sign-in task is still there. Fix: run restore again, or delete ${SIGNIN_TASK_NAME} in Task Scheduler`,
+        ],
+        ok: false,
+      };
+    }
+    lines.push(`- ${SIGNIN_TASK_NAME}: removed (the sign-in task)`);
+  } else if (existsSync(answer)) {
+    lines.push(`- ${tildify(answer, paths.home)}: removed (your answer about sign-in)`);
+  }
+  rmSync(answer, { force: true });
+  return { lines, ok: true };
 }
