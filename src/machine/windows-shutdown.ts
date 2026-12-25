@@ -5,7 +5,7 @@
  * Its own module, not `windows-process.ts`: this one loads `user32.dll`, which only the
  * SessionEnd hook may load, and only after its record is written. The first load of USER32
  * during a shutdown can interrupt the exit (the core's source warns of it). Whether it is
- * safe here is not proved yet (`docs/claude-code-contract.md` holds the live proofs).
+ * safe here is not proved live yet.
  */
 
 /** The one user32 call; a test passes its own. */

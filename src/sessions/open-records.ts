@@ -31,6 +31,11 @@ export interface OpenEnd {
   shutdown: boolean | null;
 }
 
+/**
+ * One plain session's record. Similar to `src/herdr/resume.ts:ResumeRecord`; not shared yet: the
+ * lock and the private write are one already, and each reader checks its own fields
+ * (code-structure § 5).
+ */
 export interface OpenRecord {
   sessionId: string;
   /** The Claude process that holds the session. */
@@ -186,7 +191,8 @@ export function listOpenRecords(stateDir: string): { records: OpenRecord[]; dama
   let names: string[];
   try {
     names = readdirSync(recordsFolder(stateDir));
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return { records, damaged }; // no folder: no record was ever written
   }
   for (const name of names) {
