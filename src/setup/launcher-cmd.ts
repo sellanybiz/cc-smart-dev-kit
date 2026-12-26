@@ -30,7 +30,9 @@
  * becomes a literal of the script's own text (the bun setup ran from) has its `%` doubled,
  * which is a batch file's one way to write a literal `%` (ss64, "Escape Percents":
  * `%%` "in a batch file", "at the command line … doubling a percent character is not needed
- * and will not work"). `DisableDelayedExpansion` keeps a `!` in a path a `!`. The hooks'
+ * and will not work"). `DisableDelayedExpansion` keeps a `!` in a path a `!`
+ * while the script looks for bun and the plugin; the line that runs the CLI has left the batch
+ * file, so there the caller's own setting counts (off by default). The hooks'
  * trampoline builds the same care for a command line (`src/hooks/detached.ts`).
  */
 import { join } from "node:path";
@@ -112,7 +114,8 @@ function launcherCmdText(bunPath: string): string {
 rem cc-smart-dev-kit launcher for Windows, for cmd and PowerShell. Written by "cc-smart-dev-kit setup"; setup rewrites it, so do not edit it.
 rem It runs the cc-smart-dev-kit command from the installed version of the cc-smart-dev-kit plugin.
 rem Under Git Bash run the "cc-smart-dev-kit" file beside this one instead: Git Bash runs that one, not this.
-rem DisableDelayedExpansion: a "!" in a folder name stays a "!" whatever this machine's registry says.
+rem DisableDelayedExpansion: a "!" in a folder name stays a "!" while this file looks for bun and the plugin,
+rem whatever this machine's registry says. The last line runs with the setting of the shell that called.
 setlocal DisableDelayedExpansion
 set "baked_bun=${cmdQuote(bunPath)}"
 set "bun="

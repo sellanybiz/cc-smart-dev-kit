@@ -448,10 +448,11 @@ function Send-SecretToCli([string]$Secret, [string[]]$CliArgs) {
 function Get-CommandStdout([scriptblock]$Command) {
   $previousEncoding = [Console]::OutputEncoding
   try {
-    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+    # A host with no console (a remote session) refuses this: the text is then read as it comes.
+    try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }
     $lines = @(& $Command 2>$null | ForEach-Object { [string]$_ })
   } finally {
-    [Console]::OutputEncoding = $previousEncoding
+    try { [Console]::OutputEncoding = $previousEncoding } catch { }
   }
   return ($lines -join "`n")
 }
@@ -936,7 +937,7 @@ if ($DryRun) {
       $RestartFlag = @()
       $gatewayGo = $true
       if (Test-Path $RouterCopy) {
-        Read-Yes "7/8 A router is already installed here: setup restarts it, and running Claude Code sessions fail until you restart them. Go on?"
+        Read-Yes "7/8 A router is already installed here: setup restarts it, and running Claude Code sessions fail until you restart them. When OmniRoute is on this PC, it also makes a task that starts it at sign-in. Go on?"
         if ($script:Answer -eq "no") { $gatewayGo = $false } else { $RestartFlag = @("--yes") }
       }
       if (-not $gatewayGo) {

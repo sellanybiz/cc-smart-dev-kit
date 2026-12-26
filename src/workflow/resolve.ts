@@ -43,6 +43,7 @@
  * hook — catches it and uses the project's values and the defaults.
  */
 import { existsSync, readFileSync } from "node:fs";
+import { sep } from "node:path";
 import type { CliPaths } from "../cli/paths";
 import { runGit } from "../hooks/git";
 import type { CcSmartDevKitConfig } from "../project/config";
@@ -290,7 +291,14 @@ function statusLineIsOurs(paths: CliPaths): boolean {
     const parsed = readUserJson(paths.settingsFile);
     if (typeof parsed !== "object" || parsed === null) return false;
     const statusLine = (parsed as { statusLine?: unknown }).statusLine;
-    return Bun.deepEquals(statusLine, statuslineSetting(paths), true);
+    if (typeof statusLine !== "object" || statusLine === null) return false;
+    const command = (statusLine as { command?: unknown }).command;
+    // Setup before 7.6.0 wrote a Windows path with `\`: still ours, until the next setup.
+    const found =
+      typeof command === "string"
+        ? { ...statusLine, command: command.split(sep).join("/") }
+        : statusLine;
+    return Bun.deepEquals(found, statuslineSetting(paths), true);
   } catch {
     // No settings file, or one Claude Code cannot read either: cc-smart-dev-kit's status line is not on.
     return false;
