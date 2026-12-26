@@ -60,10 +60,6 @@ export interface TakeOut {
   read?: string[];
 }
 
-function codeOf(error: unknown): string {
-  return (error as NodeJS.ErrnoException).code ?? String(error);
-}
-
 /**
  * Takes every folder link under `folder` out with unlink, which leaves its target, and follows
  * none. Real `node_modules` folders are read too. Returns null when done, else why not: then
@@ -78,7 +74,8 @@ export function takeOutLinks(folder: string, options: TakeOut = {}): null | stri
     try {
       entries = readdirSync(at, { withFileTypes: true });
     } catch (error) {
-      return `a folder in it could not be read: ${at} (${codeOf(error)})`;
+      const { code } = error as NodeJS.ErrnoException;
+      return `a folder in it could not be read: ${at} (${code})`;
     }
     for (const entry of entries) {
       const path = join(at, entry.name);
@@ -88,7 +85,8 @@ export function takeOutLinks(folder: string, options: TakeOut = {}): null | stri
         if (kind === "folder") folders.push(path);
         else if (kind === "link" && options.stays?.(path) !== true) unlink(path);
       } catch (error) {
-        return `a folder link in it could not be taken out: ${path} (${codeOf(error)})`;
+        const { code } = error as NodeJS.ErrnoException;
+        return `a folder link in it could not be taken out: ${path} (${code})`;
       }
     }
   }
