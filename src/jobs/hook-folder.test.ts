@@ -4,7 +4,7 @@
  * calls, a temp home. Every expected value is written by hand. On Windows the same tests run
  * through Git for Windows; the ones about the execute bit are skipped there (it has none).
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
   chmodSync,
   copyFileSync,
@@ -19,6 +19,9 @@ import {
 import { dirname, join, sep } from "node:path";
 import { findGitBash } from "../cli/git-bash";
 import { cliPaths } from "../cli/paths";
+import { LAUNCHER_NAME } from "../setup/launcher";
+import { shellQuote } from "../shell/quote";
+import { writeFakeProgram } from "../testing/fake-program";
 import {
   type GitHookWorld,
   gitHookWorld,
@@ -38,6 +41,9 @@ import {
 } from "./hook-folder";
 
 const WINDOWS = process.platform === "win32";
+
+// A script run there starts Git Bash and git several times, and each start is slow.
+if (WINDOWS) setDefaultTimeout(30_000);
 
 /** A path as `sh` and git write it: with `/`. */
 const forward = (path: string) => path.split(sep).join("/");
@@ -288,8 +294,7 @@ describe("the script, run by real git", () => {
       runIn(bare.repo, scriptArgv(join(bare.paths.gitHooksFolder, "pre-commit")), bare.routedEnv())
         .code,
     ).toBe(7);
-    // Eight worlds, each a Git Bash start: more than the default five seconds on Windows.
-  }, 30_000);
+  });
 
   test("no hook: git goes on, and the launcher is never started", () => {
     const world = installed("queue test:run");
@@ -345,8 +350,8 @@ describe("the script, run by real git", () => {
     },
   );
 
-  // Git for Windows cannot start a hook with no `#!` line at all, and the fake's `#!` line names
-  // a Windows path: the Windows case is the next test.
+  // Git for Windows cannot start a hook with no `#!` line at all, and the strict fake starts the
+  // file itself, which Windows cannot: the Windows cases are below.
   test.skipIf(WINDOWS)(
     "a heavy hook with no #! line runs through /bin/sh in the queue, and its exit code comes back",
     () => {
@@ -759,14 +764,14 @@ describe("refreshGitHooksFolder", () => {
 // heavy slot, Git Bash starting the hook, and a second job inside it. With one slot, a second job
 // that did not see it is nested would wait for its own parent for ever.
 describe.skipIf(!WINDOWS)("on this Windows machine, the queued hook", () => {
-  test("holds the only slot, and a job the hook starts through sh runs inside it", () => {
+  test("holds the only slot, also for a hook with no #! line, and a job inside it runs at once", () => {
     const world = gitHookWorld();
     world.install();
     const cli = forward(join(import.meta.dir, "..", "entries", "cli.ts"));
-    writeFileIn(
-      hookLauncher(world.paths),
-      `#!/bin/sh\nexec '${forward(process.execPath)}' --no-env-file '${cli}' "$@"\n`,
-      0o755,
+    writeFakeProgram(
+      world.paths.binDir,
+      LAUNCHER_NAME,
+      `exec ${shellQuote(forward(process.execPath))} --no-env-file ${shellQuote(cli)} "$@"`,
     );
     writeFileIn(
       join(world.repo, "a.test.ts"),
@@ -798,18 +803,30 @@ exit 5
       USERPROFILE: world.home,
       CLAUDE_CONFIG_DIR: join(world.home, ".claude"),
     };
-    const commit = Bun.spawnSync(["git", "commit", "-q", "-m", "two"], {
-      cwd: world.repo,
-      env,
-      stdout: "pipe",
-      stderr: "pipe",
-      windowsHide: true,
-      timeout: 60_000,
-    });
-    const err = commit.stderr.toString();
+    const commit = () => {
+      const result = Bun.spawnSync(["git", "commit", "-q", "-m", "two"], {
+        cwd: world.repo,
+        env,
+        stdout: "pipe",
+        stderr: "pipe",
+        windowsHide: true,
+        timeout: 60_000,
+      });
+      return [result.exitCode, result.stderr.toString()];
+    };
     // The hook ran to its end (`exit 5`), so git refused the commit.
-    expect([commit.exitCode, err]).toEqual([1, ""]);
+    expect(commit()).toEqual([1, ""]);
     expect(readFileSync(`${seen}`, "utf8")).toBe("inner=0\n");
+    expect(readFileSync(`${seen}.status`, "utf8")).toContain("Heavy jobs: 1 of 1 slot in use");
+
+    // The same hook with no `#!` line, which plain Git for Windows cannot start: the queue runs
+    // it through `/bin/sh`, a path Git Bash rewrites for the native launcher.
+    writeFileIn(
+      join(world.repo, ".git", "hooks", "pre-commit"),
+      `bun test >/dev/null 2>&1 || exit 3\n${launcher} job status > '${seen}.status'\necho ran > '${seen}'\nexit 5\n`,
+    );
+    expect(commit()).toEqual([1, ""]);
+    expect(readFileSync(seen, "utf8")).toBe("ran\n");
     expect(readFileSync(`${seen}.status`, "utf8")).toContain("Heavy jobs: 1 of 1 slot in use");
   }, 90_000);
 });

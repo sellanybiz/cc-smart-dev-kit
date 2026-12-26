@@ -4,7 +4,9 @@
  */
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
+import { shellQuote } from "../shell/quote";
+import { writeFakeProgram } from "../testing/fake-program";
 import { gitHookWorld, writeFileIn } from "../testing/git-hook-world";
 import { cleanGitEnv, tempDir } from "../testing/temp";
 import { hookAnswer, runHookCommand } from "./hook-command";
@@ -142,14 +144,14 @@ describe("job hook", () => {
     // A `git` that answers everything but the question for the hooks folder, which it never does.
     const real = Bun.which("git") ?? "git";
     const fake = join(tempDir("hook-hang"), "bin");
-    writeFileIn(
-      join(fake, "git"),
-      `#!/bin/sh\ncase "$*" in *--git-path*) exec sleep 30 ;; esac\nexec ${real} "$@"\n`,
-      0o755,
+    writeFakeProgram(
+      fake,
+      "git",
+      `case "$*" in *--git-path*) exec sleep 30 ;; esac\nexec ${shellQuote(real)} "$@"`,
     );
     const env = {
       ...ENV,
-      PATH: `${fake}:${ENV.PATH ?? ""}`,
+      PATH: `${fake}${delimiter}${ENV.PATH ?? ""}`,
       CC_SMART_DEV_KIT_GUARD_BUDGET_MS: "2600",
     };
     const started = Date.now();
@@ -168,11 +170,11 @@ describe("job hook", () => {
     writeFileIn(join(world.repo, ".git", "hooks", "pre-commit"), "#!/bin/sh\nbun test\n", 0o755);
     // A `git` first on PATH that sleeps; `exec` so the sleeper is the process that is stopped.
     const fake = join(tempDir("hook-hang"), "bin");
-    writeFileIn(join(fake, "git"), "#!/bin/sh\nexec sleep 30\n", 0o755);
+    writeFakeProgram(fake, "git", "exec sleep 30");
     // A 2.6 s budget less the 2 s margin leaves each call about 0.6 s.
     const env = {
       ...ENV,
-      PATH: `${fake}:${ENV.PATH ?? ""}`,
+      PATH: `${fake}${delimiter}${ENV.PATH ?? ""}`,
       CC_SMART_DEV_KIT_GUARD_BUDGET_MS: "2600",
     };
     const started = Date.now();

@@ -1254,7 +1254,7 @@ describe("a package script is classified by its body", () => {
   });
 
   test("a script that already queues itself is never routed again, whatever launcher it names", () => {
-    // The queue nests on macOS and Windows: the inner job waits for its own parent's slot.
+    // The queue cannot tell nesting on macOS: the inner job waits for its own parent's slot.
     const LAUNCHERS = [
       "cc-smart-dev-kit",
       '"$HOME/.local/bin/cc-smart-dev-kit"',

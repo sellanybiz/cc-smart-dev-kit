@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { findGitBash } from "../cli/git-bash";
 import { cliPaths } from "../cli/paths";
+import { writeFakeProgram } from "../testing/fake-program";
 import { type FakeLimitOptions, fakeControllersFile, fakeLimitFacts } from "../testing/limit-facts";
 import { tempDir } from "../testing/temp";
 import { hookArgv, isInsideWindowsJob, limitsFor, runJobCommand } from "./commands";
@@ -39,13 +40,12 @@ test("plain child keeps its exit code and old machine settings are never read", 
 });
 /** A tool in the folder's `node_modules/.bin` that does nothing and ends with 0. */
 function fakeTool(folder: string, name: string): string {
-  const bin = join(folder, "node_modules", ".bin");
-  mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, name), "#!/bin/sh\nexit 0\n");
-  chmodSync(join(bin, name), 0o755);
-  return join(bin, name);
+  return writeFakeProgram(join(folder, "node_modules", ".bin"), name, "exit 0");
 }
 const stateDirOf = (ctx: JobContext) => jobsPaths(ctx.paths.home).stateDir;
+
+/** A path as `sh` reads it, Git Bash's on Windows too: with `/`. */
+const forward = (path: string) => path.replaceAll("\\", "/");
 
 test("named files skip the queue entirely", async () => {
   const { ctx } = world();
@@ -64,7 +64,7 @@ test("named files in a shell string, after a cd, skip the queue", async () => {
   mkdirSync(app);
   const vitest = fakeTool(app, "vitest");
   writeFileSync(join(app, "a.test.ts"), "");
-  const line = `cd ${app} && ${vitest} run a.test.ts`;
+  const line = `cd ${forward(app)} && ${forward(vitest)} run a.test.ts`;
   expect(await runJobCommand(["run", "--kind", "test:run", "--", "sh", "-c", line], ctx)).toBe(0);
   expect(existsSync(stateDirOf(ctx))).toBe(false);
 });
@@ -76,7 +76,7 @@ test("a light run beside an unknown command in a shell string takes a slot", asy
   writeFileSync(join(ctx.cwd, "a.test.ts"), "");
   // `ls` is no glue and not a heavy kind: the reader does not know it, and it ends with 0 in any
   // folder (`git status` fails outside a repository). `true` is glue.
-  const line = `${vitest} run a.test.ts && ls`;
+  const line = `${forward(vitest)} run a.test.ts && ls`;
   expect(await runJobCommand(["run", "--kind", "build", "--", "sh", "-c", line], ctx)).toBe(0);
   expect(existsSync(stateDirOf(ctx))).toBe(true);
 });
@@ -514,9 +514,6 @@ describe("a job inside a job on Windows", () => {
     ).toBe(false);
   });
 });
-
-/** A path as Git Bash's `sh` reads it: with `/`. */
-const forward = (path: string) => path.replaceAll("\\", "/");
 
 describe.skipIf(process.platform !== "win32")("on this Windows machine", () => {
   const bash = findGitBash(process.env, { exists: existsSync, which: Bun.which }).path ?? "";

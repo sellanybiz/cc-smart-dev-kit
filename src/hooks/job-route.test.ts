@@ -4,7 +4,7 @@
  * person's own shell. Plus the two answers: a rewrite (`updatedInput`) and, if a Claude Code
  * ever ignores that, a denial naming the command.
  */
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, setDefaultTimeout } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -50,6 +50,9 @@ import {
 } from "./job-route";
 import type { HookContext } from "./run";
 import { jobRouteHook } from "./specs";
+
+// A line run by bash there starts Git Bash and git several times, and each start is slow.
+if (process.platform === "win32") setDefaultTimeout(30_000);
 
 const KINDS = mergeKinds(undefined);
 const LAUNCHER = '"$HOME/.local/bin/cc-smart-dev-kit"';
