@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
+import { judgeEndWords } from "../gateway/checks-end";
 import { claudeDefaultsMarkerFile } from "../gateway/claude-defaults";
 import { runGateway } from "../gateway/commands";
 import { DEFAULT_ANTHROPIC_BASE_URL } from "../gateway/config";
@@ -2053,13 +2054,17 @@ describe("cc-smart-dev-kit doctor: the gateway", () => {
         "· slot cc-smart-dev-kit-judge: Claude judges every check, alone (the worker chain has no affordable target to stand in)",
       ]
         .map((line) => `  ${line}`)
-        .concat([
-          "· Herdr sessions     1 note",
-          "  · Herdr: hc is not installed; session orchestration is optional.",
-          "",
-          "",
-        ])
         .join("\n"),
+    );
+    // The process reads the real clock, so the words of the date itself are `checks-end.test.ts`'s.
+    expect(doctor.stdout).toMatch(
+      /\n {2}· auto mode: Claude Code's own safety check for auto mode end/,
+    );
+    expect(doctor.stdout).toMatch(
+      /\n {2}! Claude Code's own safety check .* On a backend: scout\n/,
+    );
+    expect(doctor.stdout).toContain(
+      "\n· Herdr sessions     1 note\n  · Herdr: hc is not installed; session orchestration is optional.\n\n",
     );
   });
 
@@ -2133,6 +2138,7 @@ describe("cc-smart-dev-kit doctor: a gateway that is not installed, or half", ()
       runner: () => ({ exitCode: 0, output: "active\n" }),
       service: "systemd",
       fetch: m.probe.fetch,
+      nowMs: Date.UTC(2026, 11, 26),
     });
     expect(
       checks.map((check) => `${check.info ? "·" : check.ok ? "✓" : "✗"} ${check.text}`),
@@ -2148,6 +2154,7 @@ describe("cc-smart-dev-kit doctor: a gateway that is not installed, or half", ()
       "· slot cc-smart-dev-kit-fable: Claude (fable goes to Anthropic as Claude Code sent it)",
       "· slot cc-smart-dev-kit-opus: Claude (opus goes to Anthropic as Claude Code sent it)",
       "· slot cc-smart-dev-kit-judge: Claude judges every check, alone (the worker chain has no affordable target to stand in)",
+      "· auto mode: Claude Code's own safety check for auto mode ends on 16 February 2027. From then a session on Claude needs Claude Code 2.1.345 or newer and no CLAUDE_CODE_AUTO_MODE_SERVER=0. Claude Code did not say which version it is",
     ]);
     // Asked of the fake, never the network.
     expect(m.probed).toEqual(["http://127.0.0.1:20100/__cc-smart-dev-kit/health"]);
@@ -2430,6 +2437,12 @@ describe("cc-smart-dev-kit gateway slot: the file", () => {
   });
 });
 
+/**
+ * The judge's end line from a process of its own, which reads the real clock: a sentence written
+ * here would be wrong from 16 February 2027. `checks-end.test.ts` holds its words by hand.
+ */
+const judgeEndNow = () => `· ${judgeEndWords(Date.now())}`;
+
 describe("cc-smart-dev-kit gateway slot judge: never set untested", () => {
   test("a target that lets the force push run is refused; nothing is saved", async () => {
     const m = machine();
@@ -2484,7 +2497,7 @@ describe("cc-smart-dev-kit gateway slot judge: never set untested", () => {
         "~ cc-smart-dev-kit-judge: (new)",
         "  now: omniroute:m2 → omniroute:m1  (fallback on)",
         "! a judge other than Claude decides worse: it can block good work or let a risky command through, and every check sends it the conversation and the next action",
-        "· Claude Code's own safety check for auto mode ends on 16 February 2027, and only that check reaches the judge slot and its stand-ins: from then they judge nothing",
+        judgeEndNow(),
         "✓ The router uses it from its next request.",
         "",
       ].join("\n"),
@@ -2554,7 +2567,7 @@ describe("cc-smart-dev-kit gateway slot judge: never set untested", () => {
       service: "systemd",
       fetch: m.probe.fetch,
     });
-    expect(checks.at(-1)).toEqual({
+    expect(checks.find((check) => !check.ok)).toEqual({
       ok: false,
       text: "slot cc-smart-dev-kit-judge: omniroute:m1 has not passed the judge test, so the router ignores it",
       fix: "cc-smart-dev-kit gateway slot judge omniroute:m1",
@@ -3692,7 +3705,7 @@ describe("cc-smart-dev-kit gateway: the worker's targets and the judge test (D44
           "~ cc-smart-dev-kit-judge: (new)",
           "  now: claude-sonnet-5-5 → omniroute:m2  (fallback on)",
           "! a judge other than Claude decides worse: it can block good work or let a risky command through, and every check sends it the conversation and the next action",
-          "· Claude Code's own safety check for auto mode ends on 16 February 2027, and only that check reaches the judge slot and its stand-ins: from then they judge nothing",
+          judgeEndNow(),
           "✓ The router uses it from its next request.",
           "",
         ].join("\n"),
@@ -3943,9 +3956,9 @@ describe("gateway status and slot judge: auto mode's safety check ends, and an o
     const { m } = running();
     const judge = await m.run(["gateway", "slot", "judge", "omniroute:m1"]);
     expect(judge.stderr).toBe("");
-    expect(judge.stdout).toContain(JUDGE_STOPS);
+    expect(judge.stdout).toContain(judgeEndNow());
     const back = await m.run(["gateway", "slot", "judge", "claude"]);
-    expect(back.stdout).toContain(JUDGE_STOPS);
+    expect(back.stdout).toContain(judgeEndNow());
     const fable = await m.run(["gateway", "slot", "fable", "omniroute:m1"]);
     expect(fable.stderr).toBe("");
     expect(fable.stdout).not.toContain("only that check");
