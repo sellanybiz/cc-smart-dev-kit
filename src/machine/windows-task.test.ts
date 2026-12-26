@@ -3,19 +3,31 @@
  * definition of a task that is not the router's, the commands that act on it, and the
  * reading of Windows' answers. The router's own definition is pinned in
  * `src/gateway/commands.test.ts`. No test registers or starts a task; on Windows one hands
- * a definition to Task Scheduler's own parser, which registers nothing.
+ * a definition to Task Scheduler's own parser, which registers nothing, and one starts a
+ * stand-in program under a headless `conhost` and ends it again.
  */
 import { describe, expect, test } from "bun:test";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tempDir } from "../testing/temp";
 import {
   actionMatches,
   checkTaskPath,
   currentAccount,
+  disableWindowsTask,
+  enableWindowsTask,
+  endTaskProgram,
+  headlessAction,
+  headlessProgram,
+  portHolderFrom,
+  portHolderQuery,
   registerWindowsTask,
   removeWindowsTask,
   renderTaskXml,
   startWindowsTask,
   stopWindowsTask,
   type TaskDefinition,
+  taskProgramProcesses,
   windowsTaskFacts,
 } from "./windows-task";
 
@@ -73,6 +85,23 @@ describe("the definition of a task", () => {
   </Settings>`);
   });
 
+  test("a minute trigger starts the task each minute, from a fixed day, for good", () => {
+    const xml = renderTaskXml({
+      ...DEFINITION,
+      triggers: [{ kind: "logon" }, { kind: "every-minute" }],
+    });
+    expect(xml).toContain(`    </LogonTrigger>
+    <TimeTrigger>
+      <Repetition>
+        <Interval>PT1M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+      <StartBoundary>2000-01-01T00:00:00</StartBoundary>
+      <Enabled>true</Enabled>
+    </TimeTrigger>
+  </Triggers>`);
+  });
+
   test("refuses a path a definition cannot hold", () => {
     for (const path of ['C:\\a"b', "C:\\a\nb"]) {
       expect(() => checkTaskPath(path)).toThrow("in the task's definition");
@@ -83,7 +112,134 @@ describe("the definition of a task", () => {
   });
 });
 
+describe("a program with no window", () => {
+  const program = {
+    arguments: '--no-env-file "C:\\Users\\a b\\router.js"',
+    execute: "C:\\Users\\a b\\bun.exe",
+    workingDirectory: "C:\\Users\\a b",
+  };
+
+  test("runs under a headless conhost, which gets the program's line", () => {
+    expect(headlessAction(program, "C:\\Windows")).toEqual({
+      arguments: '--headless "C:\\Users\\a b\\bun.exe" --no-env-file "C:\\Users\\a b\\router.js"',
+      execute: "C:\\Windows\\System32\\conhost.exe",
+      workingDirectory: "C:\\Users\\a b",
+    });
+    expect(() => headlessAction({ ...program, execute: 'C:\\a"b' }, "C:\\Windows")).toThrow(
+      "in the task's definition",
+    );
+  });
+
+  test("the program is read back from such an action, and from no other", () => {
+    expect(headlessProgram(headlessAction(program, "C:\\Windows"))).toEqual({
+      arguments: program.arguments,
+      execute: program.execute,
+    });
+    expect(headlessProgram(program)).toBeNull();
+  });
+});
+
+/**
+ * A PowerShell that lists `running` (one line per process) and answers each end with what
+ * `ends` says for that pid.
+ */
+function processes(running: string[], ends: Record<number, string> = {}) {
+  const commands: string[] = [];
+  const runner = (cmd: string[]) => {
+    const script = cmd.at(-1) ?? "";
+    commands.push(script);
+    if (script.includes("Win32_Process")) return { exitCode: 0, output: running.join("\r\n") };
+    const pid = Number(/Get-Process -Id (\d+)/.exec(script)?.[1]);
+    return { exitCode: 0, output: `${ends[pid] ?? "left"}\r\n` };
+  };
+  return { runner, commands };
+}
+
+const ROUTER = {
+  arguments: '--no-env-file "C:\\Users\\me\\router.js"',
+  execute: "C:\\bun\\bun.exe",
+};
+
+describe("the program a task runs", () => {
+  test("its processes are those with its name and its arguments, however quoted", () => {
+    const { runner, commands } = processes([
+      // As Task Scheduler starts a task's program.
+      '10|1000|"C:\\bun\\bun.exe" --no-env-file "C:\\Users\\me\\router.js"',
+      // As `conhost` writes its program's line again: no quotes, and an older Bun.
+      "11|1100|C:\\old\\bun.exe --no-env-file c:/users/ME/router.js",
+      // Another script, a longer name, an argument after it, a name that only ends like it.
+      "12|1200|C:\\bun\\bun.exe --no-env-file C:\\Users\\me\\other.js",
+      "13|1300|C:\\bun\\bun.exe --no-env-file C:\\Users\\me\\router.json",
+      "14|1400|C:\\bun\\bun.exe --no-env-file C:\\Users\\me\\router.js --port 1",
+      "15|1500|C:\\bun\\bun.exe --x--no-env-file C:\\Users\\me\\router.js",
+      // A process whose line cannot be read.
+      "16|1600|",
+    ]);
+    expect(taskProgramProcesses(runner, ROUTER)).toEqual([
+      { created: "1000", pid: 10 },
+      { created: "1100", pid: 11 },
+    ]);
+    expect(commands[0]).toContain("Get-CimInstance Win32_Process -Filter 'Name=''bun.exe'''");
+  });
+
+  test("a failed listing is an error, never an empty list", () => {
+    expect(() =>
+      taskProgramProcesses(() => ({ exitCode: 1, output: "Access is denied." }), ROUTER),
+    ).toThrow("could not ask Windows which bun.exe processes run (exit 1): Access is denied.");
+  });
+
+  test("a process is ended only when its start time is the listed one", () => {
+    const line = (pid: number, created: string) =>
+      `${pid}|${created}|"C:\\bun\\bun.exe" ${ROUTER.arguments}`;
+    const { runner, commands } = processes(
+      [
+        line(10, "133000000000000000"),
+        line(11, "133000000000000000"),
+        line(12, "133000000000000000"),
+        line(13, "133000000000000000"),
+        line(14, "133000000000000000"),
+      ],
+      { 10: "ended", 13: "gone", 14: "left" },
+    );
+    const ticks: Record<number, string | null> = {
+      // The listing drops the last digit of the kernel's time.
+      10: "133000000000000007",
+      11: "133000000000000010",
+      12: null,
+      13: null,
+      14: "133000000000000000",
+    };
+    expect(endTaskProgram(runner, ROUTER, (pid) => ticks[pid] ?? null)).toEqual({
+      ended: [10],
+      left: [11, 12, 14],
+    });
+    const asked = commands.slice(1).map((script) => /-eq (-?\d+)\)/.exec(script)?.[1]);
+    // A process that is not proved is asked about with a time no process has.
+    expect(asked).toEqual(["133000000000000007", "-1", "-1", "-1", "133000000000000000"]);
+  });
+});
+
+describe("what listens on a port", () => {
+  test("is named with its pid, and nothing when Windows names none", () => {
+    expect(portHolderQuery(20100).at(-1)).toContain("-LocalPort 20100 ");
+    expect(portHolderFrom({ exitCode: 0, output: "4711|node\r\n" })).toBe("node (pid 4711)");
+    expect(portHolderFrom({ exitCode: 0, output: "4|\r\n" })).toBe("a process (pid 4)");
+    expect(portHolderFrom({ exitCode: 0, output: "" })).toBeNull();
+    expect(portHolderFrom({ exitCode: 1, output: "4711|node" })).toBeNull();
+  });
+});
+
 describe("the commands on a task", () => {
+  test("switching a task off and on names it", () => {
+    const { runner, scripts } = powershell();
+    disableWindowsTask(runner, "example-task");
+    enableWindowsTask(runner, "example-task");
+    expect(scripts()).toEqual([
+      "Disable-ScheduledTask -TaskName 'example-task' | Out-Null",
+      "Enable-ScheduledTask -TaskName 'example-task' | Out-Null",
+    ]);
+  });
+
   test("register, start, stop and remove name the task, quoted", () => {
     const { runner, commands, scripts } = powershell();
     registerWindowsTask(runner, "example-task", "C:\\Users\\O’Brien\\task.xml");
@@ -182,4 +338,111 @@ describe.skipIf(process.platform !== "win32")("Task Scheduler's own parser", () 
     expect(lines).toContain("priority=5");
     expect(lines).toContain(`arguments=${DEFINITION.action.arguments}`);
   });
+});
+
+/** The kit's own runner, hidden: these tests read processes, and end only ones they started. */
+function realRunner(cmd: string[]) {
+  const run = Bun.spawnSync(cmd, { stderr: "pipe", stdout: "pipe", windowsHide: true });
+  return { exitCode: run.exitCode, output: `${run.stdout.toString()}${run.stderr.toString()}` };
+}
+
+/** Waits for `done`, for up to 30 s. */
+async function until(done: () => boolean): Promise<void> {
+  for (const end = Date.now() + 30_000; Date.now() < end && !done(); ) await Bun.sleep(100);
+  expect(done()).toBe(true);
+}
+
+describe.skipIf(process.platform !== "win32")("on this Windows", () => {
+  test("Task Scheduler's own parser reads both triggers and the headless action", () => {
+    const action = headlessAction(DEFINITION.action, "C:\\Windows");
+    const script = [
+      "$x=[Console]::In.ReadToEnd()",
+      "$s=New-Object -ComObject Schedule.Service",
+      "$s.Connect()",
+      "$t=$s.NewTask(0)",
+      "$t.XmlText=$x",
+      "'types='+((@($t.Triggers)|ForEach-Object{$_.Type}) -join ',')",
+      "'every='+@($t.Triggers)[1].Repetition.Interval",
+      "'arguments='+@($t.Actions)[0].Arguments",
+    ].join(";");
+    const run = Bun.spawnSync(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], {
+      stdin: new TextEncoder().encode(
+        renderTaskXml({
+          ...DEFINITION,
+          action,
+          triggers: [{ kind: "logon" }, { kind: "every-minute" }],
+        }),
+      ),
+      windowsHide: true,
+    });
+    const lines = `${run.stdout.toString()}${run.stderr.toString()}`.split(/\r?\n/);
+    // 9 is a logon trigger, 1 a time trigger.
+    expect(lines).toContain("types=9,1");
+    expect(lines).toContain("every=PT1M");
+    expect(lines).toContain(`arguments=${action.arguments}`);
+  });
+
+  test("a headless conhost hands the program its line, and the program is found and ended", async () => {
+    // Spaces and a letter outside the console's code page, in the program's path and its script's.
+    const folder = join(tempDir("windows-task"), "a b é ő");
+    mkdirSync(folder);
+    const bun = join(folder, "bun.exe");
+    copyFileSync(process.execPath, bun);
+    // It writes what it got, then stays; the timer ends it should the test die first.
+    const standIn = (name: string) => {
+      const script = join(folder, name);
+      writeFileSync(
+        script,
+        `require("node:fs").writeFileSync(__filename + ".up", JSON.stringify(process.argv.slice(1)));
+setTimeout(() => process.exit(), 60_000);`,
+      );
+      return script;
+    };
+    const mine = standIn("router.js");
+    const other = standIn("other.js");
+    const program = { arguments: `--no-env-file "${mine}"`, execute: bun };
+    const action = headlessAction(
+      { ...program, workingDirectory: folder },
+      process.env.SystemRoot ?? "C:\\Windows",
+    );
+    // The line exactly as Task Scheduler gives it: the program, then the arguments as written.
+    // The pipes stay open: a `conhost` handed an input that is at its end closes at once.
+    const conhost = Bun.spawn([action.execute, action.arguments], {
+      cwd: folder,
+      stdio: ["pipe", "pipe", "ignore"],
+      windowsHide: true,
+      windowsVerbatimArguments: true,
+    });
+    const bystander = Bun.spawn([bun, "--no-env-file", other], {
+      stdio: ["ignore", "ignore", "ignore"],
+      windowsHide: true,
+    });
+    try {
+      await until(() => existsSync(`${mine}.up`) && existsSync(`${other}.up`));
+      expect(JSON.parse(readFileSync(`${mine}.up`, "utf8"))).toEqual([mine]);
+      expect(taskProgramProcesses(realRunner, program)).toHaveLength(1);
+      const { ended, left } = endTaskProgram(realRunner, program);
+      expect(ended).toHaveLength(1);
+      expect(left).toEqual([]);
+      expect(taskProgramProcesses(realRunner, program)).toEqual([]);
+      // `conhost` ends with its program, and with 0 although the program was killed: the task's
+      // last result says nothing. Another script of the same Bun is left alone.
+      expect(await conhost.exited).toBe(0);
+      expect(bystander.exitCode).toBeNull();
+    } finally {
+      conhost.kill();
+      bystander.kill();
+      await Promise.all([conhost.exited, bystander.exited]);
+    }
+  }, 60_000);
+
+  test("the program that listens on a port is this one", () => {
+    const server = Bun.serve({ fetch: () => new Response(), hostname: "127.0.0.1", port: 0 });
+    try {
+      const port = server.port as number;
+      expect(portHolderFrom(realRunner(portHolderQuery(port)))).toBe(`bun (pid ${process.pid})`);
+    } finally {
+      server.stop(true);
+    }
+  }, 60_000);
 });
