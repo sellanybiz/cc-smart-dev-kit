@@ -1,12 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { findGitBash } from "../cli/git-bash";
 import { cliPaths } from "../cli/paths";
 import { writeFakeProgram } from "../testing/fake-program";
 import { type FakeLimitOptions, fakeControllersFile, fakeLimitFacts } from "../testing/limit-facts";
 import { tempDir } from "../testing/temp";
-import { hookArgv, isInsideWindowsJob, limitsFor, runJobCommand } from "./commands";
+import { hookArgv, limitsFor, runJobCommand } from "./commands";
 import { jobsPaths, readLimitSettings } from "./config";
 import { holderText } from "./queue";
 import { type JobContext, openStores } from "./status";
@@ -433,136 +432,7 @@ describe("how a git hook is started", () => {
   });
 });
 
-describe("a job inside a job on Windows", () => {
-  /** The rows of Git Bash's `ps -a`: its pid, its parent's, and the Windows pid. */
-  const ps = (...rows: [pid: number, ppid: number, win: number][]) =>
-    [
-      "      PID    PPID    PGID     WINPID   TTY         UID    STIME COMMAND",
-      ...rows.map(
-        ([pid, ppid, win]) => `S   ${pid}  ${ppid}  ${pid}  ${win}  ?  197608 18:00:00 /usr/bin/x`,
-      ),
-    ].join("\n");
-
-  /** Is pid 100 inside a job of `holders`, with these Windows parents and this `ps`? */
-  function inside(
-    parents: Record<number, number>,
-    holders: number[],
-    listing: string | null = null,
-    started: Record<number, string> = {},
-  ) {
-    let asked = 0;
-    const answer = isInsideWindowsJob({
-      pid: 100,
-      holderPids: () => Promise.resolve(new Set(holders)),
-      parents: () => (pid) => parents[pid] ?? null,
-      msysList: () => {
-        asked += 1;
-        return listing;
-      },
-      startTicks: (pid) => started[pid] ?? null,
-    });
-    return answer.then((nested) => ({ nested, asked }));
-  }
-
-  test("a parent in the Windows chain that holds a slot: nested, and Git Bash is not asked", async () => {
-    expect(await inside({ 100: 90, 90: 80 }, [80])).toEqual({ nested: true, asked: 0 });
-  });
-
-  test("the chain Windows lost at a forked shell is found through Git Bash", async () => {
-    // 100's Windows parent 90 has ended. Git Bash knows 100 (its 5) was started by its 4, which
-    // is Windows pid 70, a child of the job 60.
-    const listing = ps([4, 1, 70], [5, 4, 100]);
-    expect(await inside({ 100: 90, 70: 60 }, [60], listing)).toEqual({ nested: true, asked: 1 });
-  });
-
-  test("a holder that is no ancestor: not nested, whatever Git Bash lists", async () => {
-    const listing = ps([4, 1, 70], [5, 4, 100], [9, 1, 500]);
-    expect(await inside({ 100: 90, 70: 60 }, [500], listing)).toEqual({ nested: false, asked: 1 });
-  });
-
-  test("nothing held: not nested, and nothing is read", async () => {
-    expect(await inside({ 100: 90 }, [], ps([4, 1, 70]))).toEqual({ nested: false, asked: 0 });
-  });
-
-  test("a parent that cannot be told ends the chain", async () => {
-    expect((await inside({}, [80], ps())).nested).toBe(false);
-  });
-
-  test("a loop in either list ends the chain", async () => {
-    expect((await inside({ 100: 90, 90: 100 }, [80], ps())).nested).toBe(false);
-    const listing = ps([4, 5, 70], [5, 4, 100]);
-    expect((await inside({}, [80], listing)).nested).toBe(false);
-  });
-
-  test("a Git Bash parent that started after its child is another process with that number", async () => {
-    const listing = ps([4, 1, 70], [5, 4, 100]);
-    const later = { 70: "200", 100: "100" };
-    expect((await inside({ 100: 90, 70: 60 }, [60], listing, later)).nested).toBe(false);
-    const earlier = { 70: "100", 100: "200" };
-    expect((await inside({ 100: 90, 70: 60 }, [60], listing, earlier)).nested).toBe(true);
-  });
-
-  test("Git Bash that cannot be asked, or a Windows that cannot: not nested", async () => {
-    expect((await inside({ 100: 90 }, [60], null)).nested).toBe(false);
-    expect(
-      await isInsideWindowsJob({
-        pid: 100,
-        holderPids: () => Promise.resolve(new Set([90])),
-        parents: () => null,
-        msysList: () => ps(),
-      }),
-    ).toBe(false);
-  });
-});
-
 describe.skipIf(process.platform !== "win32")("on this Windows machine", () => {
-  const bash = findGitBash(process.env, { exists: existsSync, which: Bun.which }).path ?? "";
-
-  /** Runs `argv` with no window of its own and answers what it printed. */
-  async function printed(argv: string[]): Promise<string> {
-    const child = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe", windowsHide: true });
-    const [out, err] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    return `${out.trim()}${err.trim()}`;
-  }
-
-  /**
-   * A Git Bash line whose shell forks and starts the kit's kind of `sh` launcher, which asks
-   * whether it runs inside the job `holder`, with and without Git Bash's process list.
-   */
-  function askThroughGitBash(holder: number): Promise<string> {
-    const folder = forward(tempDir("jobs-nested"));
-    const leaf = `${folder}/leaf.ts`;
-    writeFileSync(
-      leaf,
-      `import { isInsideWindowsJob } from "${forward(join(import.meta.dir, "commands.ts"))}";
-const ask = (more: object) =>
-  isInsideWindowsJob({ pid: process.pid, holderPids: async () => new Set([${holder}]), ...more });
-console.log(\`\${await ask({})} \${await ask({ msysList: () => null })}\`);
-`,
-    );
-    const launcher = `${folder}/launcher`;
-    writeFileSync(launcher, `#!/bin/sh\nexec '${forward(process.execPath)}' '${leaf}'\n`);
-    return printed([bash, "-c", `'${launcher}'; true`]);
-  }
-
-  test("a job inside this one is found through a forked shell, which Windows alone loses", async () => {
-    expect(await askThroughGitBash(process.pid)).toBe("true false");
-  }, 60_000);
-
-  test("another process's job does not make this one nested", async () => {
-    const other = Bun.spawn([process.execPath, "-e", "await Bun.sleep(30000)"], {
-      windowsHide: true,
-    });
-    try {
-      expect(await askThroughGitBash(other.pid)).toBe("false false");
-    } finally {
-      other.kill();
-    }
-  }, 60_000);
-
   test("job run --hook starts a sh script through Git Bash, its words as given", async () => {
     const { ctx } = world();
     const seen = forward(join(ctx.cwd, "seen"));

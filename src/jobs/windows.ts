@@ -1,6 +1,6 @@
 /**
  * The Windows side of the queue: what Linux and macOS read from `/proc`, from `ps` and
- * from process groups, Windows answers through kernel32, PowerShell and `taskkill`.
+ * from process groups, Windows answers through kernel32, PowerShell, `taskkill` and Git Bash.
  *
  * WHY
  *   A lease names its holder — a pid, that process's start time, this host, a pid
@@ -17,6 +17,9 @@
  *   - **Stopping a job** is ending its process tree (`taskkill /PID <pid> /T /F`). Windows
  *     has no signals, so every stop there is forceful (Node's own rule for SIGINT,
  *     SIGTERM and SIGKILL), and the tree is where a job's memory lives: its workers too.
+ *   - **A job inside a job** (`ancestry.ts` says why it must be known) is told by the parent
+ *     chain: kernel32's, and where that finds no holder, Git Bash's too, which keeps the parent
+ *     a forked shell loses (`isInsideWindowsJob`).
  *
  * FAIL SAFE: never run a job on top of memory someone may still hold
  *   A start time that cannot be read (no answer from either, or a `bun` Windows will not
@@ -28,12 +31,15 @@
  *   Windows clock tick — about 16 ms — could still look like the same process; that
  *   mistake makes a job wait, never run on top.)
  *
- * Everything here takes its facts as an argument (`WindowsFacts`), so the tests inject a
- * fake kernel32 answer, a fake PowerShell and a fake `taskkill`, and no test starts one.
+ * Everything here takes its facts as an argument (`WindowsFacts`, `WindowsNesting`), so the
+ * tests inject a fake kernel32 answer, a fake PowerShell, a fake `taskkill` and a fake `ps`.
  */
 
 import { spawnSync } from "node:child_process";
-import { refusedProgram, startTicks } from "../machine/windows-process";
+import { existsSync } from "node:fs";
+import { win32 } from "node:path";
+import { findGitBash } from "../cli/git-bash";
+import { parentReader, refusedProgram, startedAfter, startTicks } from "../machine/windows-process";
 import {
   currentHolder,
   processStartTime,
@@ -41,6 +47,7 @@ import {
   WINDOWS_START_PREFIX,
 } from "../setup/lock";
 import { programName } from "../shell/program-name";
+import { ancestorsBy, type ParentReader } from "./ancestry";
 
 /**
  * How long one PowerShell or `taskkill` call may take. Both answer in a moment on a
@@ -170,4 +177,93 @@ export function processIsGone(pid: number): boolean {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ESRCH";
   }
+}
+
+/** How long `ps` may take to list the Git Bash processes before the check goes on without it. */
+const PS_TIMEOUT_MS = 5_000;
+
+/** Where Git Bash is, the way Claude Code finds it; null when this machine has none. */
+export function gitBash(): string | null {
+  return findGitBash(process.env, { exists: existsSync, which: Bun.which }).path;
+}
+
+/** Git Bash's `ps -a`: each of its processes with its parent and its Windows pid, or null. */
+function msysProcessList(): string | null {
+  const bash = gitBash();
+  if (bash === null) return null;
+  // `bash.exe` is in Git's `bin` or in `usr\bin`; `ps.exe` is in `usr\bin` alone.
+  const folder = win32.dirname(bash);
+  const ps = [win32.join(folder, "ps.exe"), win32.join(folder, "..", "usr", "bin", "ps.exe")].find(
+    existsSync,
+  );
+  if (ps === undefined) return null;
+  const run = spawnSync(ps, ["-a"], {
+    stdio: ["ignore", "pipe", "ignore"],
+    timeout: PS_TIMEOUT_MS,
+    windowsHide: true,
+  });
+  return run.status === 0 ? run.stdout.toString() : null;
+}
+
+/** A row of `ps`: a status letter or none, then PID, PPID, PGID and WINPID. */
+const PS_ROW = /^\s*[A-Z]?\s*(\d+)\s+(\d+)\s+\d+\s+(\d+)\s/;
+
+/**
+ * Git Bash's own parents over Windows'. A shell that forks and starts another Git Bash program
+ * (the kit's `sh` launcher) leaves it with a Windows parent that has ended, while Git Bash still
+ * knows the shell that started it. A parent Git Bash does not know (its `1`), or one that started
+ * after its child (a number Windows gave out again), is left to Windows.
+ */
+function msysParents(
+  listing: string,
+  windowsParent: ParentReader,
+  ticksOf: (pid: number) => string | null,
+): ParentReader {
+  const rows = listing.split("\n").flatMap((line) => {
+    const row = PS_ROW.exec(line);
+    return row === null ? [] : [{ pid: Number(row[1]), ppid: Number(row[2]), win: Number(row[3]) }];
+  });
+  const winOf = new Map(rows.map((row) => [row.pid, row.win]));
+  const parentOf = new Map(rows.map((row) => [row.win, row.ppid > 1 ? winOf.get(row.ppid) : null]));
+  return (pid) => {
+    const parent = parentOf.get(pid);
+    return parent != null && !startedAfter(parent, pid, ticksOf) ? parent : windowsParent(pid);
+  };
+}
+
+/** What the Windows nesting check asks; a test fakes it. */
+export interface WindowsNesting {
+  /** This process's own pid. */
+  pid: number;
+  /** The pids that hold a lease on this machine right now. */
+  holderPids: () => Promise<ReadonlySet<number>>;
+  /** The Windows parents, from one snapshot; null where kernel32 cannot be asked. */
+  parents?: () => ParentReader | null;
+  /** Git Bash's `ps -a`, or null when it cannot be asked. */
+  msysList?: () => string | null;
+  startTicks?: (pid: number) => string | null;
+}
+
+/**
+ * True when an ancestor of this process holds a heavy-job lease, on Windows. The parent chain
+ * comes from kernel32, and when that finds no holder, from Git Bash's process list too
+ * (`msysParents`): a wrong "no" would make a job wait for the slot its own parent holds. A parent
+ * that cannot be told, or a loop, ends the chain, and the job queues.
+ */
+export async function isInsideWindowsJob({
+  pid,
+  holderPids,
+  parents = parentReader,
+  msysList = msysProcessList,
+  startTicks: ticksOf = startTicks,
+}: WindowsNesting): Promise<boolean> {
+  const holders = await holderPids();
+  if (holders.size === 0) return false;
+  const windowsParent = parents();
+  if (windowsParent === null) return false;
+  const holds = (parentOf: ParentReader) =>
+    ancestorsBy(pid, parentOf).some((ancestor) => holders.has(ancestor));
+  if (holds(windowsParent)) return true;
+  const listing = msysList();
+  return listing !== null && holds(msysParents(listing, windowsParent, ticksOf));
 }
