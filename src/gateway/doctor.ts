@@ -17,9 +17,9 @@ import { listModels } from "./backends";
 import { checksDownFix, checksDownNow, checksDownText } from "./checks-down";
 import {
   backendCheckWarning,
+  checkEndWords,
   claudeSessionWords,
   clientCheckEnded,
-  checkEndWords,
   judgeEndWords,
   judgeInUse,
   SERVER_CHECK_ENV,
@@ -523,7 +523,11 @@ async function autoModeChecks(options: {
       fix: "claude update",
     });
   } else {
-    checks.push({ ok: true, info: true, text: `${needs}. This machine has Claude Code ${version}` });
+    checks.push({
+      ok: true,
+      info: true,
+      text: `${needs}. This machine has Claude Code ${version}`,
+    });
   }
   const off = [
     ...(options.env[SERVER_CHECK_ENV] === "0" ? ["this environment"] : []),

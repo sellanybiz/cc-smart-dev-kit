@@ -342,9 +342,7 @@ describe("doctor: auto mode's safety check ends on 16 February 2027", () => {
 
   test("no claude to ask: said, and doctor goes on", async () => {
     const lines = await linesFor(machine(), [], "current", { claude: null });
-    expect(
-      found(lines, "·", "Claude Code did not say which version it is"),
-    ).toHaveLength(1);
+    expect(found(lines, "·", "Claude Code did not say which version it is")).toHaveLength(1);
   });
 
   test("CLAUDE_CODE_AUTO_MODE_SERVER=0, from the environment or the settings", async () => {
