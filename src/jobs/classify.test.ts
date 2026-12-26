@@ -432,15 +432,18 @@ describe("a package script is a script, not the tool of the same name", () => {
   });
 
   // Windows only: Git Bash names the drive `C:` as `/c`, in a `cd` and in a runner's folder.
-  test.skipIf(process.platform !== "win32")("on Windows, a folder named /c/… is on drive C:", () => {
-    const { source } = readerOf({ "/repo": [], "/repo/app": ["tsc"] });
-    for (const line of ["cd /c/repo/app && bun run tsc", "bun --cwd /c/repo/app run tsc"]) {
-      expect([line, classifyHeavyCommand(line, DEFAULT_KINDS, source)]).toEqual([line, null]);
-    }
-    // PowerShell maps no drive: `/c/repo/app` is a folder named `c`, with no script in it.
-    const line = "cd /c/repo/app; bun run tsc";
-    expect(classifyHeavyCommand(line, DEFAULT_KINDS, source, "powershell")).toBe("tsc");
-  });
+  test.skipIf(process.platform !== "win32")(
+    "on Windows, a folder named /c/… is on drive C:",
+    () => {
+      const { source } = readerOf({ "/repo": [], "/repo/app": ["tsc"] });
+      for (const line of ["cd /c/repo/app && bun run tsc", "bun --cwd /c/repo/app run tsc"]) {
+        expect([line, classifyHeavyCommand(line, DEFAULT_KINDS, source)]).toEqual([line, null]);
+      }
+      // PowerShell maps no drive: `/c/repo/app` is a folder named `c`, with no script in it.
+      const line = "cd /c/repo/app; bun run tsc";
+      expect(classifyHeavyCommand(line, DEFAULT_KINDS, source, "powershell")).toBe("tsc");
+    },
+  );
 
   test("a nested shell's cd stays inside it, and does not move the line after it", () => {
     const { source } = readerOf({ "/repo": ["tsc"], "/repo/app": [] });
