@@ -568,7 +568,7 @@ import { dirname as dirname3, join as join6 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.4.0",
+  version: "7.5.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -585,7 +585,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "84214ad51679afbf4ed64d693c0d772080836564c1ea9c22b71986a511687e5f";
+var PARSER_FINGERPRINT = "c125d3ea72165207a2f347cbbf13e981d594c60bd5a7c8982f29dd65f31cafa4";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -6881,6 +6881,14 @@ function checksDownNote(record, profile, nowMs, timeZone) {
   return `Auto mode's safety checks are failing: ${checksDownReason(record, nowMs, timeZone)}. You cannot fix this; say it to the person once (what they can do: ${checksDownFix(record, profile, nowMs, timeZone)}), then stop and wait \u2014 do not retry or argue.`;
 }
 
+// src/gateway/config.ts
+import { mkdirSync as mkdirSync4, statSync as statSync5 } from "fs";
+
+// src/gateway/history.ts
+var HISTORY_MAX_RETENTION_DAYS = 3650;
+var HISTORY_PURGE_EVERY_MS = 24 * 60 * 60 * 1000;
+var HISTORY_RETRY_MS = 60 * 1000;
+
 // src/gateway/targets.ts
 var BACKEND_EFFORT_LEVELS = ["none", "low", "medium", "high", "xhigh", "max"];
 var BACKEND_NAME = /^[a-z0-9][a-z0-9_-]*$/;
@@ -6953,123 +6961,6 @@ function familySlotKey(family) {
   return Object.keys(FAMILY_SLOTS).find((key) => FAMILY_SLOTS[key] === family) ?? null;
 }
 var CAPACITY_STATUSES = new Set([408, 429, 500, 502, 503, 504, 529]);
-
-// src/models/launch-policy.ts
-function premiumTier(family) {
-  return family === "fable" || family === "opus" ? family : null;
-}
-function tierOfReading(family) {
-  return family === null ? "opus" : premiumTier(family);
-}
-function familyFirstTarget(gateway, family) {
-  if (!gateway.gatewayOn || gateway.config === null || family === null)
-    return null;
-  const slot = familySlotKey(family);
-  if (slot === null || !Object.hasOwn(gateway.config.slots, slot))
-    return null;
-  return gateway.config.slots[slot]?.[0] ?? null;
-}
-function tierOfMappedId(model, gateway, env, order) {
-  const id = withoutContextSuffix(model.trim());
-  for (const premium of order) {
-    const override = stringField(env[familyEnv(premium)]);
-    if (override !== null && withoutContextSuffix(override.trim()) === id)
-      return premium;
-    const first = familyFirstTarget(gateway, premium);
-    if (first !== null && withoutContextSuffix(first.trim()) === id)
-      return premium;
-  }
-  return null;
-}
-function answeringFamily(real) {
-  if (!real.claude)
-    return null;
-  return claudeFamily(real.model) ?? CLAUDE_FAMILIES.find((one) => one === real.model.toLowerCase()) ?? null;
-}
-function asNamed(answered, family, tier) {
-  const real = premiumTier(answeringFamily(answered) ?? answered.family);
-  return tier === null && real !== null ? { ...answered, family: real, tier: real } : { ...answered, family, tier };
-}
-function throughFamilySlot(claude, family, gateway) {
-  const tier = tierOfReading(family);
-  const first = familyFirstTarget(gateway, family);
-  if (first === null)
-    return { claude: true, family, model: claude, tier };
-  return asNamed(resolveTarget(first), family, tier);
-}
-function resolveName(text, gateway) {
-  const family = claudeFamily(text);
-  if (family !== null || text.startsWith("claude-")) {
-    return throughFamilySlot(text, family, gateway);
-  }
-  if (isSlotKey(text)) {
-    const first = gateway.config?.slots[text]?.[0];
-    const model = first === undefined ? { claude: false, family: null, model: text, tier: null } : resolveTarget(first);
-    const slotFamily = MODEL_SLOTS[text];
-    return slotFamily === "fable" || slotFamily === "opus" ? { ...model, family: slotFamily, tier: slotFamily } : model;
-  }
-  const parsed = parseTarget(text);
-  if ("target" in parsed && parsed.target.kind === "backend") {
-    return { claude: false, family: null, model: text, tier: null };
-  }
-  return { claude: true, family: null, model: text, tier: "opus" };
-}
-function resolveTarget(text) {
-  const parsed = parseTarget(text);
-  if (!("target" in parsed) || parsed.target.kind !== "anthropic") {
-    return { claude: false, family: null, model: text, tier: null };
-  }
-  const family = claudeFamily(parsed.target.model);
-  return { claude: true, family, model: parsed.target.model, tier: tierOfReading(family) };
-}
-function resolveLaunchModel(name, gateway, env) {
-  const text = withoutContextSuffix(name.trim());
-  const family = CLAUDE_FAMILIES.find((one) => one === text.toLowerCase());
-  if (family === undefined) {
-    const mapped = tierOfMappedId(text, gateway, env, ["fable", "opus"]);
-    const resolved = resolveName(text, gateway);
-    if (mapped === null || resolved.tier !== null && resolved.family !== null)
-      return resolved;
-    return { ...resolved, family: resolved.family ?? mapped, tier: mapped };
-  }
-  const tier = premiumTier(family);
-  const override = stringField(env[familyEnv(family)]);
-  if (override !== null) {
-    return asNamed(resolveName(withoutContextSuffix(override.trim()), gateway), family, tier);
-  }
-  return throughFamilySlot(text, family, gateway);
-}
-
-// src/models/tier-view.ts
-var TIERS = ["haiku", "sonnet", "opus", "fable"];
-var TIER_NOTE_HEADER = "Subagent tiers now (the Agent tool's `model`):";
-function modelName(real) {
-  if (!real.claude)
-    return `${real.model} (a backend)`;
-  const family = answeringFamily(real);
-  return family === null ? real.model : `Claude ${familyLabel(family)}`;
-}
-var TIER_NOTE_FOOTER = "Choose the tier and effort by the job (`/cc-smart-dev-kit:subagent-decision`), never by the model behind a tier.";
-function tierLine(tier, gateway, env) {
-  const real = resolveLaunchModel(tier, gateway, env);
-  return `- ${tier} \u2192 ${modelName(real)}.`;
-}
-function tierNote(gateway, env) {
-  return [
-    TIER_NOTE_HEADER,
-    ...TIERS.map((tier) => tierLine(tier, gateway, env)),
-    TIER_NOTE_FOOTER
-  ].join(`
-`);
-}
-
-// src/gateway/config.ts
-import { mkdirSync as mkdirSync4, statSync as statSync5 } from "fs";
-
-// src/gateway/history.ts
-var HISTORY_MAX_RETENTION_DAYS = 3650;
-var HISTORY_PURGE_EVERY_MS = 24 * 60 * 60 * 1000;
-var HISTORY_RETRY_MS = 60 * 1000;
 
 // src/gateway/config.ts
 var DEFAULT_PORT = 20100;
@@ -7381,6 +7272,142 @@ function loadConfigFile(path, platform = hostPlatform()) {
     throw new ConfigError(`${path} is not a valid gateway config:
 ${parsed.error}`);
   return parsed.config;
+}
+
+// src/gateway/hosts.ts
+function ipv4Parts(host) {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (match === null)
+    return null;
+  const parts = match.slice(1).map(Number);
+  return parts.every((part) => part <= 255) ? parts : null;
+}
+function ipv6Groups(host) {
+  if (!host.startsWith("[") || !host.endsWith("]"))
+    return null;
+  const halves = host.slice(1, -1).split("::");
+  if (halves.length > 2)
+    return null;
+  const groupsOf = (text) => {
+    if (text === "")
+      return [];
+    const parts = text.split(":");
+    if (!parts.every((part) => /^[0-9a-f]{1,4}$/i.test(part)))
+      return null;
+    return parts.map((part) => Number.parseInt(part, 16));
+  };
+  const head = groupsOf(halves[0] ?? "");
+  const tail = groupsOf(halves[1] ?? "");
+  if (head === null || tail === null)
+    return null;
+  const missing = 8 - head.length - tail.length;
+  if (halves.length === 1 ? missing !== 0 : missing < 1)
+    return null;
+  return [...head, ...Array(halves.length === 1 ? 0 : missing).fill(0), ...tail];
+}
+function mappedIpv4(groups) {
+  if (!groups.slice(0, 5).every((group) => group === 0) || groups[5] !== 65535)
+    return null;
+  const high = groups[6] ?? 0;
+  const low = groups[7] ?? 0;
+  return [high >> 8, high & 255, low >> 8, low & 255];
+}
+function normalHost(hostname) {
+  const lower = hostname.toLowerCase();
+  return lower.endsWith(".") ? lower.slice(0, -1) : lower;
+}
+function isLoopbackHost(hostname) {
+  const host = normalHost(hostname);
+  if (host === "localhost" || host.endsWith(".localhost"))
+    return true;
+  const v4 = ipv4Parts(host);
+  if (v4 !== null)
+    return v4[0] === 127;
+  const v6 = ipv6Groups(host);
+  if (v6 === null)
+    return false;
+  const mapped = mappedIpv4(v6);
+  if (mapped !== null)
+    return mapped[0] === 127;
+  return v6.slice(0, 7).every((group) => group === 0) && v6[7] === 1;
+}
+function directIfLoopback(url) {
+  const parsed = URL.parse(url);
+  if (parsed === null || !isLoopbackHost(parsed.hostname))
+    return {};
+  return { proxy: false };
+}
+
+// src/gateway/breaker.ts
+var BREAKER_REMINDER_MS = 10 * 60000;
+
+// src/gateway/fallback-answer.ts
+var DROPPED_BLOCKS = new Set(["redacted_thinking"]);
+
+// src/gateway/safety-checks.ts
+var countSchema = object({
+  cacheRead: number2(),
+  cacheWrite: number2(),
+  checks: number2(),
+  input: number2(),
+  output: number2()
+});
+var daySchema = object({
+  anthropic: countSchema,
+  checks: number2(),
+  fallback: countSchema
+});
+var stateSchema2 = object({
+  days: record(string2(), daySchema),
+  version: literal(1)
+});
+var CHECK_USAGE_MAX_BYTES = 256 * 1024;
+var EVENT_MAX_CHARS = 64 * 1024;
+
+// src/gateway/router.ts
+var HEALTH_PATH = "/__cc-smart-dev-kit/health";
+var PRICE_REFRESH_MS = 6 * 60 * 60 * 1000;
+var HOP_BY_HOP = new Set([
+  "connection",
+  "keep-alive",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade"
+]);
+var NULL_BODY_STATUS = new Set([101, 103, 204, 205, 304]);
+var ABOVE_HIGH = new Set(["max", "xhigh"]);
+var encoder = new TextEncoder;
+
+// src/gateway/health.ts
+var loopbackFetch = (url, init) => fetch(url, { ...init, ...directIfLoopback(url) });
+function isJsonObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function healthUrl(port, path = HEALTH_PATH) {
+  return `http://127.0.0.1:${port}${path}`;
+}
+async function routerHealth(port, fetchImpl = loopbackFetch) {
+  try {
+    const response = await fetchImpl(healthUrl(port), { signal: AbortSignal.timeout(3000) });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return { error: `HTTP ${response.status}` };
+    }
+    return { body: await response.json() };
+  } catch (error) {
+    return { error: messageOf(error) };
+  }
+}
+function healthHasFeature(body, feature) {
+  return isJsonObject(body) && Array.isArray(body.features) && body.features.includes(feature);
+}
+async function routerFeature(port, feature, fetchImpl) {
+  const health = await routerHealth(port, fetchImpl);
+  return "error" in health ? health : { has: healthHasFeature(health.body, feature) };
+}
+function routerLacksMessagePaths(port) {
+  return `the router running on 127.0.0.1:${port} is an older copy without the new message paths (/v1/messages/\u2026), which Claude Code may use from 5 January 2027: they would pass your slots by`;
 }
 
 // src/project/config.ts
@@ -9385,6 +9412,115 @@ function urlMeaning(url, routerUrl) {
   return { profile: null, state: "other" };
 }
 
+// src/models/launch-policy.ts
+function premiumTier(family) {
+  return family === "fable" || family === "opus" ? family : null;
+}
+function tierOfReading(family) {
+  return family === null ? "opus" : premiumTier(family);
+}
+function familyFirstTarget(gateway, family) {
+  if (!gateway.gatewayOn || gateway.config === null || family === null)
+    return null;
+  const slot = familySlotKey(family);
+  if (slot === null || !Object.hasOwn(gateway.config.slots, slot))
+    return null;
+  return gateway.config.slots[slot]?.[0] ?? null;
+}
+function tierOfMappedId(model, gateway, env, order) {
+  const id = withoutContextSuffix(model.trim());
+  for (const premium of order) {
+    const override = stringField(env[familyEnv(premium)]);
+    if (override !== null && withoutContextSuffix(override.trim()) === id)
+      return premium;
+    const first = familyFirstTarget(gateway, premium);
+    if (first !== null && withoutContextSuffix(first.trim()) === id)
+      return premium;
+  }
+  return null;
+}
+function answeringFamily(real) {
+  if (!real.claude)
+    return null;
+  return claudeFamily(real.model) ?? CLAUDE_FAMILIES.find((one) => one === real.model.toLowerCase()) ?? null;
+}
+function asNamed(answered, family, tier) {
+  const real = premiumTier(answeringFamily(answered) ?? answered.family);
+  return tier === null && real !== null ? { ...answered, family: real, tier: real } : { ...answered, family, tier };
+}
+function throughFamilySlot(claude, family, gateway) {
+  const tier = tierOfReading(family);
+  const first = familyFirstTarget(gateway, family);
+  if (first === null)
+    return { claude: true, family, model: claude, tier };
+  return asNamed(resolveTarget(first), family, tier);
+}
+function resolveName(text, gateway) {
+  const family = claudeFamily(text);
+  if (family !== null || text.startsWith("claude-")) {
+    return throughFamilySlot(text, family, gateway);
+  }
+  if (isSlotKey(text)) {
+    const first = gateway.config?.slots[text]?.[0];
+    const model = first === undefined ? { claude: false, family: null, model: text, tier: null } : resolveTarget(first);
+    const slotFamily = MODEL_SLOTS[text];
+    return slotFamily === "fable" || slotFamily === "opus" ? { ...model, family: slotFamily, tier: slotFamily } : model;
+  }
+  const parsed = parseTarget(text);
+  if ("target" in parsed && parsed.target.kind === "backend") {
+    return { claude: false, family: null, model: text, tier: null };
+  }
+  return { claude: true, family: null, model: text, tier: "opus" };
+}
+function resolveTarget(text) {
+  const parsed = parseTarget(text);
+  if (!("target" in parsed) || parsed.target.kind !== "anthropic") {
+    return { claude: false, family: null, model: text, tier: null };
+  }
+  const family = claudeFamily(parsed.target.model);
+  return { claude: true, family, model: parsed.target.model, tier: tierOfReading(family) };
+}
+function resolveLaunchModel(name, gateway, env) {
+  const text = withoutContextSuffix(name.trim());
+  const family = CLAUDE_FAMILIES.find((one) => one === text.toLowerCase());
+  if (family === undefined) {
+    const mapped = tierOfMappedId(text, gateway, env, ["fable", "opus"]);
+    const resolved = resolveName(text, gateway);
+    if (mapped === null || resolved.tier !== null && resolved.family !== null)
+      return resolved;
+    return { ...resolved, family: resolved.family ?? mapped, tier: mapped };
+  }
+  const tier = premiumTier(family);
+  const override = stringField(env[familyEnv(family)]);
+  if (override !== null) {
+    return asNamed(resolveName(withoutContextSuffix(override.trim()), gateway), family, tier);
+  }
+  return throughFamilySlot(text, family, gateway);
+}
+
+// src/models/tier-view.ts
+var TIERS = ["haiku", "sonnet", "opus", "fable"];
+var TIER_NOTE_HEADER = "Subagent tiers now (the Agent tool's `model`):";
+function modelName(real) {
+  if (!real.claude)
+    return `${real.model} (a backend)`;
+  const family = answeringFamily(real);
+  return family === null ? real.model : `Claude ${familyLabel(family)}`;
+}
+var TIER_NOTE_FOOTER = "Choose the tier and effort by the job (`/cc-smart-dev-kit:subagent-decision`), never by the model behind a tier.";
+function tierLine(tier, gateway, env) {
+  const real = resolveLaunchModel(tier, gateway, env);
+  return `- ${tier} \u2192 ${modelName(real)}.`;
+}
+function tierNote(gateway, env) {
+  return [
+    TIER_NOTE_HEADER,
+    ...TIERS.map((tier) => tierLine(tier, gateway, env)),
+    TIER_NOTE_FOOTER
+  ].join(`
+`);
+}
+
 // src/hooks/transcript.ts
 var TRANSCRIPT_TAIL_BYTES = 512 * 1024;
 var MODEL_COMMAND_SCAN_BYTES = 4 * 1024 * 1024;
@@ -9430,6 +9566,8 @@ function namesDir(env) {
 }
 
 // src/hooks/tier-view.ts
+var ROUTER_ASK_MS = 1000;
+var askRouter = (url, init) => loopbackFetch(url, { ...init, signal: AbortSignal.timeout(ROUTER_ASK_MS) });
 function tierNoteUnknown() {
   return `Subagent tiers now: not known \u2014 the gateway config cannot be read (\`${COMMAND} doctor\` says why). The launch policy names the effort each launch needs.`;
 }
@@ -9450,6 +9588,16 @@ function checksNote(paths, env, nowMs) {
   const found = checksDownNow(paths.gatewayStateFile, nowMs).find(([key]) => scopeOfStateKey(key).profile === gateway.profile);
   return found === undefined ? null : checksDownNote(found[1], gateway.profile, nowMs);
 }
+async function olderRouterNote(paths, env, fetchImpl) {
+  const port = sessionGatewayOf(paths, env).config?.port;
+  if (port === undefined)
+    return null;
+  const meaning = urlMeaning(env.ANTHROPIC_BASE_URL ?? null, routerBaseUrl(port));
+  if (meaning.state !== "on")
+    return null;
+  const known = await routerFeature(port, "message-paths", fetchImpl);
+  return "has" in known && !known.has ? `${routerLacksMessagePaths(port)}. Tell the person once: run \`${COMMAND} gateway setup\`.` : null;
+}
 function lastSaid(mark) {
   try {
     return readFileSync6(mark, "utf8");
@@ -9466,7 +9614,7 @@ function keep(mark, note) {
     return false;
   }
 }
-function tierView(input, env, paths, nowMs = Date.now()) {
+async function tierView(input, env, paths, nowMs = Date.now(), fetchImpl = askRouter) {
   const event = stringField(input.hook_event_name);
   if (event !== "SessionStart" && event !== "UserPromptSubmit")
     return SILENT;
@@ -9479,7 +9627,10 @@ function tierView(input, env, paths, nowMs = Date.now()) {
   if (event === "SessionStart") {
     if (mark !== null)
       keep(mark, note);
-    return addContext(event, note);
+    const older = await olderRouterNote(paths, env, fetchImpl);
+    return addContext(event, older === null ? note : `${note}
+
+${older}`);
   }
   if (mark === null || !isSessionId(sessionId))
     return SILENT;

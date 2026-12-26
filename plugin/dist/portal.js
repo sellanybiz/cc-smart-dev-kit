@@ -40,7 +40,7 @@ var MIN_BUN = "1.4.3";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.4.0",
+  version: "7.5.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -7430,6 +7430,11 @@ function shellWord(value) {
   return /^[\w./-]+$/.test(value) ? value : shellQuote(value);
 }
 
+// src/shell/program-name.ts
+function programName(word) {
+  return (word.split(/[\\/]/).pop() ?? word).toLowerCase().replace(/\.(exe|cmd|ps1|bat)$/, "");
+}
+
 // src/mcp/task-server-name.ts
 var TASKS_SERVER_NAME;
 var init_task_server_name = __esm(() => {
@@ -8378,11 +8383,6 @@ var init_kinds = __esm(() => {
   });
   kindsSchema = record(string2().regex(KIND_NAME, "a kind's name is lower-case letters, digits and : . _ -"), kindSpecSchema);
 });
-
-// src/shell/program-name.ts
-function programName(word) {
-  return (word.split(/[\\/]/).pop() ?? word).toLowerCase().replace(/\.(exe|cmd|ps1|bat)$/, "");
-}
 
 // src/shell/kit-invocation.ts
 function isKitWord(word) {
@@ -16892,6 +16892,31 @@ function serveUnix(path, fetch2) {
   return Bun.serve(options);
 }
 
+// src/gateway/message-paths.ts
+function messagePathKind(path) {
+  const [pathname = ""] = path.split("?", 1);
+  const [root, version, resource, ...rest] = pathname.split("/");
+  if (root !== "" || version !== "v1" || resource !== "messages")
+    return "other";
+  const [first, second, third] = rest;
+  if (rest.length === 0)
+    return "messages";
+  if (first === "batches")
+    return "other";
+  if (rest.length === 1 && first === "count_tokens")
+    return "count-tokens";
+  if (rest.length === 1 && first === "evaluate_safeguards")
+    return "safeguards";
+  if (rest.length === 3 && first === "threads" && second !== "" && third === "messages") {
+    return "thread-messages";
+  }
+  return "other-messages";
+}
+function isModelCall(path) {
+  const kind = messagePathKind(path);
+  return kind === "messages" || kind === "thread-messages";
+}
+
 // src/gateway/refusal.ts
 init_names();
 var REFUSAL_STATUS = 424;
@@ -17258,12 +17283,7 @@ function shortTargetName(target) {
 // src/gateway/threads.ts
 var THREAD_UNSUPPORTED_CODE = "thread_unsupported_request";
 var THREAD_REFUSAL_MESSAGE = "cc-smart-dev-kit-router: this gateway target keeps no thread: resend the whole conversation";
-function threadContinueRefusal(body) {
-  const thread = body.thread;
-  if (typeof thread !== "object" || thread === null || Array.isArray(thread))
-    return null;
-  if (thread.type !== "continue")
-    return null;
+function threadUnsupportedRefusal() {
   return Response.json({
     error: {
       details: { error_code: THREAD_UNSUPPORTED_CODE },
@@ -17272,6 +17292,14 @@ function threadContinueRefusal(body) {
     },
     type: "error"
   }, { status: 400 });
+}
+function threadContinueRefusal(body) {
+  const thread = body.thread;
+  if (typeof thread !== "object" || thread === null || Array.isArray(thread))
+    return null;
+  if (thread.type !== "continue")
+    return null;
+  return threadUnsupportedRefusal();
 }
 
 // src/gateway/router.ts
@@ -17282,7 +17310,8 @@ var BAD_SIGNATURE = "Invalid `signature`";
 var NO_HEADERS_IN_TIME = "no response headers in time";
 var NO_EVENT_IN_TIME = "no event in time (only heartbeats)";
 var HEALTH_PATH = "/__cc-smart-dev-kit/health";
-var ROUTER_FEATURES = ["profiles", "claude-slot-aliases"];
+var ROUTER_FEATURES = ["profiles", "claude-slot-aliases", "message-paths"];
+var NAMED_PATHS_MAX = 50;
 var RECENT_MAX = 200;
 var PRICE_REFRESH_MS = 6 * 60 * 60 * 1000;
 var SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/;
@@ -17290,8 +17319,6 @@ function sessionIdOf(headers, header = "x-claude-code-session-id") {
   const value = (headers.get(header) ?? "").trim();
   return SESSION_ID.test(value) ? value : null;
 }
-var MESSAGES_PATH = "/v1/messages";
-var COUNT_TOKENS_PATH = "/v1/messages/count_tokens";
 var HOP_BY_HOP = new Set([
   "connection",
   "keep-alive",
@@ -17809,6 +17836,7 @@ function createRouter(deps) {
   const markedLogged = new Set;
   const restoredLogged = new Set;
   const threadRefusedLogged = new Set;
+  const slotlessPathsLogged = new Set;
   let checkedConfig = null;
   const openBreakers = new Map;
   const probing = new Set;
@@ -17858,7 +17886,7 @@ function createRouter(deps) {
     return parsed;
   }
   function observeClaude(model, response, path) {
-    if (path !== MESSAGES_PATH)
+    if (!isModelCall(path))
       return null;
     const id = withoutContextSuffix(model);
     const limit = planUsageLimit(response.status, (name) => response.headers.get(name));
@@ -18243,7 +18271,7 @@ function createRouter(deps) {
     });
   }
   function relayAnswer(upstream, target, label, config, url) {
-    const bounded = url.pathname === MESSAGES_PATH && upstream.ok && (upstream.headers.get("content-type") ?? "").includes("text/event-stream") ? endIfSilent(upstream, label, streamIdleMs(config), restsAfterStall(target)) : upstream;
+    const bounded = isModelCall(url.pathname) && upstream.ok && (upstream.headers.get("content-type") ?? "").includes("text/event-stream") ? endIfSilent(upstream, label, streamIdleMs(config), restsAfterStall(target)) : upstream;
     return relay(bounded, target);
   }
   function relay(upstream, target) {
@@ -18263,9 +18291,8 @@ function createRouter(deps) {
     };
   }
   function forClaude(url, body) {
-    if (body === null || url.pathname !== MESSAGES_PATH && url.pathname !== COUNT_TOKENS_PATH) {
+    if (body === null || messagePathKind(url.pathname) === "other")
       return body;
-    }
     if (!holdsRouterMark(body))
       return body;
     const parsed = parseBody(body);
@@ -18455,7 +18482,7 @@ function createRouter(deps) {
       const waitMs = probeWaitMs ?? lastWaitMs ?? firstByteWait;
       const deadlineAt = waitMs === null ? null : deps.now() + waitMs;
       const holdCutShort = hold?.holding === true && target.kind === "backend" && hold.leftMs < budgetMs;
-      const threadRefusal = target.kind === "backend" ? threadContinueRefusal(body) : null;
+      const threadRefusal = target.kind !== "backend" ? null : messagePathKind(url.pathname) === "thread-messages" ? threadUnsupportedRefusal() : threadContinueRefusal(body);
       if (threadRefusal !== null) {
         if (!threadRefusedLogged.has(label)) {
           threadRefusedLogged.add(label);
@@ -18498,7 +18525,7 @@ function createRouter(deps) {
           probing.delete(label);
       }
       const timeoutCutShort = holdCutShort && "failure" in result && (result.failure === NO_HEADERS_IN_TIME || result.failure === NO_EVENT_IN_TIME);
-      if (url.pathname === MESSAGES_PATH && !timeoutCutShort)
+      if (isModelCall(url.pathname) && !timeoutCutShort)
         noteCooldown(label, result);
       if ("failure" in result) {
         lastTimedOut = last && (result.failure === NO_HEADERS_IN_TIME || result.failure === NO_EVENT_IN_TIME);
@@ -18544,7 +18571,7 @@ function createRouter(deps) {
               return;
             deps.log(`WARN ${name}: ${label} refused this ${standsInFor} conversation (${kind}). A long ([1m], 200k+ tokens) or rich (images, documents, server tools) ${standsInFor} conversation may be more than ${label} takes: /compact it, start a new one, or put a target that takes it first in ${name}`);
           };
-          if (target.kind === "backend" && !guard && url.pathname === MESSAGES_PATH && isRefusalStatus(status)) {
+          if (target.kind === "backend" && !guard && isModelCall(url.pathname) && isRefusalStatus(status)) {
             const snippet = await errorSnippet(result.response, known);
             const refused = backendRefusal(label, status, snippet);
             deps.log(`WARN ${label} answered ${status}; returned as a ${refused.status} (Claude Code would send a ${status} again without its deferred tools) \u2014 ${snippet}`);
@@ -18782,7 +18809,7 @@ function createRouter(deps) {
   async function slotRequest(req, url, config, body, slot, chained, guard, asked, profile) {
     const startMs = deps.now();
     let targets = guard ? chained : targetsInUse(chained, fallbackOn(config, slot));
-    if (url.pathname === COUNT_TOKENS_PATH) {
+    if (messagePathKind(url.pathname) === "count-tokens") {
       const first = targets[0];
       if (first === undefined || first.kind === "backend") {
         return {
@@ -18794,7 +18821,7 @@ function createRouter(deps) {
       }
       return chain(req, url, config, body, [first], slot, guard, asked);
     }
-    const breaks = !guard && url.pathname === MESSAGES_PATH && breakerOn(config, slot);
+    const breaks = !guard && messagePathKind(url.pathname) === "messages" && breakerOn(config, slot);
     const probes = { count: 0 };
     let outcome = await chain(req, url, config, body, targets, slot, guard, asked, breaks ? holdMode(config, body, startMs, openBreakers.has(stateKeyFor(slot, profile)), probes) : null);
     if (breaks && outcome.capacity !== undefined && !req.signal.aborted) {
@@ -18985,8 +19012,11 @@ function createRouter(deps) {
   async function route(req, url, model, profile) {
     const config = configFor(profile);
     dropRemovedFallbacks(deps.getConfig());
-    const isMessages = req.method === "POST" && (url.pathname === MESSAGES_PATH || url.pathname === COUNT_TOKENS_PATH);
-    if (isMessages) {
+    const kind = messagePathKind(url.pathname);
+    const isMessages = req.method === "POST" && (isModelCall(url.pathname) || kind === "count-tokens");
+    if (kind === "safeguards" || kind === "other-messages")
+      noteSlotlessPath(url.pathname);
+    if (isMessages && kind !== "thread-messages") {
       const type = (req.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
       if (type !== "application/json" || !req.headers.has("anthropic-version")) {
         return refusal("cc-smart-dev-kit-router wants content-type: application/json and an anthropic-version header");
@@ -19009,6 +19039,8 @@ function createRouter(deps) {
       return direct();
     const parsed = bytes === null ? null : parseBody(bytes);
     if (parsed === null) {
+      if (kind === "thread-messages")
+        return direct();
       return {
         fallbacks: 0,
         response: anthropicError(400, "invalid_request_error", "the request body is not a JSON object"),
@@ -19044,7 +19076,7 @@ function createRouter(deps) {
       model.slot = JUDGE_SLOT;
     const standIn = judgeTargets.length === 0 && guard ? claudeFirstJudge() : null;
     const answered = judgeTargets.length > 0 ? slotRequest(req, url, config, body, JUDGE_SLOT, judgeTargets, true, null, profile) : standIn ?? claudeRoute();
-    if (!guard || url.pathname !== MESSAGES_PATH)
+    if (!guard || !isModelCall(url.pathname))
       return answered;
     const claudeModel = typeof body.model === "string" && body.model.startsWith("claude-") ? withoutContextSuffix(body.model) : null;
     const state = judgeStandInState(config);
@@ -19058,7 +19090,7 @@ function createRouter(deps) {
       if (req.signal.aborted)
         return closed(result, serverToolTarget(tool));
       const status = "response" in result ? result.response.status : null;
-      if (url.pathname !== MESSAGES_PATH || status !== null && !capacityFailureStatus(status)) {
+      if (!isModelCall(url.pathname) || status !== null && !capacityFailureStatus(status)) {
         return { ...answerDirect(result, named), target: serverToolTarget(tool) };
       }
       let limit = null;
@@ -19088,7 +19120,7 @@ function createRouter(deps) {
       };
     }
     function claudeFirstJudge() {
-      if (url.pathname !== MESSAGES_PATH || judgeStandInState(config) !== "ready")
+      if (!isModelCall(url.pathname) || judgeStandInState(config) !== "ready")
         return null;
       const standIns = workerJudgeTargets(config);
       const decided = resolveRequestRoute(body, config, true);
@@ -19124,7 +19156,7 @@ function createRouter(deps) {
         const message = family === undefined ? `cc-smart-dev-kit-router: "${decided.slot}" is not a slot in ${deps.configPath} (slots: ${slots.length > 0 ? slots.join(", ") : `none \u2014 run ${COMMAND} gateway setup`})` : `cc-smart-dev-kit-router: ${decided.slot} is off (no chain in ${deps.configPath}), and this request names the slot, not a Claude model: Claude Code's settings still send ${family} work to it. Run: ${COMMAND} gateway on (it stops that), or give the slot a chain: ${COMMAND} gateway slot ${decided.slot.replace(/^cc-smart-dev-kit-/, "")} <targets>`;
         return Promise.resolve({
           fallbacks: 0,
-          response: anthropicError(400, "invalid_request_error", message),
+          response: anthropicError(REFUSAL_STATUS, "invalid_request_error", message),
           skipped: 0,
           target: "none"
         });
@@ -19134,7 +19166,7 @@ function createRouter(deps) {
         return slotRequest(req, url, config, body, decided.slot, decided.targets, guard, null, profile);
       }
       const target = decided.target;
-      if (url.pathname === COUNT_TOKENS_PATH) {
+      if (kind === "count-tokens") {
         return Promise.resolve({
           fallbacks: 0,
           response: anthropicError(404, "not_found_error", `count_tokens is not available for ${model.name}; Claude Code estimates instead`),
@@ -19186,6 +19218,13 @@ function createRouter(deps) {
       return price === null ? null : backendCost(price, tokens);
     }
     return null;
+  }
+  function noteSlotlessPath(pathname) {
+    const path = printable(pathname);
+    if (slotlessPathsLogged.has(path) || slotlessPathsLogged.size >= NAMED_PATHS_MAX)
+      return;
+    slotlessPathsLogged.add(path);
+    deps.log(`${path} goes to Anthropic as sent, on your Claude login: no slot takes this path (logged once per path)`);
   }
   return async function handle(req) {
     const startMs = deps.now();
@@ -19250,7 +19289,7 @@ function createRouter(deps) {
     });
     if (recent.length > RECENT_MAX)
       recent.shift();
-    if (req.method === "POST" && url.pathname === MESSAGES_PATH && !model.guard && deps.history?.enabled() === true) {
+    if (req.method === "POST" && isModelCall(url.pathname) && !model.guard && deps.history?.enabled() === true) {
       const answered = outcome;
       const row = {
         agent: sessionIdOf(req.headers, "x-claude-code-agent-id"),
@@ -19408,6 +19447,9 @@ async function routerFeature(port, feature, fetchImpl) {
 }
 function routerLacksProfiles(port) {
   return `the router running on 127.0.0.1:${port} is an older copy that does not know profiles, so every request through a profile's address would fail`;
+}
+function routerLacksMessagePaths(port) {
+  return `the router running on 127.0.0.1:${port} is an older copy without the new message paths (/v1/messages/\u2026), which Claude Code may use from 5 January 2027: they would pass your slots by`;
 }
 function routerLacksClaudeSlotAliases(port, alias) {
   return `the router running on 127.0.0.1:${port} is an older copy that refuses an alias to a slot that is Claude (alias "${alias[0]}" \u2192 ${alias[1]}), so it would keep its old config and ignore this change`;
@@ -19973,12 +20015,11 @@ init_task_server_name();
 var SHADCN_SERVER_NAME = "shadcn";
 var SERVER_NAMES = [
   "playwright",
-  "sequential-thinking",
   SHADCN_SERVER_NAME,
   TAVILY_SERVER_NAME,
   TASKS_SERVER_NAME
 ];
-var RETIRED_SERVER_NAMES = ["serena"];
+var RETIRED_SERVER_NAMES = ["serena", "sequential-thinking"];
 
 // src/mcp/status.ts
 init_build_info();
@@ -20294,7 +20335,18 @@ function mcpServerStatus(paths, stateDir = paths.stateDir) {
 }
 
 // src/mcp/retired.ts
-var SERENA_RETIRED_IN = "0.6.0";
+var RETIRED = {
+  serena: {
+    release: "0.6.0",
+    title: "Serena",
+    setupsShape: (config, paths) => setupsSerenaShape(config, serenaLeftoverPaths(paths).contextFile)
+  },
+  "sequential-thinking": {
+    release: "7.5.0",
+    title: "sequential-thinking",
+    setupsShape: setupsSequentialThinkingShape
+  }
+};
 function serenaLeftoverPaths(paths) {
   const folder = join13(paths.dataDir, "serena");
   return {
@@ -20315,12 +20367,23 @@ function setupsSerenaShape(config, contextFile) {
   const source = args[from + 1];
   return from >= 0 && typeof source === "string" && source.startsWith(SERENA_SOURCE_PREFIX) && context >= 0 && args[context + 1] === contextFile;
 }
+function setupsSequentialThinkingShape(config) {
+  if (typeof config !== "object" || config === null || Array.isArray(config))
+    return false;
+  const { args, command, ...others } = config;
+  if (typeof command !== "string" || programName(command) !== "bunx")
+    return false;
+  if (!Array.isArray(args) || args.length !== 2 || Object.keys(others).length > 0)
+    return false;
+  const [flag, source] = args;
+  return flag === "-y" && typeof source === "string" && source.startsWith("@modelcontextprotocol/server-sequential-thinking@");
+}
 function setupMadeIt(name, recorded, current, paths) {
   if (recorded === undefined)
     return false;
   if (sameConfig(recorded.json, current))
     return true;
-  return recorded.pending === true && name === "serena" && setupsSerenaShape(current, serenaLeftoverPaths(paths).contextFile);
+  return recorded.pending === true && RETIRED[name].setupsShape(current, paths);
 }
 function entriesOf(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? Object.entries(value) : [];
@@ -20402,7 +20465,10 @@ function retiredChecks(paths) {
   try {
     records = readMcpRecords(paths.stateDir);
   } catch {}
-  const owed = [];
+  const owed = {};
+  const owe = (name, what) => {
+    owed[name] = [...owed[name] ?? [], what];
+  };
   const takenBack = [];
   const others = [];
   for (const name of RETIRED_SERVER_NAMES) {
@@ -20410,33 +20476,37 @@ function retiredChecks(paths) {
     if (current === undefined)
       continue;
     if (setupMadeIt(name, records[name], current, paths)) {
-      owed.push(`the "${name}" MCP server it registered`);
+      owe(name, `the "${name}" MCP server it registered`);
       takenBack.push(name);
       continue;
     }
     others.push({
       ok: true,
       info: true,
-      text: `the "${name}" MCP server is registered (${describeServerConfig(current)}), and ${PLUGIN} has no record of registering it as it is: ` + `${COMMAND} no longer registers it (${SERENA_RETIRED_IN}) and leaves it alone. To remove it: claude mcp remove ${name} --scope user`
+      text: `the "${name}" MCP server is registered (${describeServerConfig(current)}), and ${PLUGIN} has no record of registering it as it is: ` + `${COMMAND} no longer registers it (${RETIRED[name].release}) and leaves it alone. To remove it: claude mcp remove ${name} --scope user`
     });
   }
   const cleanup = planSerenaCleanup(paths, takenBack);
   if (cleanup.contextFile !== null) {
-    owed.push(`Serena's context ${tildify(cleanup.contextFile, paths.home)}`);
+    owe("serena", `Serena's context ${tildify(cleanup.contextFile, paths.home)}`);
   }
   if (cleanup.recordDir !== null) {
-    owed.push(`the serena-root records in ${tildify(cleanup.recordDir, paths.home)}/`);
+    owe("serena", `the serena-root records in ${tildify(cleanup.recordDir, paths.home)}/`);
   }
-  if (owed.length === 0)
-    return others;
-  return [
-    {
-      ok: false,
-      text: `Serena is retired in ${SERENA_RETIRED_IN}, and setup has not taken back ${owed.join(", ")} yet`,
-      fix: `${COMMAND} setup`
-    },
-    ...others
-  ];
+  const failures = RETIRED_SERVER_NAMES.flatMap((name) => {
+    const what = owed[name];
+    if (what === undefined)
+      return [];
+    const { release, title } = RETIRED[name];
+    return [
+      {
+        ok: false,
+        text: `${title} is retired in ${release}, and setup has not taken back ${what.join(", ")} yet`,
+        fix: `${COMMAND} setup`
+      }
+    ];
+  });
+  return [...failures, ...others];
 }
 
 // src/mcp/tavily.ts
@@ -25072,7 +25142,7 @@ import {
   unlinkSync as unlinkSync4
 } from "fs";
 import { dirname as dirname16, join as join36 } from "path";
-var PARSER_FINGERPRINT = "84214ad51679afbf4ed64d693c0d772080836564c1ea9c22b71986a511687e5f";
+var PARSER_FINGERPRINT = "c125d3ea72165207a2f347cbbf13e981d594c60bd5a7c8982f29dd65f31cafa4";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -25442,6 +25512,67 @@ function readUsageWindows(paths, nowMs) {
   };
 }
 
+// src/gateway/checks-end.ts
+init_names();
+var CLIENT_CHECK_END_MS = Date.UTC(2027, 1, 16, 18, 0);
+var END_DATE = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "long",
+  timeZone: "UTC",
+  year: "numeric"
+}).format(CLIENT_CHECK_END_MS);
+var SERVER_CHECK_MIN_VERSION = "2.1.345";
+var SERVER_CHECK_ENV = "CLAUDE_CODE_AUTO_MODE_SERVER";
+function clientCheckEnded(nowMs) {
+  return nowMs >= CLIENT_CHECK_END_MS;
+}
+function checkEndWords(nowMs) {
+  const ends = clientCheckEnded(nowMs) ? "ended" : "ends";
+  return `Claude Code's own safety check for auto mode ${ends} on ${END_DATE}`;
+}
+function claudeSessionWords(nowMs) {
+  const needs = `needs Claude Code ${SERVER_CHECK_MIN_VERSION} or newer`;
+  return clientCheckEnded(nowMs) ? `${checkEndWords(nowMs)}. A session on Claude ${needs}` : `${checkEndWords(nowMs)}. From then a session on Claude ${needs} and no ${SERVER_CHECK_ENV}=0`;
+}
+function judgeEndWords(nowMs) {
+  return clientCheckEnded(nowMs) ? `${checkEndWords(nowMs)}, and only that check reached the judge slot and its stand-ins: they judge nothing now` : `${checkEndWords(nowMs)}, and only that check reaches the judge slot and its stand-ins: from then they judge nothing`;
+}
+function profileViews(config) {
+  return Object.keys(config.profiles ?? {}).sort().flatMap((name) => {
+    const view = profileView(config, name);
+    return view === null ? [] : [[name, view]];
+  });
+}
+function judgeInUse(config) {
+  return [config, ...profileViews(config).map(([, view]) => view)].some((view) => Object.hasOwn(view.slots, JUDGE_SLOT) || judgeStandInState(view) === "ready");
+}
+function backendSlots(config) {
+  return Object.entries(config.slots).filter(([slot, targets]) => {
+    if (slot === JUDGE_SLOT)
+      return false;
+    return (fallbackOn(config, slot) ? targets : targets.slice(0, 1)).some((text) => {
+      const parsed = parseTarget(text);
+      return "target" in parsed && parsed.target.kind === "backend";
+    });
+  }).map(([slot]) => slotName(slot)).sort();
+}
+function backendCheckWarning(config, nowMs) {
+  const machine = backendSlots(config);
+  const inProfiles = profileViews(config).flatMap(([name, view]) => {
+    const own = backendSlots(view).filter((slot) => !machine.includes(slot));
+    return own.length === 0 ? [] : [`profile ${name}: ${own.join(", ")}`];
+  });
+  const listed = [...machine.length === 0 ? [] : [machine.join(", ")], ...inProfiles];
+  if (listed.length === 0)
+    return null;
+  const then = clientCheckEnded(nowMs) ? "" : " then";
+  const forProfile = inProfiles.length === 0 ? "" : `; in a profile: ${COMMAND} gateway profile <name> slot <slot> claude`;
+  return {
+    fix: `use Claude for that slot (${COMMAND} gateway slot <slot> claude${forProfile}), or another permission mode`,
+    text: `${checkEndWords(nowMs)}. A session on a model that is not Claude${then} has no check: auto mode asks you before each action it would check, or refuses it where nobody can answer. On a backend: ${listed.join("; ")}`
+  };
+}
+
 // src/gateway/commands.ts
 init_zod();
 init_build_info();
@@ -25784,6 +25915,7 @@ async function commandProfile(ctx, args, usage) {
   if (judgeView !== null && plan.key === JUDGE_SLOT) {
     if (judgeOtherThanClaude(judgeView))
       out.line("warn", JUDGE_WARNING);
+    out.line("info", judgeEndWords(ctx.probe.now()));
   } else if (judgeView !== null && !Object.hasOwn(judgeView.slots, JUDGE_SLOT)) {
     out.say(`Auto mode's checks in this profile: ${judgeDefaultWords(judgeView)}`, 2);
     if (standInTradeOff(judgeView))
@@ -28340,6 +28472,8 @@ async function commandSlot(ctx, args) {
   }
   if (plan.key === JUDGE_SLOT && plan.next.length > 0)
     out.line("warn", JUDGE_WARNING);
+  if (plan.key === JUDGE_SLOT)
+    out.line("info", judgeEndWords(ctx.probe.now()));
   if (plan.key === WORKER_SLOT || plan.key === JUDGE_SLOT && plan.next.length === 0) {
     if (plan.key === WORKER_SLOT && !Object.hasOwn(plan.config.slots, JUDGE_SLOT)) {
       out.say(`Auto mode's checks: ${judgeDefaultWords(plan.config)}`, 2);
@@ -28514,6 +28648,7 @@ async function commandStatus(ctx) {
   }
   const port = config?.port ?? DEFAULT_PORT;
   const health = await routerHealth(port, ctx.probe.fetch);
+  const olderRouter = !("error" in health) && !healthHasFeature(health.body, "message-paths");
   if ("error" in health && !setUp) {
     out.line("info", `router: DOWN on 127.0.0.1:${port} (${health.error})`);
   } else if ("error" in health) {
@@ -28536,6 +28671,12 @@ async function commandStatus(ctx) {
     for (const line of breakerStatusLines(body.breakers, ctx.probe.now())) {
       out.line("warn", line.trimStart(), { indent: 2 });
     }
+    if (olderRouter) {
+      out.line("warn", routerLacksMessagePaths(port), {
+        fix: `${COMMAND} gateway setup`,
+        indent: 2
+      });
+    }
   }
   for (const [key, record] of checksDownNow(ctx.paths.gatewayStateFile, ctx.probe.now())) {
     const profile = scopeOfStateKey(key).profile;
@@ -28555,6 +28696,7 @@ async function commandStatus(ctx) {
       out.line(answers ? "ok" : "fail", `backend ${name}: ${shownValue(backend.baseUrl)} key ${maskKey(backend.apiKey)} \u2192 ${state}`);
     }
     printSlots(config, out, ctx.print);
+    printCheckEnd(config, out, ctx.probe.now());
   }
   const report = settingsReport(ctx.paths.settingsFile);
   const pointsAtGateway = baseUrlPointsAtGateway(report.baseUrl);
@@ -28584,6 +28726,8 @@ async function commandStatus(ctx) {
     out.verdict("fail", "The router does not answer.");
   else if (pointsElsewhere) {
     out.verdict("warn", "Claude Code points at another address than this router.");
+  } else if (olderRouter) {
+    out.verdict("warn", "The router that runs is an older copy.");
   } else if (!backendsAnswer) {
     out.verdict("warn", "The router answers, and a backend does not.");
   } else if (!pointsAtGateway) {
@@ -28591,6 +28735,15 @@ async function commandStatus(ctx) {
   } else
     out.verdict("ok", "The gateway is on, and its router and backends answer.");
   return 0;
+}
+function printCheckEnd(config, out, nowMs) {
+  out.blank();
+  out.line("info", `auto mode: ${claudeSessionWords(nowMs)} (${COMMAND} doctor checks this machine)`);
+  const backends = backendCheckWarning(config, nowMs);
+  if (backends !== null)
+    out.line("warn", backends.text, { fix: backends.fix });
+  if (judgeInUse(config))
+    out.line("info", judgeEndWords(nowMs));
 }
 function historyOptions(args) {
   let by = DEFAULT_HISTORY_BY;
@@ -29178,10 +29331,10 @@ ${USAGE}`);
 
 // src/gateway/doctor.ts
 init_build_info();
+import { existsSync as existsSync36, readFileSync as readFileSync43 } from "fs";
 init_paths2();
 init_managed_json();
 init_write();
-import { existsSync as existsSync36, readFileSync as readFileSync43 } from "fs";
 
 // src/gateway/claude-defaults.ts
 init_build_info();
@@ -29325,6 +29478,9 @@ async function gatewayChecks(options) {
   checks.push(holder.check);
   const health = await routerHealth(config.port, options.fetch);
   checks.push("error" in health ? { ok: false, ...notAnswering(options, service, config.port, health.error, holder.state) } : { ok: true, text: `the router answers on 127.0.0.1:${config.port}` });
+  if (!("error" in health) && !healthHasFeature(health.body, "message-paths")) {
+    checks.push({ ok: true, warn: true, text: routerLacksMessagePaths(config.port), fix: SETUP });
+  }
   checks.push({
     ok: true,
     info: true,
@@ -29423,8 +29579,71 @@ async function gatewayChecks(options) {
       fix: checksDownFix(record, profile, nowMs)
     });
   }
+  checks.push(...await autoModeChecks({
+    config,
+    env: options.env ?? process.env,
+    nowMs,
+    paths,
+    read
+  }));
   const router = "error" in health ? null : { port: config.port, profiles: healthHasFeature(health.body, "profiles") };
   checks.push(...await projectChecks(options, config, router));
+  return checks;
+}
+async function claudeVersion2(read) {
+  try {
+    return parseClaudeVersion((await read(["claude", "--version"])).output);
+  } catch {
+    return null;
+  }
+}
+function settingsTurnServerCheckOff(paths) {
+  try {
+    const found = getKey(readJsonObject(paths.settingsFile).data, ["env", SERVER_CHECK_ENV]);
+    return found.found && found.value === "0";
+  } catch {
+    return false;
+  }
+}
+async function autoModeChecks(options) {
+  const { config, nowMs, paths } = options;
+  const checks = [];
+  const needs = `auto mode: ${claudeSessionWords(nowMs)}`;
+  const version = await claudeVersion2(options.read);
+  const has = version === null ? "Claude Code did not say which version it is" : `This machine has Claude Code ${version}`;
+  const tooOld = version !== null && isOlder(version, SERVER_CHECK_MIN_VERSION);
+  checks.push({
+    ok: true,
+    text: `${needs}. ${has}`,
+    ...tooOld ? { warn: true, fix: "claude update" } : { info: true }
+  });
+  const off = [
+    ...options.env[SERVER_CHECK_ENV] === "0" ? ["this environment"] : [],
+    ...settingsTurnServerCheckOff(paths) ? [tildify(paths.settingsFile, paths.home)] : []
+  ];
+  if (off.length > 0) {
+    const set = `${SERVER_CHECK_ENV}=0 is set in ${off.join(" and ")}`;
+    checks.push(clientCheckEnded(nowMs) ? {
+      ok: true,
+      info: true,
+      text: `${set}: ${checkEndWords(nowMs)}, and Claude Code ignores it since then, so you can remove it`
+    } : {
+      ok: true,
+      warn: true,
+      text: `${set}: it keeps Claude Code on its own safety check. ${checkEndWords(nowMs)}`,
+      fix: `remove ${SERVER_CHECK_ENV} from ${off.join(" and ")}`
+    });
+  }
+  const backends = backendCheckWarning(config, nowMs);
+  if (backends !== null)
+    checks.push({ ok: true, warn: true, ...backends });
+  if (judgeInUse(config)) {
+    checks.push({
+      ok: true,
+      info: true,
+      text: `slot ${JUDGE_SLOT}: ${judgeEndWords(nowMs)}`
+    });
+  }
   return checks;
 }
 function modelKeyWarnings(file, home, backends) {
@@ -32405,6 +32624,12 @@ function switchFacts(ctx, config) {
   if (report.loginOverrides.length > 0) {
     warnings.push(`${report.loginOverrides.join(", ")} set: that replaces your own Claude login. Remove it for the gateway.`);
   }
+  const nowMs = ctx.now();
+  const backends = backendCheckWarning(config, nowMs);
+  if (backends !== null)
+    warnings.push(`${backends.text}. To keep the check: ${backends.fix}.`);
+  if (judgeInUse(config))
+    warnings.push(`${judgeEndWords(nowMs)}.`);
   const judgeTargets = config.slots[JUDGE_SLOT] ?? [];
   return {
     gateway: baseUrlPointsAtGateway(report.baseUrl),
@@ -38492,6 +38717,7 @@ function subagentWorktreeByShape(cwd) {
 }
 
 // src/hooks/transcript.ts
+init_command();
 import { closeSync as closeSync10, fstatSync as fstatSync2, openSync as openSync10, readSync as readSync6 } from "fs";
 var TRANSCRIPT_TAIL_BYTES = 512 * 1024;
 function isJsonObject12(value) {
@@ -38673,12 +38899,12 @@ function isOwnTaskNotice(origin, text, ownCalls) {
   const notice = body.startsWith(TASK_NOTICE_PREAMBLE) ? body.slice(TASK_NOTICE_PREAMBLE.length) : body;
   const command = COMMAND_NOTICE.exec(notice);
   if (command !== null)
-    return ownCalls.get(command[1] ?? "") === "Bash";
+    return dialectOfTool(ownCalls.get(command[1] ?? "")) !== undefined;
   const monitor = MONITOR_NOTICE.exec(notice);
   if (monitor === null)
     return false;
   const tool = ownCalls.get(monitor[1] ?? "");
-  return tool === "Monitor" || tool === "Bash";
+  return tool === "Monitor" || dialectOfTool(tool) !== undefined;
 }
 var USER_WORD = '"user"';
 var TOOL_USE_WORD = '"tool_use"';
@@ -39243,6 +39469,10 @@ function leadVerdict(real) {
     return "none";
   return "lead";
 }
+function stoppedOn(model, env) {
+  const opus = stringField(env[familyEnv("opus")]);
+  return opus !== null && withoutContextSuffix(opus) === withoutContextSuffix(model) ? "opus" : model;
+}
 function currentModel(event, input, env) {
   const asked = (model) => model === null ? null : { model, served: false };
   if (event === "SessionStart")
@@ -39252,7 +39482,8 @@ function currentModel(event, input, env) {
     const family = alias === null ? undefined : CLAUDE_FAMILIES.find((one) => one === alias);
     return asked(family ?? stringField(input.to_model));
   }
-  return sessionModelOf(input, env);
+  const model = stringField(input.model);
+  return model === null ? sessionModelOf(input, env) : asked(stoppedOn(model, env));
 }
 function fableSession(input, env, paths) {
   const event = stringField(input.hook_event_name);
@@ -40161,9 +40392,12 @@ function mixedLineDenial(command, kinds, source) {
   ].join(`
 `));
 }
-function timeoutAsk(timeoutMs) {
-  return timeoutMs === null ? [] : [
-    `Give that call a timeout of ${timeoutMs} ms (the Bash tool's longest): it may wait for a free slot.`
+function timeoutAsk(timeoutMs, monitor) {
+  if (timeoutMs === null)
+    return [];
+  const timeout = `a timeout of ${timeoutMs} ms (the Bash tool's longest)`;
+  return [
+    monitor ? `Send it with the Bash tool, not Monitor, with ${timeout}: a Monitor ends at its deadline, and the job may wait for a free slot.` : `Give that call ${timeout}: it may wait for a free slot.`
   ];
 }
 function wrappedQueuedLine(wrapped, shell) {
@@ -40174,7 +40408,7 @@ function wrappedQueuedLine(wrapped, shell) {
   const line = `${heavy.slice(0, insertAt)}${queueWords(kind)} ${heavy.slice(insertAt)}`;
   return { keepsScript: true, line: filters === "" ? line : `${line} ${filters}` };
 }
-function wrappedLineDenial(command, kinds, env, source, timeoutMs = null) {
+function wrappedLineDenial(command, kinds, env, source, timeoutMs = null, monitor = false) {
   const wrapped = wrappedHeavyLine(command, kinds, source);
   if (wrapped === null)
     return null;
@@ -40188,16 +40422,16 @@ Write it on one line and send it again.`);
     why,
     keepsScript ? "Send this line instead: only the heavy words wait for a slot in the queue, and the script stays the line's first program. A Bash rule of yours that names the script, with * for its words, matches it as it matched this line; a rule that spells out those words does not:" : RUN_THROUGH_QUEUE,
     line,
-    ...timeoutAsk(timeoutMs)
+    ...timeoutAsk(timeoutMs, monitor)
   ].join(`
 `));
 }
-function routeDenial(routed, timeoutMs = null) {
+function routeDenial(routed, timeoutMs = null, monitor = false) {
   return toolDecision("deny", [
     `This is a heavy command (${routed.kind}): running it raw does not wait for a free slot, and ${MANY_HEAVY_RUNS}.`,
     RUN_THROUGH_QUEUE,
     routed.command,
-    ...timeoutAsk(timeoutMs)
+    ...timeoutAsk(timeoutMs, monitor)
   ].join(`
 `));
 }
@@ -40218,6 +40452,7 @@ function jobRoute(context, personal, bashTool = bashToolExists, platform = proce
   if (!jobRouteFrom(personal, context.project.config).value)
     return SILENT;
   const dialect = inputDialect(context.input);
+  const monitor = context.input.tool_name === "Monitor";
   const kinds = mergeKinds(context.project.config?.jobs?.kinds);
   const source = diskWeightSource(context.cwd, context.paths.home);
   if (dialect !== "bash") {
@@ -40225,17 +40460,18 @@ function jobRoute(context, personal, bashTool = bashToolExists, platform = proce
     return refused !== null && bashTool(context.env) ? refused : SILENT;
   }
   const timeoutMs = REWRITE_TIMEOUT_SUPPORTED ? routedTimeoutMs(context.env) : null;
+  const ask = timeoutGiven(fields, timeoutMs);
   let routed = routeHeavyCommand(command, kinds, routedShell(context.env), source);
   if (routed === null) {
-    const refused = wrappedLineDenial(command, kinds, context.env, source, timeoutGiven(fields, timeoutMs)) ?? mixedLineDenial(command, kinds, source);
+    const refused = wrappedLineDenial(command, kinds, context.env, source, ask, monitor) ?? mixedLineDenial(command, kinds, source);
     if (refused !== null)
       return refused;
     routed = routeGitHooks(command, context, kinds, platform);
   }
   if (routed === null)
     return SILENT;
-  if (!REWRITE_SUPPORTED || isAutoMode(context.input)) {
-    return routeDenial(routed, timeoutGiven(fields, timeoutMs));
+  if (!REWRITE_SUPPORTED || monitor || isAutoMode(context.input)) {
+    return routeDenial(routed, ask, monitor);
   }
   return rewriteAnswer(fields, routed.command, timeoutMs);
 }
@@ -40494,11 +40730,13 @@ var sessionNameHook = {
 init_names();
 init_lock();
 init_write();
+init_command();
 import { mkdirSync as mkdirSync27, readFileSync as readFileSync71 } from "fs";
 import { dirname as dirname29, join as join74 } from "path";
 var SUBAGENT_BACKGROUND = "subagent-background";
 var HAND_BACK_REASON = "Your background work is still running: wait for it or stop it, then report.";
-var BACKGROUND_ID = /Command running in background with ID: ([A-Za-z0-9_-]+)/;
+var BACKGROUND_ID = /^(?:Command running in background with ID: |Command was manually backgrounded by user with ID: |Command was moved to the background \(ID: |Command did not complete within its [^\n]* timeout and was moved to the background \(ID: )([A-Za-z0-9_-]+)/gm;
+var MONITOR_ID = /^Monitor started \(task ([A-Za-z0-9_-]+)/;
 var AGENT_ID = /agentId: ([A-Za-z0-9_-]+)/;
 function backgroundTaskIds(input) {
   if (!Array.isArray(input.background_tasks))
@@ -40545,6 +40783,15 @@ function resultText(content) {
   }).join(`
 `);
 }
+function startedBy(tool, text) {
+  if (tool === undefined)
+    return;
+  if (dialectOfTool(tool) !== undefined)
+    return [...text.matchAll(BACKGROUND_ID)].at(-1)?.[1];
+  if (tool === "Monitor")
+    return MONITOR_ID.exec(text)?.[1];
+  return AGENT_TOOLS.includes(tool) ? AGENT_ID.exec(text)?.[1] : undefined;
+}
 function startedByAgent(text, ids) {
   const wanted = new Set(ids);
   if (wanted.size === 0)
@@ -40572,8 +40819,8 @@ function startedByAgent(text, ids) {
   }
   const started = new Set;
   for (const result of results) {
-    const found = result.tool === "Bash" ? BACKGROUND_ID.exec(result.text)?.[1] : result.tool !== undefined && AGENT_TOOLS.includes(result.tool) && AGENT_ID.exec(result.text)?.[1];
-    if (typeof found === "string" && wanted.has(found))
+    const found = startedBy(result.tool, result.text);
+    if (found !== undefined && wanted.has(found))
       started.add(found);
   }
   return [...started];
@@ -40792,6 +41039,8 @@ function tierNote(gateway, env) {
 }
 
 // src/hooks/tier-view.ts
+var ROUTER_ASK_MS = 1000;
+var askRouter = (url, init) => loopbackFetch(url, { ...init, signal: AbortSignal.timeout(ROUTER_ASK_MS) });
 function tierNoteUnknown() {
   return `Subagent tiers now: not known \u2014 the gateway config cannot be read (\`${COMMAND} doctor\` says why). The launch policy names the effort each launch needs.`;
 }
@@ -40812,6 +41061,16 @@ function checksNote(paths, env, nowMs) {
   const found = checksDownNow(paths.gatewayStateFile, nowMs).find(([key]) => scopeOfStateKey(key).profile === gateway.profile);
   return found === undefined ? null : checksDownNote(found[1], gateway.profile, nowMs);
 }
+async function olderRouterNote(paths, env, fetchImpl) {
+  const port = sessionGatewayOf(paths, env).config?.port;
+  if (port === undefined)
+    return null;
+  const meaning = urlMeaning(env.ANTHROPIC_BASE_URL ?? null, routerBaseUrl(port));
+  if (meaning.state !== "on")
+    return null;
+  const known = await routerFeature(port, "message-paths", fetchImpl);
+  return "has" in known && !known.has ? `${routerLacksMessagePaths(port)}. Tell the person once: run \`${COMMAND} gateway setup\`.` : null;
+}
 function lastSaid2(mark) {
   try {
     return readFileSync72(mark, "utf8");
@@ -40828,7 +41087,7 @@ function keep(mark, note) {
     return false;
   }
 }
-function tierView(input, env, paths, nowMs = Date.now()) {
+async function tierView(input, env, paths, nowMs = Date.now(), fetchImpl = askRouter) {
   const event = stringField(input.hook_event_name);
   if (event !== "SessionStart" && event !== "UserPromptSubmit")
     return SILENT;
@@ -40841,7 +41100,10 @@ function tierView(input, env, paths, nowMs = Date.now()) {
   if (event === "SessionStart") {
     if (mark !== null)
       keep(mark, note);
-    return addContext(event, note);
+    const older = await olderRouterNote(paths, env, fetchImpl);
+    return addContext(event, older === null ? note : `${note}
+
+${older}`);
   }
   if (mark === null || !isSessionId2(sessionId))
     return SILENT;

@@ -568,7 +568,7 @@ import { dirname as dirname3, join as join6 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.4.0",
+  version: "7.5.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -585,7 +585,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "84214ad51679afbf4ed64d693c0d772080836564c1ea9c22b71986a511687e5f";
+var PARSER_FINGERPRINT = "c125d3ea72165207a2f347cbbf13e981d594c60bd5a7c8982f29dd65f31cafa4";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -9438,6 +9438,10 @@ function leadVerdict(real) {
     return "none";
   return "lead";
 }
+function stoppedOn(model, env) {
+  const opus = stringField(env[familyEnv("opus")]);
+  return opus !== null && withoutContextSuffix(opus) === withoutContextSuffix(model) ? "opus" : model;
+}
 function currentModel(event, input, env) {
   const asked = (model) => model === null ? null : { model, served: false };
   if (event === "SessionStart")
@@ -9447,7 +9451,8 @@ function currentModel(event, input, env) {
     const family = alias === null ? undefined : CLAUDE_FAMILIES.find((one) => one === alias);
     return asked(family ?? stringField(input.to_model));
   }
-  return sessionModelOf(input, env);
+  const model = stringField(input.model);
+  return model === null ? sessionModelOf(input, env) : asked(stoppedOn(model, env));
 }
 function fableSession(input, env, paths) {
   const event = stringField(input.hook_event_name);

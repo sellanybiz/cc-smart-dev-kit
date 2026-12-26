@@ -22,6 +22,7 @@ import { plural } from "../cli/ui/out";
 import { withLock } from "../setup/lock";
 import { formatKeyPath } from "../setup/managed-json";
 import { listModels } from "./backends";
+import { judgeEndWords } from "./checks-end";
 import type { GatewayContext } from "./commands";
 import {
   chainProblem,
@@ -513,6 +514,7 @@ export async function commandProfile(
       : null;
   if (judgeView !== null && plan.key === JUDGE_SLOT) {
     if (judgeOtherThanClaude(judgeView)) out.line("warn", JUDGE_WARNING);
+    out.line("info", judgeEndWords(ctx.probe.now()));
   } else if (judgeView !== null && !Object.hasOwn(judgeView.slots, JUDGE_SLOT)) {
     // A worker change matters to who judges only while the profile has no judge chain.
     out.say(`Auto mode's checks in this profile: ${judgeDefaultWords(judgeView)}`, 2);

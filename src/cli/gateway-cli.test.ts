@@ -3950,6 +3950,15 @@ describe("gateway status and slot judge: auto mode's safety check ends, and an o
     expect(fable.stderr).toBe("");
     expect(fable.stdout).not.toContain("only that check");
   });
+
+  test("a profile's slot judge says it too; its other slots do not", async () => {
+    const { m } = running(CLAUDE_SCOUT);
+    const judge = await m.runHere(["gateway", "profile", "work", "slot", "judge", "claude"]);
+    expect(judge.stdout).toContain(JUDGE_STOPS);
+    const scout = await m.runHere(["gateway", "profile", "work", "slot", "scout", "claude"]);
+    expect(scout.stdout).toContain("work: cc-smart-dev-kit-scout");
+    expect(scout.stdout).not.toContain("only that check");
+  });
 });
 
 describe("auto mode's safety checks are failing: status and doctor say it, with the exact fix (2026-10-27)", () => {
