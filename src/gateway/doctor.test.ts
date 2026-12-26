@@ -86,6 +86,10 @@ function project(home: string, label: string, url: string): string {
   return root;
 }
 
+/** The lines of one mark that hold `part`. */
+const found = (lines: string[], mark: string, part: string) =>
+  lines.filter((line) => line.startsWith(mark) && line.includes(part));
+
 /** The lines `doctor` prints for this machine, the router answering as `router` says. */
 async function linesFor(
   m: ReturnType<typeof machine>,
@@ -316,9 +320,6 @@ describe("doctor: a gateway.json from before the Claude defaults (D66)", () => {
 describe("doctor: what the end of auto mode's safety check does to the slots", () => {
   const WORKER = { "cc-smart-dev-kit-worker": ["omniroute:a"] };
   /** The lines that start with `mark` and hold `part`. */
-  const found = (lines: string[], mark: string, part: string) =>
-    lines.filter((line) => line.startsWith(mark) && line.includes(part));
-
   test("a slot on a backend is named, with the ways out; the date reads the clock", async () => {
     const lines = await linesFor(machine(WORKER), [], "current");
     const [warning] = found(lines, "!", "On a backend: worker");
@@ -352,5 +353,57 @@ describe("doctor: what the end of auto mode's safety check does to the slots", (
     expect(warning).toContain("cc-smart-dev-kit gateway setup");
     const current = await linesFor(machine(), [], "current");
     expect(current.filter((line) => line.includes("new message paths"))).toEqual([]);
+  });
+});
+
+describe("doctor: the router's Windows task", () => {
+  /**
+   * The lines for a machine whose task Windows holds with the arguments `args` gives for the
+   * router's copy. `holder` is Windows' answer for the port; the router answers as `router` says.
+   */
+  async function taskLines(
+    args: (copy: string) => string,
+    holder: string,
+    router: "current" | "down",
+  ): Promise<string[]> {
+    const m = machine();
+    writeFileSync(m.paths.routerTaskFile, "<Task />\n");
+    const checks = await gatewayChecks({
+      paths: m.paths,
+      bundle: m.bundle,
+      nowMs: BEFORE_END,
+      runner: (cmd) => ({
+        exitCode: 0,
+        output: cmd.at(-1)?.startsWith("Get-NetTCPConnection")
+          ? holder
+          : `registered=true\nstate=Running\nexecute=x\narguments=${args(m.paths.routerCopy)}\n`,
+      }),
+      service: "scheduled-task",
+      fetch: healthOf(router),
+    });
+    return checks.map(checkLine);
+  }
+
+  /** The router's task as setup writes it, with no window. */
+  const headless = (copy: string) => `--headless "C:\\bun\\bun.exe" --no-env-file "${copy}"`;
+
+  test("✓ the task setup writes, its router answering", async () => {
+    const lines = await taskLines(headless, "", "current");
+    expect(found(lines, "✓", "the task definition")).toHaveLength(1);
+    expect(lines.filter((line) => line.includes("shows a window"))).toEqual([]);
+  });
+
+  test("✗ a task of an earlier version shows a window, with setup as its fix", async () => {
+    const lines = await taskLines((copy) => `--no-env-file "${copy}"`, "", "current");
+    const [check] = found(lines, "✗", "shows a window, and closing it stops the router");
+    expect(check).toContain("Fix: cc-smart-dev-kit gateway setup");
+  });
+
+  test("✗ a router that does not answer: the program on its port is named", async () => {
+    const lines = await taskLines(headless, "4711|node", "down");
+    const [check] = found(lines, "✗", "the port is held by node (pid 4711)");
+    expect(check).toContain("end that program if it is not the router");
+    const nobody = await taskLines(headless, "", "down");
+    expect(nobody.filter((line) => line.includes("is held by"))).toEqual([]);
   });
 });
