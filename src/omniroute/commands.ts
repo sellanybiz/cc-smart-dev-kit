@@ -3,10 +3,14 @@
  * gateway's affordable slots on a version that has had a few days to prove itself.
  *
  *   status    what is installed, what the npm registry offers (at least three days old),
- *             the user unit that runs it, and the gateway backend that talks to it.
- *   update    install the newest such release, restart the unit, and check the model path.
+ *             what runs it, and the gateway backend that talks to it.
+ *   update    install the newest such release, restart it, and check the model path.
  *             A failure puts the old version back and restarts it again.
  *   rollback  install the version the last update replaced.
+ *
+ * What runs it: on Linux the person's own systemd user unit, restarted after the install; on
+ * Windows the kit's Scheduled Task (`service-windows.ts`), stopped before the install, because
+ * Windows cannot replace the files of a running program.
  *
  * Why an update refuses inside a Claude Code session (`CLAUDECODE`): it restarts the program
  * every affordable slot on this machine answers from, so the session would change its own
@@ -21,27 +25,28 @@
  *
  * How it is installed is read, never assumed: `install.ts` finds the unit and the global
  * install, and `registry.ts` reads the registry. Every effect goes through the injected
- * `runner`, so a test uses a fake bun, a fake systemctl and a fake registry.
+ * `runner`, so a test uses a fake bun, a fake systemctl or PowerShell and a fake registry.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { COMMAND } from "../build-info";
 import { type CliPaths, tildify } from "../cli/paths";
 import { PROBE_TIMEOUT_MS, type ProbeFetch, probeModel } from "../gateway/backends";
-import { loadConfigFile, messageOf } from "../gateway/config";
+import { messageOf } from "../gateway/config";
 import { backendFetch } from "../gateway/hosts";
 import { maskedLine } from "../gateway/plain-text";
-import type { Runner } from "../gateway/service";
+import { routerServiceKind } from "../gateway/service";
 import { shownBackendUrl } from "../gateway/settings";
 import { withLock } from "../setup/lock";
 import { atomicWrite } from "../setup/write";
 import {
+  configuredBackend,
   findOmniroute,
   type GlobalInstall,
   installIsWritable,
   installLine,
+  localPort,
   NAME,
-  omnirouteBackend,
   PACKAGE,
   type UserUnit,
 } from "./install";
@@ -52,17 +57,25 @@ import {
   type Release,
   releaseIsNewer,
 } from "./registry";
-
-type Env = Record<string, string | undefined>;
+import {
+  lookAtOmniroute,
+  OMNIROUTE_TASK_LABEL,
+  restartAround,
+  taskRestarts,
+  taskStatusLines,
+  updateRefusal,
+  type WindowsOmniroute,
+} from "./service-windows";
 
 export const USAGE = `Usage: ${COMMAND} omniroute <command>
 
 Commands:
   status                 The installed version, the newest release old enough to install,
-                         the unit that runs it, and the gateway backend that talks to it.
+                         what runs it (a systemd unit; on Windows the kit's Scheduled
+                         Task), and the gateway backend that talks to it.
   update [--yes] [--to <version>]
-                         Install the newest release at least ${MIN_RELEASE_AGE_MS / 86_400_000} days old, restart its
-                         unit, and check that it answers (its model list, then one tiny
+                         Install the newest release at least ${MIN_RELEASE_AGE_MS / 86_400_000} days old, restart
+                         it, and check that it answers (its model list, then one tiny
                          chat). A failure puts the old version back. --yes: no question.
                          --to <version>: install that release instead, when it is a plain
                          x.y.z the registry lists and it is at least ${MIN_RELEASE_AGE_MS / 86_400_000} days old;
@@ -123,33 +136,17 @@ export function writeState(file: string, state: OmnirouteState): void {
 }
 
 /** What the commands need from outside; a test passes its own. */
-export interface OmnirouteContext {
-  paths: CliPaths;
-  env: Env;
-  /** Runs `systemctl` and the package manager. */
-  runner: Runner;
+export interface OmnirouteContext extends WindowsOmniroute {
   /** The npm registry (`newestRelease`). */
   registry: RegistryFetch;
   /** The model path's own check (`probeModel`, in `src/gateway/backends.ts`). */
   health: ProbeFetch;
   /** Asks the person; null when there is no terminal. */
   confirm: ((question: string) => boolean) | null;
-  now: () => number;
-  /**
-   * Waits between the tries of `waitForBackend`, while a restarted OmniRoute starts listening.
-   * From outside like the clock: a test's own `sleep` moves that clock instead of waiting.
-   */
-  sleep: (ms: number) => Promise<void>;
   /** False where there is no systemd (macOS, Windows). */
   systemd: boolean;
-  which: (command: string) => null | string;
-  /** Where each line goes: `console.log` in use. */
-  say: (line: string) => void;
-  /**
-   * The folders outside the home a global install may sit in (`SYSTEM_PACKAGE_FOLDERS` by
-   * default). A test passes none, so it never finds the machine's own OmniRoute.
-   */
-  systemFolders?: readonly string[] | undefined;
+  /** This process's own when left out; a test passes `win32` to run the task's side. */
+  platform?: NodeJS.Platform;
 }
 
 /**
@@ -182,15 +179,6 @@ export function stateFile(paths: CliPaths): string {
   return paths.omnirouteStateFile;
 }
 
-/** A file's text, or null: used for the unit and its `EnvironmentFile`, which may be gone. */
-function readOrNull(path: string): null | string {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return null;
-  }
-}
-
 /**
  * The backend's model the tiny chat goes to: the first `<backend>:<model>` target of the
  * scout slot, else of the worker slot, else of any slot. Null when the config names none.
@@ -220,15 +208,10 @@ export async function omnirouteFacts(ctx: OmnirouteContext): Promise<OmnirouteFa
   });
   let backend: OmnirouteFacts["backend"] = null;
   let model: null | string = null;
-  if (found.install !== null && existsSync(ctx.paths.gatewayConfigFile)) {
-    try {
-      const config = loadConfigFile(ctx.paths.gatewayConfigFile);
-      backend = omnirouteBackend(config, found.unit, readOrNull);
-      if (backend !== null) model = firstAffordableTarget(config, backend);
-    } catch {
-      // A config that cannot be read is `gateway status`'s to report, not this command's.
-      backend = null;
-    }
+  const configured = found.install === null ? null : configuredBackend(ctx.paths, found.unit);
+  if (configured !== null) {
+    backend = configured.backend;
+    if (backend !== null) model = firstAffordableTarget(configured.config, backend);
   }
   const newest = await newestRelease(PACKAGE, ctx.now(), ctx.registry);
   return {
@@ -243,6 +226,20 @@ export async function omnirouteFacts(ctx: OmnirouteContext): Promise<OmnirouteFa
   };
 }
 
+/** What starts OmniRoute here: a systemd unit, the kit's Scheduled Task, or nothing known. */
+function serviceKind(ctx: OmnirouteContext): "systemd" | "task" | null {
+  if (ctx.systemd) return "systemd";
+  const router = routerServiceKind(ctx.platform ?? process.platform, ctx.which);
+  return router === "scheduled-task" ? "task" : null;
+}
+
+/** The backend's port on this machine; null with no backend, or one elsewhere. */
+function backendPort(backend: OmnirouteFacts["backend"]): null | number {
+  return backend === null ? null : localPort(backend.baseUrl);
+}
+
+const NO_SERVICE = `${COMMAND} omniroute update and rollback need systemd (Linux) or Task Scheduler (Windows).`;
+
 /** `omniroute status`; the exit code. */
 async function commandStatus(ctx: OmnirouteContext): Promise<number> {
   const facts = await omnirouteFacts(ctx);
@@ -253,7 +250,11 @@ async function commandStatus(ctx: OmnirouteContext): Promise<number> {
     return 1;
   }
   ctx.say(installLine(facts.install, ctx.paths.home));
-  if (facts.unit === null) {
+  if (serviceKind(ctx) === "task") {
+    const port = backendPort(facts.backend);
+    const look = lookAtOmniroute(ctx.runner, facts.install.folder, port);
+    for (const line of taskStatusLines(look, facts.install.folder, port)) ctx.say(line);
+  } else if (facts.unit === null) {
     ctx.say(
       `  ! no systemd user unit runs it: the gateway's backend would have to point at one started by hand`,
     );
@@ -326,7 +327,7 @@ function step(ctx: OmnirouteContext, line: string): void {
 }
 
 /**
- * Installs one version, restarts the unit, and checks the model path. Returns the failure in
+ * Installs one version, restarts what runs it, and checks the model path. Returns the failure in
  * words, or null. Writes nothing but the package and the state file.
  */
 async function installAndCheck(
@@ -338,14 +339,30 @@ async function installAndCheck(
   model: null | string,
 ): Promise<null | string> {
   const argv = installArgv(install, version);
-  step(ctx, `$ ${argv.join(" ")}`);
-  const result = ctx.runner(argv);
-  const line = lastLine(result.output);
-  if (result.exitCode !== 0) {
-    return `${argv.join(" ")} failed (exit ${result.exitCode})${line === "" ? "" : `: ${line}`}`;
-  }
-  if (line !== "") step(ctx, `  ${line}`);
+  const installIt = (): null | string => {
+    step(ctx, `$ ${argv.join(" ")}`);
+    const result = ctx.runner(argv);
+    const line = lastLine(result.output);
+    if (result.exitCode !== 0) {
+      return `${argv.join(" ")} failed (exit ${result.exitCode})${line === "" ? "" : `: ${line}`}`;
+    }
+    if (line !== "") step(ctx, `  ${line}`);
+    return null;
+  };
 
+  if (serviceKind(ctx) === "task") {
+    try {
+      const { failure, started } = await restartAround(ctx, backendPort(backend), installIt);
+      if (failure !== null || !started) return failure;
+    } catch (error) {
+      // Windows refused a step: said as this install's failure, so the old version goes back.
+      return messageOf(error);
+    }
+    return checkModelPath(ctx, backend, model);
+  }
+
+  const failure = installIt();
+  if (failure !== null) return failure;
   if (unit === null) {
     step(ctx, "  no user unit to restart: start it the way this machine runs it");
     return null;
@@ -356,6 +373,15 @@ async function installAndCheck(
     const why = lastLine(restart.output);
     return `systemctl --user restart ${unit.name} failed (exit ${restart.exitCode})${why === "" ? "" : `: ${why}`}`;
   }
+  return checkModelPath(ctx, backend, model);
+}
+
+/** Waits for the restarted OmniRoute, then sends one tiny chat; the failure in words, or null. */
+async function checkModelPath(
+  ctx: OmnirouteContext,
+  backend: OmnirouteFacts["backend"],
+  model: null | string,
+): Promise<null | string> {
   if (backend === null) {
     step(ctx, "  the gateway config names no backend for it, so the model path was not checked");
     return null;
@@ -437,6 +463,37 @@ function askToRestart(ctx: OmnirouteContext, yes: boolean, question: string): bo
   return ctx.confirm(question);
 }
 
+/** Says why this user cannot replace the package, with the command for the person to run. */
+function sayNotWritable(ctx: OmnirouteContext, install: GlobalInstall, version: string): void {
+  ctx.say(
+    `${NAME} is installed in ${tildify(install.folder, ctx.paths.home)}, which this user cannot write: the install would fail with a permission error, and nothing would change. Run it yourself, with the command that owns that folder:`,
+  );
+  const argv = installArgv(install, version);
+  if ((ctx.platform ?? process.platform) !== "win32") {
+    ctx.say(`  sudo ${argv.join(" ")}`);
+    return;
+  }
+  const words = argv.map((word) => (word.includes(" ") ? `"${word}"` : word));
+  ctx.say(`  ${words.join(" ")}   (in a Command Prompt opened as administrator)`);
+}
+
+/**
+ * What restarts with an install, in words for the line before the question. `refusal`: why it
+ * must not run now (on Windows, something the kit may not end holds the files or the port).
+ */
+function restartPlan(
+  ctx: OmnirouteContext,
+  install: GlobalInstall,
+  facts: OmnirouteFacts,
+): { refusal: string } | { restarts: null | string } {
+  if (serviceKind(ctx) !== "task") return { restarts: facts.unit?.name ?? null };
+  const port = backendPort(facts.backend);
+  const look = lookAtOmniroute(ctx.runner, install.folder, port);
+  const refusal = updateRefusal(look, install.folder, port);
+  if (refusal !== null) return { refusal };
+  return { restarts: taskRestarts(look) ? OMNIROUTE_TASK_LABEL : null };
+}
+
 /** `omniroute update`; the exit code. */
 async function commandUpdate(ctx: OmnirouteContext, rest: string[]): Promise<number> {
   let yes = false;
@@ -457,8 +514,8 @@ async function commandUpdate(ctx: OmnirouteContext, rest: string[]): Promise<num
       return 2;
     }
   }
-  if (!ctx.systemd) {
-    ctx.say("the OmniRoute unit needs systemd (Linux) for now.");
+  if (serviceKind(ctx) === null) {
+    ctx.say(NO_SERVICE);
     return 1;
   }
   const facts = await omnirouteFacts(ctx);
@@ -494,16 +551,17 @@ async function commandUpdate(ctx: OmnirouteContext, rest: string[]): Promise<num
     target = facts.newest.version;
   }
   if (!installIsWritable(install)) {
-    ctx.say(
-      `${NAME} is installed in ${tildify(install.folder, ctx.paths.home)}, which this user cannot write: the install would fail with a permission error, and nothing would change. Run it yourself, with the command that owns that folder:`,
-    );
-    ctx.say(`  sudo ${installArgv(install, target).join(" ")}`);
+    sayNotWritable(ctx, install, target);
     return 1;
   }
-  const unit = facts.unit === null ? null : facts.unit.name;
+  const plan = restartPlan(ctx, install, facts);
+  if ("refusal" in plan) {
+    ctx.say(plan.refusal);
+    return 1;
+  }
   step(
     ctx,
-    `${NAME} ${install.version} → ${target}${unit === null ? "" : `, and ${unit} restarts`}.`,
+    `${NAME} ${install.version} → ${target}${plan.restarts === null ? "" : `, and ${plan.restarts} restarts`}.`,
   );
   step(
     ctx,
@@ -548,7 +606,7 @@ async function commandUpdate(ctx: OmnirouteContext, rest: string[]): Promise<num
         ctx,
         back === null
           ? `${NAME} ${install.version} is running again.`
-          : `✗ putting ${install.version} back failed too: ${back}. Look at: systemctl --user status ${unit ?? PACKAGE}`,
+          : `✗ putting ${install.version} back failed too: ${back}. Look at: ${serviceKind(ctx) === "task" ? `${COMMAND} omniroute status` : `systemctl --user status ${facts.unit?.name ?? PACKAGE}`}`,
       );
       return 1;
     },
@@ -566,8 +624,8 @@ async function commandRollback(ctx: OmnirouteContext, rest: string[]): Promise<n
     ctx.say(`Unknown option: ${unknown.join(" ")}\n\n${USAGE}`);
     return 2;
   }
-  if (!ctx.systemd) {
-    ctx.say("the OmniRoute unit needs systemd (Linux) for now.");
+  if (serviceKind(ctx) === null) {
+    ctx.say(NO_SERVICE);
     return 1;
   }
   const facts = await omnirouteFacts(ctx);
@@ -583,8 +641,15 @@ async function commandRollback(ctx: OmnirouteContext, rest: string[]): Promise<n
     );
     return 1;
   }
-  const warning = `${NAME} ${install.version} → ${previous.version}${facts.unit === null ? "" : `, and ${facts.unit.name} restarts`}.`;
-  step(ctx, warning);
+  const plan = restartPlan(ctx, install, facts);
+  if ("refusal" in plan) {
+    ctx.say(plan.refusal);
+    return 1;
+  }
+  step(
+    ctx,
+    `${NAME} ${install.version} → ${previous.version}${plan.restarts === null ? "" : `, and ${plan.restarts} restarts`}.`,
+  );
   step(
     ctx,
     "While it restarts, a request to an OmniRoute target fails: a slot with its fallback on moves to its next target, if it has one; any other slot answers with that error.",
@@ -595,10 +660,7 @@ async function commandRollback(ctx: OmnirouteContext, rest: string[]): Promise<n
     return 1;
   }
   if (!installIsWritable(install)) {
-    ctx.say(
-      `${NAME} is installed in ${tildify(install.folder, ctx.paths.home)}, which this user cannot write: the install would fail with a permission error, and nothing would change. Run it yourself, with the command that owns that folder:`,
-    );
-    ctx.say(`  sudo ${installArgv(install, previous.version).join(" ")}`);
+    sayNotWritable(ctx, install, previous.version);
     return 1;
   }
   // The same lock as `update`: a rollback is one change to this machine's model path too.
