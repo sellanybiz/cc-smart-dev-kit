@@ -134,7 +134,7 @@ safety checks), their ids in § Names. One rule set for all of them:
   saving it, through the judge test's shared sender; a refusal saves nothing. A rollback can
   never turn a switched-off model back on.
 - **No chain = Claude = plain Claude**: the request goes to Anthropic byte for byte, the id it
-  carried included. A slot-named request for a Claude slot gets a 424 (`REFUSAL_STATUS`) that says what to do;
+  carried included. A slot-named request for a Claude slot gets a 424 (`REFUSAL_STATUS`; a safety check, a 400) that says what to do;
   the router never picks a Claude model for it.
 - **A chain is the person's**: any targets, any order, any one first. The router never adds
   a target, Claude included: not at the end of a chain, not when every target fails, not
