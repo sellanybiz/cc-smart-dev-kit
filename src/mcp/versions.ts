@@ -19,8 +19,6 @@
 export const MCP_VERSIONS = {
   /** `@playwright/mcp` — started by `cc-smart-dev-kit browser mcp`. */
   playwright: "0.0.83",
-  /** `@modelcontextprotocol/server-sequential-thinking`. */
-  sequentialThinking: "2026.8.31",
   /**
    * `shadcn` — the official shadcn/ui CLI, started as `shadcn mcp`. The same pin is patched into
    * the vendored shadcn skills (`scripts/vendor-skills.ts`), so moving it means a re-vendor.

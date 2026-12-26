@@ -42,7 +42,7 @@ import {
 import { mcpServers } from "./servers";
 import { describeServerConfig, mcpServerStatus, mcpServerStatusLine } from "./status";
 import { readTavilyKey } from "./tavily";
-import { MCP_VERSIONS, TAVILY_MCP_URL } from "./versions";
+import { TAVILY_MCP_URL } from "./versions";
 
 function paths(home: string) {
   return cliPaths({ CLAUDE_CONFIG_DIR: join(home, ".claude"), HOME: home });
@@ -103,7 +103,7 @@ describe("the servers the plugin registers", () => {
     );
   });
 
-  test("without an absolute bunx path, shadcn uses the same fallback as sequential-thinking", () => {
+  test("without an absolute bunx path, shadcn keeps the bare name", () => {
     const servers = mcpServers(context(tempDir("mcp-shadcn")));
     expect(servers.find((server) => server.name === "shadcn")?.json).toBe(
       '{"args":["-y","shadcn@4.23.0","mcp"],"command":"bunx"}',
@@ -115,7 +115,6 @@ describe("the servers the plugin registers", () => {
     const servers = mcpServers(context(home));
     expect(servers.map((server) => server.name)).toEqual([
       "playwright",
-      "sequential-thinking",
       "shadcn",
       "tavily-websearch",
       "cc-smart-dev-kit-tasks",
@@ -124,22 +123,15 @@ describe("the servers the plugin registers", () => {
       args: ["browser", "mcp"],
       command: join(home, ".local", "bin", "cc-smart-dev-kit"),
     });
-    expect(JSON.parse(servers[1]?.json ?? "{}")).toEqual({
-      args: [
-        "-y",
-        `@modelcontextprotocol/server-sequential-thinking@${MCP_VERSIONS.sequentialThinking}`,
-      ],
-      command: "bunx",
-    });
     // Tavily: the key is a placeholder Claude Code fills in; no key is written anywhere.
-    expect(JSON.parse(servers[3]?.json ?? "{}")).toEqual({
+    expect(JSON.parse(servers[2]?.json ?? "{}")).toEqual({
       // biome-ignore lint/suspicious/noTemplateCurlyInString: Claude Code's placeholder.
       headers: { Authorization: "Bearer ${TAVILY_API_KEY}" },
       timeout: 300_000,
       type: "http",
       url: TAVILY_MCP_URL,
     });
-    expect(servers[3]?.json).not.toContain("tvly-");
+    expect(servers[2]?.json).not.toContain("tvly-");
   });
 
   test("ST-7: on Windows the browser server starts the .cmd launcher through cmd.exe", () => {
@@ -161,7 +153,7 @@ describe("the servers the plugin registers", () => {
       ...context(home),
       tavily: { key: false, reason: "no TAVILY_API_KEY in the environment, and no key file" },
     });
-    const tavily = servers[3];
+    const tavily = servers[2];
     expect(tavily?.json).toBe("");
     // The note setup prints carries the reason, so a person reads what to do.
     expect(tavily?.skipped).toBe("no TAVILY_API_KEY in the environment, and no key file");
@@ -174,13 +166,12 @@ describe("what setup registers, and what it leaves alone", () => {
     const fake = fakeClaude(home);
     const servers = mcpServers(context(home));
     const plan = planMcpServers(servers, {}, readUserServers(fake.paths.userConfigFile));
-    expect(plan.map((entry) => entry.action)).toEqual(["add", "add", "add", "add", "add"]);
+    expect(plan.map((entry) => entry.action)).toEqual(["add", "add", "add", "add"]);
 
     const applied = applyMcpServers(plan, fake.run, () => "/usr/bin/claude", false, noPending);
     expect(applied.ok).toBe(true);
     expect(applied.changes).toEqual([
       "+ MCP server playwright registered for your user",
-      "+ MCP server sequential-thinking registered for your user",
       "+ MCP server shadcn registered for your user",
       "+ MCP server tavily-websearch registered for your user",
       "+ MCP server cc-smart-dev-kit-tasks registered for your user",
@@ -188,18 +179,16 @@ describe("what setup registers, and what it leaves alone", () => {
     recordApplied(fake.paths.stateDir, applied, "2026-10-16T00:00:00.000Z");
     expect(readMcpRecords(fake.paths.stateDir)).toEqual({
       playwright: { at: "2026-10-16T00:00:00.000Z", json: servers[0]?.json ?? "" },
-      "sequential-thinking": { at: "2026-10-16T00:00:00.000Z", json: servers[1]?.json ?? "" },
-      shadcn: { at: "2026-10-16T00:00:00.000Z", json: servers[2]?.json ?? "" },
-      "tavily-websearch": { at: "2026-10-16T00:00:00.000Z", json: servers[3]?.json ?? "" },
-      "cc-smart-dev-kit-tasks": { at: "2026-10-16T00:00:00.000Z", json: servers[4]?.json ?? "" },
+      shadcn: { at: "2026-10-16T00:00:00.000Z", json: servers[1]?.json ?? "" },
+      "tavily-websearch": { at: "2026-10-16T00:00:00.000Z", json: servers[2]?.json ?? "" },
+      "cc-smart-dev-kit-tasks": { at: "2026-10-16T00:00:00.000Z", json: servers[3]?.json ?? "" },
     });
     // The commands ran remove-then-add for nobody: first registrations are one command each.
     expect(fake.calls.map((argv) => argv.join(" "))).toEqual([
       `claude mcp add-json --scope user playwright ${servers[0]?.json ?? ""}`,
-      `claude mcp add-json --scope user sequential-thinking ${servers[1]?.json ?? ""}`,
-      `claude mcp add-json --scope user shadcn ${servers[2]?.json ?? ""}`,
-      `claude mcp add-json --scope user tavily-websearch ${servers[3]?.json ?? ""}`,
-      `claude mcp add-json --scope user cc-smart-dev-kit-tasks ${servers[4]?.json ?? ""}`,
+      `claude mcp add-json --scope user shadcn ${servers[1]?.json ?? ""}`,
+      `claude mcp add-json --scope user tavily-websearch ${servers[2]?.json ?? ""}`,
+      `claude mcp add-json --scope user cc-smart-dev-kit-tasks ${servers[3]?.json ?? ""}`,
     ]);
 
     // A second setup: nothing to do.
@@ -208,7 +197,7 @@ describe("what setup registers, and what it leaves alone", () => {
       readMcpRecords(fake.paths.stateDir),
       readUserServers(fake.paths.userConfigFile),
     );
-    expect(again.map((entry) => entry.action)).toEqual(["keep", "keep", "keep", "keep", "keep"]);
+    expect(again.map((entry) => entry.action)).toEqual(["keep", "keep", "keep", "keep"]);
     expect(
       applyMcpServers(again, fake.run, () => "/usr/bin/claude", false, noPending).changes,
     ).toEqual([]);
@@ -229,7 +218,7 @@ describe("what setup registers, and what it leaves alone", () => {
 
     // The pin moved: the same names, another JSON.
     const moved = servers.map((server) =>
-      server.name === "sequential-thinking"
+      server.name === "shadcn"
         ? { ...server, json: JSON.stringify({ args: ["-y", "...@2.0.0"], command: "bunx" }) }
         : server,
     );
@@ -240,12 +229,9 @@ describe("what setup registers, and what it leaves alone", () => {
     );
     expect(plan[1]?.action).toBe("update");
     const applied = applyMcpServers(plan, fake.run, () => "/usr/bin/claude", false, noPending);
-    expect(applied.changes).toEqual(["~ MCP server sequential-thinking updated for your user"]);
+    expect(applied.changes).toEqual(["~ MCP server shadcn updated for your user"]);
     expect(
-      sameConfig(
-        moved[1]?.json ?? "",
-        readUserServers(fake.paths.userConfigFile)?.["sequential-thinking"],
-      ),
+      sameConfig(moved[1]?.json ?? "", readUserServers(fake.paths.userConfigFile)?.shadcn),
     ).toBe(true);
   });
 
@@ -297,7 +283,6 @@ describe("what setup registers, and what it leaves alone", () => {
     expect(
       applyMcpServers(plan, fake.run, () => "/usr/bin/claude", false, noPending).changes,
     ).toEqual([
-      "+ MCP server sequential-thinking registered for your user",
       "+ MCP server shadcn registered for your user",
       "+ MCP server tavily-websearch registered for your user",
       "+ MCP server cc-smart-dev-kit-tasks registered for your user",
@@ -381,7 +366,7 @@ describe("what setup registers, and what it leaves alone", () => {
     const live = readUserServers(fake.paths.userConfigFile);
     expect(live).toBeNull();
     const plan = planMcpServers(servers, records, live);
-    expect(plan.map((entry) => entry.action)).toEqual(["keep", "keep", "keep", "keep", "keep"]);
+    expect(plan.map((entry) => entry.action)).toEqual(["keep", "keep", "keep", "keep"]);
     expect(plan.every((entry) => entry.forget === undefined)).toBe(true);
     const again = applyMcpServers(plan, fake.run, () => "/usr/bin/claude", false, noPending);
     expect(again.changes).toEqual([]);
@@ -392,7 +377,7 @@ describe("what setup registers, and what it leaves alone", () => {
     expect(readMcpRecords(fake.paths.stateDir)).toEqual(records);
     // The one line the caller prints, with every kept name.
     expect(unreadableUserConfigNote("~/.claude.json", Object.keys(records))).toBe(
-      "! cannot read ~/.claude.json: nothing changed — the MCP servers cc-smart-dev-kit registered stay as they are: cc-smart-dev-kit-tasks, playwright, sequential-thinking, shadcn, tavily-websearch",
+      "! cannot read ~/.claude.json: nothing changed — the MCP servers cc-smart-dev-kit registered stay as they are: cc-smart-dev-kit-tasks, playwright, shadcn, tavily-websearch",
     );
   });
 
@@ -408,18 +393,18 @@ describe("what setup registers, and what it leaves alone", () => {
       noPending,
     );
     recordApplied(fake.paths.stateDir, first, "then");
-    // The pin moved: sequential-thinking's JSON changed.
+    // The pin moved: shadcn's JSON changed.
     const moved = servers.map((server) =>
-      server.name === "sequential-thinking"
+      server.name === "shadcn"
         ? { ...server, json: JSON.stringify({ args: ["-y", "...@2.0.0"], command: "bunx" }) }
         : server,
     );
     const seen: (boolean | undefined)[] = [];
     const run: ClaudeRun = (argv) => {
-      const record = () => readMcpRecords(fake.paths.stateDir)["sequential-thinking"]?.pending;
-      if (argv[2] === "remove" && argv[3] === "sequential-thinking") seen.push(record());
+      const record = () => readMcpRecords(fake.paths.stateDir).shadcn?.pending;
+      if (argv[2] === "remove" && argv[3] === "shadcn") seen.push(record());
       const outcome = fake.run(argv);
-      if (argv[2] === "add-json" && argv[5] === "sequential-thinking") seen.push(record());
+      if (argv[2] === "add-json" && argv[5] === "shadcn") seen.push(record());
       return outcome;
     };
     const plan = planMcpServers(
@@ -441,7 +426,7 @@ describe("what setup registers, and what it leaves alone", () => {
     // remove, and cleared only after the add.
     expect(seen).toEqual([true, true]);
     recordApplied(fake.paths.stateDir, applied, "later");
-    expect(readMcpRecords(fake.paths.stateDir)["sequential-thinking"]).toEqual({
+    expect(readMcpRecords(fake.paths.stateDir).shadcn).toEqual({
       at: "later",
       json: moved[1]?.json ?? "",
     });
@@ -471,7 +456,7 @@ describe("what setup registers, and what it leaves alone", () => {
       },
     );
     // Each add ran with its pending record already there.
-    expect(seen).toEqual([true, true, true, true, true]);
+    expect(seen).toEqual([true, true, true, true]);
     // ... and no `recordApplied`: the run stopped here. The next setup keeps them all as ours.
     const again = planMcpServers(
       servers,
@@ -483,10 +468,9 @@ describe("what setup registers, and what it leaves alone", () => {
       ["keep", true],
       ["keep", true],
       ["keep", true],
-      ["keep", true],
     ]);
     const applied = applyMcpServers(again, fake.run, () => "/usr/bin/claude", false, noPending);
-    expect(fake.calls).toHaveLength(5);
+    expect(fake.calls).toHaveLength(4);
     recordApplied(fake.paths.stateDir, applied, "later");
     expect(readMcpRecords(fake.paths.stateDir).playwright).toEqual({
       at: "later",
@@ -579,17 +563,17 @@ describe("what setup registers, and what it leaves alone", () => {
     );
     recordApplied(fake.paths.stateDir, first, "then");
     const moved = servers.map((server) =>
-      server.name === "sequential-thinking"
+      server.name === "shadcn"
         ? { ...server, json: JSON.stringify({ args: ["-y", "...@2.0.0"], command: "bunx" }) }
         : server,
     );
-    markMcpServerPending(fake.paths.stateDir, "sequential-thinking");
+    markMcpServerPending(fake.paths.stateDir, "shadcn");
     // The add ran, the process died before the record was written.
     const live = readUserServers(fake.paths.userConfigFile) ?? {};
     writeFileSync(
       fake.paths.userConfigFile,
       JSON.stringify({
-        mcpServers: { ...live, "sequential-thinking": JSON.parse(moved[1]?.json ?? "{}") },
+        mcpServers: { ...live, shadcn: JSON.parse(moved[1]?.json ?? "{}") },
       }),
     );
 
@@ -603,7 +587,7 @@ describe("what setup registers, and what it leaves alone", () => {
     const applied = applyMcpServers(plan, fake.run, () => "/usr/bin/claude", false, noPending);
     expect(applied.changes).toEqual([]);
     recordApplied(fake.paths.stateDir, applied, "later");
-    expect(readMcpRecords(fake.paths.stateDir)["sequential-thinking"]).toEqual({
+    expect(readMcpRecords(fake.paths.stateDir).shadcn).toEqual({
       at: "later",
       json: moved[1]?.json ?? "",
     });
@@ -636,7 +620,7 @@ describe("what setup registers, and what it leaves alone", () => {
       readMcpRecords(fake.paths.stateDir),
       readUserServers(fake.paths.userConfigFile),
     );
-    expect(plan[3]?.action).toBe("remove");
+    expect(plan[2]?.action).toBe("remove");
     const applied = applyMcpServers(plan, fake.run, () => "/usr/bin/claude", false, noPending);
     expect(applied.changes).toEqual([
       "- MCP server tavily-websearch removed from your user config",
@@ -663,12 +647,12 @@ describe("restore: exactly what setup registered", () => {
       noPending,
     );
     recordApplied(fake.paths.stateDir, applied, "then");
-    // The person re-points one of them (sequential-thinking) at something of their own.
+    // The person re-points one of them (shadcn) at something of their own.
     const live = readUserServers(fake.paths.userConfigFile) ?? {};
     writeFileSync(
       fake.paths.userConfigFile,
       JSON.stringify({
-        mcpServers: { ...live, "sequential-thinking": { command: "/opt/theirs" } },
+        mcpServers: { ...live, shadcn: { command: "/opt/theirs" } },
       }),
     );
 
@@ -676,21 +660,19 @@ describe("restore: exactly what setup registered", () => {
     expect(removal.removed).toEqual([
       "- MCP server cc-smart-dev-kit-tasks removed from your user config",
       "- MCP server playwright removed from your user config",
-      "- MCP server shadcn removed from your user config",
       "- MCP server tavily-websearch removed from your user config",
     ]);
     expect(removal.notes).toEqual([
-      "  MCP server sequential-thinking holds a config cc-smart-dev-kit did not write: left alone (it is yours now)",
+      "  MCP server shadcn holds a config cc-smart-dev-kit did not write: left alone (it is yours now)",
     ]);
     expect(removal.forgotten.sort()).toEqual([
       "cc-smart-dev-kit-tasks",
       "playwright",
-      "sequential-thinking",
       "shadcn",
       "tavily-websearch",
     ]);
     expect(readUserServers(fake.paths.userConfigFile)).toEqual({
-      "sequential-thinking": { command: "/opt/theirs" },
+      shadcn: { command: "/opt/theirs" },
     });
   });
 
@@ -708,9 +690,9 @@ describe("restore: exactly what setup registered", () => {
     recordApplied(fake.paths.stateDir, applied, "then");
     const removal = removeMcpServers(fake.paths, fake.run, () => null, false);
     expect(removal.removed).toEqual([]);
-    expect(removal.kept).toHaveLength(5);
+    expect(removal.kept).toHaveLength(4);
     expect(removal.notes[0]).toContain("The claude command is not on PATH");
-    expect(Object.keys(readMcpRecords(fake.paths.stateDir))).toHaveLength(5);
+    expect(Object.keys(readMcpRecords(fake.paths.stateDir))).toHaveLength(4);
   });
 
   test("nothing of ours is registered: nothing to do, and no command runs", () => {
@@ -750,16 +732,15 @@ describe("restore: exactly what setup registered", () => {
     expect(removal.kept).toEqual([
       "cc-smart-dev-kit-tasks",
       "playwright",
-      "sequential-thinking",
       "shadcn",
       "tavily-websearch",
     ]);
     // `~` and then the platform's own separators: `~\.claude\.claude.json` on Windows.
     expect(removal.notes).toEqual([
-      `! cannot read ${join("~", ".claude", ".claude.json")}: nothing changed — the MCP servers cc-smart-dev-kit registered stay as they are: cc-smart-dev-kit-tasks, playwright, sequential-thinking, shadcn, tavily-websearch`,
+      `! cannot read ${join("~", ".claude", ".claude.json")}: nothing changed — the MCP servers cc-smart-dev-kit registered stay as they are: cc-smart-dev-kit-tasks, playwright, shadcn, tavily-websearch`,
     ]);
     expect(fake.calls).toHaveLength(callsBefore);
-    expect(Object.keys(readMcpRecords(fake.paths.stateDir))).toHaveLength(5);
+    expect(Object.keys(readMcpRecords(fake.paths.stateDir))).toHaveLength(4);
   });
 });
 
@@ -846,7 +827,7 @@ describe("mcp status: what is registered by something else", () => {
     mkdirSync(paths_.stateDir, { recursive: true });
     // `playwright` is ours: the record holds exactly the JSON Claude Code has for it.
     recordMcpServer(paths_.stateDir, ours.name, ours.json, "2026-10-17T00:00:00Z");
-    // `sequential-thinking` was registered by something else: no record of ours at all.
+    // `shadcn` was registered by something else: no record of ours at all.
     writeFileSync(
       paths_.userConfigFile,
       JSON.stringify({
@@ -873,7 +854,6 @@ describe("mcp status: what is registered by something else", () => {
     );
     expect(mcpServerStatus(paths_).map((one) => `${one.name}:${one.state}`)).toEqual([
       "playwright:missing",
-      "sequential-thinking:missing",
       "shadcn:missing",
       "tavily-websearch:missing",
       "cc-smart-dev-kit-tasks:missing",
@@ -907,7 +887,6 @@ describe("mcp status: what is registered by something else", () => {
     // something else must be offered for replacement, whatever this machine has a key for.
     expect(mcpServerStatus(paths_).map((one) => one.name)).toEqual([
       "playwright",
-      "sequential-thinking",
       "shadcn",
       "tavily-websearch",
       "cc-smart-dev-kit-tasks",
@@ -954,9 +933,9 @@ describe("mcp status: what is registered by something else", () => {
     ).toBe(
       "! playwright: registered by something else (node /opt/tools/server.js). To let setup manage it: claude mcp remove playwright --scope user, then cc-smart-dev-kit setup",
     );
-    expect(
-      mcpServerStatusLine({ name: "sequential-thinking", runsWhat: null, state: "ours" }),
-    ).toBe("✓ sequential-thinking: registered by cc-smart-dev-kit");
+    expect(mcpServerStatusLine({ name: "shadcn", runsWhat: null, state: "ours" })).toBe(
+      "✓ shadcn: registered by cc-smart-dev-kit",
+    );
   });
 });
 
@@ -1196,7 +1175,6 @@ describe("M3: the live scenario — every name registered by a project's script"
     const status = mcpServerStatus(paths_);
     expect(status.map((one) => `${one.name}:${one.state}`)).toEqual([
       "playwright:foreign",
-      "sequential-thinking:foreign",
       "shadcn:foreign",
       "tavily-websearch:foreign",
       "cc-smart-dev-kit-tasks:foreign",
@@ -1253,7 +1231,7 @@ describe("a same-name server one scope down wins over the user scope", () => {
     expect(describeServerConfig(found?.config)).toBe("other --api-key •••");
     expect(describeServerConfig(found?.config)).not.toContain(planted);
     // Nothing of the plugin's: null, so doctor says nothing.
-    expect(overridingServer(paths_.userConfigFile, sub, "sequential-thinking")).toBeNull();
+    expect(overridingServer(paths_.userConfigFile, sub, "shadcn")).toBeNull();
   });
 
   test.each([
@@ -1886,5 +1864,118 @@ describe("doctor: what Serena left", () => {
         text: `the "serena" MCP server is registered (uvx start-mcp-server --context ${where.contextFile}), and cc-smart-dev-kit has no record of registering it as it is: cc-smart-dev-kit no longer registers it (0.6.0) and leaves it alone. To remove it: claude mcp remove serena --scope user`,
       },
     ]);
+  });
+});
+
+/** Sequential-thinking as an older setup registered it, at `version`, started by `bunx`. */
+const thinkingAt = (version: string, bunx = "bunx") => ({
+  args: ["-y", `@modelcontextprotocol/server-sequential-thinking@${version}`],
+  command: bunx,
+});
+
+/** A machine where Claude Code holds `live` as `sequential-thinking`. */
+function thinkingMachine(live: unknown) {
+  const fake = fakeClaude(tempDir("mcp-retired-thinking"));
+  mkdirSync(dirname(fake.paths.userConfigFile), { recursive: true });
+  writeFileSync(
+    fake.paths.userConfigFile,
+    JSON.stringify({ mcpServers: { "sequential-thinking": live } }),
+  );
+  const plan = () =>
+    planRetiredServers(
+      readMcpRecords(fake.paths.stateDir),
+      readUserServers(fake.paths.userConfigFile),
+      fake.paths,
+    );
+  return { fake, plan };
+}
+
+/** Records that setup registered `sequential-thinking` with `config`. */
+const recordThinking = (stateDir: string, config: unknown) =>
+  recordMcpServer(stateDir, "sequential-thinking", JSON.stringify(config), "then");
+
+describe("sequential-thinking is retired: setup takes back only the registration it made", () => {
+  const remove = [{ action: "remove", json: "", name: "sequential-thinking", note: null }] as const;
+
+  test("setup's own: doctor owes it, a dry run only says it, setup removes it, a second run does nothing", () => {
+    const { fake, plan } = thinkingMachine(thinkingAt("1.0.0"));
+    recordThinking(fake.paths.stateDir, thinkingAt("1.0.0"));
+    expect(retiredChecks(fake.paths)).toEqual([
+      {
+        ok: false,
+        text: 'sequential-thinking is retired in 7.5.0, and setup has not taken back the "sequential-thinking" MCP server it registered yet',
+        fix: "cc-smart-dev-kit setup",
+      },
+    ]);
+
+    const dry = applyMcpServers(plan(), fake.run, () => "/usr/bin/claude", true, noPending);
+    expect(dry.wouldRun).toEqual(["$ claude mcp remove sequential-thinking --scope user"]);
+    expect(fake.calls).toEqual([]);
+
+    expect(plan()).toEqual([...remove]);
+    const applied = applyMcpServers(plan(), fake.run, () => "/usr/bin/claude", false, noPending);
+    expect(applied.changes).toEqual([
+      "- MCP server sequential-thinking removed from your user config",
+    ]);
+    recordApplied(fake.paths.stateDir, applied, "later");
+    expect(readUserServers(fake.paths.userConfigFile)).toEqual({});
+    expect(readMcpRecords(fake.paths.stateDir)).toEqual({});
+    expect(plan()).toEqual([]);
+    expect(retiredChecks(fake.paths)).toEqual([]);
+  });
+
+  test("re-pointed since: it stays, its record is forgotten, and one line says how to remove it", () => {
+    const { fake, plan } = thinkingMachine({ command: "/opt/theirs" });
+    recordThinking(fake.paths.stateDir, thinkingAt("1.0.0"));
+    expect(plan()).toEqual([
+      {
+        action: "foreign",
+        forget: true,
+        json: "",
+        name: "sequential-thinking",
+        note: "· MCP server sequential-thinking holds a config other than the one cc-smart-dev-kit registered: left alone, and its record forgotten. cc-smart-dev-kit no longer registers sequential-thinking (7.5.0); to remove it: claude mcp remove sequential-thinking --scope user",
+      },
+    ]);
+  });
+
+  test("one of the person's own, with no record: never planned, and doctor shows it with ·", () => {
+    const { fake, plan } = thinkingMachine(thinkingAt("1.0.0"));
+    expect(plan()).toEqual([]);
+    expect(retiredChecks(fake.paths)).toEqual([
+      {
+        info: true,
+        ok: true,
+        text: 'the "sequential-thinking" MCP server is registered (bunx -y @modelcontextprotocol/server-sequential-thinking@1.0.0), and cc-smart-dev-kit has no record of registering it as it is: cc-smart-dev-kit no longer registers it (7.5.0) and leaves it alone. To remove it: claude mcp remove sequential-thinking --scope user',
+      },
+    ]);
+  });
+
+  test("gone already: only the record goes, without a word", () => {
+    const fake = fakeClaude(tempDir("mcp-retired-thinking-gone"));
+    recordThinking(fake.paths.stateDir, thinkingAt("1.0.0"));
+    expect(planRetiredServers(readMcpRecords(fake.paths.stateDir), {}, fake.paths)).toEqual([
+      { action: "gone", forget: true, json: "", name: "sequential-thinking", note: null },
+    ]);
+  });
+
+  test("a pending update whose add landed, at another pin and bunx path: setup's own, so it goes", () => {
+    const { fake, plan } = thinkingMachine(
+      thinkingAt("2.0.0", "C:\\Users\\me\\.bun\\bin\\bunx.exe"),
+    );
+    recordThinking(fake.paths.stateDir, thinkingAt("1.0.0"));
+    markMcpServerPending(fake.paths.stateDir, "sequential-thinking");
+    expect(plan()).toEqual([...remove]);
+  });
+
+  test.each([
+    ["another command", { ...thinkingAt("2.0.0"), command: "node" }],
+    ["another package", { args: ["-y", "some-server@2.0.0"], command: "bunx" }],
+    ["one more argument", { args: [...thinkingAt("2.0.0").args, "--quiet"], command: "bunx" }],
+    ["an env of its own", { ...thinkingAt("2.0.0"), env: { A: "1" } }],
+  ])("a pending record, but %s: not setup's shape, so it stays", (_what, live) => {
+    const { fake, plan } = thinkingMachine(live);
+    recordThinking(fake.paths.stateDir, thinkingAt("1.0.0"));
+    markMcpServerPending(fake.paths.stateDir, "sequential-thinking");
+    expect(plan().map((entry) => entry.action)).toEqual(["foreign"]);
   });
 });
