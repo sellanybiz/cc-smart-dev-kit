@@ -16,16 +16,6 @@ const answer: LastAnswer = {
 };
 const input = { model: { display_name: "Sonnet 5.5", id: "claude-sonnet-5-5[1m]" } };
 
-/**
- * Closes the writer and frees its file. The writer's insert statement is one `db.prepare`
- * (`src/gateway/history.ts`), and Bun holds the file open until that is collected: Windows
- * then cannot remove the temp folder.
- */
-function closeHistory(writer: ReturnType<typeof createHistoryWriter>): void {
-  writer.close();
-  Bun.gc(true);
-}
-
 it("both commands read their own history identity only on the gateway", async () => {
   const home = tempDir("status-answer");
   const paths = cliPaths({ HOME: home, CLAUDE_CONFIG_DIR: home });
@@ -66,7 +56,7 @@ it("both commands read their own history identity only on the gateway", async ()
     target: "omniroute:side-query",
     tokens: null,
   });
-  closeHistory(writer);
+  writer.close();
   const lines: string[] = [];
   const log = console.log;
   console.log = (line: string) => {
@@ -130,7 +120,7 @@ it("plain Claude supersedes a backend in both command rows", async () => {
         target,
         tokens: null,
       });
-  closeHistory(writer);
+  writer.close();
   const lines: string[] = [];
   const log = console.log;
   console.log = (line: string) => {

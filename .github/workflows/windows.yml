@@ -126,7 +126,9 @@ jobs:
           echo "${#files[@]} test files"
           # With no file, `bun test` would run them all.
           [ "${#files[@]}" -gt 0 ]
-          bun test "${files[@]}"
+          # Windows starts a program many times slower: a case that runs git a dozen times needs
+          # more than Bun's 5 seconds.
+          bun test --timeout 60000 "${files[@]}"
 
   tasks:
     needs: changes
