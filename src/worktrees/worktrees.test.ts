@@ -21,11 +21,13 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { COMMAND } from "../build-info/names";
 import { cliPaths } from "../cli/paths";
 import { pathForm } from "../path-compare";
 import { type Checkout, loadProjectConfig, locateCheckout } from "../project/resolve";
+import { shellQuote } from "../shell/quote";
+import { writeFakeProgram } from "../testing/fake-program";
 import { NO_TASK_RECORDS } from "../testing/task-records";
 import { cleanGitEnv, git, tempDir, withGitVersion } from "../testing/temp";
 import { runAutoClean } from "./auto-clean";
@@ -111,10 +113,10 @@ function withFakeGh(
   rows = `[{"number":7,"state":"MERGED","headRefOid":"${head}"}]`,
 ): Record<string, string> {
   const dir = tempDir("fake-gh");
-  writeFileSync(
-    join(dir, "gh"),
-    `#!/bin/sh
-echo "$*" >> '${join(dir, "gh.log")}'
+  writeFakeProgram(
+    dir,
+    "gh",
+    `echo "$*" >> ${shellQuote(join(dir, "gh.log"))}
 if [ "$1" != "pr" ] || [ "$2" != "list" ]; then echo "fake gh: unknown call: $*" >&2; exit 1; fi
 case " $* " in *" --state all "*) ;; *) echo "fake gh: needs --state all: $*" >&2; exit 1;; esac
 case " $* " in *" --json state,headRefOid "*) ;; *) echo "fake gh: needs --json state,headRefOid: $*" >&2; exit 1;; esac
@@ -124,11 +126,9 @@ while [ $# -gt 0 ]; do
   shift
 done
 if [ "$head" != '${branch}' ]; then echo "fake gh: no merged pull request for $head" >&2; exit 1; fi
-echo '${rows}'
-`,
-    { mode: 0o755 },
+echo '${rows}'`,
   );
-  return { ...env, PATH: `${dir}:${env.PATH ?? ""}` };
+  return { ...env, PATH: `${dir}${delimiter}${env.PATH ?? ""}` };
 }
 
 /** A machine-wide clean lock nobody else holds: the real port is never reached from a test. */
@@ -282,7 +282,7 @@ describe("the machine's facts", () => {
     const real = join(root, "real", "app-wt-x");
     mkdirSync(real, { recursive: true });
     const link = join(root, "link");
-    symlinkSync(join(root, "real"), link);
+    symlinkSync(join(root, "real"), link, "junction");
     const linked = join(link, "app-wt-x");
     // `/proc/<pid>/cwd` holds the physical path, while a worktree may be listed through a
     // link (and the other way round: a session started with `cd <link>/…`).
@@ -872,7 +872,7 @@ describe("scanning and removing, against a real repo", () => {
   test("a session that reached the worktree through a symlink keeps it", async () => {
     const { main, worktree } = repo();
     const link = join(dirname(worktree), "app-wt-link");
-    symlinkSync(worktree, link);
+    symlinkSync(worktree, link, "junction");
     const scanned = scanWorktrees(main, {
       base: "main",
       claudeConfigDir: tempDir("worktrees-config"),
@@ -977,16 +977,16 @@ describe("scanning and removing, against a real repo", () => {
     const bin = tempDir("failing-move");
     const realGit = Bun.which("git");
     if (realGit === null) throw new Error("test requires git");
-    writeFileSync(
-      join(bin, "git"),
-      `#!/bin/sh\nif [ "$1 $2" = "worktree move" ]; then printf 'move refused\\n' >&2; exit 1; fi\nexec '${realGit}' "$@"\n`,
+    writeFakeProgram(
+      bin,
+      "git",
+      `if [ "$1 $2" = "worktree move" ]; then echo "move refused" >&2; exit 1; fi\nexec ${shellQuote(realGit)} "$@"`,
     );
-    chmodSync(join(bin, "git"), 0o755);
     const options = {
       base: "main",
       claudeConfigDir: tempDir("claude"),
       recorded: NO_TASK_RECORDS,
-      env: { ...cleanGitEnv(), PATH: `${bin}:${process.env.PATH ?? ""}` },
+      env: { ...cleanGitEnv(), PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` },
       idleLimit: 0,
       facts: {
         containers: [],
@@ -1624,19 +1624,24 @@ describe("the worktrees command", () => {
       expect(existsSync(own)).toBe(true);
     });
 
-    test("it goes with its links, and nothing outside it goes", () => {
-      const { main } = repo();
-      const root = dirname(main);
-      const folder = leftover(root);
-      const outside = join(root, "precious.txt");
-      writeFileSync(outside, "keep me\n");
-      symlinkSync(outside, join(folder, "link-out"));
-      const before = new Date(PARKED_AT - 60_000);
-      lutimesSync(join(folder, "link-out"), before, before);
-      expect(finishStrays(main, options(), () => undefined).removed).toEqual([folder]);
-      expect(existsSync(folder)).toBe(false);
-      expect(existsSync(outside)).toBe(true);
-    });
+    // A file link needs developer mode on Windows: `leftover-folders.test.ts` removes a stray
+    // that holds Windows' own folder links.
+    test.skipIf(process.platform === "win32")(
+      "it goes with its links, and nothing outside it goes",
+      () => {
+        const { main } = repo();
+        const root = dirname(main);
+        const folder = leftover(root);
+        const outside = join(root, "precious.txt");
+        writeFileSync(outside, "keep me\n");
+        symlinkSync(outside, join(folder, "link-out"));
+        const before = new Date(PARKED_AT - 60_000);
+        lutimesSync(join(folder, "link-out"), before, before);
+        expect(finishStrays(main, options(), () => undefined).removed).toEqual([folder]);
+        expect(existsSync(folder)).toBe(false);
+        expect(existsSync(outside)).toBe(true);
+      },
+    );
   });
 
   test("D62: a removal that stopped halfway is finished by --clean, with no record of it", async () => {
