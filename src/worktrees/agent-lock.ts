@@ -8,6 +8,7 @@ import {
   processAncestors,
   readProcStat,
 } from "../jobs/ancestry";
+import { filetimeMs } from "../machine/windows-process";
 import { samePath } from "../path-compare";
 import { type processStartTime, WINDOWS_START_PREFIX } from "../setup/lock";
 
@@ -73,15 +74,6 @@ export function lockWrittenAt(worktree: string): number | null {
 const CLOCK_SLACK_MS = 2_000;
 
 /**
- * `ms` since 1970 as a FILETIME, the form of a Windows start time: 100 ns since 1601. Similar to
- * `src/sessions/open-records.ts:filetimeMs`, the other direction; not shared yet: that one is
- * private to the saved sessions (code-structure § 5).
- */
-function fileTime(ms: number): bigint {
-  return (BigInt(Math.round(ms)) + 11_644_473_600_000n) * 10_000n;
-}
-
-/**
  * Is the process running at the lock's pid the one that wrote the lock? Null when it cannot
  * be told. A lock that records its start is compared with it (`/proc` ticks, or a Windows
  * creation time). Claude Code records none on Windows: there a process that started after the
@@ -102,7 +94,8 @@ export function lockerIs(
   const actual = startTime(lock.pid, prefix);
   const written = writtenAt();
   if (actual === null || !actual.startsWith(prefix) || written === null) return null;
-  return BigInt(actual.slice(prefix.length)) <= fileTime(written + CLOCK_SLACK_MS);
+  const started = filetimeMs(actual.slice(prefix.length));
+  return started === null ? null : started <= written + CLOCK_SLACK_MS;
 }
 
 /**

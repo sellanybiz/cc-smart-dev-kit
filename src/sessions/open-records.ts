@@ -16,6 +16,7 @@ import { writePrivate } from "../herdr/brief";
 import { RECORD_LOCK_STALE_MS, RECORD_LOCK_WAIT_MS } from "../herdr/resume";
 import { stringField } from "../hooks/io";
 import { type ProcessFacts, processGone, processStart } from "../hooks/sessions";
+import { filetimeMs } from "../machine/windows-process";
 import { withLock } from "../setup/lock";
 import { isSessionId } from "./saved-sessions";
 
@@ -286,13 +287,6 @@ export function returnOf(
   // No answer yet: on Windows a shutdown may have cut the question off, and no later sweep has
   // found the PC still on, so the session comes back. Elsewhere nothing asks, and the files decide.
   return platform === "win32" ? "back" : "guess";
-}
-
-/** Milliseconds from 1601, where a Windows FILETIME starts, to 1970. */
-const FILETIME_EPOCH_MS = 11_644_473_600_000;
-
-function filetimeMs(filetime: string): number | null {
-  return /^\d+$/.test(filetime) ? Number(BigInt(filetime) / 10_000n) - FILETIME_EPOCH_MS : null;
 }
 
 /** What a sweep knows: the time, and the session whose hook runs it. */

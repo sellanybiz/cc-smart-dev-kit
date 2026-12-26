@@ -60,7 +60,8 @@ export function inDefaultFolder(repoRoot: string, path: string): boolean {
  */
 export function worktreeFolders(repoRoot: string, listed: readonly ListedWorktree[]): string[] {
   const folders = new Set<string>([worktreesFolder(repoRoot)]);
-  for (const one of listed.slice(1)) folders.add(dirname(one.path));
+  // `join`: git lists with `/` on Windows too, and one folder must have one spelling.
+  for (const one of listed.slice(1)) folders.add(join(dirname(one.path)));
   return [...folders];
 }
 

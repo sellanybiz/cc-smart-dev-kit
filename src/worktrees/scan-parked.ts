@@ -142,11 +142,10 @@ export function strayParkedFolders(
   } catch {
     return [];
   }
-  // `join` gives each folder one spelling: git lists with `/` on Windows too, and a folder
-  // named twice would give each leftover in it twice.
-  const folders = new Set<string>(
-    [...worktreeFolders(repo, all), ...worktreeFolders(repo, earlier)].map((one) => join(one)),
-  );
+  const folders = new Set<string>([
+    ...worktreeFolders(repo, all),
+    ...worktreeFolders(repo, earlier),
+  ]);
   const found: StrayFolder[] = [];
   for (const folder of folders) {
     let names: string[];
