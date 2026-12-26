@@ -10,7 +10,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { COMMAND, MARKETPLACE_SOURCE, VERSION } from "../build-info";
 import { claudeSessionWords } from "../gateway/checks-end";
 import { USAGE as GATEWAY_USAGE } from "../gateway/commands";
@@ -28,7 +28,10 @@ import { restore } from "../setup/restore";
 import { retryWatchdogDeclinedFile } from "../setup/retry-watchdog";
 import { listBackups, writeManagedFile } from "../setup/write";
 import { FAKE_CLAUDE_MCP_JS } from "../testing/fake-claude-mcp";
+import { writeFakeProgram } from "../testing/fake-program";
+import { nativeHomePaths, nativePath } from "../testing/native-path";
 import { subprocessGuard } from "../testing/port-guard";
+import { linkProgram } from "../testing/real-program";
 import { git, tempDir } from "../testing/temp";
 import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import { workflowDefaults } from "../workflow/schema";
@@ -185,10 +188,10 @@ function setup(options: SetupOptions = {}) {
   if (options.fakeGit !== false) {
     const stderr =
       options.gitStderr ?? "fatal: unable to access 'https://bot:tok@git.example.com/r.git/': 403";
-    writeFileSync(
-      join(fakeBin, "git"),
+    writeFakeProgram(
+      fakeBin,
+      "git",
       [
-        "#!/bin/sh",
         `echo "$* | prompt=$GIT_TERMINAL_PROMPT | ssh=$GIT_SSH_COMMAND" >> ${JSON.stringify(gitLog)}`,
         '[ "$1" = config ] && exit 1',
         options.gitOk === false
@@ -197,15 +200,13 @@ function setup(options: SetupOptions = {}) {
               .map((line) => JSON.stringify(line))
               .join(" ")} >&2; exit 128`
           : "exit 0",
-        "",
       ].join("\n"),
     );
-    chmodSync(join(fakeBin, "git"), 0o755);
   } else {
     // The real git, alone: the rest of the host's PATH stays out.
     const realGit = Bun.which("git");
     if (realGit === null) throw new Error("this test needs git");
-    symlinkSync(realGit, join(fakeBin, "git"));
+    linkProgram(fakeBin, "git", realGit);
   }
   // A fake claude that logs each call (setup runs `claude plugin …`), and package tools
   // that know no Warp: no test reaches a real one. `claude mcp …` is emulated for real —
@@ -222,10 +223,7 @@ function setup(options: SetupOptions = {}) {
       "exit 0",
     ].join("\n");
   }
-  for (const [name, body] of Object.entries(fakes)) {
-    writeFileSync(join(fakeBin, name), `#!/bin/sh\n${body}\n`);
-    chmodSync(join(fakeBin, name), 0o755);
-  }
+  for (const [name, body] of Object.entries(fakes)) writeFakeProgram(fakeBin, name, body);
 
   // bun, alone in a folder of the test's own: the fake `claude` runs it for its `mcp`
   // helper. Never the host's bun folder: `setup` registers the `bunx` it finds beside it
@@ -234,7 +232,7 @@ function setup(options: SetupOptions = {}) {
   // writes one into this folder itself.
   const bunBin = join(home, "bun-bin");
   mkdirSync(bunBin);
-  symlinkSync(process.execPath, join(bunBin, "bun"));
+  linkProgram(bunBin, "bun", process.execPath);
 
   // The CLI runs as its own process: it never reads the host. PATH holds the fakes, the
   // launcher's folder and bun's, nothing else; the host's facts are given (a Linux with no
@@ -259,8 +257,10 @@ function setup(options: SetupOptions = {}) {
   }
   const env: Record<string, string> = {
     HOME: home,
+    // Windows names the home by this one: the CLI there must not find the runner's.
+    USERPROFILE: home,
     CLAUDE_CONFIG_DIR: configDir,
-    PATH: `${fakeBin}:${join(home, ".local", "bin")}:${bunBin}`,
+    PATH: [fakeBin, join(home, ".local", "bin"), bunBin].join(delimiter),
     // The portal's own line, without a port: no test may read a real portal on the machine.
     [TEST_PORTAL_VAR]: "free",
     [TEST_HOST_VAR]: JSON.stringify({
@@ -392,9 +392,9 @@ function setupOptions(
  * then the block.
  */
 const INSTRUCTIONS_CREATED = [
-  "  + ~/.claude/cc-smart-dev-kit/instructions/core.md: created",
-  "  + ~/.claude/cc-smart-dev-kit/instructions/optin/worktrees.md: created",
-  "  + ~/.claude/CLAUDE.md: created, with the cc-smart-dev-kit block",
+  nativeHomePaths("  + ~/.claude/cc-smart-dev-kit/instructions/core.md: created"),
+  nativeHomePaths("  + ~/.claude/cc-smart-dev-kit/instructions/optin/worktrees.md: created"),
+  nativeHomePaths("  + ~/.claude/CLAUDE.md: created, with the cc-smart-dev-kit block"),
 ];
 
 /**
@@ -411,9 +411,13 @@ const MCP_REGISTERED = [
  * `~` lines and one `·` line that says what it means.
  */
 const WATCHDOG_LINES = [
-  '  ~ ~/.claude/settings.json: env.CLAUDE_CODE_RETRY_WATCHDOG: (none) -> "1"',
-  '  ~ ~/.claude/settings.json: env.CLAUDE_CODE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS: (none) -> "300000"',
-  '  ~ ~/.claude/settings.json: env.CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS: (none) -> "86400000"',
+  nativeHomePaths('  ~ ~/.claude/settings.json: env.CLAUDE_CODE_RETRY_WATCHDOG: (none) -> "1"'),
+  nativeHomePaths(
+    '  ~ ~/.claude/settings.json: env.CLAUDE_CODE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS: (none) -> "300000"',
+  ),
+  nativeHomePaths(
+    '  ~ ~/.claude/settings.json: env.CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS: (none) -> "86400000"',
+  ),
 ];
 const WATCHDOG_ON_NOTE =
   '  · retry watchdog: on, so every Claude session on this machine waits and retries at a limit instead of failing ("Retrying in …"; Esc cancels); a limit that resets more than 24 hours away ends the wait; a `claude -p` script can wait until a model answers; to turn it off: cc-smart-dev-kit setup --no-retry-watchdog';
@@ -427,18 +431,22 @@ const WATCHDOG_ENV = {
  * Claude Code's subagent cap: setup writes the kit's 10 on a machine that has no value, as any
  * other owned key — one `~` line, and one `·` line that says how to change it.
  */
-const SUBAGENT_CAP_LINE =
-  '  ~ ~/.claude/settings.json: env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: (none) -> "10"';
+const SUBAGENT_CAP_LINE = nativeHomePaths(
+  '  ~ ~/.claude/settings.json: env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: (none) -> "10"',
+);
 const SUBAGENT_CAP_NOTE =
   "  · max subagents: 10 (set by cc-smart-dev-kit); to change it, run: cc-smart-dev-kit setup --max-subagents <n> (1–100)";
 const SUBAGENT_CAP_DRY_NOTE =
   "  · would set max subagents: 10; to change it, run: cc-smart-dev-kit setup --max-subagents <n> (1–100)";
 /** Claude Code's auto memory: setup turns it on as one more owned key, and says so. */
-const AUTO_MEMORY_LINE = "  ~ ~/.claude/settings.json: autoMemoryEnabled: (none) -> true";
+const AUTO_MEMORY_LINE = nativeHomePaths(
+  "  ~ ~/.claude/settings.json: autoMemoryEnabled: (none) -> true",
+);
 const AUTO_MEMORY_NOTE =
   "  · auto memory: on (autoMemoryEnabled set to true by cc-smart-dev-kit); /memory in Claude Code turns it off";
-const AUTO_MEMORY_DRY_NOTE =
-  "  · would turn auto memory on: autoMemoryEnabled true in ~/.claude/settings.json";
+const AUTO_MEMORY_DRY_NOTE = nativeHomePaths(
+  "  · would turn auto memory on: autoMemoryEnabled true in ~/.claude/settings.json",
+);
 /** The same key as it lands in `settings.json`'s `env`. */
 const SUBAGENT_CAP_ENV = { CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: "10" };
 /** setup's warning for the Tavily server on a machine with no key, in the MCP section. */
@@ -465,7 +473,9 @@ function mcpDryRunLines(home: string): string[] {
 const SETUP_HEADING = `cc-smart-dev-kit ${VERSION}: setting up this machine`;
 const SETUP_DRY_HEADING = `cc-smart-dev-kit ${VERSION}: what setup would change (dry run)`;
 /** The verdict's sentence when a file was written. */
-const BACKUPS = "Each changed file has a backup in ~/.claude/cc-smart-dev-kit/backups/.";
+const BACKUPS = nativeHomePaths(
+  "Each changed file has a backup in ~/.claude/cc-smart-dev-kit/backups/.",
+);
 /** The verdict of a run with nothing to change but the Tavily warning. */
 const UP_TO_DATE = "! Nothing to change. Setup is up to date, with 1 warning to read above.";
 /** The next step after a change a running Claude Code session does not see. */
@@ -522,14 +532,17 @@ const BLOCK = [
 const PLUGIN_INSTRUCTIONS = join(import.meta.dir, "..", "..", "plugin", "instructions");
 
 /** What setup prints when it stores `--no-instructions`, and when `--instructions` clears it. */
-const OPT_OUT_STORED =
-  "  + ~/.claude/cc-smart-dev-kit/no-instructions: setup leaves the instructions out from now on (`cc-smart-dev-kit setup --instructions` brings them back)";
-const OPT_OUT_CLEARED =
-  "  - ~/.claude/cc-smart-dev-kit/no-instructions: removed: setup installs the instructions again";
+const OPT_OUT_STORED = nativeHomePaths(
+  "  + ~/.claude/cc-smart-dev-kit/no-instructions: setup leaves the instructions out from now on (`cc-smart-dev-kit setup --instructions` brings them back)",
+);
+const OPT_OUT_CLEARED = nativeHomePaths(
+  "  - ~/.claude/cc-smart-dev-kit/no-instructions: removed: setup installs the instructions again",
+);
 
 /** doctor's line for instructions that are in place. */
-const INSTRUCTIONS_OK =
-  "✓ the instructions copy ~/.claude/cc-smart-dev-kit/instructions/ is this version's, and ~/.claude/CLAUDE.md imports it";
+const INSTRUCTIONS_OK = nativeHomePaths(
+  "✓ the instructions copy ~/.claude/cc-smart-dev-kit/instructions/ is this version's, and ~/.claude/CLAUDE.md imports it",
+);
 
 describe("cc-smart-dev-kit setup", () => {
   test("--no-herdr is a per-run opt-out, not a saved preference", () => {
@@ -550,21 +563,25 @@ describe("cc-smart-dev-kit setup", () => {
         SETUP_HEADING,
         [
           "✓ The command           2 changes",
-          "  + ~/.local/bin/cc-smart-dev-kit: launcher created",
-          "  + ~/.local/share/cc-smart-dev-kit/git-hooks: git hooks folder created",
+          nativeHomePaths("  + ~/.local/bin/cc-smart-dev-kit: launcher created"),
+          nativeHomePaths(
+            "  + ~/.local/share/cc-smart-dev-kit/git-hooks: git hooks folder created",
+          ),
           "✓ Claude Code settings  13 changes, 3 notes",
-          '  ~ ~/.claude/settings.json: plansDirectory: (none) -> ".claude/plans"',
-          '  ~ ~/.claude/settings.json: extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: (none) -> false',
-          "  ~ ~/.claude/settings.json: remoteControlAtStartup: (none) -> true",
+          nativeHomePaths('  ~ ~/.claude/settings.json: plansDirectory: (none) -> ".claude/plans"'),
+          nativeHomePaths(
+            '  ~ ~/.claude/settings.json: extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: (none) -> false',
+          ),
+          nativeHomePaths("  ~ ~/.claude/settings.json: remoteControlAtStartup: (none) -> true"),
           ...WATCHDOG_LINES,
           SUBAGENT_CAP_LINE,
           AUTO_MEMORY_LINE,
           // D68: every machine gets Claude Code's own task tools.
-          '  ~ ~/.claude/settings.json: task permission added "TaskCreate"',
-          '  ~ ~/.claude/settings.json: task permission added "TaskUpdate"',
-          '  ~ ~/.claude/settings.json: task permission added "TaskList"',
-          '  ~ ~/.claude/settings.json: task permission added "TaskGet"',
-          '  ~ ~/.claude/settings.json: task permission added "TodoWrite"',
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TaskCreate"'),
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TaskUpdate"'),
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TaskList"'),
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TaskGet"'),
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TodoWrite"'),
           WATCHDOG_ON_NOTE,
           SUBAGENT_CAP_NOTE,
           AUTO_MEMORY_NOTE,
@@ -630,7 +647,9 @@ describe("cc-smart-dev-kit setup", () => {
         SETUP_HEADING,
         [
           "✓ Claude Code settings  1 change",
-          '  ~ ~/.claude/settings.json: extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: true -> false',
+          nativeHomePaths(
+            '  ~ ~/.claude/settings.json: extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: true -> false',
+          ),
           ...MCP_TAVILY_ONLY,
         ],
         [`! Done: 1 change, with 1 warning to read above. ${BACKUPS}`],
@@ -689,7 +708,7 @@ describe("cc-smart-dev-kit setup", () => {
     expect(run(["setup"]).stdout).toBe(NOTHING_TO_CHANGE);
     chmodSync(join(folder, "pre-commit"), 0o644);
     expect(run(["setup"]).stdout).toContain(
-      `~/.local/share/cc-smart-dev-kit/git-hooks: git hooks folder updated`,
+      nativeHomePaths(`~/.local/share/cc-smart-dev-kit/git-hooks: git hooks folder updated`),
     );
     expect(statSync(join(folder, "pre-commit")).mode & 0o777).toBe(0o755);
     expect(run(["restore"]).exitCode).toBe(0);
@@ -706,21 +725,25 @@ describe("cc-smart-dev-kit setup", () => {
         SETUP_DRY_HEADING,
         [
           "· The command           2 to change",
-          "  + ~/.local/bin/cc-smart-dev-kit: launcher created",
-          "  + ~/.local/share/cc-smart-dev-kit/git-hooks: git hooks folder created",
+          nativeHomePaths("  + ~/.local/bin/cc-smart-dev-kit: launcher created"),
+          nativeHomePaths(
+            "  + ~/.local/share/cc-smart-dev-kit/git-hooks: git hooks folder created",
+          ),
           "· Claude Code settings  13 to change, 3 notes",
-          '  ~ ~/.claude/settings.json: plansDirectory: (none) -> ".claude/plans"',
-          '  ~ ~/.claude/settings.json: extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: (none) -> false',
-          "  ~ ~/.claude/settings.json: remoteControlAtStartup: (none) -> true",
+          nativeHomePaths('  ~ ~/.claude/settings.json: plansDirectory: (none) -> ".claude/plans"'),
+          nativeHomePaths(
+            '  ~ ~/.claude/settings.json: extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: (none) -> false',
+          ),
+          nativeHomePaths("  ~ ~/.claude/settings.json: remoteControlAtStartup: (none) -> true"),
           ...WATCHDOG_LINES,
           SUBAGENT_CAP_LINE,
           AUTO_MEMORY_LINE,
           // D68: every machine gets Claude Code's own task tools.
-          '  ~ ~/.claude/settings.json: task permission added "TaskCreate"',
-          '  ~ ~/.claude/settings.json: task permission added "TaskUpdate"',
-          '  ~ ~/.claude/settings.json: task permission added "TaskList"',
-          '  ~ ~/.claude/settings.json: task permission added "TaskGet"',
-          '  ~ ~/.claude/settings.json: task permission added "TodoWrite"',
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TaskCreate"'),
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TaskUpdate"'),
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TaskList"'),
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TaskGet"'),
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TodoWrite"'),
           WATCHDOG_ON_NOTE,
           SUBAGENT_CAP_DRY_NOTE,
           AUTO_MEMORY_DRY_NOTE,
@@ -783,9 +806,15 @@ describe("cc-smart-dev-kit setup", () => {
         SETUP_HEADING,
         [
           "· Claude Code settings  3 notes",
-          "  · ~/.claude/settings.json: plansDirectory: already set by someone else; left alone",
-          '  · ~/.claude/settings.json: extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: already set by someone else; left alone',
-          "  · max subagents: 10 at once (your own CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS in ~/.claude/settings.json; change it there to use another value)",
+          nativeHomePaths(
+            "  · ~/.claude/settings.json: plansDirectory: already set by someone else; left alone",
+          ),
+          nativeHomePaths(
+            '  · ~/.claude/settings.json: extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: already set by someone else; left alone',
+          ),
+          nativeHomePaths(
+            "  · max subagents: 10 at once (your own CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS in ~/.claude/settings.json; change it there to use another value)",
+          ),
           ...MCP_TAVILY_ONLY,
         ],
         [UP_TO_DATE],
@@ -806,7 +835,9 @@ describe("cc-smart-dev-kit setup", () => {
         SETUP_HEADING,
         [
           "! Claude Code settings  1 warning",
-          "  ! --max-subagents 4 not applied: CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS in ~/.claude/settings.json is your own value (30), and cc-smart-dev-kit leaves it; change it there to use 4",
+          nativeHomePaths(
+            "  ! --max-subagents 4 not applied: CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS in ~/.claude/settings.json is your own value (30), and cc-smart-dev-kit leaves it; change it there to use 4",
+          ),
           ...MCP_TAVILY_ONLY,
         ],
         ["! Nothing to change. Setup is up to date, with 2 warnings to read above."],
@@ -819,7 +850,9 @@ describe("cc-smart-dev-kit setup", () => {
         SETUP_HEADING,
         [
           "· Claude Code settings  1 note",
-          "  · max subagents: 30 at once (your own CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS in ~/.claude/settings.json; change it there to use another value)",
+          nativeHomePaths(
+            "  · max subagents: 30 at once (your own CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS in ~/.claude/settings.json; change it there to use another value)",
+          ),
           ...MCP_TAVILY_ONLY,
         ],
         [UP_TO_DATE],
@@ -839,7 +872,9 @@ describe("cc-smart-dev-kit setup", () => {
         SETUP_HEADING,
         [
           "· Claude Code settings  1 note",
-          "  · max subagents: Claude Code's own default (you removed CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS from ~/.claude/settings.json; set it by hand, or run: cc-smart-dev-kit setup --max-subagents <n>)",
+          nativeHomePaths(
+            "  · max subagents: Claude Code's own default (you removed CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS from ~/.claude/settings.json; set it by hand, or run: cc-smart-dev-kit setup --max-subagents <n>)",
+          ),
           ...MCP_TAVILY_ONLY,
         ],
         [UP_TO_DATE],
@@ -852,7 +887,9 @@ describe("cc-smart-dev-kit setup", () => {
         SETUP_HEADING,
         [
           "✓ Claude Code settings  1 change, 1 note",
-          '  ~ ~/.claude/settings.json: env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: (none) -> "4"',
+          nativeHomePaths(
+            '  ~ ~/.claude/settings.json: env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: (none) -> "4"',
+          ),
           "  · max subagents: 4 (set by cc-smart-dev-kit); to change it, run: cc-smart-dev-kit setup --max-subagents <n> (1–100)",
           ...MCP_TAVILY_ONLY,
         ],
@@ -879,11 +916,15 @@ describe("cc-smart-dev-kit setup", () => {
   test.each([
     [
       false,
-      "auto memory is off by your own autoMemoryEnabled in ~/.claude/settings.json, and the kit keeps lasting facts there; to turn it on, remove the key or use /memory",
+      nativeHomePaths(
+        "auto memory is off by your own autoMemoryEnabled in ~/.claude/settings.json, and the kit keeps lasting facts there; to turn it on, remove the key or use /memory",
+      ),
     ],
     [
       "true",
-      'auto memory may be off: your own autoMemoryEnabled in ~/.claude/settings.json is "true", not true, and the kit keeps lasting facts there; to turn it on, remove the key or use /memory',
+      nativeHomePaths(
+        'auto memory may be off: your own autoMemoryEnabled in ~/.claude/settings.json is "true", not true, and the kit keeps lasting facts there; to turn it on, remove the key or use /memory',
+      ),
     ],
   ])(
     "auto memory: the person's own %p stays, with one ! line on every run, and restore leaves it",
@@ -922,7 +963,9 @@ describe("cc-smart-dev-kit setup", () => {
     writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
     const result = run(["setup"]);
     expect(result.stdout).toContain(
-      "  · auto memory: Claude Code's own default, which is on in a local session (you removed autoMemoryEnabled from ~/.claude/settings.json; cc-smart-dev-kit leaves it removed)\n",
+      nativeHomePaths(
+        "  · auto memory: Claude Code's own default, which is on in a local session (you removed autoMemoryEnabled from ~/.claude/settings.json; cc-smart-dev-kit leaves it removed)\n",
+      ),
     );
     expect(readJson(settingsFile).autoMemoryEnabled).toBeUndefined();
   });
@@ -931,9 +974,9 @@ describe("cc-smart-dev-kit setup", () => {
     const { fakeBin, home, run } = setup();
     expect(run(["setup"]).stdout).not.toContain("to your PATH");
     const step = (file: string) =>
-      `  1. Add ~/.local/bin to your PATH, so the cc-smart-dev-kit command works: add this line to ${file}, then open a new terminal:\n       export PATH="$HOME/.local/bin:$PATH"`;
+      `  1. Add ${nativePath("~/.local/bin")} to your PATH, so the cc-smart-dev-kit command works: add this line to ${file}, then open a new terminal:\n       export PATH="$HOME/.local/bin:$PATH"`;
     // The world's own PATH without the launcher's folder: the fakes and bun's own folder.
-    const path = `${fakeBin}:${join(home, "bun-bin")}`;
+    const path = [fakeBin, join(home, "bun-bin")].join(delimiter);
     // Nothing else to change: the PATH step is the only one.
     expect(run(["setup"], { PATH: path }).stdout).toBe(
       `${NOTHING_TO_CHANGE}\nNext steps:\n${step("~/.profile")}\n`,
@@ -945,7 +988,9 @@ describe("cc-smart-dev-kit setup", () => {
       `\n${step("~/.zshrc")}\n`,
     );
     expect(run(["setup"], { PATH: path, SHELL: "/usr/local/bin/fish" }).stdout).toContain(
-      "\n  1. Add ~/.local/bin to your PATH, so the cc-smart-dev-kit command works: run this once, then open a new terminal:\n       fish_add_path ~/.local/bin\n",
+      nativeHomePaths(
+        "\n  1. Add ~/.local/bin to your PATH, so the cc-smart-dev-kit command works: run this once, then open a new terminal:\n       fish_add_path ~/.local/bin\n",
+      ),
     );
   });
 
@@ -954,7 +999,9 @@ describe("cc-smart-dev-kit setup", () => {
     const result = run(["setup"]);
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toBe(
-      "~/.claude/settings.json does not list the cc-smart-dev-kit marketplace yet.\n" +
+      nativeHomePaths(
+        "~/.claude/settings.json does not list the cc-smart-dev-kit marketplace yet.\n",
+      ) +
         `Run first: claude plugin marketplace add ${MARKETPLACE_SOURCE}\n` +
         "Then:      claude plugin install cc-smart-dev-kit@cc-smart-dev-kit\n",
     );
@@ -969,8 +1016,9 @@ describe("cc-smart-dev-kit setup", () => {
     const result = run(["setup"]);
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toBe(
-      "~/.claude/settings.json does not declare the cc-smart-dev-kit marketplace, although Claude Code has it on disk.\n" +
-        `Run: claude plugin marketplace add ${MARKETPLACE_SOURCE}\n`,
+      nativeHomePaths(
+        "~/.claude/settings.json does not declare the cc-smart-dev-kit marketplace, although Claude Code has it on disk.\n",
+      ) + `Run: claude plugin marketplace add ${MARKETPLACE_SOURCE}\n`,
     );
     expect(result.stderr).not.toContain("plugin install");
     expect(existsSync(launcher)).toBe(false);
@@ -996,7 +1044,9 @@ describe("cc-smart-dev-kit setup: the instructions", () => {
     writeFileSync(claudeMd, "# My notes\n\nAnswer in short sentences.\n");
     const result = run(["setup"]);
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain("~ ~/.claude/CLAUDE.md: cc-smart-dev-kit block added\n");
+    expect(result.stdout).toContain(
+      nativeHomePaths("~ ~/.claude/CLAUDE.md: cc-smart-dev-kit block added\n"),
+    );
     expect(readFileSync(claudeMd, "utf8")).toBe(
       `# My notes\n\nAnswer in short sentences.\n\n${BLOCK}\n`,
     );
@@ -1019,7 +1069,7 @@ describe("cc-smart-dev-kit setup: the instructions", () => {
         SETUP_HEADING,
         [
           "✓ Instructions          1 change",
-          "  ~ ~/.claude/cc-smart-dev-kit/instructions/core.md: updated",
+          nativeHomePaths("  ~ ~/.claude/cc-smart-dev-kit/instructions/core.md: updated"),
           ...MCP_TAVILY_ONLY,
         ],
         [`! Done: 1 change, with 1 warning to read above. ${BACKUPS}`],
@@ -1037,21 +1087,25 @@ describe("cc-smart-dev-kit setup: the instructions", () => {
         SETUP_HEADING,
         [
           "✓ The command           2 changes",
-          "  + ~/.local/bin/cc-smart-dev-kit: launcher created",
-          "  + ~/.local/share/cc-smart-dev-kit/git-hooks: git hooks folder created",
+          nativeHomePaths("  + ~/.local/bin/cc-smart-dev-kit: launcher created"),
+          nativeHomePaths(
+            "  + ~/.local/share/cc-smart-dev-kit/git-hooks: git hooks folder created",
+          ),
           "✓ Claude Code settings  13 changes, 3 notes",
-          '  ~ ~/.claude/settings.json: plansDirectory: (none) -> ".claude/plans"',
-          '  ~ ~/.claude/settings.json: extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: (none) -> false',
-          "  ~ ~/.claude/settings.json: remoteControlAtStartup: (none) -> true",
+          nativeHomePaths('  ~ ~/.claude/settings.json: plansDirectory: (none) -> ".claude/plans"'),
+          nativeHomePaths(
+            '  ~ ~/.claude/settings.json: extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: (none) -> false',
+          ),
+          nativeHomePaths("  ~ ~/.claude/settings.json: remoteControlAtStartup: (none) -> true"),
           ...WATCHDOG_LINES,
           SUBAGENT_CAP_LINE,
           AUTO_MEMORY_LINE,
           // D68: every machine gets Claude Code's own task tools.
-          '  ~ ~/.claude/settings.json: task permission added "TaskCreate"',
-          '  ~ ~/.claude/settings.json: task permission added "TaskUpdate"',
-          '  ~ ~/.claude/settings.json: task permission added "TaskList"',
-          '  ~ ~/.claude/settings.json: task permission added "TaskGet"',
-          '  ~ ~/.claude/settings.json: task permission added "TodoWrite"',
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TaskCreate"'),
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TaskUpdate"'),
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TaskList"'),
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TaskGet"'),
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TodoWrite"'),
           WATCHDOG_ON_NOTE,
           SUBAGENT_CAP_NOTE,
           AUTO_MEMORY_NOTE,
@@ -1077,9 +1131,9 @@ describe("cc-smart-dev-kit setup: the instructions", () => {
     const dry = run(["setup", "--no-instructions", "--dry-run"]);
     const expected = [
       OPT_OUT_STORED,
-      "  ~ ~/.claude/CLAUDE.md: cc-smart-dev-kit block removed",
-      "  - ~/.claude/cc-smart-dev-kit/instructions/core.md: removed",
-      "  - ~/.claude/cc-smart-dev-kit/instructions/optin/worktrees.md: removed",
+      nativeHomePaths("  ~ ~/.claude/CLAUDE.md: cc-smart-dev-kit block removed"),
+      nativeHomePaths("  - ~/.claude/cc-smart-dev-kit/instructions/core.md: removed"),
+      nativeHomePaths("  - ~/.claude/cc-smart-dev-kit/instructions/optin/worktrees.md: removed"),
     ];
     expect(dry.stdout).toBe(
       setupStdout(
@@ -1112,7 +1166,9 @@ describe("cc-smart-dev-kit setup: the instructions", () => {
     run(["setup"]);
     const result = run(["restore"]);
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain("~ ~/.claude/CLAUDE.md: removed the cc-smart-dev-kit block");
+    expect(result.stdout).toContain(
+      nativeHomePaths("~ ~/.claude/CLAUDE.md: removed the cc-smart-dev-kit block"),
+    );
     expect(readFileSync(claudeMd, "utf8")).toBe("# My notes\n");
     expect(existsSync(join(stateDir, "instructions"))).toBe(false);
   });
@@ -1176,7 +1232,9 @@ describe("cc-smart-dev-kit setup: the instructions", () => {
     const result = run(["restore"]);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain(
-      "- ~/.claude/cc-smart-dev-kit/no-instructions: removed (your --no-instructions choice; the next setup installs the instructions)\n",
+      nativeHomePaths(
+        "- ~/.claude/cc-smart-dev-kit/no-instructions: removed (your --no-instructions choice; the next setup installs the instructions)\n",
+      ),
     );
     expect(existsSync(join(stateDir, "no-instructions"))).toBe(false);
     expect(run(["setup"]).stdout).toContain(INSTRUCTIONS_CREATED.join("\n"));
@@ -1229,7 +1287,9 @@ describe("cc-smart-dev-kit doctor", () => {
         "✓ The plugin         7 passed, 5 notes",
         // The portal starts with the next session: information, not a failure.
         "  · the portal is not running; it starts with the next Claude Code session, or now: cc-smart-dev-kit portal",
-        "  · auto memory: on (autoMemoryEnabled is true in ~/.claude/settings.json, set by cc-smart-dev-kit); /memory in Claude Code turns it off",
+        nativeHomePaths(
+          "  · auto memory: on (autoMemoryEnabled is true in ~/.claude/settings.json, set by cc-smart-dev-kit); /memory in Claude Code turns it off",
+        ),
         "  · task work store: not made yet",
         "  · plan folder: .claude/plans (user setting; project settings may override it)",
         // The fake claude names no version; the date's words are `checks-end.test.ts`'s.
@@ -1271,9 +1331,13 @@ describe("cc-smart-dev-kit doctor", () => {
     for (const line of [
       // The bun running the tests: the preload stops one older than 1.4.3.
       `✓ Bun ${Bun.version} at ${process.execPath} (cc-smart-dev-kit needs ≥ 1.4.3)`,
-      `✓ cc-smart-dev-kit@cc-smart-dev-kit ${VERSION} is installed at ~/.claude/plugins/cache/cc-smart-dev-kit/cc-smart-dev-kit/${VERSION}`,
+      nativeHomePaths(
+        `✓ cc-smart-dev-kit@cc-smart-dev-kit ${VERSION} is installed at ~/.claude/plugins/cache/cc-smart-dev-kit/cc-smart-dev-kit/${VERSION}`,
+      ),
       `✓ the installed version ${VERSION} is up to date with the marketplace`,
-      `✓ the launcher ~/.local/bin/cc-smart-dev-kit runs cc-smart-dev-kit ${VERSION}`,
+      nativeHomePaths(
+        `✓ the launcher ~/.local/bin/cc-smart-dev-kit runs cc-smart-dev-kit ${VERSION}`,
+      ),
       "✓ Git hooks folder: 26 hook scripts, executable and up to date",
       INSTRUCTIONS_OK,
       "✓ can read the marketplace at git@github.com:example-org/cc-smart-dev-kit.git",
@@ -1341,7 +1405,7 @@ describe("cc-smart-dev-kit doctor", () => {
     expect(plugin?.checks.find((check) => check.text.startsWith("no launcher"))).toEqual({
       fix: "cc-smart-dev-kit setup",
       status: "fail",
-      text: "no launcher at ~/.local/bin/cc-smart-dev-kit",
+      text: nativeHomePaths("no launcher at ~/.local/bin/cc-smart-dev-kit"),
     });
     // Every failure carries its fix; the counts are the checks' own.
     const all = report.groups.flatMap((group) => group.checks);
@@ -1479,17 +1543,21 @@ describe("cc-smart-dev-kit doctor", () => {
         "✗ The plugin         4 to fix, 3 passed, 4 notes",
         "  ✗ cc-smart-dev-kit needs Bun ≥ 1.4.3; this is 1.4.2 (/opt/bun/bin/bun)",
         "    Fix: upgrade this Bun (bun upgrade), then run: cc-smart-dev-kit doctor",
-        `  ✓ cc-smart-dev-kit@cc-smart-dev-kit ${VERSION} is installed at ~/.claude/plugins/cache/cc-smart-dev-kit/cc-smart-dev-kit/${VERSION}`,
+        nativeHomePaths(
+          `  ✓ cc-smart-dev-kit@cc-smart-dev-kit ${VERSION} is installed at ~/.claude/plugins/cache/cc-smart-dev-kit/cc-smart-dev-kit/${VERSION}`,
+        ),
         `  ✓ the installed version ${VERSION} is up to date with the marketplace`,
-        "  ✗ no launcher at ~/.local/bin/cc-smart-dev-kit",
+        nativeHomePaths("  ✗ no launcher at ~/.local/bin/cc-smart-dev-kit"),
         "    Fix: cc-smart-dev-kit setup",
-        "  ✗ the instructions are not installed in ~/.claude/cc-smart-dev-kit/instructions/",
+        nativeHomePaths(
+          "  ✗ the instructions are not installed in ~/.claude/cc-smart-dev-kit/instructions/",
+        ),
         "    Fix: cc-smart-dev-kit setup",
         "  · auto memory: Claude Code's own default, which is on in a local session; to have the kit set it too, run: cc-smart-dev-kit setup",
         "  ✗ task tools: missing deny rules TaskCreate, TaskUpdate, TaskList, TaskGet, TodoWrite",
         "    Fix: cc-smart-dev-kit setup",
         "  · task work store: not made yet",
-        "  · plan folder: ~/.claude/plans (Claude Code default)",
+        nativeHomePaths("  · plan folder: ~/.claude/plans (Claude Code default)"),
         "  · auto mode: Claude Code's own safety check for auto mode ends on 16 February 2027 at the latest. From that date a session on Claude needs Claude Code 2.1.345 or newer. Claude Code did not say which version it is",
         "  ✓ no other enabled plugin is named cc-smart-dev-kit",
         "✓ Updates            3 passed, 1 note",
@@ -1499,7 +1567,9 @@ describe("cc-smart-dev-kit doctor", () => {
         "  · retry watchdog: off, so a session fails at a limit instead of waiting; to turn it on, run: cc-smart-dev-kit setup --retry-watchdog",
         "  · max subagents: Claude Code's own default; to use the kit's 10, run: cc-smart-dev-kit setup",
         "  · Heavy-job limit: 1 (default)",
-        "  ! Git hooks folder is missing (~/.local/share/cc-smart-dev-kit/git-hooks): a commit or push whose hook runs heavy work does not wait for a slot",
+        nativeHomePaths(
+          "  ! Git hooks folder is missing (~/.local/share/cc-smart-dev-kit/git-hooks): a commit or push whose hook runs heavy work does not wait for a slot",
+        ),
         "    Fix: cc-smart-dev-kit setup",
         "· Gateway            1 note",
         "  · gateway: not checked on this Bun (its checks send the backend key)",
@@ -1668,8 +1738,9 @@ describe("cc-smart-dev-kit doctor", () => {
     const result = run(["doctor", "--verbose"]);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toContain(
-      "✗ cannot read the version in ~/.claude/plugins/marketplaces/cc-smart-dev-kit/plugin/.claude-plugin/plugin.json\n" +
-        "    Fix: claude plugin marketplace update cc-smart-dev-kit\n",
+      nativeHomePaths(
+        "✗ cannot read the version in ~/.claude/plugins/marketplaces/cc-smart-dev-kit/plugin/.claude-plugin/plugin.json\n",
+      ) + "    Fix: claude plugin marketplace update cc-smart-dev-kit\n",
     );
   });
 
@@ -1699,8 +1770,9 @@ describe("cc-smart-dev-kit doctor", () => {
     settings.env = { DISABLE_UPDATES: "true" };
     writeFileSync(settingsFile, JSON.stringify(settings));
     expect(run(["doctor", "--verbose"], { DISABLE_AUTOUPDATER: "0" }).stdout).toContain(
-      "✗ plugin updates are switched off: DISABLE_UPDATES (in the env of ~/.claude/settings.json) is set, so the background update skips them too\n" +
-        "    Fix: set FORCE_AUTOUPDATE_PLUGINS=1 as well, or remove DISABLE_UPDATES\n",
+      nativeHomePaths(
+        "✗ plugin updates are switched off: DISABLE_UPDATES (in the env of ~/.claude/settings.json) is set, so the background update skips them too\n",
+      ) + "    Fix: set FORCE_AUTOUPDATE_PLUGINS=1 as well, or remove DISABLE_UPDATES\n",
     );
   });
 
@@ -1713,7 +1785,9 @@ describe("cc-smart-dev-kit doctor", () => {
     installLauncher(binDir, { stateDir, bunPath: otherBun });
     const result = run(["doctor", "--verbose"]);
     expect(result.stdout).toContain(
-      `✓ the launcher ~/.local/bin/cc-smart-dev-kit runs cc-smart-dev-kit ${VERSION}\n`,
+      nativeHomePaths(
+        `✓ the launcher ~/.local/bin/cc-smart-dev-kit runs cc-smart-dev-kit ${VERSION}\n`,
+      ),
     );
   });
 
@@ -1734,7 +1808,9 @@ describe("cc-smart-dev-kit doctor", () => {
     run(["setup"]);
     writeFileSync(launcher, `${readFileSync(launcher, "utf8")}# edited\n`);
     expect(run(["doctor", "--verbose"]).stdout).toContain(
-      "✗ the launcher ~/.local/bin/cc-smart-dev-kit is out of date\n    Fix: cc-smart-dev-kit setup\n",
+      nativeHomePaths(
+        "✗ the launcher ~/.local/bin/cc-smart-dev-kit is out of date\n    Fix: cc-smart-dev-kit setup\n",
+      ),
     );
   });
 
@@ -1742,7 +1818,9 @@ describe("cc-smart-dev-kit doctor", () => {
     const { run } = setup();
     const result = run(["doctor", "--verbose"]);
     expect(result.exitCode).toBe(1);
-    expect(result.stdout).toContain("✗ no launcher at ~/.local/bin/cc-smart-dev-kit");
+    expect(result.stdout).toContain(
+      nativeHomePaths("✗ no launcher at ~/.local/bin/cc-smart-dev-kit"),
+    );
     expect(result.stdout).toContain(
       "✓ Claude Code's own plugin auto-update is off: cc-smart-dev-kit's own check updates the plugin\n",
     );
@@ -1766,7 +1844,9 @@ describe("cc-smart-dev-kit doctor", () => {
       const result = run(["doctor", "--verbose"]);
       expect(result.exitCode).toBe(1);
       expect(result.stdout).toContain(
-        `✗ Claude Code's own plugin auto-update is on (${KEY} is true in ~/.claude/settings.json, set by an older setup): ${RISK}\n    Fix: cc-smart-dev-kit setup\n`,
+        nativeHomePaths(
+          `✗ Claude Code's own plugin auto-update is on (${KEY} is true in ~/.claude/settings.json, set by an older setup): ${RISK}\n    Fix: cc-smart-dev-kit setup\n`,
+        ),
       );
     });
 
@@ -1777,7 +1857,9 @@ describe("cc-smart-dev-kit doctor", () => {
       writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
       const result = run(["doctor", "--verbose"]);
       expect(result.stdout).toContain(
-        `✗ Claude Code's own plugin auto-update is on (${KEY} is true in ~/.claude/settings.json, not set by cc-smart-dev-kit): ${RISK}\n    Fix: remove that key from ~/.claude/settings.json by hand, then run: cc-smart-dev-kit setup\n`,
+        nativeHomePaths(
+          `✗ Claude Code's own plugin auto-update is on (${KEY} is true in ~/.claude/settings.json, not set by cc-smart-dev-kit): ${RISK}\n    Fix: remove that key from ~/.claude/settings.json by hand, then run: cc-smart-dev-kit setup\n`,
+        ),
       );
     });
 
@@ -1789,7 +1871,9 @@ describe("cc-smart-dev-kit doctor", () => {
       writeFileSync(known, JSON.stringify(record));
       const result = run(["doctor", "--verbose"]);
       expect(result.stdout).toContain(
-        `✗ Claude Code's own plugin auto-update is on (its own record, ~/.claude/plugins/known_marketplaces.json, says so): ${RISK}\n    Fix: cc-smart-dev-kit setup\n`,
+        nativeHomePaths(
+          `✗ Claude Code's own plugin auto-update is on (its own record, ~/.claude/plugins/known_marketplaces.json, says so): ${RISK}\n    Fix: cc-smart-dev-kit setup\n`,
+        ),
       );
     });
 
@@ -1863,7 +1947,9 @@ describe("cc-smart-dev-kit doctor", () => {
     const result = run(["doctor", "--verbose"]);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toContain(
-      "✗ the old plugin cc@cc-agentic (before 0.2.0) left the plugin enabled, its launcher ~/.local/bin/cc-agentic, extraKnownMarketplaces.cc-agentic in ~/.claude/settings.json\n" +
+      nativeHomePaths(
+        "✗ the old plugin cc@cc-agentic (before 0.2.0) left the plugin enabled, its launcher ~/.local/bin/cc-agentic, extraKnownMarketplaces.cc-agentic in ~/.claude/settings.json\n",
+      ) +
         "    Fix: run `cc-agentic restore` first, then `claude plugin uninstall cc@cc-agentic`, then `claude plugin marketplace remove cc-agentic`\n",
     );
   });
@@ -1891,8 +1977,12 @@ describe("cc-smart-dev-kit doctor", () => {
     const result = run(["doctor", "--verbose"]);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toContain(
-      "✗ the old plugin cc@cc-agentic (before 0.2.0) left the plugin installed, its launcher ~/.local/bin/cc-agentic, the cc-agentic marketplace\n" +
-        '    Fix: its launcher cannot run, so remove by hand ~/.local/bin/cc-agentic and "cc-agentic" under extraKnownMarketplaces in ~/.claude/settings.json; then run `claude plugin uninstall cc@cc-agentic`, then `claude plugin marketplace remove cc-agentic`\n',
+      nativeHomePaths(
+        "✗ the old plugin cc@cc-agentic (before 0.2.0) left the plugin installed, its launcher ~/.local/bin/cc-agentic, the cc-agentic marketplace\n",
+      ) +
+        nativeHomePaths(
+          '    Fix: its launcher cannot run, so remove by hand ~/.local/bin/cc-agentic and "cc-agentic" under extraKnownMarketplaces in ~/.claude/settings.json; then run `claude plugin uninstall cc@cc-agentic`, then `claude plugin marketplace remove cc-agentic`\n',
+        ),
     );
   });
 
@@ -1935,7 +2025,9 @@ describe("cc-smart-dev-kit doctor: the instructions", () => {
   test("never installed: ✗ with the setup command", () => {
     const { run } = setup();
     expect(instructionLines(run(["doctor", "--verbose"]).stdout)).toEqual([
-      "✗ the instructions are not installed in ~/.claude/cc-smart-dev-kit/instructions/",
+      nativeHomePaths(
+        "✗ the instructions are not installed in ~/.claude/cc-smart-dev-kit/instructions/",
+      ),
       "Fix: cc-smart-dev-kit setup",
     ]);
   });
@@ -1946,7 +2038,9 @@ describe("cc-smart-dev-kit doctor: the instructions", () => {
     writeFileSync(join(stateDir, "instructions", "core.md"), "# Edited by hand\n");
     const result = run(["doctor", "--verbose"]);
     expect(instructionLines(result.stdout)).toEqual([
-      "✗ the instructions copy ~/.claude/cc-smart-dev-kit/instructions/ is not this plugin version's (core.md differs)",
+      nativeHomePaths(
+        "✗ the instructions copy ~/.claude/cc-smart-dev-kit/instructions/ is not this plugin version's (core.md differs)",
+      ),
       "Fix: cc-smart-dev-kit setup",
     ]);
     expect(result.exitCode).toBe(1);
@@ -1959,7 +2053,9 @@ describe("cc-smart-dev-kit doctor: the instructions", () => {
     writeFileSync(join(stateDir, "instructions", "core.md"), "# Edited by hand\n");
     const result = run(["doctor", "--verbose"]);
     expect(instructionLines(result.stdout)).toEqual([
-      "✗ the instructions copy ~/.claude/cc-smart-dev-kit/instructions/ is not this plugin version's (written by 0.0.1; core.md differs)",
+      nativeHomePaths(
+        "✗ the instructions copy ~/.claude/cc-smart-dev-kit/instructions/ is not this plugin version's (written by 0.0.1; core.md differs)",
+      ),
       "Fix: cc-smart-dev-kit setup",
     ]);
     expect(result.exitCode).toBe(1);
@@ -1972,7 +2068,9 @@ describe("cc-smart-dev-kit doctor: the instructions", () => {
     run(["setup"]);
     writeFileSync(versionStampFile(stateDir), "0.0.1\n");
     expect(instructionLines(run(["doctor", "--verbose"]).stdout)).toEqual([
-      "✓ the instructions copy ~/.claude/cc-smart-dev-kit/instructions/ is this version's (its stamp says 0.0.1 until the next session start or cc-smart-dev-kit setup), and ~/.claude/CLAUDE.md imports it",
+      nativeHomePaths(
+        "✓ the instructions copy ~/.claude/cc-smart-dev-kit/instructions/ is this version's (its stamp says 0.0.1 until the next session start or cc-smart-dev-kit setup), and ~/.claude/CLAUDE.md imports it",
+      ),
     ]);
   });
 
@@ -1981,7 +2079,9 @@ describe("cc-smart-dev-kit doctor: the instructions", () => {
     run(["setup"]);
     writeFileSync(join(configDir, "CLAUDE.md"), "# Mine\n");
     expect(instructionLines(run(["doctor", "--verbose"]).stdout)).toEqual([
-      "✗ ~/.claude/CLAUDE.md does not import the instructions (its cc-smart-dev-kit block is missing or changed)",
+      nativeHomePaths(
+        "✗ ~/.claude/CLAUDE.md does not import the instructions (its cc-smart-dev-kit block is missing or changed)",
+      ),
       "Fix: cc-smart-dev-kit setup",
     ]);
   });
@@ -2024,7 +2124,7 @@ describe("cc-smart-dev-kit doctor: a project's imports of cc-smart-dev-kit files
     );
     const result = run(["doctor", "--verbose"], {}, cwd);
     expect(projectLines(result.stdout)).toEqual([
-      "✗ ~/my-app/.claude/CLAUDE.md imports ~/.claude/cc-smart-dev-kit/instructions/optin/worktrees.md, which is missing: it loads nothing",
+      `✗ ${nativePath("~/my-app/.claude/CLAUDE.md")} imports ~/.claude/cc-smart-dev-kit/instructions/optin/worktrees.md, which is missing: it loads nothing`,
       "Fix: cc-smart-dev-kit setup",
     ]);
     expect(result.exitCode).toBe(1);
@@ -2036,7 +2136,7 @@ describe("cc-smart-dev-kit doctor: a project's imports of cc-smart-dev-kit files
     const cwd = project(home, "@~/.claude/cc-smart-dev-kit/instructions/optin/worktrees.md\n");
     const result = run(["doctor", "--verbose"], {}, cwd);
     expect(projectLines(result.stdout)).toEqual([
-      "· ~/my-app/CLAUDE.md imports ~/.claude/cc-smart-dev-kit/instructions/optin/worktrees.md, which is missing: it loads nothing while the instructions are left out here. To add them: cc-smart-dev-kit setup --instructions",
+      `· ${nativePath("~/my-app/CLAUDE.md")} imports ~/.claude/cc-smart-dev-kit/instructions/optin/worktrees.md, which is missing: it loads nothing while the instructions are left out here. To add them: cc-smart-dev-kit setup --instructions`,
     ]);
     expect(result.exitCode).toBe(0);
   });
@@ -2083,20 +2183,24 @@ describe("cc-smart-dev-kit setup: the companion plugin", () => {
         SETUP_HEADING,
         [
           "✓ The command           2 changes",
-          "  + ~/.local/bin/cc-smart-dev-kit: launcher created",
-          "  + ~/.local/share/cc-smart-dev-kit/git-hooks: git hooks folder created",
+          nativeHomePaths("  + ~/.local/bin/cc-smart-dev-kit: launcher created"),
+          nativeHomePaths(
+            "  + ~/.local/share/cc-smart-dev-kit/git-hooks: git hooks folder created",
+          ),
           "✓ Claude Code settings  13 changes, 3 notes",
-          '  ~ ~/.claude/settings.json: plansDirectory: (none) -> ".claude/plans"',
-          '  ~ ~/.claude/settings.json: extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: (none) -> false',
-          "  ~ ~/.claude/settings.json: remoteControlAtStartup: (none) -> true",
+          nativeHomePaths('  ~ ~/.claude/settings.json: plansDirectory: (none) -> ".claude/plans"'),
+          nativeHomePaths(
+            '  ~ ~/.claude/settings.json: extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: (none) -> false',
+          ),
+          nativeHomePaths("  ~ ~/.claude/settings.json: remoteControlAtStartup: (none) -> true"),
           ...WATCHDOG_LINES,
           SUBAGENT_CAP_LINE,
           AUTO_MEMORY_LINE,
-          '  ~ ~/.claude/settings.json: task permission added "TaskCreate"',
-          '  ~ ~/.claude/settings.json: task permission added "TaskUpdate"',
-          '  ~ ~/.claude/settings.json: task permission added "TaskList"',
-          '  ~ ~/.claude/settings.json: task permission added "TaskGet"',
-          '  ~ ~/.claude/settings.json: task permission added "TodoWrite"',
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TaskCreate"'),
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TaskUpdate"'),
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TaskList"'),
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TaskGet"'),
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TodoWrite"'),
           WATCHDOG_ON_NOTE,
           SUBAGENT_CAP_NOTE,
           AUTO_MEMORY_NOTE,
@@ -2189,20 +2293,24 @@ describe("cc-smart-dev-kit setup: the companion plugin", () => {
         SETUP_HEADING,
         [
           "✓ The command           2 changes",
-          "  + ~/.local/bin/cc-smart-dev-kit: launcher created",
-          "  + ~/.local/share/cc-smart-dev-kit/git-hooks: git hooks folder created",
+          nativeHomePaths("  + ~/.local/bin/cc-smart-dev-kit: launcher created"),
+          nativeHomePaths(
+            "  + ~/.local/share/cc-smart-dev-kit/git-hooks: git hooks folder created",
+          ),
           "✓ Claude Code settings  13 changes, 3 notes",
-          '  ~ ~/.claude/settings.json: plansDirectory: (none) -> ".claude/plans"',
-          '  ~ ~/.claude/settings.json: extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: (none) -> false',
-          "  ~ ~/.claude/settings.json: remoteControlAtStartup: (none) -> true",
+          nativeHomePaths('  ~ ~/.claude/settings.json: plansDirectory: (none) -> ".claude/plans"'),
+          nativeHomePaths(
+            '  ~ ~/.claude/settings.json: extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate: (none) -> false',
+          ),
+          nativeHomePaths("  ~ ~/.claude/settings.json: remoteControlAtStartup: (none) -> true"),
           ...WATCHDOG_LINES,
           SUBAGENT_CAP_LINE,
           AUTO_MEMORY_LINE,
-          '  ~ ~/.claude/settings.json: task permission added "TaskCreate"',
-          '  ~ ~/.claude/settings.json: task permission added "TaskUpdate"',
-          '  ~ ~/.claude/settings.json: task permission added "TaskList"',
-          '  ~ ~/.claude/settings.json: task permission added "TaskGet"',
-          '  ~ ~/.claude/settings.json: task permission added "TodoWrite"',
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TaskCreate"'),
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TaskUpdate"'),
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TaskList"'),
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TaskGet"'),
+          nativeHomePaths('  ~ ~/.claude/settings.json: task permission added "TodoWrite"'),
           WATCHDOG_ON_NOTE,
           SUBAGENT_CAP_NOTE,
           AUTO_MEMORY_NOTE,
@@ -2321,7 +2429,7 @@ describe("the companion plugins against a version range", () => {
 
 describe("cc-smart-dev-kit and what an older setup left in claude-mem's settings", () => {
   const WORK_STATE = "CLAUDE_MEM_WORK_STATE_ENABLED";
-  const SHORT = "~/.claude-mem/settings.json";
+  const SHORT = nativeHomePaths("~/.claude-mem/settings.json");
 
   /** What 6.x setup left in claude-mem's settings: one key it wrote, owned. */
   function olderSetup(home: string, stateDir: string): string {
@@ -2397,7 +2505,9 @@ describe("cc-smart-dev-kit setup: the auto-mode block", () => {
         [
           SETUP_HEADING,
           "",
-          `Auto mode: trust rules from ${repo}/.claude/cc-smart-dev-kit.json ("autoMode"), for autoMode.environment in ~/.claude/settings.json:`,
+          nativeHomePaths(
+            `Auto mode: trust rules from ${repo}/.claude/cc-smart-dev-kit.json ("autoMode"), for autoMode.environment in ~/.claude/settings.json:`,
+          ),
           '  + "$defaults"',
           `  + ${JSON.stringify(RULE)}`,
           "",
@@ -2423,8 +2533,10 @@ describe("cc-smart-dev-kit setup: the auto-mode block", () => {
     expect(result.stdout).toContain(
       [
         "! Projects              2 to change, 1 warning",
-        '  ~ ~/.claude/settings.json: autoMode.environment: added "$defaults"',
-        `  ~ ~/.claude/settings.json: autoMode.environment: added ${JSON.stringify(RULE)}`,
+        nativeHomePaths('  ~ ~/.claude/settings.json: autoMode.environment: added "$defaults"'),
+        nativeHomePaths(
+          `  ~ ~/.claude/settings.json: autoMode.environment: added ${JSON.stringify(RULE)}`,
+        ),
         "  ! auto-mode entries left out: they are trust rules, so setup asks first, on a terminal",
         "    Fix: run cc-smart-dev-kit setup in a terminal",
         "",
@@ -2447,7 +2559,9 @@ describe("cc-smart-dev-kit setup: the auto-mode block", () => {
       const { launcher, run } = setup({ fakeGit: false });
       const result = run(["setup"], GIT_ENV, repo);
       expect(result.exitCode).toBe(0);
-      expect(result.stdout).toContain("+ ~/.local/bin/cc-smart-dev-kit: launcher created\n");
+      expect(result.stdout).toContain(
+        nativeHomePaths("+ ~/.local/bin/cc-smart-dev-kit: launcher created\n"),
+      );
       expect(result.stdout).toContain(
         `! auto-mode entries left out: ${reason(`${repo}/.claude/cc-smart-dev-kit.json`)}`,
       );
@@ -2724,7 +2838,7 @@ describe("cc-smart-dev-kit setup --statusline, statusline and usage", () => {
     expect(result.stderr).toBe("");
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain(
-      '~ ~/.claude/settings.json: statusLine: (none) -> {"command":"',
+      nativeHomePaths('~ ~/.claude/settings.json: statusLine: (none) -> {"command":"'),
     );
     const line = readJson(settingsFile).statusLine;
     expect(line.type).toBe("command");
@@ -2906,7 +3020,9 @@ describe("cc-smart-dev-kit setup --statusline, statusline and usage", () => {
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toBe(
       [
-        "Claude Code replies in the last 1 h, main sessions and subagents apart, from ~/.claude/projects (read only; no message text)",
+        nativeHomePaths(
+          "Claude Code replies in the last 1 h, main sessions and subagents apart, from ~/.claude/projects (read only; no message text)",
+        ),
         "",
         "/home/user/my-app  session session-",
         "  main session, replies by model: none in the window",
@@ -3074,9 +3190,11 @@ describe("D56: setup turns Claude Code's retry watchdog on by default", () => {
   const CAP = "CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS";
   /** The key setup writes beside them on every machine: Claude Code's subagent cap. */
   const TODO = SUBAGENT_CAP_ENV;
-  const ON_LINE = `  ~ ~/.claude/settings.json: env.${WATCHDOG}: (none) -> "1"`;
-  const RECHECK_LINE = `  ~ ~/.claude/settings.json: env.${RECHECK}: (none) -> "300000"`;
-  const CAP_LINE = `  ~ ~/.claude/settings.json: env.${CAP}: (none) -> "86400000"`;
+  const ON_LINE = nativeHomePaths(`  ~ ~/.claude/settings.json: env.${WATCHDOG}: (none) -> "1"`);
+  const RECHECK_LINE = nativeHomePaths(
+    `  ~ ~/.claude/settings.json: env.${RECHECK}: (none) -> "300000"`,
+  );
+  const CAP_LINE = nativeHomePaths(`  ~ ~/.claude/settings.json: env.${CAP}: (none) -> "86400000"`);
   const ALL_ON = { ...TODO, [WATCHDOG]: "1", [RECHECK]: "300000", [CAP]: "86400000" };
   const ON_NOTE =
     '  · retry watchdog: on, so every Claude session on this machine waits and retries at a limit instead of failing ("Retrying in …"; Esc cancels); a limit that resets more than 24 hours away ends the wait; a `claude -p` script can wait until a model answers; to turn it off: cc-smart-dev-kit setup --no-retry-watchdog\n';
@@ -3345,7 +3463,9 @@ describe("D56: setup turns Claude Code's retry watchdog on by default", () => {
     const same = run(["setup", "--retry-watchdog"]);
     expect(same.exitCode).toBe(0);
     expect(same.stdout).toContain(
-      `  · ~/.claude/settings.json: env.${WATCHDOG}: already set by someone else; left alone\n`,
+      nativeHomePaths(
+        `  · ~/.claude/settings.json: env.${WATCHDOG}: already set by someone else; left alone\n`,
+      ),
     );
     expect(same.stdout).toContain(RECHECK_LINE);
     expect(same.stdout).toContain(CAP_LINE);
@@ -3402,9 +3522,15 @@ describe("D56: setup turns Claude Code's retry watchdog on by default", () => {
     expect(run(["setup"]).exitCode).toBe(0);
     const off = run(["setup", "--no-retry-watchdog"]);
     expect(off.exitCode).toBe(0);
-    expect(off.stdout).toContain(`~ ~/.claude/settings.json: env.${WATCHDOG}: "1" -> (none)\n`);
-    expect(off.stdout).toContain(`~ ~/.claude/settings.json: env.${RECHECK}: "300000" -> (none)\n`);
-    expect(off.stdout).toContain(`~ ~/.claude/settings.json: env.${CAP}: "86400000" -> (none)\n`);
+    expect(off.stdout).toContain(
+      nativeHomePaths(`~ ~/.claude/settings.json: env.${WATCHDOG}: "1" -> (none)\n`),
+    );
+    expect(off.stdout).toContain(
+      nativeHomePaths(`~ ~/.claude/settings.json: env.${RECHECK}: "300000" -> (none)\n`),
+    );
+    expect(off.stdout).toContain(
+      nativeHomePaths(`~ ~/.claude/settings.json: env.${CAP}: "86400000" -> (none)\n`),
+    );
     expect(readJson(settingsFile).env).toEqual(TODO);
     expect(readFileSync(retryWatchdogDeclinedFile(stateDir), "utf8")).toBe("no\n");
     // The "no" holds for a plain setup, which says so in one · line.
@@ -3468,12 +3594,14 @@ describe("D56: setup turns Claude Code's retry watchdog on by default", () => {
     expect(run(["restore", "--yes"]).exitCode).toBe(0);
     setEnv(settingsFile, { [WATCHDOG]: "1" });
     expect(line(run(["doctor", "--verbose"]).stdout)).toEqual([
-      `· retry watchdog: on (your own ${WATCHDOG} in ~/.claude/settings.json)`,
+      nativeHomePaths(`· retry watchdog: on (your own ${WATCHDOG} in ~/.claude/settings.json)`),
     ]);
 
     setEnv(settingsFile, { [WATCHDOG]: "0" });
     expect(line(run(["doctor", "--verbose"]).stdout)).toEqual([
-      `· retry watchdog: off (your own ${WATCHDOG} in ~/.claude/settings.json leaves it off; change it by hand to turn it on)`,
+      nativeHomePaths(
+        `· retry watchdog: off (your own ${WATCHDOG} in ~/.claude/settings.json leaves it off; change it by hand to turn it on)`,
+      ),
     ]);
   });
 });
@@ -3532,16 +3660,23 @@ describe("cc-smart-dev-kit setup: the MCP servers", () => {
     mkdirSync(where.recordDir, { recursive: true });
     writeFileSync(join(where.recordDir, "11111111-2222-3333-4444-555555555555.txt"), "unknown");
 
-    const owed =
-      '✗ Serena is retired in 0.6.0, and setup has not taken back the "serena" MCP server it registered, Serena\'s context ~/.local/share/cc-smart-dev-kit/serena/contexts/worktree.yml, the serena-root records in ~/.claude/cc-smart-dev-kit/serena-root/ yet\n    Fix: cc-smart-dev-kit setup\n';
+    const owed = nativeHomePaths(
+      '✗ Serena is retired in 0.6.0, and setup has not taken back the "serena" MCP server it registered, Serena\'s context ~/.local/share/cc-smart-dev-kit/serena/contexts/worktree.yml, the serena-root records in ~/.claude/cc-smart-dev-kit/serena-root/ yet\n    Fix: cc-smart-dev-kit setup\n',
+    );
     const before = run(["doctor", "--verbose"]);
     expect(before.exitCode).toBe(1);
     expect(before.stdout).toContain(owed);
 
     const removed = [
-      "  - ~/.local/share/cc-smart-dev-kit/serena/contexts/worktree.yml: removed (Serena's context; Serena is retired in 0.6.0)",
-      "  - ~/.local/share/cc-smart-dev-kit/serena/: removed (Serena's folder, empty now)",
-      "  - ~/.claude/cc-smart-dev-kit/serena-root/: removed (the serena-root hook's records; Serena is retired in 0.6.0)",
+      nativeHomePaths(
+        "  - ~/.local/share/cc-smart-dev-kit/serena/contexts/worktree.yml: removed (Serena's context; Serena is retired in 0.6.0)",
+      ),
+      nativeHomePaths(
+        "  - ~/.local/share/cc-smart-dev-kit/serena/: removed (Serena's folder, empty now)",
+      ),
+      nativeHomePaths(
+        "  - ~/.claude/cc-smart-dev-kit/serena-root/: removed (the serena-root hook's records; Serena is retired in 0.6.0)",
+      ),
     ];
     // A dry run shows each step, and changes nothing.
     const dry = run(["setup", "--dry-run"]);
@@ -3720,7 +3855,9 @@ describe("cc-smart-dev-kit setup: the MCP servers", () => {
     );
     // The line names the file, never the value.
     expect(result.stdout).toContain(
-      "+ ~/.claude/cc-smart-dev-kit/tavily.key: the Tavily key (a secret, mode 600)",
+      nativeHomePaths(
+        "+ ~/.claude/cc-smart-dev-kit/tavily.key: the Tavily key (a secret, mode 600)",
+      ),
     );
     expect(`${result.stdout}${result.stderr}`).not.toContain("tvly-stdin-secret");
     // A later plain setup keeps it: the key file is where the key comes from now.
@@ -3768,7 +3905,7 @@ describe("cc-smart-dev-kit setup: the MCP servers", () => {
     const again = run(["setup"], { TAVILY_API_KEY: "tvly-from-environment" });
     expect(again.exitCode).toBe(0);
     expect(again.stdout).toContain(
-      "~ ~/.claude/settings.json: env.TAVILY_API_KEY: (a secret) -> (none)",
+      nativeHomePaths("~ ~/.claude/settings.json: env.TAVILY_API_KEY: (a secret) -> (none)"),
     );
     expect(`${again.stdout}${again.stderr}`).not.toContain("tvly-file-secret");
     expect(readJson(join(home, ".claude", "settings.json")).env?.TAVILY_API_KEY).toBeUndefined();
@@ -3873,8 +4010,12 @@ describe("cc-smart-dev-kit on Windows: the launcher, Git Bash, and what doctor s
     const { binDir, run } = setup();
     const result = run(["setup"], windowsHost());
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain("+ ~/.local/bin/cc-smart-dev-kit: launcher created");
-    expect(result.stdout).toContain("+ ~/.local/bin/cc-smart-dev-kit.cmd: launcher created");
+    expect(result.stdout).toContain(
+      nativeHomePaths("+ ~/.local/bin/cc-smart-dev-kit: launcher created"),
+    );
+    expect(result.stdout).toContain(
+      nativeHomePaths("+ ~/.local/bin/cc-smart-dev-kit.cmd: launcher created"),
+    );
     const cmd = join(binDir, "cc-smart-dev-kit.cmd");
     expect(existsSync(cmd)).toBe(true);
     // It bakes the bun that ran setup, and runs the installed cli.js.
@@ -3908,7 +4049,9 @@ describe("cc-smart-dev-kit on Windows: the launcher, Git Bash, and what doctor s
     expect(existsSync(cmd)).toBe(true);
     const result = run(["restore"]);
     expect(result.stdout).toContain(
-      "- ~/.local/bin/cc-smart-dev-kit.cmd: removed (cc-smart-dev-kit had created it)",
+      nativeHomePaths(
+        "- ~/.local/bin/cc-smart-dev-kit.cmd: removed (cc-smart-dev-kit had created it)",
+      ),
     );
     expect(existsSync(cmd)).toBe(false);
     expect(existsSync(join(binDir, "cc-smart-dev-kit"))).toBe(false);
@@ -3932,11 +4075,15 @@ describe("cc-smart-dev-kit on Windows: the launcher, Git Bash, and what doctor s
     const result = run(["doctor", "--verbose"], windowsHost());
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toContain(
-      "✗ no Windows launcher at ~/.local/bin/cc-smart-dev-kit.cmd, so cmd and PowerShell cannot run cc-smart-dev-kit (Git Bash runs ~/.local/bin/cc-smart-dev-kit)\n    Fix: cc-smart-dev-kit setup",
+      nativeHomePaths(
+        "✗ no Windows launcher at ~/.local/bin/cc-smart-dev-kit.cmd, so cmd and PowerShell cannot run cc-smart-dev-kit (Git Bash runs ~/.local/bin/cc-smart-dev-kit)\n    Fix: cc-smart-dev-kit setup",
+      ),
     );
     // The sh launcher is still checked, and is in place: Git Bash runs it.
     expect(result.stdout).toContain(
-      "✓ the launcher ~/.local/bin/cc-smart-dev-kit is in place (Git Bash runs it)",
+      nativeHomePaths(
+        "✓ the launcher ~/.local/bin/cc-smart-dev-kit is in place (Git Bash runs it)",
+      ),
     );
     expect(result.stdout).toContain("✗ Git Bash was not found");
     expect(result.stdout).toContain(
@@ -3950,7 +4097,9 @@ describe("cc-smart-dev-kit on Windows: the launcher, Git Bash, and what doctor s
     const { run } = setup();
     const result = run(["doctor", "--verbose"], windowsHost());
     expect(result.stdout).toContain(
-      "✗ no launcher at ~/.local/bin/cc-smart-dev-kit\n    Fix: cc-smart-dev-kit setup",
+      nativeHomePaths(
+        "✗ no launcher at ~/.local/bin/cc-smart-dev-kit\n    Fix: cc-smart-dev-kit setup",
+      ),
     );
   });
 
@@ -3979,7 +4128,9 @@ describe("cc-smart-dev-kit on Windows: the launcher, Git Bash, and what doctor s
     chmodSync(join(binDir, "cc-smart-dev-kit"), 0o755);
     const result = run(["doctor", "--verbose"], windowsHost());
     expect(result.stdout).toContain(
-      "✓ the launcher ~/.local/bin/cc-smart-dev-kit is in place (Git Bash runs it)",
+      nativeHomePaths(
+        "✓ the launcher ~/.local/bin/cc-smart-dev-kit is in place (Git Bash runs it)",
+      ),
     );
     expect(result.stdout).not.toContain("missing or not executable");
   });
@@ -4000,10 +4151,12 @@ describe("cc-smart-dev-kit on Windows: the launcher, Git Bash, and what doctor s
     run(["setup"], windowsHost());
     const result = run(["doctor", "--verbose"], windowsHost({ CLAUDE_CODE_GIT_BASH_PATH: bash }));
     expect(result.stdout).toContain(
-      "✓ the launcher ~/.local/bin/cc-smart-dev-kit is in place (Git Bash runs it)",
+      nativeHomePaths(
+        "✓ the launcher ~/.local/bin/cc-smart-dev-kit is in place (Git Bash runs it)",
+      ),
     );
     expect(result.stdout).toContain(
-      `✓ the Windows launcher ~/.local/bin/cc-smart-dev-kit.cmd runs ${VERSION}`,
+      nativeHomePaths(`✓ the Windows launcher ~/.local/bin/cc-smart-dev-kit.cmd runs ${VERSION}`),
     );
     expect(result.stdout).toContain(
       `✓ Git Bash is at ${bash}, which the hooks and the Bash tool run through`,
