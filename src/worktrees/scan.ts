@@ -528,9 +528,9 @@ function staleClaudeLock(listed: ListedWorktree, look: MachineLook): boolean {
 
 /**
  * The lock's process is proved gone: its pid does not run, or another process has it. A lock
- * another system wrote proves neither (`writtenElsewhere`). On Linux
- * a session's lock also needs its numeric start; agents also allow a dead pid alone. Windows
- * locks record no start, so a session's there is proved like an agent's (`lockerIs`).
+ * another system wrote proves neither (`writtenElsewhere`). On Linux a session's lock also needs
+ * its numeric start; agents also allow a dead pid alone. Windows locks record no start, so a
+ * session's there is proved like an agent's (`lockerIs`).
  */
 function lockerGone(listed: ListedWorktree, look: MachineLook): boolean {
   const lock = parseClaudeLock(listed.lockReason ?? "");

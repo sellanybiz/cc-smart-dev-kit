@@ -86,9 +86,9 @@ const CLOCK_SLACK_MS = 2_000;
 
 /**
  * Is the process running at the lock's pid the one that wrote the lock? Null when it cannot
- * be told, as for a lock another system wrote. A lock that records its start is compared with it (`/proc` ticks, or a Windows
- * creation time). Claude Code records none on Windows: there a process that started after the
- * lock file was written only took the pid.
+ * be told, as for a lock another system wrote. A lock that records its start is compared with
+ * it (`/proc` ticks, or a Windows creation time). Claude Code records none on Windows: there a
+ * process that started after the lock file was written only took the pid.
  */
 export function lockerIs(
   lock: ClaudeLock,
