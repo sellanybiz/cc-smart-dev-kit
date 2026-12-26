@@ -8398,8 +8398,7 @@ describe("profiles: the /p/<profile> path (D29)", () => {
 describe("a state file Windows holds open", () => {
   const ok = () => new Response("{}", { status: 200 });
   const refused = () => Object.assign(new Error("EPERM: rename"), { code: "EPERM" });
-  const request = () =>
-    clientRequest({ body: JSON.stringify(message("claude-sonnet-5-5")) });
+  const request = () => clientRequest({ body: JSON.stringify(message("claude-sonnet-5-5")) });
 
   it("is written again by a timer, with no failure line", async () => {
     let tries = 0;

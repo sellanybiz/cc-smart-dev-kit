@@ -100,7 +100,9 @@ test("on Windows a refused process counts as gone, unless it is a program that c
 test("on Windows, where nothing can be asked, only a holder written before this boot is gone", () => {
   const holder = { pid: 300, procStart: WINDOWS_START };
   expect(processGone({ ...holder, at: beforeBoot() }, unreadable(null))).toBe(true);
-  expect(processGone({ ...holder, procStart: null, at: beforeBoot() }, unreadable(null))).toBe(true);
+  expect(processGone({ ...holder, procStart: null, at: beforeBoot() }, unreadable(null))).toBe(
+    true,
+  );
   // A running session wrote its record since the boot, so it stays.
   expect(processGone({ ...holder, at: sinceBoot() }, unreadable(null))).toBe(false);
   // A claim carries no time: unknown.
@@ -112,9 +114,9 @@ test("on Windows, where nothing can be asked, only a holder written before this 
       { ...unreadable(null), platform: "linux", readStat: () => null },
     ),
   ).toBe(false);
-  expect(processGone({ ...holder, at: beforeBoot() }, { ...unreadable(null), platform: "darwin" })).toBe(
-    false,
-  );
+  expect(
+    processGone({ ...holder, at: beforeBoot() }, { ...unreadable(null), platform: "darwin" }),
+  ).toBe(false);
 });
 
 test("on Windows a start written in another form proves nothing", () => {
