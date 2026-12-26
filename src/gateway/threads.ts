@@ -69,7 +69,7 @@ export function isThreadTurn(path: string, body: Record<string, unknown>): boole
 }
 
 /** How many threads' models are remembered: the one made longest ago is forgotten first. */
-export const THREAD_MODELS_MAX = 1000;
+const THREAD_MODELS_MAX = 1000;
 
 /** The model that made each thread, by the caller's key for the thread. In memory only. */
 export function threadModels(max: number = THREAD_MODELS_MAX): {
