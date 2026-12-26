@@ -187,7 +187,10 @@ export function gitBash(): string | null {
   return findGitBash(process.env, { exists: existsSync, which: Bun.which }).path;
 }
 
-/** Git Bash's `ps -a`: each of its processes with its parent and its Windows pid, or null. */
+/**
+ * Git Bash's `ps -a`: each of its processes with its parent and its Windows pid. Null when
+ * there is no `ps` to ask, "unknown" when it failed or took too long (a busy machine).
+ */
 function msysProcessList(): string | null {
   const bash = gitBash();
   if (bash === null) return null;
@@ -202,7 +205,7 @@ function msysProcessList(): string | null {
     timeout: PS_TIMEOUT_MS,
     windowsHide: true,
   });
-  return run.status === 0 ? run.stdout.toString() : null;
+  return run.status === 0 ? run.stdout.toString() : "unknown";
 }
 
 /** A row of `ps`: a status letter or none, then PID, PPID, PGID and WINPID. */
@@ -239,7 +242,7 @@ export interface WindowsNesting {
   holderPids: () => Promise<ReadonlySet<number>>;
   /** The Windows parents, from one snapshot; null where kernel32 cannot be asked. */
   parents?: () => ParentReader | null;
-  /** Git Bash's `ps -a`, or null when it cannot be asked. */
+  /** Git Bash's `ps -a`; null when there is none to ask, "unknown" when the look failed. */
   msysList?: () => string | null;
   startTicks?: (pid: number) => string | null;
 }
@@ -248,7 +251,8 @@ export interface WindowsNesting {
  * True when an ancestor of this process holds a heavy-job lease, on Windows. The parent chain
  * comes from kernel32, and when that finds no holder, from Git Bash's process list too
  * (`msysParents`): a wrong "no" would make a job wait for the slot its own parent holds. A parent
- * that cannot be told, or a loop, ends the chain, and the job queues.
+ * that cannot be told, or a loop, ends the chain, and the job queues. "unknown" when the look
+ * itself failed: the waiting job asks again (`nestingOf`, `run.ts`).
  */
 export async function isInsideWindowsJob({
   pid,
@@ -256,14 +260,15 @@ export async function isInsideWindowsJob({
   parents = parentReader,
   msysList = msysProcessList,
   startTicks: ticksOf = startTicks,
-}: WindowsNesting): Promise<boolean> {
+}: WindowsNesting): Promise<boolean | "unknown"> {
   const holders = await holderPids();
   if (holders.size === 0) return false;
   const windowsParent = parents();
-  if (windowsParent === null) return false;
+  if (windowsParent === null) return "unknown";
   const holds = (parentOf: ParentReader) =>
     ancestorsBy(pid, parentOf).some((ancestor) => holders.has(ancestor));
   if (holds(windowsParent)) return true;
   const listing = msysList();
+  if (listing === "unknown") return "unknown";
   return listing !== null && holds(msysParents(listing, windowsParent, ticksOf));
 }

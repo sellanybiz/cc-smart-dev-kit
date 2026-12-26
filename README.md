@@ -2744,10 +2744,12 @@ when removing it can lose nothing and disturb no one:
   read on Linux only: on macOS the command line alone counts, on Windows the file the program was
   started from. A Claude session in the worktree is kept by the rule above, and Windows moves no
   folder a program holds open, so that worktree stays whole;
-- no Docker container, running or stopped, mounts files from inside it (with no Docker, or with its
-  engine switched off, there is none to ask; one that does not answer keeps the worktree);
+- no Docker container, running or stopped, mounts files from inside it (with no Docker installed
+  there is none; a Docker that does not answer, also with its engine switched off, keeps the
+  worktree);
 - on Windows, no folder link in it (a junction, or a disk mounted on a folder) leads out of it. A
-  linked `node_modules` is fine: the link goes, what it points to stays;
+  linked `node_modules` is fine: before git removes the folder, the kit takes every link out of it,
+  and what a link points to stays;
 - the work on it is on `origin/<base>`: every commit by ancestry, every commit under another
   sha (`git cherry` — a rebase or a cherry-pick merge), a merge of the branch into the base
   that changes nothing (`git merge-tree --write-tree` — a squash merge leaves one commit of
@@ -2788,9 +2790,10 @@ main checkout only; `--remove` runs from any checkout except the one that holds 
 `git worktree prune` forgets it.
 
 **A lock is judged too.** A worktree a live Claude session has locked stays, and so does a lock
-whose owner cannot be read. A proved stale Claude lock (its process is gone; on Windows also when
-that process number now belongs to a program that started after the lock was written) is released
-on Linux and Windows, only after the normal safety checks, and a removal that fails puts the lock back. A subagent's
+whose owner cannot be read, and, on Windows, a lock written by another system (WSL, a
+container: it records a start time that is no Windows one). A proved stale Claude lock (its
+process is gone; on Windows also when that process number now belongs to a program that started
+after the lock was written) is released on Linux and Windows, only after the normal safety checks, and a removal that fails puts the lock back. A subagent's
 lock is stale only when Claude Code also marked that agent finished. `--remove` run by the
 session that owns the lock (its `claude` is a parent of the command) may release it, and then
 the session's own MCP servers do not keep the folder. Work merged into a branch another

@@ -218,12 +218,22 @@ The gateway and the heavy-job queue have Windows answers of their own (`windows-
   use and leave half a folder nobody tracks. The line names the programs whose command line holds
   that folder.
   - **Folder links.** A junction or a mounted disk that leads out of the worktree keeps it. Git for
-    Windows leaves junctions behind after `git worktree remove`, so the kit then removes the links
-    and the empty folders, never a file and never what a link points to.
+    Windows before 2.54 empties what a junction points to in `git worktree remove`, so the kit takes
+    every link out before it runs git, those inside `node_modules` too, and never touches what a link
+    points to. A link that cannot be taken out keeps the folder, and git is not run. A symbolic link
+    that git tracks stays for git, which removes it as a link.
+  - **Long paths.** Git for Windows stops at 260 characters: past that it leaves a file out of its
+    listings and cannot delete it. So every git call that judges or removes a worktree runs with
+    `core.longpaths=true`. A deep dependency folder goes with the rest, and a deep file no commit
+    holds keeps the worktree.
+  - **OneDrive.** Its folders are read as ordinary folders, from how Node reads them. This is not
+    tested on a real OneDrive folder.
   - **Locks.** Claude Code writes no start time in its lock there, so the time of the lock file
-    stands in: a process that started more than 2 seconds after it only got the same number.
-  - **Docker.** With its engine off, no container holds a worktree. `docker` may be a `.cmd` file,
-    so the kit passes it no quote.
+    stands in: a process that started more than 2 seconds after it only got the same number. A
+    lock with a start time that is no Windows one was written by another system (WSL, a
+    container): it cannot be judged here, so the worktree stays.
+  - **Docker.** With its engine off, the worktrees stay: a container may mount their files, and
+    only a running engine can say. `docker` may be a `.cmd` file, so the kit passes it no quote.
 - **Ctrl+C**: Windows has no POSIX signals. Pressing Ctrl+C in a console is a console event,
   which Bun maps to `SIGINT` for the process, so the portal's own handler runs there too and
   `cc-smart-dev-kit portal` ends with **130** — the shell's code for "ended by SIGINT", and the

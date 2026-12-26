@@ -341,6 +341,37 @@ describe("folder links inside a worktree", () => {
     expect(readFileSync(join(outside, "keep.txt"), "utf8")).toBe("keep\n");
   });
 
+  test("on Windows a stray whose link cannot be taken out stays, with its files", () => {
+    const { folder, outside } = linkWorld();
+    writeFileSync(join(folder, "src", "left.txt"), "left\n");
+    mkdirSync(join(folder, "node_modules", "pkg"), { recursive: true });
+    const stuck = join(folder, "node_modules", "pkg", "linked");
+    link(outside, stuck);
+    const pass = finishStrays(
+      folder,
+      {
+        base: "main",
+        claudeConfigDir: tempDir("config"),
+        env: cleanGitEnv(),
+        facts: {
+          ...QUIET,
+          mounts: machineFacts.linksLeadingOut,
+          platform: "win32",
+          unlink: () => {
+            throw Object.assign(new Error("refused"), { code: "EPERM" });
+          },
+        },
+      },
+      () => undefined,
+      [{ path: folder, parkedAt: Date.now() + 60_000 }],
+    );
+    expect(pass).toEqual({
+      kept: [{ path: folder, why: `a folder link in it could not be taken out: ${stuck} (EPERM)` }],
+      removed: [],
+    });
+    expect(readFileSync(join(folder, "src", "left.txt"), "utf8")).toBe("left\n");
+  });
+
   test("this machine's own answer is the folder's links on Windows", () => {
     expect(machineFacts.mountPoints("win32")).toBe(machineFacts.linksLeadingOut);
   });

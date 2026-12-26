@@ -33,7 +33,7 @@
  * the move that starts a removal fails and nothing is touched. Only then are the command lines
  * read too, to name who holds it (`commandLinePrograms`).
  */
-import { lstatSync, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import { platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { IGNORE_CASE, isInside, realPath } from "../hooks/git";
@@ -41,6 +41,7 @@ import { procPids } from "../machine/proc";
 import { processListCommand } from "../machine/windows-process";
 import { isInsideOnDisk } from "../path-compare";
 import { programName as shellName } from "../shell/program-name";
+import { entryKind } from "./folder-links";
 
 /** How long one docker command may take. Docker Desktop that is still starting can hang. */
 const DOCKER_TIMEOUT_MS = 5000;
@@ -429,31 +430,19 @@ const docker: DockerCall = (args) => {
 };
 
 /**
- * Docker's own words for "no engine is there": its local pipe or socket is missing, or nothing
- * listens on it. Any other failure may be an engine that runs and did not answer. The first is
- * Docker CLI 28 and newer, the second also older ones on Linux and in WSL, the third older ones
- * on Windows (in Windows' own language: in another it matches nothing, and the worktree stays).
- */
-const NO_ENGINE = [
-  /failed to connect to the docker API at (?:npipe|unix):\/\/\S+; check if the path is correct and if the daemon is running/,
-  /Cannot connect to the Docker daemon at (?:npipe|unix):\/\/\S+\. Is the docker daemon running\?/,
-  /open \/\/\.\/pipe\/\S+: The system cannot find the file specified\./,
-];
-
-/**
  * Every Docker container, running or stopped, with the sources of its bind mounts. A stopped
  * one counts: Docker starts it again by itself, and a source that is gone by then breaks it
  * (a local database stack once lost the files it mounts that way, after the worktree it had
  * been started from was removed).
  *
- * None when Docker is not installed, and when no engine is running (`NO_ENGINE`): then no
- * container uses a file. "unknown" when it does not answer — Docker Desktop still starting —
- * and then nothing may be removed.
+ * None when Docker is not installed. "unknown" when it is installed and does not answer — its
+ * engine off, or Docker Desktop still starting — and then nothing may be removed: an engine
+ * that is off still holds its containers.
  */
 export function dockerMounts(call: DockerCall = docker): "unknown" | ContainerMounts[] {
   const listed = call(["ps", "--all", "--quiet", "--no-trunc"]);
   if (listed === null) return [];
-  if (!listed.ok) return NO_ENGINE.some((words) => words.test(listed.err)) ? [] : "unknown";
+  if (!listed.ok) return "unknown";
   const ids = listed.out.split(/\s+/).filter((id) => id !== "");
   if (ids.length === 0) return [];
   // A container removed between the two calls fails this one: the next run asks again.
@@ -586,15 +575,11 @@ export type Mounts =
   | ((folder: string) => "unknown" | readonly string[]);
 
 /**
- * Is the folder link at `path` one that removing `folder` must not take? On Windows a volume
- * mounted on a folder and a junction are both reparse points. One that Node cannot read as a
- * link is a mounted volume. A junction or a directory link counts when it leads outside, except
- * `node_modules`, the dependency link a removal takes as a link.
+ * Is the folder link at `path` one that removing `folder` must not take? A junction or a
+ * directory link counts when it leads outside, except `node_modules`, the dependency link a
+ * removal takes as a link.
  */
 function leadsOut(path: string, name: string, folder: string): boolean {
-  const stat = lstatSync(path);
-  // A file that is a reparse point (a cloud placeholder) mounts nothing.
-  if (!stat.isSymbolicLink()) return stat.isDirectory();
   if (name === "node_modules") return false;
   try {
     if (statSync(path).isFile()) return false;
@@ -606,9 +591,10 @@ function leadsOut(path: string, name: string, folder: string): boolean {
 }
 
 /**
- * The folder links inside `folder` that keep it (`leadsOut`). No link is ever followed, and a
- * real `node_modules` folder is not read: what it links to are dependencies, and neither git
- * nor the kit's own removal follows a link. "unknown" when a folder cannot be read.
+ * What inside `folder` keeps it: a mounted disk, and the folder links that lead out
+ * (`leadsOut`). No link is ever followed, and a real `node_modules` folder is not read: what it
+ * links to are dependencies, and a removal takes every link out before git runs
+ * (`takeOutLinks`). "unknown" when a folder cannot be read.
  */
 export function linksLeadingOut(folder: string): "unknown" | string[] {
   const found: string[] = [];
@@ -617,9 +603,10 @@ export function linksLeadingOut(folder: string): "unknown" | string[] {
     for (let at = folders.pop(); at !== undefined; at = folders.pop()) {
       for (const entry of readdirSync(at, { withFileTypes: true })) {
         const path = join(at, entry.name);
-        if (entry.isSymbolicLink()) {
-          if (leadsOut(path, entry.name, folder)) found.push(path);
-        } else if (entry.isDirectory() && entry.name !== "node_modules") {
+        const kind = entryKind(path, entry);
+        if (kind === "mount" || (kind === "link" && leadsOut(path, entry.name, folder))) {
+          found.push(path);
+        } else if (kind === "folder" && entry.name !== "node_modules") {
           folders.push(path);
         }
       }

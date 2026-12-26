@@ -28,6 +28,7 @@ import { pathForm } from "../path-compare";
 import { type Checkout, loadProjectConfig, locateCheckout } from "../project/resolve";
 import { shellQuote } from "../shell/quote";
 import { writeFakeProgram } from "../testing/fake-program";
+import { CAN_LINK_FILES } from "../testing/links";
 import { NO_TASK_RECORDS } from "../testing/task-records";
 import { cleanGitEnv, git, tempDir, withGitVersion } from "../testing/temp";
 import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
@@ -2352,14 +2353,18 @@ test("explicit removal reports a port failure without waiting", async () => {
   expect(existsSync(worktree)).toBe(true);
 });
 
-describe("Docker that has no engine holds nothing", () => {
+describe("a Docker that does not answer keeps the worktree", () => {
   const failed = (err: string) => () => ({ err, ok: false, out: "" });
 
   test("Docker not installed: no container", () => {
     expect(dockerMounts(() => null)).toEqual([]);
   });
 
+  // An engine that is off still holds its containers: they start again with it, and a mount
+  // source that is gone by then breaks them.
   test.each([
+    // A timeout says nothing.
+    "",
     // Docker CLI 29 on Linux and in WSL, with no socket.
     "failed to connect to the docker API at unix:///nonexistent/docker.sock; check if the path is correct and if the daemon is running: dial unix /nonexistent/docker.sock: connect: no such file or directory",
     // Docker Desktop not running: its pipe is missing.
@@ -2367,18 +2372,10 @@ describe("Docker that has no engine holds nothing", () => {
     "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?",
     // An older Docker CLI on Windows.
     'error during connect: Get "http://%2F%2F.%2Fpipe%2Fdocker_engine/v1.24/containers/json?all=1": open //./pipe/docker_engine: The system cannot find the file specified.',
-  ])("no engine: %s", (err) => {
-    expect(dockerMounts(failed(err))).toEqual([]);
-  });
-
-  test.each([
-    // A timeout says nothing.
-    "",
     "permission denied while trying to connect to the docker API at npipe:////./pipe/docker_engine",
     "request returned 500 Internal Server Error for API route and version http://%2F%2F.%2Fpipe%2FdockerDesktopLinuxEngine/v1.47/containers/json, check if the server supports the requested API version",
-    // A remote engine that does not answer says nothing of this machine's.
     "Cannot connect to the Docker daemon at tcp://127.0.0.1:1. Is the docker daemon running?",
-  ])("an engine that may run keeps the worktree: %s", (err) => {
+  ])("unknown: %s", (err) => {
     expect(dockerMounts(failed(err))).toBe("unknown");
   });
 
@@ -2515,6 +2512,161 @@ describe("removing a worktree with folder links", () => {
     expect(existsSync(worktree)).toBe(true);
   });
 
+  // Git for Windows stops at 260 characters unless `core.longpaths` is on, and a package
+  // manager writes longer paths without asking.
+  test.skipIf(process.platform !== "win32")(
+    "a worktree with a path over 260 characters is removed",
+    () => {
+      const { main, worktree } = repo();
+      writeFileSync(join(main, ".git", "info", "exclude"), "node_modules\n");
+      const deep = join(worktree, "node_modules", ...Array<string>(6).fill("p".repeat(40)));
+      mkdirSync(deep, { recursive: true });
+      writeFileSync(join(deep, "index.js"), "x\n");
+      expect(join(deep, "index.js").length).toBeGreaterThan(260);
+      // This PC's own settings are out of the way: the removal must not need them.
+      const options = quietFacts();
+      const set = Bun.spawnSync(["git", "config", "--get", "core.longpaths"], {
+        cwd: main,
+        env: options.env,
+        windowsHide: true,
+      });
+      expect(set.stdout.toString()).toBe("");
+      const found = linked(main, options);
+      expect(found.state).toMatchObject({ finished: true });
+      expect(removeWorktree(main, found.listed, options).said).toEqual([
+        `removed ${worktree}`,
+        "deleted branch fix/login",
+      ]);
+      expect(existsSync(worktree)).toBe(false);
+      expect(leftBehind(worktree)).toEqual([]);
+    },
+  );
+
+  // The removal reaches past 260 characters, so every look before it must reach there too.
+  test.skipIf(process.platform !== "win32").each(["", "notes\n"])(
+    "a file past 260 characters that no commit holds keeps the worktree (excluded: %p)",
+    (excluded) => {
+      const { main, worktree } = repo();
+      writeFileSync(join(main, ".git", "info", "exclude"), excluded);
+      const deep = join(worktree, "notes", ...Array<string>(6).fill("p".repeat(40)));
+      mkdirSync(deep, { recursive: true });
+      const file = join(deep, ".env.local");
+      writeFileSync(file, "SECRET=1\n");
+      expect(file.length).toBeGreaterThan(260);
+      const options = quietFacts();
+      const found = linked(main, options);
+      expect(found.state).toMatchObject({ finished: false });
+      expect(removeWorktree(main, found.listed, options).status).toBe("kept");
+      expect(existsSync(file)).toBe(true);
+    },
+  );
+
+  /** A git that notes, when asked to remove a worktree, each of `links` still in the folder. */
+  function watchingGit(links: readonly string[]) {
+    const bin = tempDir("watching-git");
+    const noted = pathForm(join(tempDir("noted"), "calls"), false);
+    const realGit = Bun.which("git");
+    if (realGit === null) throw new Error("test requires git");
+    writeFakeProgram(
+      bin,
+      "git",
+      [
+        'case "$*" in *"worktree remove"*)',
+        "  for folder; do :; done",
+        `  echo asked >> ${shellQuote(noted)}`,
+        ...links.map(
+          (link) =>
+            `  if [ -e "$folder/${link}" ] || [ -L "$folder/${link}" ]; then echo ${link} >> ${shellQuote(noted)}; fi`,
+        ),
+        "esac",
+        `exec ${shellQuote(realGit)} "$@"`,
+      ].join("\n"),
+    );
+    return {
+      env: { ...cleanGitEnv(), PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` },
+      calls: () => (existsSync(noted) ? readFileSync(noted, "utf8").trim().split("\n") : []),
+    };
+  }
+
+  /** `quietFacts`, judged as on Windows, on every system. */
+  function windowsFacts(env: Record<string, string>, over: ScanOptions["facts"] = {}) {
+    const quiet = quietFacts();
+    return { ...quiet, env, facts: { ...quiet.facts, platform: "win32" as const, ...over } };
+  }
+
+  // Git for Windows before 2.54 empties what a junction points to in `git worktree remove`.
+  // The fake git sees what any version of git would see.
+  test("every link is out before git is asked to remove the folder", () => {
+    const { main, worktree, store } = linkedWorktree();
+    mkdirSync(join(worktree, "node_modules", "@app"), { recursive: true });
+    // A tracked folder whose own `node_modules` is the link: git tracks a file beside it.
+    mkdirSync(join(worktree, "web"));
+    writeFileSync(join(worktree, "web", "app.ts"), "app\n");
+    git(worktree, "add", "web");
+    git(worktree, "commit", "-m", "web");
+    git(main, "merge", "--ff-only", "fix/login");
+    git(main, "push", "origin", "main");
+    symlinkSync(store, join(worktree, "node_modules", "@app", "pkg"), "junction");
+    symlinkSync(
+      join(worktree, "node_modules", "@app"),
+      join(worktree, "node_modules", "alias"),
+      "junction",
+    );
+    symlinkSync(store, join(worktree, "web", "node_modules"), "junction");
+    const watched = watchingGit([
+      "node_modules/@app/pkg",
+      "node_modules/alias",
+      "web/node_modules",
+    ]);
+    const options = windowsFacts(watched.env);
+    const found = linked(main, options);
+    expect(removeWorktree(main, found.listed, options).status).toBe("removed");
+    expect(watched.calls()).toEqual(["asked"]);
+    expect(leftBehind(worktree)).toEqual([]);
+    expect(readFileSync(join(store, "deep", "index.js"), "utf8")).toBe("kept\n");
+  });
+
+  test("a link that cannot be taken out keeps the folder, and git is never asked", () => {
+    const { main, worktree, store } = linkedWorktree();
+    mkdirSync(join(worktree, "node_modules", "@app"), { recursive: true });
+    symlinkSync(store, join(worktree, "node_modules", "@app", "pkg"), "junction");
+    const watched = watchingGit([]);
+    const options = windowsFacts(watched.env, {
+      unlink: () => {
+        throw Object.assign(new Error("refused"), { code: "EPERM" });
+      },
+    });
+    const found = linked(main, options);
+    const removal = removeWorktree(main, found.listed, options);
+    const [parked = ""] = leftBehind(worktree);
+    const folder = join(dirname(worktree), parked);
+    expect(removal.status).toBe("failed");
+    expect(removal.said[0]).toContain(
+      `then kept it: a folder link in it could not be taken out: ${join(folder, "node_modules", "@app", "pkg")} (EPERM)`,
+    );
+    expect(watched.calls()).toEqual([]);
+    expect(existsSync(join(folder, "node_modules", "@app", "pkg", "deep", "index.js"))).toBe(true);
+  });
+
+  // A link git made itself: git removes it as a link, and without it git would see a deleted
+  // file. Windows gives the right to make one to an elevated run or Developer Mode only.
+  test.skipIf(!CAN_LINK_FILES)("a symbolic link git tracks stays for git to remove", () => {
+    const { main, worktree } = repo();
+    git(main, "config", "core.symlinks", "true");
+    mkdirSync(join(worktree, "docs"));
+    writeFileSync(join(worktree, "docs", "guide.md"), "guide\n");
+    symlinkSync(join("docs", "guide.md"), join(worktree, "GUIDE.md"), "file");
+    git(worktree, "add", ".");
+    git(worktree, "commit", "-m", "link");
+    git(main, "merge", "--ff-only", "fix/login");
+    git(main, "push", "origin", "main");
+    const options = windowsFacts(cleanGitEnv());
+    const found = linked(main, options);
+    const removal = removeWorktree(main, found.listed, options);
+    expect(removal.said).toEqual([`removed ${worktree}`, "deleted branch fix/login"]);
+    expect(leftBehind(worktree)).toEqual([]);
+  });
+
   test.skipIf(process.platform !== "win32")(
     "a file held open keeps the whole worktree, and the program that names it is named",
     () => {
@@ -2602,6 +2754,40 @@ describe("Windows worktree locks", () => {
       given.released ? "removed" : "kept",
     );
     expect(existsSync(worktree)).toBe(!given.released);
+  });
+
+  // Claude Code records no start time on Windows. A start that is no Windows creation time
+  // comes from Claude Code in WSL or a container, whose processes Windows does not see.
+  test.each([
+    { start: "4567890", gone: true },
+    { start: "4567890", gone: false },
+    { start: "Mon Dec  7 10:00:00 2026", gone: true },
+  ])("a lock from another system stays: start $start, pid gone=$gone", ({ start, gone }) => {
+    const reason = `claude session wsl (pid 424242 start ${start})`;
+    const { main, worktree, options } = locked(reason);
+    const judged = options(
+      {
+        processIsGone: () => gone,
+        processStartTime: () => "win:134426892523052508",
+        parentOf: (pid) => (pid === process.pid ? 424242 : null),
+      },
+      true,
+    );
+    const found = linked(main, judged);
+    expect(found.state).toMatchObject({
+      finished: false,
+      why: `locked: ${reason} (written by another system, such as WSL or a container: its locker cannot be judged here)`,
+    });
+    expect(removeWorktree(main, found.listed, judged).status).toBe("kept");
+    expect(existsSync(worktree)).toBe(true);
+  });
+
+  test("a lock with a Windows start time is judged by it", () => {
+    const { main, options } = locked("claude session lead (pid 424242 start 134426892523052508)");
+    const judged = (actual: string) =>
+      options({ processIsGone: () => false, processStartTime: () => actual, parentOf: () => null });
+    expect(linked(main, judged("win:134426892523052508")).state).toMatchObject({ finished: false });
+    expect(linked(main, judged("win:134426892999999999")).state).toMatchObject({ finished: true });
   });
 
   test("a builder's lock whose pid is gone still needs the finished proof", () => {

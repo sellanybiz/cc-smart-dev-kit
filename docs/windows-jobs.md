@@ -81,6 +81,8 @@ never hangs `job status`, a job's wait, or a stop.
   own. On Windows a detached process has no console, and Windows then opens a new window for each
   console program the job starts: an empty window that takes the keyboard focus (measured on
   Windows 11, 2026-12-26). So a job is never detached there (`spawnAndWait` in `src/jobs/launch.ts`).
+  It also starts with `windowsHide`, which hides the window it would get when `job run` itself has no
+  console; in a console, the job prints there.
 - **When `job run` itself is killed, the job's first process ends with it**: the runtime puts a child
   that is not detached in a Windows job object that ends with its parent. What a Git Bash `sh` in
   the job started can live on.
@@ -100,10 +102,13 @@ never hangs `job status`, a job's wait, or a stop.
   of them holds a slot, it runs under that slot. Git Bash hides a parent when a shell starts another
   Git Bash program, so with no holder found it reads Git Bash's own process list (`ps -a`) too. A
   parent that cannot be told, a pid that was given out again, or a loop ends the search, and the job
-  queues as usual.
+  queues as usual. When the look itself fails (a `ps` that does not answer on a busy machine), the
+  waiting job looks again every 5 seconds, so it does not wait for its own parent for good.
 - **A heavy git hook waits for the slot**, as on Linux (`jobs.md` § Git hooks). Windows starts no
   script, so `job run --hook` starts the hook through Git Bash, which reads its `#!` line. Git for
-  Windows has no execute bit and runs every hook file, so none is skipped for that.
+  Windows has no execute bit and runs every hook file, so none is skipped for that. The hook gets
+  its words as git gave them: Git Bash's start-up makes one backslash of two in a row, so each
+  backslash is handed over as a bash escape (`gitBashQuote`).
 
 ## Limits
 

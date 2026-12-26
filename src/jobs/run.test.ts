@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { LimitedStart, ScopeHandle } from "./limits";
-import { type JobDeps, type JobRequest, runJob } from "./run";
+import { acquireFrom, holderText, type Store } from "./queue";
+import { type JobDeps, type JobRequest, nestingOf, runJob } from "./run";
 
 const request: JobRequest = {
   checkout: "/repo",
@@ -210,4 +211,78 @@ test("the scope is released when the launcher throws, and not when the limits ar
   const off = world();
   await runJob(request, off.deps);
   expect(off.events).not.toContain("scope released");
+});
+
+/** A store whose one slot, and the name `image`, another job holds for good. */
+function takenStore(): Store {
+  const holder = holderText({
+    checkout: "/repo",
+    exclusive: "image",
+    kind: "build",
+    person: "host",
+    pid: 2,
+    since: 0,
+    slot: true,
+    v: 1,
+    what: "outer",
+  });
+  return {
+    enqueue: async (text) => ({
+      line: async () => [{ mine: true, tie: "me", text }],
+      release: () => undefined,
+    }),
+    held: async () => [{ slot: true, text: holder }],
+    label: "machine",
+    tryTake: async () => null,
+  };
+}
+
+/** `runJob` against that store, with the nesting look answering `answers`, then the last one. */
+async function runAgainstTaken(answers: Array<boolean | "unknown">, exclusive?: string) {
+  const asked: Array<string | undefined> = [];
+  const nesting = nestingOf(async (name) => {
+    asked.push(name);
+    return answers[Math.min(asked.length, answers.length) - 1] ?? "unknown";
+  });
+  let clock = 0;
+  const stop = new AbortController();
+  const { events, deps } = world({
+    ...nesting,
+    acquire: (job, onWaiting) =>
+      acquireFrom([takenStore()], job, {
+        lookAgain: nesting.lookAgain(job),
+        now: () => clock,
+        onWaiting,
+        person: "host",
+        signal: stop.signal,
+        sleep: async () => {
+          clock += 1_000;
+          // The wait that would never end, ended here.
+          if (clock > 60_000) stop.abort();
+        },
+      }),
+    say: () => undefined,
+  });
+  const code = await runJob({ ...request, exclusive }, deps).catch((error: Error) => error.name);
+  return { asked, code, events };
+}
+
+test("a look for the outer job that failed is made again while the job waits", async () => {
+  const ran = await runAgainstTaken(["unknown", "unknown", true]);
+  expect(ran).toEqual({ asked: [undefined, undefined, undefined], code: 7, events: ["build"] });
+});
+
+test("a look that answers no is not made again", async () => {
+  const ran = await runAgainstTaken(["unknown", false]);
+  expect(ran).toEqual({ asked: [undefined, undefined], code: "WaitStoppedError", events: [] });
+});
+
+test("a look that answered at once is never made again", async () => {
+  const ran = await runAgainstTaken([false]);
+  expect(ran).toEqual({ asked: [undefined], code: "WaitStoppedError", events: [] });
+});
+
+test("a nested job's wait for its parent's name ends when the look answers", async () => {
+  const ran = await runAgainstTaken([true, "unknown", true], "image");
+  expect(ran).toEqual({ asked: [undefined, "image", "image"], code: 7, events: ["build"] });
 });

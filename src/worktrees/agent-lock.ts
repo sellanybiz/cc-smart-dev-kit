@@ -10,7 +10,7 @@ import {
 } from "../jobs/ancestry";
 import { filetimeMs } from "../machine/windows-process";
 import { samePath } from "../path-compare";
-import { type processStartTime, WINDOWS_START_PREFIX } from "../setup/lock";
+import { PROC_START_PREFIX, type processStartTime, WINDOWS_START_PREFIX } from "../setup/lock";
 
 export interface ClaudeLock {
   kind: "agent" | "session";
@@ -70,14 +70,26 @@ export function lockWrittenAt(worktree: string): number | null {
   }
 }
 
+/**
+ * Was the lock written by another system than the Windows that reads it: Claude Code in WSL or
+ * a container, on a repo both see? Its pid and its start say nothing about a process here.
+ */
+export function writtenElsewhere(lock: ClaudeLock, platform: NodeJS.Platform): boolean {
+  if (platform !== "win32" || lock.start === null) return false;
+  // A creation time Windows wrote counts from 1601, so it is after 1970. `/proc` ticks since a
+  // boot, read as one, come out long before that.
+  const written = filetimeMs(lock.start);
+  return written === null || written < 0;
+}
+
 /** A file's time and a process's start come from one clock, read at slightly different grain. */
 const CLOCK_SLACK_MS = 2_000;
 
 /**
  * Is the process running at the lock's pid the one that wrote the lock? Null when it cannot
- * be told. A lock that records its start is compared with it (`/proc` ticks, or a Windows
- * creation time). Claude Code records none on Windows: there a process that started after the
- * lock file was written only took the pid.
+ * be told, as for a lock another system wrote. A lock that records its start is compared with
+ * it (`/proc` ticks, or a Windows creation time). Claude Code records none on Windows: there a
+ * process that started after the lock file was written only took the pid.
  */
 export function lockerIs(
   lock: ClaudeLock,
@@ -85,7 +97,8 @@ export function lockerIs(
   writtenAt: () => number | null,
   platform: NodeJS.Platform,
 ): boolean | null {
-  const prefix = platform === "win32" ? WINDOWS_START_PREFIX : "proc:";
+  if (writtenElsewhere(lock, platform)) return null;
+  const prefix = platform === "win32" ? WINDOWS_START_PREFIX : PROC_START_PREFIX;
   if (lock.start !== null && /^\d+$/.test(lock.start)) {
     const actual = startTime(lock.pid, `${prefix}${lock.start}`);
     return actual === null ? null : actual === `${prefix}${lock.start}`;
