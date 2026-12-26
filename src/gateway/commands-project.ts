@@ -29,7 +29,7 @@
  * session keeps its last value only when no file sets the key any more — so `default` says
  * which of the two happens, from the state that applies after the write.
  */
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { COMMAND } from "../build-info";
 import { tildify } from "../cli/paths";
 import { withLock } from "../setup/lock";
@@ -355,7 +355,7 @@ function fileLine(file: SettingsFileState, home: string, routerUrl: string): str
 function subfolderTeamWarning(view: ProjectGatewayState, home: string): null | string {
   const root = view.checkout?.root ?? null;
   if (root === null || view.folder === root) return null;
-  const rootTeam = `${root}/.claude/settings.json`;
+  const rootTeam = join(root, ".claude", "settings.json");
   const file = settingsFileState(rootTeam, "team");
   if (file.url === null) return null;
   const held = decisionWords({

@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { checkLine } from "../cli/doctor";
 import { cliPaths } from "../cli/paths";
 import { applyManagedJson } from "../setup/managed-json";
+import { nativePath } from "../testing/native-path";
 import { git, tempDir } from "../testing/temp";
 import { claudeDefaultsMarkerFile } from "./claude-defaults";
 import { DEFAULT_ANTHROPIC_BASE_URL, saveConfig } from "./config";
@@ -232,11 +233,11 @@ describe("doctor: a project on a profile, and the router that runs", () => {
     const plain = project(m.home, "site", `http://127.0.0.1:${PORT}`);
     const lines = await linesFor(m, [root, plain], "old");
     expect(lines.filter((line) => line.startsWith("✗"))).toEqual([
-      `✗ ~/Code/app (here): its address names the profile "team", and the router running on 127.0.0.1:${PORT} is an older copy that does not know profiles, so every request through a profile's address would fail Fix: cc-smart-dev-kit gateway setup`,
+      `✗ ${nativePath("~/Code/app")} (here): its address names the profile "team", and the router running on 127.0.0.1:${PORT} is an older copy that does not know profiles, so every request through a profile's address would fail Fix: cc-smart-dev-kit gateway setup`,
     ]);
     // The project's own state line stays, as information.
     expect(lines).toContain(
-      `· ~/Code/app (here): on → http://127.0.0.1:${PORT}/p/team  (profile team)  · from the personal file ~/Code/app/.claude/settings.local.json (never committed)`,
+      `· ${nativePath("~/Code/app")} (here): on → http://127.0.0.1:${PORT}/p/team  (profile team)  · from the personal file ${nativePath("~/Code/app/.claude/settings.local.json")} (never committed)`,
     );
   });
 
@@ -278,7 +279,7 @@ describe("doctor: a linked worktree's own local file (P6, re-proved on 2.1.310)"
     const root = withWorktreeFile(m, { env: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${PORT}` } });
     const lines = await linesFor(m, [root], "current");
     expect(lines).toContain(
-      `! ~/Code/app-wt/.claude/settings.local.json holds http://127.0.0.1:${PORT}: a session started in that worktree reads it once the root's key is gone (cc-smart-dev-kit never writes or removes this copy) Fix: remove env.ANTHROPIC_BASE_URL from ~/Code/app-wt/.claude/settings.local.json by hand`,
+      `! ${nativePath("~/Code/app-wt/.claude/settings.local.json")} holds http://127.0.0.1:${PORT}: a session started in that worktree reads it once the root's key is gone (cc-smart-dev-kit never writes or removes this copy) Fix: remove env.ANTHROPIC_BASE_URL from ${nativePath("~/Code/app-wt/.claude/settings.local.json")} by hand`,
     );
   });
 
