@@ -191,9 +191,15 @@ test("a subagent's worktree, the main checkout and a gone folder are never a mat
   expect(listedNamed(listed, "kit-y")).toEqual([]);
 });
 
-test("a path is in the default folder only as the folder's own child, spelled the same", () => {
+test("a path is in the default folder only as the folder's own child", () => {
   expect(inDefaultFolder("/r", join("/r", ".claude", "worktrees", "kit-a"))).toBe(true);
   expect(inDefaultFolder("/r", "/elsewhere/kit-a")).toBe(false);
   expect(inDefaultFolder("/r", join("/r", ".claude", "worktrees", "x", "kit-a"))).toBe(false);
   expect(inDefaultFolder("/r", "/r")).toBe(false);
+});
+
+// git lists a worktree with `/` on Windows too, where the repo's root has `\`.
+test("a path written with the other separator is the same place", () => {
+  expect(inDefaultFolder("C:\\work\\app", "C:/work/app/.claude/worktrees/kit-a")).toBe(true);
+  expect(inDefaultFolder("C:\\work\\app", "C:/work/other/.claude/worktrees/kit-a")).toBe(false);
 });
