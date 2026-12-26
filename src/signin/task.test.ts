@@ -3,17 +3,23 @@
  * no test reaches Task Scheduler.
  */
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPaths } from "../cli/paths";
 import type { Runner } from "../gateway/service";
 import { tempDir } from "../testing/temp";
-import { readAnswer, signinFiles } from "./state";
-import { registerSigninTask, removeSigninTask, SIGNIN_TASK_NAME, signinTaskAction } from "./task";
+import { askToSkip, readAnswer, signinFiles } from "./state";
+import {
+  registerSigninTask,
+  removeSigninTask,
+  restoreSigninTask,
+  SIGNIN_TASK_NAME,
+  signinTaskAction,
+} from "./task";
 
 const WINDOWS = { systemRoot: "C:\\Windows", home: "C:\\Users\\a b", account: "PC\\user" };
 
-function world(registered = false) {
+function world(registered = false, runs = "") {
   const home = tempDir("signin-task");
   const paths = cliPaths({ CLAUDE_CONFIG_DIR: join(home, ".claude"), HOME: home });
   const commands: string[] = [];
@@ -26,7 +32,9 @@ function world(registered = false) {
     if (script.includes("'registered=false'")) {
       return {
         exitCode: 0,
-        output: present ? "registered=true\nstate=Ready\nlast=0" : "registered=false",
+        output: present
+          ? `registered=true\nstate=Ready\nlast=0\nexecute=conhost.exe\narguments=${runs}`
+          : "registered=false",
       };
     }
     return { exitCode: 0, output: "" };
@@ -83,5 +91,51 @@ describe("the sign-in task", () => {
     const refused: Runner = () => ({ exitCode: 1, output: "Access is denied." });
     expect(() => registerSigninTask(w.paths, refused, WINDOWS)).toThrow("Access is denied.");
     expect(readAnswer(w.paths.stateDir)).toBeNull();
+  });
+
+  test("on says so when the task is registered and its record cannot be kept", () => {
+    const w = world();
+    // A folder where the kept definition goes: it cannot be written over.
+    mkdirSync(signinFiles(w.paths.stateDir).task, { recursive: true });
+    expect(() => registerSigninTask(w.paths, w.runner, WINDOWS)).toThrow(
+      "the task cc-smart-dev-kit-signin is registered, but its record could not be kept",
+    );
+    expect(w.present()).toBe(true);
+  });
+
+  test("restore takes out a task the kit registered and kept nothing of", () => {
+    const kits = '--headless "C:\\cmd.exe" /d /c call "C:\\bin\\cc-smart-dev-kit.cmd" signin run';
+    const w = world(true, kits);
+    mkdirSync(signinFiles(w.paths.stateDir).folder, { recursive: true });
+    const done = restoreSigninTask(w.paths, w.runner);
+    expect(done).toEqual({
+      lines: ["- cc-smart-dev-kit-signin: removed (the sign-in task)"],
+      ok: true,
+    });
+    expect(w.present()).toBe(false);
+  });
+
+  test("restore leaves another program's task of that name", () => {
+    const w = world(true, "something else");
+    mkdirSync(signinFiles(w.paths.stateDir).folder, { recursive: true });
+    expect(restoreSigninTask(w.paths, w.runner)).toEqual({ lines: [], ok: true });
+    expect(w.present()).toBe(true);
+  });
+
+  test("restore removes every file signin kept, so a later install starts clean", () => {
+    const w = world();
+    const files = signinFiles(w.paths.stateDir);
+    askToSkip(w.paths.stateDir);
+    mkdirSync(files.settings, { recursive: true });
+    for (const file of [files.continued, files.lastRun, files.log]) writeFileSync(file, "x");
+    expect(readdirSync(files.folder).length).toBeGreaterThan(0);
+    expect(restoreSigninTask(w.paths, w.runner).ok).toBe(true);
+    expect(existsSync(files.folder)).toBe(false);
+  });
+
+  test("a machine with nothing of signin's asks Windows nothing", () => {
+    const w = world();
+    expect(restoreSigninTask(w.paths, w.runner)).toEqual({ lines: [], ok: true });
+    expect(w.commands).toEqual([]);
   });
 });

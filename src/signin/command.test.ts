@@ -24,7 +24,7 @@ function world(platform: NodeJS.Platform = "win32") {
     home: paths.home,
     systemRoot: "C:\\Windows",
   });
-  const task = { registered: false, arguments: wanted.arguments };
+  const task = { registered: false, arguments: wanted.arguments, state: "Ready", last: 0 };
   const scripts: string[] = [];
   const runner: Runner = (argv) => {
     const script = argv.at(-1) ?? "";
@@ -34,7 +34,7 @@ function world(platform: NodeJS.Platform = "win32") {
     if (script.includes("WindowsIdentity")) return { exitCode: 0, output: "PC\\asked\n" };
     if (!script.includes("'registered=false'")) return { exitCode: 0, output: "" };
     const output = task.registered
-      ? `registered=true\nstate=Ready\nexecute=${wanted.execute}\narguments=${task.arguments}\nworking=${wanted.workingDirectory}`
+      ? `registered=true\nstate=${task.state}\nlast=${task.last}\nexecute=${wanted.execute}\narguments=${task.arguments}\nworking=${wanted.workingDirectory}`
       : "registered=false";
     return { exitCode: 0, output };
   };
@@ -88,9 +88,23 @@ describe("signin", () => {
       lines: [{ mark: "warn", text: "Not opened: notes (C:\\x): its folder C:\\x is gone." }],
     });
     const { text } = await w.run("status");
-    expect(text).toContain("! The task does not run what this version writes.");
+    expect(text).toContain("! Signin is on, but its task does not run what this version writes.");
     expect(text).toContain("Fix: cc-smart-dev-kit signin on");
     expect(text).toContain("its folder C:\\x is gone.");
+  });
+
+  test("status shows no tick for a disabled task or one that failed to run", async () => {
+    const w = world();
+    await w.run("on");
+    w.task.state = "Disabled";
+    const disabled = await w.run("status");
+    expect(disabled.text).toContain("! Signin is on, but its task is disabled.");
+    expect(disabled.text).not.toContain("✓");
+    w.task.state = "Ready";
+    w.task.last = 2147942402;
+    const failed = await w.run("status");
+    expect(failed.text).toContain("! Signin is on, but its last run failed (result 0x80070002).");
+    expect(failed.text).toContain("Fix: cc-smart-dev-kit setup");
   });
 
   test("skip marks the next run, and status says so", async () => {
@@ -118,6 +132,7 @@ describe("signin", () => {
       expect((await w.run("onn")).code).toBe(2);
       expect((await w.run("on", "--dry-run")).code).toBe(2);
       expect((await w.run("run", "--now")).code).toBe(2);
+      expect(error.mock.calls.at(-1)?.[0]).toContain("signin run [--dry-run]");
     } finally {
       error.mockRestore();
     }

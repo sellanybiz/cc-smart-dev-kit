@@ -296,6 +296,8 @@ describe("the supported terminals", () => {
     expect(
       windowsTerminalCommand(session({ id: "not a session; rm -rf /" }), "C:\\work"),
     ).toBeNull();
+    // Windows Terminal ends a command at a `;`, also inside the folder's name.
+    expect(windowsTerminalCommand(session(), "C:\\work\\a;b")?.[2]).toBe("C:\\work\\a\\;b");
   });
 
   test("which terminal brings sessions back ignores retired Warp programs", () => {

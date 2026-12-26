@@ -94,7 +94,9 @@ Things the `.cmd` has to do differently, and why:
   `%BUN_INSTALL%\bin\bun.exe`, then `bun.exe` on `PATH`.
 - **The plugin lookup** prints the folder into a file in `%TEMP%` and `set /p` reads it back.
   A `for /f` over a command whose program path holds spaces (`C:\Program Files\…`) is the
-  classic `cmd` quoting trap; a temp file has no such trap.
+  classic `cmd` quoting trap; a temp file has no such trap. bun writes it as UTF-8 and `set /p`
+  reads in the console's code page, so the script switches the page to UTF-8 (`chcp 65001`) for
+  that line and puts it back: a home folder with a letter outside ASCII would read as missing.
 - **The one-liner carries no double quote** (the whole script passes it as one double-quoted
   `cmd` argument), and no `%` (which `cmd` would read as a variable). Both are checked by a
   test.
@@ -200,7 +202,8 @@ The gateway and the heavy-job queue have Windows answers of their own (`windows-
   portal and by `sessions` alike.
 - **`sessions --open`** brings sessions back in a **Windows Terminal** window each:
   `wt.exe -d <main checkout> cmd /k "claude --resume <id>"`, with the session's own mode and route
-  added. `cmd /k` keeps the window open after Claude exits. With no Windows Terminal it prints each resume command instead.
+  added, each `;` escaped. `cmd /k` keeps the window open after Claude exits. With no Windows Terminal
+  it prints each resume command instead.
 - **A clean shutdown**: the session's own end hook asks Windows whether it is shutting down, and the
   open-session record keeps the answer (`docs/design/sessions.md` § Which plain sessions are open).
   So one session alone is told from one closed with `/exit` or with the X. A session with no record

@@ -6,29 +6,13 @@ import { COMMAND } from "../build-info/names";
 import { type Check, notChecked } from "../cli/check";
 import type { CliPaths } from "../cli/paths";
 import type { Runner } from "../gateway/service";
-import { actionMatches, type TaskFacts } from "../machine/windows-task";
-import { readAnswer, readLastRun } from "./state";
-import { signinTaskAction, signinTaskFacts, systemRootOf } from "./task";
+import { lastRunDate, readAnswer, readLastRun } from "./state";
+import { signinTaskFacts, taskProblem } from "./task";
 
 export interface SigninDoctorDeps {
   platform: NodeJS.Platform;
   /** Runs PowerShell, for the task. */
   runner: Runner;
-}
-
-/** What is wrong with a registered task, or null. */
-function taskProblem(
-  paths: CliPaths,
-  env: Record<string, string | undefined>,
-  facts: TaskFacts,
-): string | null {
-  if (facts.state === "Disabled") return "its task is disabled";
-  const wanted = signinTaskAction({
-    binDir: paths.binDir,
-    home: paths.home,
-    systemRoot: systemRootOf(env),
-  });
-  return actionMatches(facts, wanted) ? null : "its task does not run what this version writes";
 }
 
 export function signinChecks(
@@ -48,7 +32,9 @@ export function signinChecks(
     }
     const problem = taskProblem(paths, env, facts);
     if (problem !== null) {
-      return [{ ok: true, warn: true, text: `Sign-in: on, but ${problem}.`, fix: on }];
+      return [
+        { ok: true, warn: true, text: `Sign-in: on, but ${problem.text}.`, fix: problem.fix },
+      ];
     }
     const last = readLastRun(paths.stateDir);
     if (last === null) return [{ ok: true, text: "Sign-in: on. It has not run yet." }];
@@ -58,7 +44,7 @@ export function signinChecks(
         { ok: true, warn: true, text: "Sign-in: on. The last run's record is damaged.", fix: see },
       ];
     }
-    const date = new Date(last.at).toLocaleString("en-GB");
+    const date = lastRunDate(last.at);
     const warnings = last.lines.filter((line) => line.mark === "warn").length;
     return warnings === 0
       ? [{ ok: true, text: `Sign-in: on. Last run ${date}.` }]

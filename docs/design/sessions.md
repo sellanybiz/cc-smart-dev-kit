@@ -12,11 +12,14 @@ asked for (`src/sessions/`, `src/worktrees/`):
   open), and `--open`'s own marker: one small file per session it just opened (a few minutes, in the state folder), because a
   resumed session takes a moment to write to its file and a quick second run would otherwise
   open a second copy. `--open` reopens what was open
-  when the machine last went down or a window closed. The record decides; a session without one
+  when the machine last went down or a window closed. The record decides, with one exception: two
+  or more sessions closed in the same moment since the machine started closed with their window,
+  and come back even when their records say closed. A session without a record
   is judged by its file's times, and why one session alone cannot be told from `/exit` that way is
   in the header of `saved-sessions.ts`. Which terminal does the opening
   is picked from the machine (XFCE Terminal on Linux, Windows Terminal on Windows), and
-  a session already running is never opened twice. A session belongs to the project when its
+  a session already running is never opened twice: it asks again right before each window. A session
+  started in a subfolder resumes there, where its conversation is saved. A session belongs to the project when its
   folder is the main checkout, a folder under `<repo>/.claude/worktrees/`, or the exact folder of
   a worktree git lists (`belongsToRepo`): a project's own WorktreeCreate hook may put worktrees
   elsewhere. Each listed path is matched in both separator forms, with either drive-letter case,
@@ -107,7 +110,7 @@ How the session ended decides what a restart does with it:
 |---|---|---|
 | `/exit`, a logout, an in-session `/resume` of another session | removed | stays closed |
 | `/clear` | the new session writes over it | the new session comes back |
-| Its window closed with the X | the end, with `shutdown: false` | stays closed |
+| Its window closed with the X | the end, with `shutdown: false` | stays closed at sign-in; `--open` brings back two or more that closed together |
 | Windows shut down or signed out | the end, with `shutdown: true` | comes back |
 | Nothing said so (a power cut, a kill, an end cut off) | no end, or `shutdown: null` | comes back on Windows; on Linux and macOS a missing end comes back and a `null` leaves it to the files' times |
 
@@ -141,10 +144,18 @@ sign-in task). The code is `src/signin/`; the driver it shares with the router's
    terminals is still coming back. The core brings its own sessions back.
 3. **The plain sessions of every project** whose open record says "comes back" (the table above), in
    one Windows Terminal window with a tab each. They open one second apart, with a longer pause after
-   every four. With no Windows Terminal each one gets a console window.
+   every four.
 
-- **Never two copies.** Right before each tab it asks which sessions run now. A session Herdr holds is
-  left to Herdr, and one opened a moment ago is left alone. Two runs never work at once (a lock).
+- **A console window of its own** instead of a tab: with no Windows Terminal; with one whose settings
+  restore its last tabs (`firstWindowPreference` starting with `persisted`), since a restored tab
+  would run `claude --resume` again beside the run's own; and for a folder with a `%`, which the
+  `cmd` that starts Windows Terminal cannot carry. It is started with `start` without `/b`: with
+  `/b` and no console to share, the program died as it started.
+- **Never two copies.** Right before each tab it asks again which sessions run and reads the record
+  again, so one the person closed while the run worked gets none. A session Herdr holds is
+  left to Herdr, and one opened a moment ago is left alone; a mark from before this sign-in (the
+  age of `explorer.exe`) does not count. Two runs never work at once (a lock). `sessions --open`
+  asks the same question before each of its windows.
 - **A cut-off turn goes on by itself, once.** The tab starts with the two resume variables. A turn that
   was continued and still never finished comes back idle the next time, with one line that says why, so a
   turn that takes the PC down cannot do it at every sign-in.
@@ -157,9 +168,14 @@ sign-in task). The code is `src/signin/`; the driver it shares with the router's
 - **What it starts gets no session's variables** (`signinEnv`): a core started from inside a Claude
   session would hand that session's `CLAUDE_PID` to every terminal.
 - **What stays closed is named**: a folder that is gone, a conversation that is not saved, an address
-  that cannot be set again. `signin status` shows the last run's lines, and `<stateDir>/signin/signin.log`
+  that cannot be set again, a `claude.cmd` path `cmd` would split, a recorded pid that a process has
+  or that cannot be checked, and each terminal of a Herdr core that did not answer. `signin status` shows the last run's lines, and `<stateDir>/signin/signin.log`
   keeps them all.
-- `signin skip` passes over the next run. `signin off` and `restore` remove the task. `doctor` has a
+- `signin skip` passes over the next run. `signin off` and `restore` remove the task; `restore` also
+  removes every file in `<stateDir>/signin/`, the log included. A task the kit registered and could
+  not keep a record of is found by its name and its command, and `on` says when that happens.
+- `signin status` and `doctor` warn about a task that is disabled, runs something else or whose last
+  run failed (one function, `taskProblem`). `doctor` has a
   Sign-in line in its Herdr group. The portal's Machine page has none: that page leaves the whole group
   out, and the task's state is a PowerShell read.
 

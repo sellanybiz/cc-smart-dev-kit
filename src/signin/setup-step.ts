@@ -6,9 +6,9 @@
 import { COMMAND } from "../build-info/names";
 import type { CliPaths } from "../cli/paths";
 import type { Runner } from "../gateway/service";
-import { currentAccount } from "../machine/windows-task";
-import { readAnswer, signinFiles, textOf } from "./state";
-import { registerSigninTask, SIGNIN_TASK_NAME, signinTaskXml, systemRootOf } from "./task";
+import { readCurrent } from "../setup/write";
+import { readAnswer, signinFiles } from "./state";
+import { registerSigninTask, SIGNIN_TASK_NAME, signinAccount, signinTaskXml } from "./task";
 
 export interface SetupSignin {
   /** Runs PowerShell, for the task. */
@@ -28,14 +28,6 @@ export type SigninPlan = "ask" | "none" | "no-terminal" | "register";
 export const SIGNIN_DISCLOSURE = `Sign-in: after a restart, your Claude sessions and Herdr's sessions can come back by themselves, and a cut-off turn goes on. Turn it off at any time with: ${COMMAND} signin off`;
 export const SIGNIN_QUESTION = "Bring your sessions back when you sign in to Windows?";
 
-function who(paths: CliPaths, signin: SetupSignin, env: Record<string, string | undefined>) {
-  return {
-    account: signin.account ?? currentAccount(signin.runner),
-    home: paths.home,
-    systemRoot: systemRootOf(env),
-  };
-}
-
 /** Reads the kept answer and the kept definition; runs nothing. */
 export function planSigninStep(
   paths: CliPaths,
@@ -50,9 +42,9 @@ export function planSigninStep(
     return signin.confirm === null ? "no-terminal" : "ask";
   }
   if (signin.account === null) return "register";
-  const wanted = signinTaskXml(paths, who(paths, signin, env));
+  const wanted = signinTaskXml(paths, signinAccount(paths, signin, env));
   // The kept file is what was registered last (`registerSigninTask`).
-  return textOf(signinFiles(paths.stateDir).task) === wanted ? "none" : "register";
+  return readCurrent(signinFiles(paths.stateDir).task) === wanted ? "none" : "register";
 }
 
 /** Registers the task and keeps the yes; the line that says so. */
@@ -61,6 +53,6 @@ export function applySigninStep(
   signin: SetupSignin,
   env: Record<string, string | undefined>,
 ): string {
-  registerSigninTask(paths, signin.runner, who(paths, signin, env));
+  registerSigninTask(paths, signin.runner, signinAccount(paths, signin, env));
   return `task ${SIGNIN_TASK_NAME}: your sessions come back at your next sign-in`;
 }

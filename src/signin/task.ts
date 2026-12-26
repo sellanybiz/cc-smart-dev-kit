@@ -7,19 +7,22 @@
  * inherits it. No restart rule: Task Scheduler never restarts a program that exits with an error,
  * and a second run would open sessions again.
  */
-import { existsSync, renameSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, rmSync } from "node:fs";
 import { win32 } from "node:path";
 import { COMMAND } from "../build-info/names";
 import { type CliPaths, tildify } from "../cli/paths";
 import { messageOf } from "../error-message";
 import type { Runner } from "../gateway/service";
 import {
+  actionMatches,
   checkTaskPath,
+  currentAccount,
   registerWindowsTask,
   removeWindowsTask,
   renderTaskXml,
   type TaskAction,
   type TaskFacts,
+  taskLabel,
   windowsTaskFacts,
 } from "../machine/windows-task";
 import { LAUNCHER_CMD_NAME } from "../setup/launcher-cmd";
@@ -40,6 +43,19 @@ export interface SigninAccount {
 /** `%SystemRoot%`, where `conhost.exe` and `cmd.exe` are. */
 export function systemRootOf(env: Record<string, string | undefined>): string {
   return env.SystemRoot ?? "C:\\Windows";
+}
+
+/** What the definition needs, from the three places it comes from. */
+export function signinAccount(
+  paths: CliPaths,
+  who: { account: string | null; runner: Runner },
+  env: Record<string, string | undefined>,
+): SigninAccount {
+  return {
+    account: who.account ?? currentAccount(who.runner),
+    home: paths.home,
+    systemRoot: systemRootOf(env),
+  };
 }
 
 export function signinTaskAction(input: {
@@ -77,24 +93,62 @@ export function signinTaskXml(paths: CliPaths, who: SigninAccount): string {
 }
 
 /**
- * Writes the definition and registers it, then keeps the person's yes. The kept file is replaced
- * only once Task Scheduler took the new one, so it always holds what is registered.
+ * Writes the definition and registers it, then keeps it and the person's yes. The kept file is
+ * replaced only once Task Scheduler took the new one, so it always holds what is registered. A
+ * record that cannot be kept after that is said: the task is there.
  */
 export function registerSigninTask(paths: CliPaths, runner: Runner, who: SigninAccount): void {
   const file = signinFiles(paths.stateDir).task;
   const next = `${file}.new`;
-  atomicWrite(next, signinTaskXml(paths, who), 0o600);
+  const xml = signinTaskXml(paths, who);
+  atomicWrite(next, xml, 0o600);
   try {
     registerWindowsTask(runner, SIGNIN_TASK_NAME, next);
-    renameSync(next, file);
   } finally {
     rmSync(next, { force: true });
   }
-  writeAnswer(paths.stateDir, "yes");
+  try {
+    atomicWrite(file, xml, 0o600);
+    writeAnswer(paths.stateDir, "yes");
+  } catch (error) {
+    throw new Error(
+      `${taskLabel(SIGNIN_TASK_NAME)} is registered, but its record could not be kept (${messageOf(error)}). Run: ${COMMAND} signin on`,
+    );
+  }
 }
 
 export function signinTaskFacts(runner: Runner): TaskFacts {
   return windowsTaskFacts(runner, SIGNIN_TASK_NAME);
+}
+
+/** The results that are no failure: it ended well, it is running, it has not run yet. */
+const NO_FAILURE: readonly number[] = [0, 0x41301, 0x41303];
+
+/**
+ * What is wrong with a registered task and the command that puts it right, or null. `status` and
+ * `doctor` both ask it.
+ */
+export function taskProblem(
+  paths: CliPaths,
+  env: Record<string, string | undefined>,
+  facts: TaskFacts,
+): { text: string; fix: string } | null {
+  const on = `${COMMAND} signin on`;
+  if (facts.state === "Disabled") return { text: "its task is disabled", fix: on };
+  const wanted = signinTaskAction({
+    binDir: paths.binDir,
+    home: paths.home,
+    systemRoot: systemRootOf(env),
+  });
+  if (!actionMatches(facts, wanted)) {
+    return { text: "its task does not run what this version writes", fix: on };
+  }
+  const { lastResult } = facts;
+  if (lastResult === null || NO_FAILURE.includes(lastResult)) return null;
+  return {
+    text: `its last run failed (result 0x${(lastResult >>> 0).toString(16)})`,
+    fix: `${COMMAND} setup`,
+  };
 }
 
 /**
@@ -110,31 +164,47 @@ export function removeSigninTask(paths: CliPaths, runner: Runner): "absent" | "r
 }
 
 /**
- * `restore`'s part: the task the kit registered, and the kept answer, so that the next setup
- * asks again. A machine with neither runs nothing. The lines to print; `ok` false when the task
- * is still there.
+ * Whether a task runs the kit's `signin run`, of this version or an older one: the mark of a task
+ * the kit registered and then could not keep the definition of.
+ */
+function runsSigninRun(facts: TaskFacts): boolean {
+  const run = `${LAUNCHER_CMD_NAME}" signin run`;
+  return facts.action?.arguments.toLowerCase().endsWith(run.toLowerCase()) === true;
+}
+
+/**
+ * `restore`'s part: the task the kit registered and every file signin kept, so that the next setup
+ * asks again. A machine with no such folder runs nothing. The lines to print; `ok` false when the
+ * task may still be there, and then the files stay.
  */
 export function restoreSigninTask(
   paths: CliPaths,
   runner: Runner,
 ): { lines: string[]; ok: boolean } {
-  const { task, answer } = signinFiles(paths.stateDir);
+  const { folder, task, answer } = signinFiles(paths.stateDir);
+  if (!existsSync(folder)) return { lines: [], ok: true };
   const lines: string[] = [];
-  if (existsSync(task)) {
-    try {
-      removeSigninTask(paths, runner);
-    } catch (error) {
-      return {
-        lines: [
-          `! ${messageOf(error)}: the sign-in task is still there. Fix: run restore again, or delete ${SIGNIN_TASK_NAME} in Task Scheduler`,
-        ],
-        ok: false,
-      };
+  let there = "may still be there";
+  try {
+    const facts = signinTaskFacts(runner);
+    if (facts.registered && (existsSync(task) || runsSigninRun(facts))) {
+      there = "is still there";
+      removeWindowsTask(runner, SIGNIN_TASK_NAME);
+      lines.push(`- ${SIGNIN_TASK_NAME}: removed (the sign-in task)`);
     }
-    lines.push(`- ${SIGNIN_TASK_NAME}: removed (the sign-in task)`);
-  } else if (existsSync(answer)) {
-    lines.push(`- ${tildify(answer, paths.home)}: removed (your answer about sign-in)`);
+  } catch (error) {
+    return {
+      lines: [
+        `! ${messageOf(error)}: the sign-in task ${there}. Fix: run restore again, or delete ${SIGNIN_TASK_NAME} in Task Scheduler`,
+      ],
+      ok: false,
+    };
   }
-  rmSync(answer, { force: true });
+  if (lines.length === 0 && existsSync(answer)) {
+    lines.push(`- ${tildify(answer, paths.home)}: removed (your answer about sign-in)`);
+  } else if (lines.length === 0 && readdirSync(folder).length > 0) {
+    lines.push(`- ${tildify(folder, paths.home)}: removed (sign-in's records)`);
+  }
+  rmSync(folder, { recursive: true, force: true });
   return { lines, ok: true };
 }

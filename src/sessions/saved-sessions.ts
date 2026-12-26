@@ -220,6 +220,14 @@ export function sessionLabel(session: SavedSession): string {
   return session.folder === null ? name : `${name} — ${lastPart(session.folder)}`;
 }
 
+/** Why a recorded session's route cannot be given back, as both commands that resume it say it. */
+export const ROUTE_LOST = "it ran on another base URL, which cannot be set again here";
+
+/** The line that names an open-session record nothing can read. */
+export function damagedRecordLine(file: string): string {
+  return `Skipped a damaged open-session record: ${file}`;
+}
+
 /** A session id Claude Code wrote: letters, digits and dashes only. It goes into a shell command. */
 export function isSessionId(id: string): boolean {
   return /^[A-Za-z0-9-]{8,64}$/.test(id);
@@ -255,6 +263,14 @@ export function xfceTerminalCommand(
 }
 
 /**
+ * `wt`'s argv for one line. Windows Terminal ends a command at each `;` with no `\` before it,
+ * also inside an argument (a folder's name, a message), so each one is escaped.
+ */
+export function windowsTerminalArgv(wt: string, line: readonly string[]): string[] {
+  return [wt, ...line.map((one) => one.replaceAll(";", "\\;"))];
+}
+
+/**
  * The command that opens one session in a Windows Terminal window of its own — the Windows
  * terminal: in the main checkout,
  * resuming it. `wt.exe` makes a window when the person has none open and a tab in the
@@ -269,7 +285,7 @@ export function windowsTerminalCommand(
   words: readonly string[] = ["claude", "--resume", session.id],
 ): null | string[] {
   if (!isSessionId(session.id)) return null;
-  return ["wt.exe", "-d", mainCheckout, "cmd", "/k", words.join(" ")];
+  return windowsTerminalArgv("wt.exe", ["-d", mainCheckout, "cmd", "/k", words.join(" ")]);
 }
 
 /**

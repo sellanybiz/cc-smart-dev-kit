@@ -37,12 +37,7 @@ import { isOwnedValue, type ManagedJsonResult } from "../setup/managed-json";
 import { applyManagedLine, type ManagedLineResult } from "../setup/managed-line";
 import type { GatewayContext } from "./commands";
 import { gatewayOut, printChanges } from "./commands-out";
-import {
-  DEFAULT_ANTHROPIC_BASE_URL,
-  DEFAULT_PORT,
-  type GatewayConfig,
-  PROFILE_NAME_RULE,
-} from "./config";
+import { DEFAULT_PORT, type GatewayConfig, PROFILE_NAME_RULE } from "./config";
 import { routerFeature, routerLacksProfiles } from "./health";
 import {
   decisionWords,
@@ -54,7 +49,6 @@ import {
   PERSONAL_FILE,
   type ProjectGatewayState,
   personalFileOf,
-  profileUrlOf,
   projectGatewayState,
   projectGatewayStateAsync,
   readGatewayConfig,
@@ -63,6 +57,7 @@ import {
   settingsFileState,
   teamFileOf,
   urlMeaning,
+  valueFor,
 } from "./project-state";
 import { BASE_URL_PATH, clearGatewayBaseUrl, setGatewayBaseUrl, shownValue } from "./settings";
 import { isProfileName } from "./targets";
@@ -151,17 +146,6 @@ export function projectStateOfAsync(
     configPath: ctx.paths.gatewayConfigFile,
     settingsFile: ctx.paths.settingsFile,
   });
-}
-
-/** The URL a state means on this machine: the router (with a profile), Anthropic's, or none. */
-function valueFor(
-  state: ProjectStateRequest,
-  profile: null | string,
-  routerUrl: string,
-): null | string {
-  if (state === "default") return null;
-  if (state === "off") return DEFAULT_ANTHROPIC_BASE_URL;
-  return profile === null ? routerUrl : profileUrlOf(routerUrl, profile);
 }
 
 /**

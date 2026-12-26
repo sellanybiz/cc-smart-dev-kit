@@ -12,17 +12,18 @@ import { loopbackFetch } from "../gateway/health";
 import type { Runner } from "../gateway/service";
 import { hcRunnerWith } from "../herdr/hc";
 import { startDetached } from "../hooks/detached";
-import { actionMatches, currentAccount } from "../machine/windows-task";
 import { type RunDeps, signinRun } from "./run";
-import { askToSkip, readLastRun, skipAsked } from "./state";
+import { askToSkip, lastRunDate, readLastRun, skipAsked } from "./state";
 import {
   registerSigninTask,
   removeSigninTask,
   SIGNIN_TASK_NAME,
-  signinTaskAction,
+  signinAccount,
   signinTaskFacts,
-  systemRootOf,
+  taskProblem,
 } from "./task";
+import { startInOwnWindow } from "./window";
+import { SIGNIN_USAGE_LINE } from "./words";
 
 export interface SigninDeps {
   platform: NodeJS.Platform;
@@ -46,7 +47,8 @@ export function realRunDeps(
     now: () => Date.now(),
     sleep: (ms) => Bun.sleep(ms),
     which: (name) => Bun.which(name),
-    start: (argv, options) => {
+    start: (argv, { ownWindow, ...options }) => {
+      if (ownWindow) return startInOwnWindow(argv, options);
       let problem: string | null = null;
       startDetached(platform, argv, {
         ...options,
@@ -61,15 +63,6 @@ export function realRunDeps(
   };
 }
 
-/** What the task's definition needs of the person who turns it on. */
-function accountOf(paths: CliPaths, deps: SigninDeps) {
-  return {
-    account: deps.account ?? currentAccount(deps.runner),
-    home: paths.home,
-    systemRoot: systemRootOf(deps.env),
-  };
-}
-
 /** Whether the task is there and runs what this version writes, then what the last run said. */
 function status(paths: CliPaths, deps: SigninDeps, out: Out): number {
   let code = 0;
@@ -78,16 +71,11 @@ function status(paths: CliPaths, deps: SigninDeps, out: Out): number {
     if (!facts.registered) {
       out.line("info", `Signin is off. Turn it on with: ${COMMAND} signin on`);
     } else {
-      out.line("ok", `Signin is on: task ${SIGNIN_TASK_NAME}, ${facts.state}.`);
-      const wanted = signinTaskAction({
-        binDir: paths.binDir,
-        home: paths.home,
-        systemRoot: systemRootOf(deps.env),
-      });
-      if (!actionMatches(facts, wanted)) {
-        out.line("warn", "The task does not run what this version writes.", {
-          fix: `${COMMAND} signin on`,
-        });
+      const problem = taskProblem(paths, deps.env, facts);
+      if (problem === null) {
+        out.line("ok", `Signin is on: task ${SIGNIN_TASK_NAME}, ${facts.state}.`);
+      } else {
+        out.line("warn", `Signin is on, but ${problem.text}.`, { fix: problem.fix });
       }
     }
   } catch (error) {
@@ -100,7 +88,7 @@ function status(paths: CliPaths, deps: SigninDeps, out: Out): number {
   else if (last === "damaged") out.line("warn", "The record of the last run is damaged.");
   else {
     out.blank();
-    out.say(`Last run, ${new Date(last.at).toLocaleString("en-GB")}:`);
+    out.say(`Last run, ${lastRunDate(last.at)}:`);
     for (const line of last.lines) out.line(line.mark, line.text);
   }
   return code;
@@ -116,7 +104,7 @@ export async function runSignin(
   const dryRun = verb === "run" && rest.length === 1 && rest[0] === "--dry-run";
   const known = ["on", "off", "status", "skip", "run"];
   if (verb === undefined || !known.includes(verb) || (rest.length > 0 && !dryRun)) {
-    console.error(usageError(`Usage: ${COMMAND} signin on | off | status | skip | run`, "signin"));
+    console.error(usageError(SIGNIN_USAGE_LINE, "signin"));
     return 2;
   }
   const out = deps.out ?? createOut(currentTerminal(deps.env, deps.platform));
@@ -138,7 +126,7 @@ export async function runSignin(
       askToSkip(paths.stateDir);
       out.line("ok", "The next run is passed over: at your next sign-in nothing is brought back.");
     } else if (verb === "on") {
-      registerSigninTask(paths, deps.runner, accountOf(paths, deps));
+      registerSigninTask(paths, deps.runner, signinAccount(paths, deps, deps.env));
       out.line(
         "ok",
         `Signin is on: your sessions come back at your next sign-in. Turn it off with: ${COMMAND} signin off`,
