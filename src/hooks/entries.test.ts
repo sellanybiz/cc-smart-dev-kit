@@ -508,7 +508,8 @@ describe("the hook bundles, built as Claude Code runs them", () => {
     // 10 KB: it imports no spec and no frame, only the hook's own few modules.
     "playwright-output": 12_000,
     "review-record": 330_000,
-    "session-name": 32_700,
+    // 32.7 KB measured: one more path in `cliPaths` (the OmniRoute task's definition).
+    "session-name": 32_900,
     "subagent-background": 310_000,
     "task-start": 330_000,
     "tier-view": 330_000,
