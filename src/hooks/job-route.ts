@@ -1,5 +1,5 @@
 /**
- * The `job-route` hook: PreToolUse on Bash and PowerShell, the heavy-job queue's door and the
+ * The `job-route` hook: PreToolUse on Bash, PowerShell and Monitor, the heavy-job queue's door and the
  * kit's one guard. It keeps its public name (`ownHooks` values, project files and `hooks.json`
  * stay valid) and does one job: sends a heavy command through the machine's queue, or refuses
  * a heavy run mixed with other commands. It never asks the person anything, and it judges
@@ -19,6 +19,12 @@
  * line to run there, which the Bash tool then queues (`powerShellDenial`). Only where the Bash
  * tool exists: on Windows it needs Git Bash, and with none
  * (`bashToolExists`) the line is left as written. Any other PowerShell line is left as it is.
+ *
+ * **Monitor.** It runs a Bash line, and Claude Code ignores a hook's rewrite of it, so a
+ * Monitor call that would be rewritten is **refused** in every mode, naming the line and the
+ * Bash tool to send it with: a Monitor ends at its deadline, which a wait for a slot can pass.
+ * The matcher names `Monitor`: a matcher of `Bash` alone hands a Monitor call over as a `Bash`
+ * call, with nothing that says so.
  *
  * **The job route** (the switch `switches.jobRoute`: the project's `"jobs": { "route": true }`
  * when it sets one, else the person's machine-wide default in their workflow file, else off;
@@ -50,7 +56,7 @@
  *   - **rewrite** (`updatedInput`, proved live on 2.1.301): the call runs
  *     `cc-smart-dev-kit job run --kind <kind> -- <command>` instead, byte for byte the same command.
  *   - **deny**: the same command line, named in the reason, for the session to run. It is the
- *     answer in **auto mode** (`permission_mode: "auto"`) whatever this Claude Code supports:
+ *     answer to a Monitor call, and in **auto mode** (`permission_mode: "auto"`) whatever this Claude Code supports:
  *     auto mode's server-side check gives no verdict for a call a hook changed, and voids the
  *     review of every other call in that response (`isAutoMode`). Every other mode keeps the rewrite.
  *
@@ -661,13 +667,18 @@ export function mixedLineDenial(
   );
 }
 
-/** The line that asks for the call to run with `timeoutMs`, or none: a wait for a slot can outlast the default. */
-function timeoutAsk(timeoutMs: number | null): string[] {
-  return timeoutMs === null
-    ? []
-    : [
-        `Give that call a timeout of ${timeoutMs} ms (the Bash tool's longest): it may wait for a free slot.`,
-      ];
+/**
+ * The line that asks for the call to run with `timeoutMs`, or none: a wait for a slot can
+ * outlast the default. A refused Monitor call (`monitor`) is also told to use the Bash tool.
+ */
+function timeoutAsk(timeoutMs: number | null, monitor: boolean): string[] {
+  if (timeoutMs === null) return [];
+  const timeout = `a timeout of ${timeoutMs} ms (the Bash tool's longest)`;
+  return [
+    monitor
+      ? `Send it with the Bash tool, not Monitor, with ${timeout}: a Monitor ends at its deadline, and the job may wait for a free slot.`
+      : `Give that call ${timeout}: it may wait for a free slot.`,
+  ];
 }
 
 /**
@@ -701,7 +712,7 @@ function wrappedQueuedLine(
  * string); a rule that spells out the script's argument words does not, since the queue's words
  * come first. A line over several lines is named as one; when the script's first argument cannot
  * be placed in it, the reason asks for one line and names none. Given a `timeoutMs`, it also asks
- * for that timeout (`routeDenial` does the same). The caller asks this only when the route gave no
+ * for that timeout (`routeDenial` does the same, and `monitor` means the same there). The caller asks this only when the route gave no
  * queue command for the line, and before the mix refusal, which names a command the person can
  * split off, and a wrapper cannot be split from the work it runs.
  */
@@ -711,6 +722,7 @@ export function wrappedLineDenial(
   env: Env,
   source: WeightSource,
   timeoutMs: number | null = null,
+  monitor = false,
 ): HookResult | null {
   const wrapped = wrappedHeavyLine(command, kinds, source);
   if (wrapped === null) return null;
@@ -728,7 +740,7 @@ export function wrappedLineDenial(
         ? "Send this line instead: only the heavy words wait for a slot in the queue, and the script stays the line's first program. A Bash rule of yours that names the script, with * for its words, matches it as it matched this line; a rule that spells out those words does not:"
         : RUN_THROUGH_QUEUE,
       line,
-      ...timeoutAsk(timeoutMs),
+      ...timeoutAsk(timeoutMs, monitor),
     ].join("\n"),
   );
 }
@@ -739,14 +751,18 @@ export function wrappedLineDenial(
  * runs this line is the model's own, with the Bash tool's default one, which a wait for a slot
  * can outlast.
  */
-export function routeDenial(routed: Routed, timeoutMs: number | null = null): HookResult {
+export function routeDenial(
+  routed: Routed,
+  timeoutMs: number | null = null,
+  monitor = false,
+): HookResult {
   return toolDecision(
     "deny",
     [
       `This is a heavy command (${routed.kind}): running it raw does not wait for a free slot, and ${MANY_HEAVY_RUNS}.`,
       RUN_THROUGH_QUEUE,
       routed.command,
-      ...timeoutAsk(timeoutMs),
+      ...timeoutAsk(timeoutMs, monitor),
     ].join("\n"),
   );
 }
@@ -767,8 +783,8 @@ function commandOf(input: HookInput): null | string {
 }
 
 /**
- * The dialect of the shell tool that runs this input. The matcher wires Bash and PowerShell
- * only; an input that names neither is read as Bash, the tool the hook was born on.
+ * The dialect of the shell tool that runs this input. The matcher wires Bash, PowerShell and
+ * Monitor, which runs a Bash line: an input that names neither shell is read as Bash.
  */
 function inputDialect(input: HookInput): Dialect {
   return dialectOfTool(input.tool_name) ?? "bash";
@@ -789,7 +805,8 @@ function inputDialect(input: HookInput): Dialect {
  * (`routedShell`), and the PowerShell tool cannot run one. So where the route is on, a heavy
  * PowerShell line is refused instead, naming the Bash tool (`powerShellDenial`) — but only where
  * the Bash tool exists (`bashTool`, Git Bash on Windows): with none, the line is left as written.
- * Any other PowerShell line is left exactly as the model wrote it.
+ * Any other PowerShell line is left exactly as the model wrote it. **A Monitor call is never
+ * rewritten**: the line the queue would have taken is named in a refusal (the file's header).
  *
  * `personal` is the person's own workflow file, already read (`jobRouteAnswer`): the route
  * decision needs its machine-wide default. It has no default value here on purpose: a caller
@@ -807,6 +824,7 @@ export function jobRoute(
   if (command === null) return SILENT;
   if (!jobRouteFrom(personal, context.project.config).value) return SILENT;
   const dialect = inputDialect(context.input);
+  const monitor = context.input.tool_name === "Monitor";
   const kinds = mergeKinds(context.project.config?.jobs?.kinds);
   // The Bash tool's shell starts in the input's `cwd`; the classifier follows a `cd`.
   const source = diskWeightSource(context.cwd, context.paths.home);
@@ -823,17 +841,19 @@ export function jobRoute(
   const timeoutMs = REWRITE_TIMEOUT_SUPPORTED ? routedTimeoutMs(context.env) : null;
   let routed = routeHeavyCommand(command, kinds, routedShell(context.env), source);
   if (routed === null) {
+    const ask = timeoutGiven(fields, timeoutMs);
     const refused =
-      wrappedLineDenial(command, kinds, context.env, source, timeoutGiven(fields, timeoutMs)) ??
+      wrappedLineDenial(command, kinds, context.env, source, ask, monitor) ??
       mixedLineDenial(command, kinds, source);
     if (refused !== null) return refused;
     routed = routeGitHooks(command, context, kinds, platform);
   }
   if (routed === null) return SILENT;
-  // Auto mode: the same line, named for the model to send itself. A deny changes no input, so
-  // the other calls of the response keep their review.
-  if (!REWRITE_SUPPORTED || isAutoMode(context.input)) {
-    return routeDenial(routed, timeoutGiven(fields, timeoutMs));
+  // Auto mode, and a Monitor call: the same line, named for the model to send itself. Claude
+  // Code ignores a rewrite of a Monitor call, and in auto mode a deny changes no input, so the
+  // other calls of the response keep their review.
+  if (!REWRITE_SUPPORTED || monitor || isAutoMode(context.input)) {
+    return routeDenial(routed, timeoutGiven(fields, timeoutMs), monitor);
   }
   return rewriteAnswer(fields, routed.command, timeoutMs);
 }

@@ -319,11 +319,12 @@ esac
     }
   });
 
-  test("the job-route matcher is exactly the shell tools its judge reads", () => {
+  test("the job-route matcher is exactly the tools that run a command its judge reads", () => {
     const matcher = wired.find(({ handler }) => bundleOf(handler) === "job-route")?.matcher;
-    // Both of Claude Code's shell tools, so a raw `claude --bg` or a polling loop is judged in
-    // PowerShell too — a limit a session steps around by changing tools is not a limit.
-    expect(matcher).toBe("Bash|PowerShell");
+    // Both of Claude Code's shell tools and Monitor, which runs a command too — a limit a session
+    // steps around by changing tools is not a limit. Named, Monitor arrives as itself: under
+    // `Bash` alone it arrives as a `Bash` call, whose rewrite Claude Code ignores.
+    expect(matcher).toBe("Bash|PowerShell|Monitor");
   });
 
   test("the user-away hook: the two tools that ask the person on PreToolUse, each prompt and each stop; no permission prompt", () => {
@@ -501,7 +502,8 @@ describe("the hook bundles, built as Claude Code runs them", () => {
     "herdr-resume": 92_000,
     // job-route holds no zod module: its chain was cut (`jobs/kind-defaults`, `workflow/merge`).
     // 177.3 KB measured: the Windows start-time reader (`machine/windows-process.ts`) came in.
-    "job-route": 178_500,
+    // 178.5 KB measured: the refusal of a heavy Monitor call, and its words.
+    "job-route": 180_000,
     "keep-going": 350_000,
     // 10 KB: it imports no spec and no frame, only the hook's own few modules.
     "playwright-output": 12_000,
