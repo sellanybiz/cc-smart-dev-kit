@@ -15,13 +15,15 @@ export interface StandInStart {
   resumed: boolean;
   pid: number;
   cwd: string;
+  /** Every argument the stand-in was started with. */
+  argv: string[];
   /** The variables `--settings` gave, as Claude Code would set them. */
   settingsEnv: Record<string, string>;
-  /** The hook's exit code and what it wrote to stderr. */
-  hook: string;
+  /** Each hook event's exit code and what it wrote to stderr. */
+  hooks: { event: string; code: number; said: string }[];
 }
 
-function valueAfter(flag: string, argv: readonly string[]): string | null {
+export function valueAfter(flag: string, argv: readonly string[]): string | null {
   const at = argv.indexOf(flag);
   return at === -1 ? null : (argv[at + 1] ?? null);
 }
@@ -32,17 +34,22 @@ function needed(name: string): string {
   return value;
 }
 
-async function runHook(event: string, sessionId: string, env: Record<string, string>) {
-  const input = { session_id: sessionId, cwd: process.cwd(), hook_event_name: event };
+async function runHook(
+  event: string,
+  sessionId: string,
+  source: "startup" | "resume",
+  env: Record<string, string>,
+) {
+  const input = { session_id: sessionId, cwd: process.cwd(), hook_event_name: event, source };
   const child = Bun.spawn([needed("PROOF_BUN"), "--no-env-file", needed("PROOF_HOOK")], {
     env: { ...process.env, ...env, CLAUDE_PID: String(process.pid) },
-    stdin: new Blob([JSON.stringify({ ...input, source: "startup", permission_mode: "auto" })]),
+    stdin: new Blob([JSON.stringify({ ...input, permission_mode: "auto" })]),
     stdout: "pipe",
     stderr: "pipe",
     windowsHide: true,
   });
   const said = await new Response(child.stderr).text();
-  return `${event} ${String(await child.exited)} ${said.trim()}`.trim();
+  return { event, code: await child.exited, said: said.trim() };
 }
 
 async function main(argv: readonly string[]): Promise<void> {
@@ -72,9 +79,10 @@ async function main(argv: readonly string[]): Promise<void> {
   );
   // The kit's start waits for its first line on the screen.
   console.log(argv.at(-1) ?? "ready");
+  const source = resumed === null ? "startup" : "resume";
   const hooks = [
-    await runHook("SessionStart", sessionId, settingsEnv),
-    await runHook("UserPromptSubmit", sessionId, settingsEnv),
+    await runHook("SessionStart", sessionId, source, settingsEnv),
+    await runHook("UserPromptSubmit", sessionId, source, settingsEnv),
   ];
   const start: StandInStart = {
     terminal: process.env.HC_TERMINAL_ID ?? "",
@@ -82,11 +90,12 @@ async function main(argv: readonly string[]): Promise<void> {
     resumed: resumed !== null,
     pid: process.pid,
     cwd: process.cwd(),
+    argv: [...argv],
     settingsEnv,
-    hook: hooks.join("; "),
+    hooks,
   };
   appendFileSync(needed("PROOF_LOG"), `${JSON.stringify(start)}\n`);
   setInterval(() => {}, 1_000);
 }
 
-await main(process.argv.slice(2));
+if (import.meta.main) await main(process.argv.slice(2));
