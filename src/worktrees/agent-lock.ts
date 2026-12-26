@@ -1,7 +1,15 @@
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { ancestorsBy, type ParentReader, parentPidFromStat, readProcStat } from "../jobs/ancestry";
-import type { processStartTime } from "../setup/lock";
+import { worktreeAdminDir } from "../hooks/git";
+import {
+  ancestorsBy,
+  type ParentReader,
+  parentPidFromStat,
+  processAncestors,
+  readProcStat,
+} from "../jobs/ancestry";
+import { samePath } from "../path-compare";
+import { type processStartTime, WINDOWS_START_PREFIX } from "../setup/lock";
 
 export interface ClaudeLock {
   kind: "agent" | "session";
@@ -24,22 +32,89 @@ export function parseClaudeLock(reason: string): ClaudeLock | null {
   return { kind, name, pid, start: match[4] ?? null };
 }
 
-export const parentOf: ParentReader = (pid) => {
+const procParentOf: ParentReader = (pid) => {
   const stat = readProcStat(pid);
   return stat === null ? null : parentPidFromStat(stat);
 };
 
-/** Call only in the initial Linux pid namespace, and only for explicit removal. */
+/**
+ * The parents of this process's own chain, the only one a lock proof walks: from `/proc`, or
+ * on Windows from one look at the chain (`processAncestors`, which also joins the chain Git
+ * Bash cuts below the Claude session). Looked up on the first question.
+ */
+export function callerParentOf(
+  claudeConfigDir: string,
+  platform: NodeJS.Platform = process.platform,
+  ancestors: typeof processAncestors = processAncestors,
+): ParentReader {
+  if (platform !== "win32") return procParentOf;
+  let chain: Map<number, number> | undefined;
+  return (pid) => {
+    if (chain === undefined) {
+      const up = [process.pid, ...ancestors(process.pid, platform, undefined, { claudeConfigDir })];
+      chain = new Map(up.slice(1).map((parent, at) => [up[at] ?? 0, parent]));
+    }
+    return chain.get(pid) ?? null;
+  };
+}
+
+/** When the lock file of the worktree at `worktree` was written, in ms; null when unreadable. */
+export function lockWrittenAt(worktree: string): number | null {
+  const admin = worktreeAdminDir(worktree);
+  if (admin === null) return null;
+  try {
+    return statSync(join(admin, "locked")).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+/** A file's time and a process's start come from one clock, read at slightly different grain. */
+const CLOCK_SLACK_MS = 2_000;
+
+/** `ms` since 1970 as a FILETIME, the form of a Windows start time: 100 ns since 1601. */
+function fileTime(ms: number): bigint {
+  return (BigInt(Math.round(ms)) + 11_644_473_600_000n) * 10_000n;
+}
+
+/**
+ * Is the process running at the lock's pid the one that wrote the lock? Null when it cannot
+ * be told. A lock that records its start is compared with it (`/proc` ticks, or a Windows
+ * creation time). Claude Code records none on Windows: there a process that started after the
+ * lock file was written only took the pid.
+ */
+export function lockerIs(
+  lock: ClaudeLock,
+  startTime: typeof processStartTime,
+  writtenAt: () => number | null,
+  platform: NodeJS.Platform,
+): boolean | null {
+  const prefix = platform === "win32" ? WINDOWS_START_PREFIX : "proc:";
+  if (lock.start !== null && /^\d+$/.test(lock.start)) {
+    const actual = startTime(lock.pid, `${prefix}${lock.start}`);
+    return actual === null ? null : actual === `${prefix}${lock.start}`;
+  }
+  if (platform !== "win32" || lock.start !== null) return null;
+  const actual = startTime(lock.pid, prefix);
+  const written = writtenAt();
+  if (actual === null || !actual.startsWith(prefix) || written === null) return null;
+  return BigInt(actual.slice(prefix.length)) <= fileTime(written + CLOCK_SLACK_MS);
+}
+
+/**
+ * Is the caller's own session the one that holds this lock? Call only where the lock proofs
+ * hold, and only for explicit removal.
+ */
 export function ownsClaudeLock(
   lock: ClaudeLock,
   callerPid: number,
   parent: ParentReader,
   startTime: typeof processStartTime,
+  writtenAt: () => number | null = () => null,
+  platform: NodeJS.Platform = process.platform,
 ): boolean {
-  if (lock.start === null || !/^\d+$/.test(lock.start)) return false;
   if (![callerPid, ...ancestorsBy(callerPid, parent)].includes(lock.pid)) return false;
-  const expected = `proc:${lock.start}`;
-  return startTime(lock.pid, expected) === expected;
+  return lockerIs(lock, startTime, writtenAt, platform) === true;
 }
 
 /**
@@ -77,7 +152,7 @@ export function agentFinished(
           parsed.finished !== true ||
           !("worktreePath" in parsed) ||
           typeof parsed.worktreePath !== "string" ||
-          realpathSync(parsed.worktreePath) !== target
+          !samePath(realpathSync(parsed.worktreePath), target)
         )
           return false;
         found = true;

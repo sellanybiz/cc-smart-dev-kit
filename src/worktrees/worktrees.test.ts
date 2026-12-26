@@ -8,11 +8,15 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import {
   chmodSync,
+  closeSync,
   existsSync,
   lutimesSync,
   mkdirSync,
+  openSync,
   readdirSync,
+  readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -20,20 +24,27 @@ import {
 import { dirname, join } from "node:path";
 import { COMMAND } from "../build-info/names";
 import { cliPaths } from "../cli/paths";
+import { pathForm } from "../path-compare";
 import { type Checkout, loadProjectConfig, locateCheckout } from "../project/resolve";
 import { NO_TASK_RECORDS } from "../testing/task-records";
 import { cleanGitEnv, git, tempDir, withGitVersion } from "../testing/temp";
 import { runAutoClean } from "./auto-clean";
 import { baseBranch, DEFAULT_BASE, runWorktrees, type WorktreesAnswer } from "./command";
 import {
+  CONTAINER_FORMAT,
+  commandLinePrograms,
   containersUsing,
+  dockerMounts,
   hostPath,
+  isClaude,
   parseCommandLines,
   parseContainerMounts,
   parsePrograms,
+  programName,
   programsInside,
 } from "./machine-facts";
 import {
+  type DeleteOptions,
   deleteMergedBranch,
   fetchBase,
   isParkedWorktree,
@@ -42,6 +53,7 @@ import {
   pullRequestState,
   removeWorktree,
   replayOntoBase,
+  type ScanOptions,
   scanWorktrees,
 } from "./scan";
 import { finishStrays, strayParkedFolders } from "./scan-parked";
@@ -62,7 +74,8 @@ function repo(): { main: string; origin: string; worktree: string } {
   git(main, "remote", "add", "origin", origin);
   git(main, "push", "-u", "origin", "main");
   git(main, "remote", "set-head", "origin", "--auto");
-  const worktree = join(root, "app-wt-fix-login");
+  // As git lists it: `/` on every system.
+  const worktree = pathForm(join(root, "app-wt-fix-login"), false);
   git(main, "worktree", "add", "-b", "fix/login", worktree);
   return { main, origin, worktree };
 }
@@ -242,9 +255,9 @@ describe("the verdict on one worktree", () => {
 describe("the machine's facts", () => {
   test("docker's containers, their bind mounts only, and the worktrees they use", () => {
     const inspected = [
-      '{"name":"/app-db","mounts":[{"Type":"bind","Source":"/work/app-wt-x/supabase"},{"Type":"volume","Source":"/var/lib/docker/volumes/x"}]}',
-      '{"name":"/other","mounts":[]}',
-      '{"name":"/above","mounts":[{"Type":"bind","Source":"/work"}]}',
+      '["/app-db",[{"Type":"bind","Source":"/work/app-wt-x/supabase"},{"Type":"volume","Source":"/var/lib/docker/volumes/x"}]]',
+      '["/other",[]]',
+      '["/above",[{"Type":"bind","Source":"/work"}]]',
     ].join("\n");
     const containers = parseContainerMounts(inspected);
     expect(containersUsing("/work/app-wt-x", containers ?? [], false)).toEqual(["app-db"]);
@@ -1256,7 +1269,7 @@ describe("the worktrees command", () => {
     expect(answer.note).toBe(null);
     expect(answer.autoClean).toBe(null);
     expect(answer.worktrees.map((one) => [one.kind, one.path])).toEqual([
-      ["main", main],
+      ["main", pathForm(main, false)],
       // Freshly made, so not finished yet: the verdict itself has its own tests.
       ["kept", worktree],
     ]);
@@ -1734,36 +1747,40 @@ describe("the worktrees command", () => {
     expect(existsSync(worktree)).toBe(true);
   });
 
-  test("`--remove <path>` exits 1 while a program works in it", async () => {
-    const { main, worktree } = repo();
-    const paths = cliPaths({ CLAUDE_CONFIG_DIR: join(main, ".claude-config"), HOME: main });
-    const child = Bun.spawn(["sleep", "30"], {
-      cwd: worktree,
-      stdio: ["ignore", "ignore", "ignore"],
-    });
-    const out: string[] = [];
-    const logged = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
-      out.push(args.join(" "));
-    });
-    try {
-      // The scan reads this machine's own processes: the sleep below works in the worktree.
-      expect(
-        await runWorktrees(
-          paths,
-          { clean: false, json: false, noFetch: true, remove: worktree },
-          cleanGitEnv(),
-          main,
-          undefined,
-          freeLock,
-        ),
-      ).toBe(1);
-    } finally {
-      logged.mockRestore();
-      child.kill();
-    }
-    expect(out.join("\n")).toContain("a program runs from its files: sleep");
-    expect(existsSync(worktree)).toBe(true);
-  });
+  // A working folder is read on Linux only, and Git for Windows' `sleep` holds none.
+  test.skipIf(process.platform === "win32")(
+    "`--remove <path>` exits 1 while a program works in it",
+    async () => {
+      const { main, worktree } = repo();
+      const paths = cliPaths({ CLAUDE_CONFIG_DIR: join(main, ".claude-config"), HOME: main });
+      const child = Bun.spawn(["sleep", "30"], {
+        cwd: worktree,
+        stdio: ["ignore", "ignore", "ignore"],
+      });
+      const out: string[] = [];
+      const logged = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+        out.push(args.join(" "));
+      });
+      try {
+        // The scan reads this machine's own processes: the sleep below works in the worktree.
+        expect(
+          await runWorktrees(
+            paths,
+            { clean: false, json: false, noFetch: true, remove: worktree },
+            cleanGitEnv(),
+            main,
+            undefined,
+            freeLock,
+          ),
+        ).toBe(1);
+      } finally {
+        logged.mockRestore();
+        child.kill();
+      }
+      expect(out.join("\n")).toContain("a program runs from its files: sleep");
+      expect(existsSync(worktree)).toBe(true);
+    },
+  );
 
   test.skipIf(process.getuid?.() === 0)(
     "`--remove <path>` exits 1 when the move worked and git could not delete the folder",
@@ -2313,4 +2330,275 @@ test("explicit removal reports a port failure without waiting", async () => {
   expect(calls).toBe(1);
   expect(out.at(-1)).toBe("Could not take the worktree clean lock: EACCES. Nothing removed.");
   expect(existsSync(worktree)).toBe(true);
+});
+
+describe("Docker that has no engine holds nothing", () => {
+  const failed = (err: string) => () => ({ err, ok: false, out: "" });
+
+  test("Docker not installed: no container", () => {
+    expect(dockerMounts(() => null)).toEqual([]);
+  });
+
+  test.each([
+    // Docker CLI 29 on Linux and in WSL, with no socket.
+    "failed to connect to the docker API at unix:///nonexistent/docker.sock; check if the path is correct and if the daemon is running: dial unix /nonexistent/docker.sock: connect: no such file or directory",
+    // Docker Desktop not running: its pipe is missing.
+    "failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine; check if the path is correct and if the daemon is running: open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.",
+    "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?",
+    // An older Docker CLI on Windows.
+    'error during connect: Get "http://%2F%2F.%2Fpipe%2Fdocker_engine/v1.24/containers/json?all=1": open //./pipe/docker_engine: The system cannot find the file specified.',
+  ])("no engine: %s", (err) => {
+    expect(dockerMounts(failed(err))).toEqual([]);
+  });
+
+  test.each([
+    // A timeout says nothing.
+    "",
+    "permission denied while trying to connect to the docker API at npipe:////./pipe/docker_engine",
+    "request returned 500 Internal Server Error for API route and version http://%2F%2F.%2Fpipe%2FdockerDesktopLinuxEngine/v1.47/containers/json, check if the server supports the requested API version",
+    // A remote engine that does not answer says nothing of this machine's.
+    "Cannot connect to the Docker daemon at tcp://127.0.0.1:1. Is the docker daemon running?",
+  ])("an engine that may run keeps the worktree: %s", (err) => {
+    expect(dockerMounts(failed(err))).toBe("unknown");
+  });
+
+  test("an engine that goes away between the two calls keeps it too", () => {
+    const call = (args: string[]) =>
+      args[0] === "ps"
+        ? { err: "", ok: true, out: "abc" }
+        : { err: "failed to connect", ok: false, out: "" };
+    expect(dockerMounts(call)).toBe("unknown");
+  });
+
+  // Where `docker` is a `.cmd` file, Bun refuses an argument with a quote or a `|` in it.
+  test.skipIf(process.platform !== "win32")("the inspect format can be passed to a .cmd", () => {
+    const shim = join(tempDir("docker-shim"), "docker.cmd");
+    writeFileSync(shim, "@exit /b 0\r\n");
+    const run = Bun.spawnSync([shim, "inspect", "--format", CONTAINER_FORMAT], {
+      windowsHide: true,
+    });
+    expect(run.exitCode).toBe(0);
+  });
+});
+
+describe("programs on Windows", () => {
+  const named = (path: string) => programName({ path, pid: 1 });
+
+  test("a file in a folder with spaces keeps its name, quoted or not", () => {
+    expect(named("C:\\Program Files\\nodejs\\node.exe")).toBe("node.exe");
+    expect(named('"C:\\Program Files\\Editor\\Code.exe" C:\\work\\notes.md')).toBe("Code.exe");
+    expect(named("C:\\Windows\\notepad.exe C:\\work\\notes.md")).toBe("notepad.exe");
+    expect(named("/usr/bin/bun /work/x.ts")).toBe("bun");
+  });
+
+  test("claude.exe counts as claude", () => {
+    expect(isClaude({ path: "C:\\Users\\u\\.local\\bin\\claude.exe", pid: 1 })).toBe(true);
+    expect(isClaude({ path: "claude", pid: 1 })).toBe(true);
+    expect(isClaude({ path: "node cli.js", pid: 1 })).toBe(false);
+  });
+
+  test("the scan's own PowerShell never keeps a worktree", () => {
+    const program = { parentPid: 1, path: "C:\\work\\app\\powershell.exe", pid: 7 };
+    expect(programsInside([program], "C:/work/app", true, 900)).toEqual([]);
+  });
+
+  test.skipIf(process.platform !== "win32")("the command lines are listed", () => {
+    const listed = commandLinePrograms();
+    if (listed === "unknown") throw new Error("no listing");
+    const own = listed.find((program) => program.pid === process.pid);
+    expect(own?.path).toContain("test");
+  });
+});
+
+/** The scan's facts for a removal on this machine: nothing running, its own mount look. */
+function quietFacts(): DeleteOptions {
+  return {
+    base: "main",
+    claudeConfigDir: tempDir("claude"),
+    recorded: NO_TASK_RECORDS,
+    env: cleanGitEnv(),
+    idleLimit: 0,
+    facts: { containers: [], programs: [], sessions: [] },
+  };
+}
+
+/** The one linked worktree of `main`, as the scan sees it. */
+function linked(main: string, options: ScanOptions) {
+  const found = scanWorktrees(main, options).find((one) => one.state !== "main");
+  if (found === undefined) throw new Error("missing worktree");
+  return found;
+}
+
+/** The folders a removal moved aside and left beside where `worktree` was. */
+function leftBehind(worktree: string): string[] {
+  return readdirSync(dirname(worktree)).filter(isParkedWorktree);
+}
+
+describe("removing a worktree with folder links", () => {
+  /** A repo whose worktree has a `node_modules` of links, and the folder they lead to. */
+  function linkedWorktree() {
+    const made = repo();
+    // Without a `/`: git sees a link as a file where it is not Windows.
+    writeFileSync(join(made.main, ".git", "info", "exclude"), "node_modules\n");
+    const store = join(tempDir("store"), "pkg");
+    mkdirSync(join(store, "deep"), { recursive: true });
+    writeFileSync(join(store, "deep", "index.js"), "kept\n");
+    return { ...made, store };
+  }
+
+  test("a node_modules link out goes as a link, and its target stays", () => {
+    const { main, worktree, store } = linkedWorktree();
+    symlinkSync(store, join(worktree, "node_modules"), "junction");
+    const options = quietFacts();
+    const found = linked(main, options);
+    expect(found.state).toMatchObject({ finished: true });
+    expect(removeWorktree(main, found.listed, options).status).toBe("removed");
+    expect(existsSync(worktree)).toBe(false);
+    expect(leftBehind(worktree)).toEqual([]);
+    expect(readFileSync(join(store, "deep", "index.js"), "utf8")).toBe("kept\n");
+  });
+
+  test("links inside a real node_modules go too, out of the folder and within it", () => {
+    const { main, worktree, store } = linkedWorktree();
+    mkdirSync(join(worktree, "node_modules", "@app"), { recursive: true });
+    symlinkSync(store, join(worktree, "node_modules", "@app", "pkg"), "junction");
+    symlinkSync(
+      join(worktree, "node_modules", "@app"),
+      join(worktree, "node_modules", "alias"),
+      "junction",
+    );
+    const options = quietFacts();
+    const found = linked(main, options);
+    const removal = removeWorktree(main, found.listed, options);
+    expect(removal.said).toEqual([`removed ${worktree}`, "deleted branch fix/login"]);
+    expect(existsSync(worktree)).toBe(false);
+    expect(leftBehind(worktree)).toEqual([]);
+    expect(readFileSync(join(store, "deep", "index.js"), "utf8")).toBe("kept\n");
+  });
+
+  test.skipIf(process.platform !== "win32")("a junction leading out keeps the worktree", () => {
+    const { main, worktree, store } = linkedWorktree();
+    // Ignored and named as build output, so git sees nothing to lose: the link alone keeps it.
+    writeFileSync(join(main, ".git", "info", "exclude"), "dist\n");
+    symlinkSync(store, join(worktree, "dist"), "junction");
+    const options = quietFacts();
+    const found = linked(main, options);
+    expect(found.state).toMatchObject({
+      finished: false,
+      why: `a mount point lies inside it: ${join(worktree, "dist")}`,
+    });
+    expect(removeWorktree(main, found.listed, options).status).toBe("kept");
+    expect(existsSync(worktree)).toBe(true);
+  });
+
+  test.skipIf(process.platform !== "win32")(
+    "a file held open keeps the whole worktree, and the program that names it is named",
+    () => {
+      const { main, worktree } = repo();
+      const options = quietFacts();
+      const found = linked(main, options);
+      const file = join(worktree, "README.md");
+      const held = openSync(file, "r+");
+      try {
+        const removal = removeWorktree(main, found.listed, {
+          ...options,
+          facts: {
+            ...options.facts,
+            commandLines: [{ parentPid: 1, path: `"C:\\Editor\\edit.exe" ${file}`, pid: 999_999 }],
+          },
+        });
+        expect(removal.status).toBe("held");
+        expect(removal.said[0]).toStartWith(
+          `kept ${worktree}: a program holds it open — a program runs from its files: edit.exe (`,
+        );
+        expect(readFileSync(file, "utf8")).toBe("# app\n");
+      } finally {
+        closeSync(held);
+      }
+    },
+  );
+});
+
+describe("Windows worktree locks", () => {
+  const SECONDS = 10_000_000n;
+  /** A start time `seconds` away from the moment the lock file was written. */
+  function startedAt(worktreeLock: string, seconds: bigint): string {
+    const written = BigInt(Math.round(statSync(worktreeLock).mtimeMs));
+    return `win:${String((written + 11_644_473_600_000n) * 10_000n + seconds * SECONDS)}`;
+  }
+
+  function locked(reason: string) {
+    const made = repo();
+    git(made.main, "worktree", "lock", "--reason", reason, made.worktree);
+    const file = join(made.main, ".git", "worktrees", "app-wt-fix-login", "locked");
+    const options = (over: ScanOptions["facts"], ownerMode = false): DeleteOptions => ({
+      ...quietFacts(),
+      ownerMode,
+      facts: {
+        ...quietFacts().facts,
+        platform: "win32",
+        pidNamespace: null,
+        mounts: [],
+        ...over,
+      },
+    });
+    return { ...made, file, options };
+  }
+
+  test.each([
+    { gone: true, seconds: -60n, released: true },
+    { gone: false, seconds: -60n, released: false },
+    { gone: false, seconds: 60n, released: true },
+    { gone: false, seconds: null, released: false },
+  ])("a session lock, pid gone=$gone, start $seconds s from the lock: $released", (given) => {
+    const { main, file, options } = locked("claude session lead (pid 424242)");
+    const judged = options({
+      processIsGone: () => given.gone,
+      processStartTime: () => (given.seconds === null ? null : startedAt(file, given.seconds)),
+      parentOf: () => null,
+    });
+    expect(linked(main, judged).state).toMatchObject({ finished: given.released });
+  });
+
+  test.each([
+    { seconds: -60n, parent: 424242, released: true },
+    { seconds: -60n, parent: 1, released: false },
+    { seconds: 60n, parent: 424242, released: true },
+    { seconds: null, parent: 424242, released: false },
+  ])("--remove by the owner: start $seconds s, parent $parent: $released", (given) => {
+    const { main, worktree, file, options } = locked("claude session lead (pid 424242)");
+    const judged = options(
+      {
+        processIsGone: () => false,
+        processStartTime: () => (given.seconds === null ? null : startedAt(file, given.seconds)),
+        parentOf: (pid) => (pid === process.pid ? given.parent : null),
+      },
+      true,
+    );
+    const found = linked(main, judged);
+    expect(removeWorktree(main, found.listed, judged).status).toBe(
+      given.released ? "removed" : "kept",
+    );
+    expect(existsSync(worktree)).toBe(!given.released);
+  });
+
+  test("a builder's lock whose pid is gone still needs the finished proof", () => {
+    const { main, options } = locked("claude agent agent-x (pid 424242)");
+    const judged = (finished: boolean) =>
+      options({ processIsGone: () => true, agentFinished: () => finished });
+    expect(linked(main, judged(false)).state).toMatchObject({ finished: false });
+    expect(linked(main, judged(true)).state).toMatchObject({ finished: true });
+  });
+
+  test("a live builder's lock names no missing start time on Windows", () => {
+    const { main, file, options } = locked("claude agent agent-x (pid 424242)");
+    const judged = options({
+      processIsGone: () => false,
+      processStartTime: () => startedAt(file, -60n),
+      parentOf: () => null,
+    });
+    expect(linked(main, judged).state).toMatchObject({
+      why: "locked by live or unprovable Claude session's builder agent-x; its lead removes it after the merge, or it goes when that session ends and it is proved finished",
+    });
+  });
 });
