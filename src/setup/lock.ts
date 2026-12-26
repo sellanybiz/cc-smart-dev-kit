@@ -27,6 +27,8 @@ const TAKEOVER_SUFFIX = ".takeover";
 
 /** What marks a start time Windows read: `win:<ticks>`. Values of two systems never compare. */
 export const WINDOWS_START_PREFIX = "win:";
+/** What marks a start time read from Linux's `/proc`: `proc:<ticks>`. */
+export const PROC_START_PREFIX = "proc:";
 
 /** A process that holds something: a lock, or a job's lease (`src/jobs/`). */
 export interface ProcessHolder {
@@ -122,9 +124,9 @@ export function processStartTime(
     const ticks = ticksOf(pid);
     if (ticks !== null) return `${WINDOWS_START_PREFIX}${ticks}`;
   }
-  if (like === undefined || like.startsWith("proc:")) {
+  if (like === undefined || like.startsWith(PROC_START_PREFIX)) {
     const proc = procStartTime(pid);
-    if (proc !== null) return `proc:${proc}`;
+    if (proc !== null) return `${PROC_START_PREFIX}${proc}`;
   }
   if (like === undefined || like.startsWith("ps:")) {
     const ps = psStartTime(pid);

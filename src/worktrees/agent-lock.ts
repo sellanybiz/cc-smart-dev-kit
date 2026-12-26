@@ -10,7 +10,7 @@ import {
 } from "../jobs/ancestry";
 import { filetimeMs } from "../machine/windows-process";
 import { samePath } from "../path-compare";
-import { type processStartTime, WINDOWS_START_PREFIX } from "../setup/lock";
+import { PROC_START_PREFIX, type processStartTime, WINDOWS_START_PREFIX } from "../setup/lock";
 
 export interface ClaudeLock {
   kind: "agent" | "session";
@@ -97,7 +97,7 @@ export function lockerIs(
   platform: NodeJS.Platform,
 ): boolean | null {
   if (writtenElsewhere(lock, platform)) return null;
-  const prefix = platform === "win32" ? WINDOWS_START_PREFIX : "proc:";
+  const prefix = platform === "win32" ? WINDOWS_START_PREFIX : PROC_START_PREFIX;
   if (lock.start !== null && /^\d+$/.test(lock.start)) {
     const actual = startTime(lock.pid, `${prefix}${lock.start}`);
     return actual === null ? null : actual === `${prefix}${lock.start}`;
