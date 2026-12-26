@@ -8,17 +8,11 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "../testing/temp";
+import { until } from "../testing/until";
 import { cmdArgument, detachedArgv, startDetached, windowsRun, windowsStart } from "./detached";
 
 /** True on native Windows, where the POSIX modes and `sh` scripts are not what the tests assume. */
 const NO_POSIX_MODES = process.platform === "win32";
-
-/** Waits for `check` to say yes, up to `timeoutMs`; false when it never does. */
-async function until(check: () => boolean, timeoutMs = 5_000): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (!check() && Date.now() < deadline) await Bun.sleep(20);
-  return check();
-}
 
 describe("detachedArgv", () => {
   test("Linux and macOS keep the argv unchanged", () => {
@@ -113,7 +107,7 @@ describe("startDetached", () => {
         [process.execPath, "-e", `await Bun.write(${JSON.stringify(marker)}, "ran")`],
         { onError: (message) => errors.push(message) },
       );
-      expect(await until(() => existsSync(marker))).toBe(true);
+      await until(() => existsSync(marker));
       expect(readFileSync(marker, "utf8")).toBe("ran");
       expect(errors).toEqual([]);
     },
@@ -133,7 +127,7 @@ describe("startDetached", () => {
       startDetached("win32", [process.execPath, script], {
         onError: (message) => errors.push(message),
       });
-      expect(await until(() => existsSync(marker), 10_000)).toBe(true);
+      await until(() => existsSync(marker), 10_000);
       expect(readFileSync(marker, "utf8")).toBe("ran");
       expect(errors).toEqual([]);
     },
@@ -146,7 +140,7 @@ describe("startDetached", () => {
       startDetached("linux", ["/no/such/program/here"], {
         onError: (message) => errors.push(message),
       });
-      expect(await until(() => errors.length > 0)).toBe(true);
+      await until(() => errors.length > 0);
       expect(errors).toHaveLength(1);
       expect(errors[0]).toContain("/no/such/program/here");
     },
