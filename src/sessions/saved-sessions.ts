@@ -313,11 +313,11 @@ const SESSION_VARIABLES: readonly string[] = [
   "CLAUDE_PLUGIN_ROOT",
   "CLAUDE_PROJECT_DIR",
   "HC_SCOPE",
-  "HC_TERMINAL_ID",
-  "HC_TERMINAL_SOCKET",
   KIT_HERDR_CHILD,
   "OSC7577_TOKEN",
 ];
+/** hc sets these for what runs in one terminal. */
+const TERMINAL_PREFIX = "HC_TERMINAL_";
 /** A person may set these; inside a session they hold that session's own route and resume. */
 const SET_BY_THE_SESSION_INSIDE_ONE: readonly string[] = [
   "ANTHROPIC_BASE_URL",
@@ -335,7 +335,9 @@ export function withoutSessionVariables(
   env: Record<string, string | undefined>,
 ): Record<string, string | undefined> {
   const kept = { ...env };
-  for (const name of SESSION_VARIABLES) delete kept[name];
+  for (const name of Object.keys(kept)) {
+    if (SESSION_VARIABLES.includes(name) || name.startsWith(TERMINAL_PREFIX)) delete kept[name];
+  }
   if (env.CLAUDECODE) for (const name of SET_BY_THE_SESSION_INSIDE_ONE) delete kept[name];
   return kept;
 }

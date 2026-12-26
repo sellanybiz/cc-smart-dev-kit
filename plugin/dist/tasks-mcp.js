@@ -21547,7 +21547,7 @@ var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 var TASKS_SERVER_NAME = `${COMMAND}-tasks`;
 
 // src/tasks/ops.ts
-import { existsSync as existsSync9, readFileSync as readFileSync9, rmSync as rmSync4, statSync as statSync4 } from "fs";
+import { existsSync as existsSync9, readFileSync as readFileSync9, rmSync as rmSync5, statSync as statSync4 } from "fs";
 import { join as join9, relative } from "path";
 
 // src/tasks/schemas.ts
@@ -21927,13 +21927,13 @@ function startTimeFromStat(stat) {
   return field !== undefined && /^\d+$/.test(field) ? field : null;
 }
 
-// src/machine/windows-process.ts
-function kernel32Source(platform, bind) {
+// src/machine/windows-ffi.ts
+function windowsLibrary(platform, bind) {
   let loaded;
   return () => {
     if (loaded === undefined) {
       try {
-        loaded = platform === "win32" ? bind() : null;
+        loaded = platform === "win32" ? bind(__require("bun:ffi")) : null;
       } catch {
         loaded = null;
       }
@@ -21941,8 +21941,9 @@ function kernel32Source(platform, bind) {
     return loaded;
   };
 }
-function bindKernel32() {
-  const { dlopen } = __require("bun:ffi");
+
+// src/machine/windows-process.ts
+function bindKernel32({ dlopen }) {
   return dlopen("kernel32.dll", {
     OpenProcess: { args: ["u32", "i32", "u32"], returns: "i64" },
     GetExitCodeProcess: { args: ["i64", "ptr"], returns: "i32" },
@@ -21959,7 +21960,7 @@ function bindKernel32() {
     WriteConsoleW: { args: ["i64", "ptr", "u32", "ptr", "ptr"], returns: "i32" }
   }).symbols;
 }
-var realKernel32 = kernel32Source(process.platform, bindKernel32);
+var realKernel32 = windowsLibrary(process.platform, bindKernel32);
 var NO_HANDLE = 0n;
 var INVALID_HANDLE = -1n;
 var PROCESS_QUERY_LIMITED_INFORMATION = 4096;
@@ -22089,6 +22090,7 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync
@@ -22110,11 +22112,15 @@ function writeTemp(file, content, mode) {
     }
     setFileMode(temp, mode);
   } catch (error) {
-    if (existsSync(temp))
-      unlinkSync(temp);
+    removeAfterFailure(temp);
     throw error;
   }
   return temp;
+}
+function removeAfterFailure(path) {
+  try {
+    rmSync(path, { force: true });
+  } catch {}
 }
 function renameWaits(platform = process.platform) {
   return platform === "win32" ? RENAME_RETRY_MS : [];
@@ -22122,10 +22128,11 @@ function renameWaits(platform = process.platform) {
 function targetHeld(error) {
   return RENAME_HELD.has(error.code ?? "");
 }
-function renameOver(from, to, facts) {
+function renameOver(from, to, facts, beforeRename) {
   const rename = facts.rename ?? renameSync;
   const waits = facts.retry === false ? [] : renameWaits(facts.platform);
   for (const wait of waits) {
+    beforeRename?.();
     try {
       rename(from, to);
       return;
@@ -22135,16 +22142,15 @@ function renameOver(from, to, facts) {
       Bun.sleepSync(wait);
     }
   }
+  beforeRename?.();
   rename(from, to);
 }
 function atomicWrite(file, content, mode, beforeRename, facts = {}) {
   const temp = writeTemp(file, content, mode);
   try {
-    beforeRename?.();
-    renameOver(temp, file, facts);
+    renameOver(temp, file, facts, beforeRename);
   } catch (error) {
-    if (existsSync(temp))
-      unlinkSync(temp);
+    removeAfterFailure(temp);
     throw error;
   }
 }
@@ -24771,7 +24777,7 @@ function findUserInstall(installedPluginsFile, pluginId = PLUGIN_ID) {
 }
 
 // src/tasks/deploy/files.ts
-import { existsSync as existsSync6, mkdirSync as mkdirSync2, readdirSync as readdirSync3, readFileSync as readFileSync6, rmSync, writeFileSync as writeFileSync2 } from "fs";
+import { existsSync as existsSync6, mkdirSync as mkdirSync2, readdirSync as readdirSync3, readFileSync as readFileSync6, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "fs";
 import { basename as basename2, dirname as dirname3, isAbsolute as isAbsolute2, join as join5, resolve as resolve3 } from "path";
 var DEFAULT_TASKS_DIR = ".claude/tasks";
 var OUTSIDE_CHECKOUT = "Task folder must be inside the checkout";
@@ -24899,7 +24905,7 @@ function claim2(dir, task, sources) {
   const own = basename2(task.file);
   const rival = [envFolder(dir, task.env), archiveFolder(dir, task.env)].filter((folder) => existsSync6(folder)).flatMap((folder) => readdirSync3(folder)).some((name) => name !== own && deployIdOfFileName(name) === task.id);
   if (rival)
-    rmSync(task.file, { force: true });
+    rmSync2(task.file, { force: true });
   return !rival;
 }
 function createDeployTask(dir, input, sources) {
@@ -24929,7 +24935,7 @@ function createDeployPair(dir, input, sources, envs) {
       claimed = claim2(dir, prod, sources);
     } finally {
       if (!claimed)
-        rmSync(staging.file, { force: true });
+        rmSync2(staging.file, { force: true });
     }
     if (claimed)
       return { staging, prod };
@@ -25001,7 +25007,7 @@ function closeDeployTask(dir, id, options, now) {
     throw new Error(`Archive task already exists: ${destination}`);
   const saved = save({ ...closed, file: destination });
   if (destination !== task.file)
-    rmSync(task.file, { force: true });
+    rmSync2(task.file, { force: true });
   return saved;
 }
 function reopenDeployTask(dir, id, now, note) {
@@ -25017,7 +25023,7 @@ function reopenDeployTask(dir, id, now, note) {
   const destination = join5(envFolder(dir, task.env), basename2(task.file));
   const saved = save({ ...reopened, file: destination });
   if (destination !== task.file)
-    rmSync(task.file, { force: true });
+    rmSync2(task.file, { force: true });
   return saved;
 }
 
@@ -25568,7 +25574,7 @@ function claimState(task, process2, who) {
 
 // src/tasks/work/db.ts
 import { Database } from "bun:sqlite";
-import { chmodSync as chmodSync2, existsSync as existsSync7, mkdirSync as mkdirSync3, renameSync as renameSync2, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "fs";
+import { chmodSync as chmodSync2, existsSync as existsSync7, mkdirSync as mkdirSync3, renameSync as renameSync2, rmSync as rmSync3, writeFileSync as writeFileSync3 } from "fs";
 import { dirname as dirname4, join as join6 } from "path";
 var WORK_SCHEMA_VERSION = 7;
 var LEGACY_LIFT_REASON = "lift legacy nested task";
@@ -25679,7 +25685,7 @@ function repairTaskLayers(sqlite, file) {
         } catch (error) {
           let cleanup = "";
           try {
-            rmSync2(`${file}.v4.bak.tmp`, { force: true });
+            rmSync3(`${file}.v4.bak.tmp`, { force: true });
           } catch (cleanupError) {
             cleanup = ` Temporary backup cleanup also failed: ${String(cleanupError)}.`;
           }
@@ -25980,12 +25986,11 @@ function processGone(holder, facts = {}) {
   }
   if (platform !== "win32")
     return false;
-  const program = (facts.refusedProgram ?? refusedProgram)(holder.pid);
-  if (program !== null) {
-    return holder.procStart !== null && !CLAUDE_PROGRAMS.has(programName(program));
-  }
   const bootedAt = Date.now() - (facts.uptimeSeconds ?? uptime()) * 1000;
-  return holder.at !== undefined && holder.at < bootedAt;
+  if (holder.at !== undefined && holder.at < bootedAt)
+    return true;
+  const program = (facts.refusedProgram ?? refusedProgram)(holder.pid);
+  return program !== null && holder.procStart !== null && !CLAUDE_PROGRAMS.has(programName(program));
 }
 function sessionRecordOf(claudeConfigDir, pid, facts = {}) {
   if (!(facts.running ?? isRunning)(pid))
@@ -26363,7 +26368,7 @@ var CHECKED_FILE_MAX_BYTES = 256 * 1024;
 var REFLOG_TAIL_BYTES = 8 * 1024;
 
 // src/project/generated.ts
-import { mkdirSync as mkdirSync4, mkdtempSync, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "fs";
+import { mkdirSync as mkdirSync4, mkdtempSync, rmSync as rmSync4, writeFileSync as writeFileSync4 } from "fs";
 import { tmpdir } from "os";
 import { join as join8 } from "path";
 var GENERATED_ATTRIBUTE = "linguist-generated";
@@ -26404,7 +26409,7 @@ function openBaseOnlyGit(commonDir, source) {
 `);
     }
   } catch (error) {
-    rmSync3(folder, { recursive: true, force: true });
+    rmSync4(folder, { recursive: true, force: true });
     throw error;
   }
   const args = (command) => [
@@ -26440,7 +26445,7 @@ function openBaseOnlyGit(commonDir, source) {
       "-u",
       source
     ]),
-    remove: () => rmSync3(folder, { recursive: true, force: true })
+    remove: () => rmSync4(folder, { recursive: true, force: true })
   };
 }
 function readGenerated(commonDir, source, paths, env, timeoutMs) {
@@ -28107,7 +28112,7 @@ ${historyText(gone, { full: input.history })}`;
             throw new Error(trackedRefusal);
           if (guarded)
             throw new Error(personOnly(task.id, "deletes a blocking deploy task", `delete ${task.id}`));
-          rmSync4(task.file);
+          rmSync5(task.file);
           return {
             ok: true,
             text: `${input.task} \xB7 deleted \xB7 ${relative(root, task.file)} \xB7 removed from ${root}`

@@ -479,6 +479,7 @@ import {
   readlinkSync as readlinkSync2,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync
@@ -528,11 +529,15 @@ function writeTemp(file, content, mode) {
     }
     setFileMode(temp, mode);
   } catch (error) {
-    if (existsSync2(temp))
-      unlinkSync(temp);
+    removeAfterFailure(temp);
     throw error;
   }
   return temp;
+}
+function removeAfterFailure(path) {
+  try {
+    rmSync(path, { force: true });
+  } catch {}
 }
 function renameWaits(platform = process.platform) {
   return platform === "win32" ? RENAME_RETRY_MS : [];
@@ -556,10 +561,11 @@ function retryByTimer(write, settle, platform) {
   };
   attempt(renameWaits(platform));
 }
-function renameOver(from, to, facts) {
+function renameOver(from, to, facts, beforeRename) {
   const rename = facts.rename ?? renameSync;
   const waits = facts.retry === false ? [] : renameWaits(facts.platform);
   for (const wait of waits) {
+    beforeRename?.();
     try {
       rename(from, to);
       return;
@@ -569,16 +575,15 @@ function renameOver(from, to, facts) {
       Bun.sleepSync(wait);
     }
   }
+  beforeRename?.();
   rename(from, to);
 }
 function atomicWrite(file, content, mode, beforeRename, facts = {}) {
   const temp = writeTemp(file, content, mode);
   try {
-    beforeRename?.();
-    renameOver(temp, file, facts);
+    renameOver(temp, file, facts, beforeRename);
   } catch (error) {
-    if (existsSync2(temp))
-      unlinkSync(temp);
+    removeAfterFailure(temp);
     throw error;
   }
 }
@@ -760,8 +765,8 @@ function writeManagedFile(file, content, options) {
       checkUnchanged(readCurrent(target));
     });
   } catch (error) {
-    if (!isBaseline && existsSync2(backup))
-      unlinkSync(backup);
+    if (!isBaseline)
+      removeAfterFailure(backup);
     throw error;
   }
   return { outcome, backup };
@@ -9725,13 +9730,13 @@ var init_proc = __esm(() => {
   START_TIME_INDEX = 22 - 3;
 });
 
-// src/machine/windows-process.ts
-function kernel32Source(platform, bind) {
+// src/machine/windows-ffi.ts
+function windowsLibrary(platform, bind) {
   let loaded;
   return () => {
     if (loaded === undefined) {
       try {
-        loaded = platform === "win32" ? bind() : null;
+        loaded = platform === "win32" ? bind(__require("bun:ffi")) : null;
       } catch {
         loaded = null;
       }
@@ -9739,8 +9744,9 @@ function kernel32Source(platform, bind) {
     return loaded;
   };
 }
-function bindKernel32() {
-  const { dlopen } = __require("bun:ffi");
+
+// src/machine/windows-process.ts
+function bindKernel32({ dlopen }) {
   return dlopen("kernel32.dll", {
     OpenProcess: { args: ["u32", "i32", "u32"], returns: "i64" },
     GetExitCodeProcess: { args: ["i64", "ptr"], returns: "i32" },
@@ -9885,7 +9891,7 @@ function writeToConsoleOf(pid, text, load = realKernel32) {
 }
 var realKernel32, NO_HANDLE = 0n, INVALID_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION = 4096, STILL_ACTIVE = 259, TH32CS_SNAPPROCESS = 2, ENTRY_BYTES = 568, ENTRY_PID = 8, ENTRY_PARENT_PID = 32, ENTRY_NAME = 44, ENTRY_NAME_BYTES = 520, GENERIC_READ_WRITE = 3221225472, FILE_SHARE_READ_WRITE = 3, OPEN_EXISTING = 3, ENABLE_PROCESSED_OUTPUT = 1, ENABLE_VIRTUAL_TERMINAL_PROCESSING = 4, utf16 = (text) => Buffer.from(text, "utf16le");
 var init_windows_process = __esm(() => {
-  realKernel32 = kernel32Source(process.platform, bindKernel32);
+  realKernel32 = windowsLibrary(process.platform, bindKernel32);
   INVALID_HANDLE = -1n;
 });
 
@@ -11138,7 +11144,7 @@ var init_limit_end = __esm(() => {
 });
 
 // src/gateway/listen.ts
-import { mkdtempSync as mkdtempSync2, rmSync as rmSync2 } from "fs";
+import { mkdtempSync as mkdtempSync2, rmSync as rmSync3 } from "fs";
 import net from "net";
 import { tmpdir as tmpdir3 } from "os";
 import { join as join12 } from "path";
@@ -11161,12 +11167,12 @@ function innerSocketPath(env, pid) {
   const runtime = env.RUNTIME_DIRECTORY?.split(":")[0];
   if (runtime) {
     const path = join12(runtime, `router-${pid}.sock`);
-    rmSync2(path, { force: true });
-    return { cleanup: () => rmSync2(path, { force: true }), path };
+    rmSync3(path, { force: true });
+    return { cleanup: () => rmSync3(path, { force: true }), path };
   }
   const dir = mkdtempSync2(join12(tmpdir3(), "cc-smart-dev-kit-router-"));
   return {
-    cleanup: () => rmSync2(dir, { force: true, recursive: true }),
+    cleanup: () => rmSync3(dir, { force: true, recursive: true }),
     path: join12(dir, "router.sock")
   };
 }
@@ -19407,7 +19413,7 @@ var init_omniroute_key = __esm(() => {
 });
 
 // src/gateway/service.ts
-import { existsSync as existsSync16, readFileSync as readFileSync19, rmSync as rmSync3 } from "fs";
+import { existsSync as existsSync16, readFileSync as readFileSync19, rmSync as rmSync4 } from "fs";
 import { basename as basename4, dirname as dirname9, join as join17 } from "path";
 function routerServiceKind(platform, which) {
   if (platform === "win32")
@@ -19571,7 +19577,7 @@ async function installRouter(options) {
   if (!await waitForRouter(options.port, options.probe, HEALTH_WAIT_MS)) {
     throw new Error(service.noAnswer(options.runner, options.port, HEALTH_WAIT_MS));
   }
-  rmSync3(marker, { force: true });
+  rmSync4(marker, { force: true });
   options.say(service.started);
   return "installed";
 }
@@ -19808,9 +19814,10 @@ function queryScript(name) {
   return [
     `$n=${powershellLiteral(name)}`,
     "$t=Get-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue",
-    `if($null -eq $t){'registered=false'}else{$a=@($t.Actions)[0];'registered=true'`,
+    `if($null -eq $t){'registered=false'}else{$a=@($t.Actions)[0];$i=Get-ScheduledTaskInfo -TaskName $n;'registered=true'`,
     `'state='+$t.State`,
-    `'last='+(Get-ScheduledTaskInfo -TaskName $n).LastTaskResult`,
+    `'last='+$i.LastTaskResult`,
+    `'ran='+$(if($i.LastRunTime){$i.LastRunTime.ToUniversalTime().ToString('o')})`,
     `'execute='+$a.Execute`,
     `'arguments='+$a.Arguments`,
     `'working='+$a.WorkingDirectory}`
@@ -19830,6 +19837,7 @@ function parseTaskFacts(output) {
   const last = fieldOf(lines, "last");
   const lastResult = last !== null && /^-?\d+$/.test(last) ? Number(last) : null;
   const execute = fieldOf(lines, "execute");
+  const ran = Date.parse(fieldOf(lines, "ran") ?? "");
   return {
     action: execute === null ? null : {
       arguments: fieldOf(lines, "arguments") ?? "",
@@ -19837,6 +19845,7 @@ function parseTaskFacts(output) {
       workingDirectory: fieldOf(lines, "working") ?? ""
     },
     lastResult,
+    ...ran >= NEVER_RAN_BEFORE ? { lastRunAt: ran } : {},
     registered: true,
     state
   };
@@ -19892,11 +19901,12 @@ function actionMatches(facts, wanted) {
     return false;
   return samePath3(facts.action.execute, wanted.execute) && samePath3(facts.action.arguments, wanted.arguments) && samePath3(facts.action.workingDirectory, wanted.workingDirectory);
 }
-var POWERSHELL = "powershell", PS_FLAGS;
+var POWERSHELL = "powershell", PS_FLAGS, NEVER_RAN_BEFORE;
 var init_windows_task = __esm(() => {
   init_plain_text();
   init_powershell();
   PS_FLAGS = ["-NoProfile", "-NonInteractive", "-Command"];
+  NEVER_RAN_BEFORE = Date.UTC(2000, 0, 1);
 });
 
 // src/gateway/service-windows.ts
@@ -21751,12 +21761,11 @@ function processGone(holder, facts = {}) {
   }
   if (platform !== "win32")
     return false;
-  const program = (facts.refusedProgram ?? refusedProgram)(holder.pid);
-  if (program !== null) {
-    return holder.procStart !== null && !CLAUDE_PROGRAMS.has(programName(program));
-  }
   const bootedAt = Date.now() - (facts.uptimeSeconds ?? uptime()) * 1000;
-  return holder.at !== undefined && holder.at < bootedAt;
+  if (holder.at !== undefined && holder.at < bootedAt)
+    return true;
+  const program = (facts.refusedProgram ?? refusedProgram)(holder.pid);
+  return program !== null && holder.procStart !== null && !CLAUDE_PROGRAMS.has(programName(program));
 }
 function sessionRecordOf(claudeConfigDir, pid, facts = {}) {
   if (!(facts.running ?? isRunning)(pid))
@@ -22430,7 +22439,7 @@ var LOGIN_SHELL_SCRIPT = `case "\${SHELL##*/}" in sh|bash|zsh|dash|ksh) exec "$S
 
 // src/herdr/resume.ts
 import { createHash as createHash5 } from "crypto";
-import { existsSync as existsSync21, mkdirSync as mkdirSync11, readdirSync as readdirSync10, readFileSync as readFileSync24, rmdirSync, rmSync as rmSync4 } from "fs";
+import { existsSync as existsSync21, mkdirSync as mkdirSync11, readdirSync as readdirSync10, readFileSync as readFileSync24, rmdirSync, rmSync as rmSync5 } from "fs";
 import { isAbsolute, join as join21 } from "path";
 function hcVersionAtLeast(version, minimum) {
   return /^\d+\.\d+\.\d+$/.test(version) && !isOlder(version, minimum);
@@ -22670,7 +22679,7 @@ async function removeResumeRecord(stateDir, socket, address) {
   if (file === null)
     return;
   mkdirSync11(resumeRecordsFolder(stateDir), { recursive: true, mode: 448 });
-  await withLock(resumeLockFolder(stateDir, socket, address), () => rmSync4(file, { force: true }), {
+  await withLock(resumeLockFolder(stateDir, socket, address), () => rmSync5(file, { force: true }), {
     waitMs: RECORD_LOCK_WAIT_MS,
     fallbackStaleMs: RECORD_LOCK_STALE_MS
   });
@@ -23005,9 +23014,14 @@ function atPowerShellPrompt(t) {
 function isClaudeProgram(program) {
   return programName(program ?? "") === "claude";
 }
+function isPowerShellResume(argv) {
+  return isPowerShell(argv?.[0] ?? "") && argv?.some((one) => one.includes(" __resume ")) === true;
+}
 function launchStep(argv) {
   if (isClaudeProgram(argv?.[0]))
     return true;
+  if (isPowerShellResume(argv))
+    return argv?.includes("-NoExit") !== true;
   const program = win323.basename(argv?.[0] ?? "");
   if (program === "env" || argv?.includes("__resume"))
     return true;
@@ -23028,6 +23042,9 @@ function paneLife(terminal) {
 }
 function leftShell(terminal) {
   return paneLife(terminal) === "shell" && terminal?.foreground?.pid === terminal?.pid;
+}
+function maybeRecovering(terminal) {
+  return paneLife(terminal) === "shell" && isPowerShellResume(terminal?.foreground?.argv ?? terminal?.argv);
 }
 function holdsSession(life) {
   return life === "claude" || life === "coming-back";
@@ -23069,7 +23086,7 @@ function paneNotRunning(life, address) {
     fix: life === "coming-back" ? WAIT_FOR_RETURN : resumeFix(address)
   };
 }
-var NOT_RUNNING, WAIT_FOR_RETURN;
+var RECOVERY_LOOK_MS = 5000, NOT_RUNNING, WAIT_FOR_RETURN;
 var init_pane_life = __esm(() => {
   init_names();
   init_command();
@@ -23225,7 +23242,7 @@ function checkedCacheProblem(paths, exists = existsSync23) {
     return `cannot be written${code === undefined ? "" : ` (${code})`}`;
   }
 }
-var PARSER_FINGERPRINT = "31ff1cc4799120996fca3d515b5d29345d05d07e063702f5822cabbc329ade13", CHECKED_DIR = "checked", CHECKED_CACHE_LIMIT = 64, CHECKED_FILE_MAX_BYTES, CHECKED_TEMP_MAX_AGE_MS = 60000, ENTRY_FORMAT = 1, TEMP_NAME, PARSE;
+var PARSER_FINGERPRINT = "0b74b3f90ae81ddc5d90d6eb9c10ac09feb398782701e28f322c546f6f8cee67", CHECKED_DIR = "checked", CHECKED_CACHE_LIMIT = 64, CHECKED_FILE_MAX_BYTES, CHECKED_TEMP_MAX_AGE_MS = 60000, ENTRY_FORMAT = 1, TEMP_NAME, PARSE;
 var init_checked_config = __esm(() => {
   init_build_info();
   init_locate();
@@ -24977,7 +24994,7 @@ import {
   readdirSync as readdirSync12,
   readFileSync as readFileSync29,
   renameSync as renameSync2,
-  rmSync as rmSync5,
+  rmSync as rmSync6,
   statSync as statSync14,
   writeFileSync as writeFileSync3
 } from "fs";
@@ -25097,10 +25114,10 @@ function writeFolder(target, content, options, update) {
       throw error;
     }
     if (hadOld)
-      rmSync5(old, { force: true, recursive: true });
+      rmSync6(old, { force: true, recursive: true });
   } catch (error) {
-    rmSync5(temp, { force: true, recursive: true });
-    rmSync5(old, { force: true, recursive: true });
+    rmSync6(temp, { force: true, recursive: true });
+    rmSync6(old, { force: true, recursive: true });
     throw error;
   }
   return { files: count, outcome };
@@ -25117,7 +25134,7 @@ function rewriteFiles(real, content, mode) {
   const wanted = new Set(content.names.map((name) => name.split("/")[0]));
   for (const entry of readdirSync12(real)) {
     if (entry !== OWNED_FOLDER_MARK && !wanted.has(entry)) {
-      rmSync5(join28(real, entry), { force: true, recursive: true });
+      rmSync6(join28(real, entry), { force: true, recursive: true });
     }
   }
 }
@@ -25131,7 +25148,7 @@ function removeManagedFolder(target, stateDir) {
   const real = realTarget(target);
   const ours = existsSync25(real) && markedOwned(real);
   if (ours)
-    rmSync5(real, { force: true, recursive: true });
+    rmSync6(real, { force: true, recursive: true });
   forgetOwnedFolder(stateDir, real);
   return ours;
 }
@@ -27415,7 +27432,7 @@ import {
   mkdirSync as mkdirSync14,
   readdirSync as readdirSync18,
   readFileSync as readFileSync46,
-  rmSync as rmSync9,
+  rmSync as rmSync10,
   statSync as statSync18,
   writeFileSync as writeFileSync4
 } from "fs";
@@ -27496,7 +27513,7 @@ function hold(files, nowMs) {
 function resume(files) {
   if (!isHeld(files))
     return false;
-  rmSync9(files.hold, { force: true });
+  rmSync10(files.hold, { force: true });
   return true;
 }
 function checkRunning(files) {
@@ -27530,7 +27547,7 @@ function readHeldMajor(files) {
   }
 }
 function clearHeldMajor(files) {
-  rmSync9(files.major, { force: true });
+  rmSync10(files.major, { force: true });
 }
 function readSession(file) {
   try {
@@ -27574,7 +27591,7 @@ var init_state = __esm(() => {
 });
 
 // src/signin/state.ts
-import { existsSync as existsSync45, rmSync as rmSync10 } from "fs";
+import { existsSync as existsSync45, rmSync as rmSync11 } from "fs";
 import { join as join43 } from "path";
 function signinFiles(stateDir) {
   const folder = join43(stateDir, "signin");
@@ -27583,7 +27600,6 @@ function signinFiles(stateDir) {
     answer: join43(folder, "answer"),
     task: join43(folder, "task.xml"),
     skip: join43(folder, "skip"),
-    continued: join43(folder, "continued.json"),
     lastRun: join43(folder, "last-run.json"),
     log: join43(folder, "signin.log"),
     settings: join43(folder, "settings")
@@ -27608,25 +27624,7 @@ function skipAsked(stateDir) {
   return existsSync45(signinFiles(stateDir).skip);
 }
 function clearSkip(stateDir) {
-  rmSync10(signinFiles(stateDir).skip, { force: true });
-}
-function readContinued(stateDir) {
-  const text = readCurrent(signinFiles(stateDir).continued);
-  if (text === null)
-    return new Map;
-  let parsed;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return new Map;
-  }
-  if (typeof parsed !== "object" || parsed === null)
-    return new Map;
-  return new Map(Object.entries(parsed).filter((entry) => Number.isFinite(entry[1])));
-}
-function writeContinued(stateDir, continued) {
-  write(signinFiles(stateDir).continued, `${JSON.stringify(Object.fromEntries(continued))}
-`);
+  rmSync11(signinFiles(stateDir).skip, { force: true });
 }
 function runLineOf(value) {
   if (typeof value !== "object" || value === null)
@@ -27663,13 +27661,14 @@ function appendLog(stateDir, at, lines) {
   for (const line of lines)
     appendLogLine(log, line.text, at);
 }
+var NO_RUN_YET = "No sign-in run yet.", DAMAGED_RUN = "The record of the last run is damaged.";
 var init_state2 = __esm(() => {
   init_write();
   init_state();
 });
 
 // src/signin/task.ts
-import { existsSync as existsSync46, readdirSync as readdirSync19, rmSync as rmSync11 } from "fs";
+import { existsSync as existsSync46, readdirSync as readdirSync19, rmSync as rmSync12, statSync as statSync19 } from "fs";
 import { win32 as win325 } from "path";
 function systemRootOf(env) {
   return env.SystemRoot ?? "C:\\Windows";
@@ -27715,7 +27714,7 @@ function registerSigninTask(paths, runner, who) {
   try {
     registerWindowsTask(runner, SIGNIN_TASK_NAME, next);
   } finally {
-    rmSync11(next, { force: true });
+    rmSync12(next, { force: true });
   }
   try {
     atomicWrite(file, xml, 384);
@@ -27727,8 +27726,15 @@ function registerSigninTask(paths, runner, who) {
 function signinTaskFacts(runner) {
   return windowsTaskFacts(runner, SIGNIN_TASK_NAME);
 }
+function runLeftNothing(paths, startedAt) {
+  const written = statSync19(signinFiles(paths.stateDir).log, { throwIfNoEntry: false })?.mtimeMs;
+  return Date.now() - startedAt > RUN_RECORD_WAIT_MS && (written === undefined || startedAt - written > RUN_RECORD_WAIT_MS);
+}
 function taskProblem(paths, env, facts) {
   const on = `${COMMAND} signin on`;
+  if (!facts.registered) {
+    return readAnswer(paths.stateDir) === "yes" ? { text: "its task is gone, though it was on", fix: on } : null;
+  }
   if (facts.state === "Disabled")
     return { text: "its task is disabled", fix: on };
   const wanted = signinTaskAction({
@@ -27739,19 +27745,27 @@ function taskProblem(paths, env, facts) {
   if (!actionMatches(facts, wanted)) {
     return { text: "its task does not run what this version writes", fix: on };
   }
-  const { lastResult } = facts;
-  if (lastResult === null || NO_FAILURE.includes(lastResult))
+  const setup = `${COMMAND} setup`;
+  const { lastResult, lastRunAt, state } = facts;
+  if (lastResult !== null && !NO_FAILURE.includes(lastResult)) {
+    return {
+      text: `its last run failed (result 0x${(lastResult >>> 0).toString(16)})`,
+      fix: setup
+    };
+  }
+  if (lastRunAt === undefined || state === "Running" || !runLeftNothing(paths, lastRunAt)) {
     return null;
+  }
   return {
-    text: `its last run failed (result 0x${(lastResult >>> 0).toString(16)})`,
-    fix: `${COMMAND} setup`
+    text: `Windows started it at ${lastRunDate(lastRunAt)} and the run left no record`,
+    fix: setup
   };
 }
 function removeSigninTask(paths, runner) {
   const { registered } = signinTaskFacts(runner);
   if (registered)
     removeWindowsTask(runner, SIGNIN_TASK_NAME);
-  rmSync11(signinFiles(paths.stateDir).task, { force: true });
+  rmSync12(signinFiles(paths.stateDir).task, { force: true });
   writeAnswer(paths.stateDir, "no");
   return registered ? "removed" : "absent";
 }
@@ -27785,10 +27799,10 @@ function restoreSigninTask(paths, runner) {
   } else if (lines.length === 0 && readdirSync19(folder).length > 0) {
     lines.push(`- ${tildify(folder, paths.home)}: removed (sign-in's records)`);
   }
-  rmSync11(folder, { recursive: true, force: true });
+  rmSync12(folder, { recursive: true, force: true });
   return { lines, ok: true };
 }
-var SIGNIN_TASK_NAME, NO_FAILURE;
+var SIGNIN_TASK_NAME, NO_FAILURE, RUN_RECORD_WAIT_MS;
 var init_task = __esm(() => {
   init_names();
   init_paths2();
@@ -27798,6 +27812,7 @@ var init_task = __esm(() => {
   init_state2();
   SIGNIN_TASK_NAME = `${COMMAND}-signin`;
   NO_FAILURE = [0, 267009, 267011];
+  RUN_RECORD_WAIT_MS = 5 * 60000;
 });
 
 // src/tasks/work/graph.ts
@@ -28285,7 +28300,7 @@ var init_queries = __esm(() => {
 
 // src/tasks/work/db.ts
 import { Database as Database3 } from "bun:sqlite";
-import { chmodSync as chmodSync3, existsSync as existsSync47, mkdirSync as mkdirSync15, renameSync as renameSync3, rmSync as rmSync12, writeFileSync as writeFileSync5 } from "fs";
+import { chmodSync as chmodSync3, existsSync as existsSync47, mkdirSync as mkdirSync15, renameSync as renameSync3, rmSync as rmSync13, writeFileSync as writeFileSync5 } from "fs";
 import { dirname as dirname18, join as join44 } from "path";
 function workDbFile(paths) {
   return join44(paths.stateDir, "tasks", "work.db");
@@ -28348,7 +28363,7 @@ function repairTaskLayers(sqlite, file) {
         } catch (error) {
           let cleanup = "";
           try {
-            rmSync12(`${file}.v4.bak.tmp`, { force: true });
+            rmSync13(`${file}.v4.bak.tmp`, { force: true });
           } catch (cleanupError) {
             cleanup = ` Temporary backup cleanup also failed: ${String(cleanupError)}.`;
           }
@@ -28597,12 +28612,12 @@ var init_major = __esm(() => {
 });
 
 // src/hooks/jsonl-log.ts
-import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync16, readFileSync as readFileSync48, statSync as statSync19 } from "fs";
+import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync16, readFileSync as readFileSync48, statSync as statSync20 } from "fs";
 import { dirname as dirname19 } from "path";
 function cutBack(file) {
   let size;
   try {
-    size = statSync19(file).size;
+    size = statSync20(file).size;
   } catch {
     return;
   }
@@ -29052,7 +29067,7 @@ var init_resolve2 = __esm(() => {
 });
 
 // src/tasks/deploy/files.ts
-import { existsSync as existsSync51, mkdirSync as mkdirSync19, readdirSync as readdirSync20, readFileSync as readFileSync52, rmSync as rmSync14, writeFileSync as writeFileSync7 } from "fs";
+import { existsSync as existsSync51, mkdirSync as mkdirSync19, readdirSync as readdirSync20, readFileSync as readFileSync52, rmSync as rmSync15, writeFileSync as writeFileSync7 } from "fs";
 import { basename as basename9, dirname as dirname22, isAbsolute as isAbsolute3, join as join50, resolve as resolve8 } from "path";
 function taskFolderIn(checkoutRoot, dir) {
   const target = resolve8(checkoutRoot, dir);
@@ -29181,7 +29196,7 @@ function claim2(dir, task, sources) {
   const own = basename9(task.file);
   const rival = [envFolder(dir, task.env), archiveFolder(dir, task.env)].filter((folder) => existsSync51(folder)).flatMap((folder) => readdirSync20(folder)).some((name) => name !== own && deployIdOfFileName(name) === task.id);
   if (rival)
-    rmSync14(task.file, { force: true });
+    rmSync15(task.file, { force: true });
   return !rival;
 }
 function createDeployTask(dir, input, sources) {
@@ -29211,7 +29226,7 @@ function createDeployPair(dir, input, sources, envs) {
       claimed = claim2(dir, prod, sources);
     } finally {
       if (!claimed)
-        rmSync14(staging.file, { force: true });
+        rmSync15(staging.file, { force: true });
     }
     if (claimed)
       return { staging, prod };
@@ -29283,7 +29298,7 @@ function closeDeployTask(dir, id, options, now) {
     throw new Error(`Archive task already exists: ${destination}`);
   const saved = save({ ...closed, file: destination });
   if (destination !== task.file)
-    rmSync14(task.file, { force: true });
+    rmSync15(task.file, { force: true });
   return saved;
 }
 function reopenDeployTask(dir, id, now, note) {
@@ -29299,7 +29314,7 @@ function reopenDeployTask(dir, id, now, note) {
   const destination = join50(envFolder(dir, task.env), basename9(task.file));
   const saved = save({ ...reopened, file: destination });
   if (destination !== task.file)
-    rmSync14(task.file, { force: true });
+    rmSync15(task.file, { force: true });
   return saved;
 }
 var DEFAULT_TASKS_DIR = ".claude/tasks", OUTSIDE_CHECKOUT = "Task folder must be inside the checkout", ARCHIVE = "archive", CLAIM_ATTEMPTS = 5;
@@ -29887,8 +29902,8 @@ function cmdArgument(argument) {
   const kept = argument.slice(0, argument.length - trailing.length);
   return { ok: true, text: `"${kept}${trailing}${trailing}"` };
 }
-function windowsStart(argv) {
-  return cmdLine('start "" /b ', argv);
+function windowsStart(argv, ownWindow = false) {
+  return cmdLine(ownWindow ? 'start "" ' : 'start "" /b ', argv);
 }
 function windowsRun(argv) {
   return cmdLine("", argv);
@@ -29919,7 +29934,7 @@ function startDetached(platform, argv, options) {
   };
   try {
     if (platform === "win32") {
-      const start = windowsStart(argv);
+      const start = windowsStart(argv, options.ownWindow);
       if (!start.ok) {
         options.onError(`cannot run "${forMessage(start.argument)}" through cmd.exe: ${start.reason}; nothing was started`);
         return;
@@ -30526,8 +30541,10 @@ function windowsTerminalCommand(session, mainCheckout, words = ["claude", "--res
 }
 function withoutSessionVariables(env) {
   const kept = { ...env };
-  for (const name of SESSION_VARIABLES)
-    delete kept[name];
+  for (const name of Object.keys(kept)) {
+    if (SESSION_VARIABLES.includes(name) || name.startsWith(TERMINAL_PREFIX))
+      delete kept[name];
+  }
   if (env.CLAUDECODE)
     for (const name of SET_BY_THE_SESSION_INSIDE_ONE)
       delete kept[name];
@@ -30591,7 +30608,7 @@ function sessionsToReopen(sessions, running, held, machineStartedAt, withinHours
   const withWindow = closedWithWindow(notRunning, machineStartedAt);
   return [...stopped, ...withWindow].filter((session) => !held.has(session.id));
 }
-var PROJECT_FOLDER_NAME_MAX = 200, ROUTE_LOST = "it ran on another base URL, which cannot be set again here", SESSION_VARIABLES, SET_BY_THE_SESSION_INSIDE_ONE, SAME_CLOSE_MS = 5000, HERDR_HOLD_WORDS;
+var PROJECT_FOLDER_NAME_MAX = 200, ROUTE_LOST = "it ran on another base URL, which cannot be set again here", SESSION_VARIABLES, TERMINAL_PREFIX = "HC_TERMINAL_", SET_BY_THE_SESSION_INSIDE_ONE, SAME_CLOSE_MS = 5000, HERDR_HOLD_WORDS;
 var init_saved_sessions = __esm(() => {
   init_resume();
   init_paths3();
@@ -30616,8 +30633,6 @@ var init_saved_sessions = __esm(() => {
     "CLAUDE_PLUGIN_ROOT",
     "CLAUDE_PROJECT_DIR",
     "HC_SCOPE",
-    "HC_TERMINAL_ID",
-    "HC_TERMINAL_SOCKET",
     KIT_HERDR_CHILD,
     "OSC7577_TOKEN"
   ];
@@ -30633,7 +30648,7 @@ var init_saved_sessions = __esm(() => {
 });
 
 // src/sessions/open-records.ts
-import { readdirSync as readdirSync21, readFileSync as readFileSync56, rmSync as rmSync16 } from "fs";
+import { readdirSync as readdirSync21, readFileSync as readFileSync56, rmSync as rmSync17 } from "fs";
 import { uptime as uptime2 } from "os";
 import { join as join57 } from "path";
 function keptBaseUrl(url) {
@@ -30679,8 +30694,9 @@ function openRecordOf(text) {
   const { sessionId, pid, procStart, at, cwd, mainCheckout, name, mode, model } = fields;
   const { finished, turn, agents, tasks, baseUrl } = fields;
   const used = fields.used ?? (finished === true || turn === true);
+  const { continued = false } = fields;
   const end = fields.end === null ? null : openEndOf(fields.end);
-  if (typeof sessionId !== "string" || !isSessionId2(sessionId) || typeof pid !== "number" || !isText(procStart) || typeof at !== "number" || typeof cwd !== "string" || !isText(mainCheckout) || typeof name !== "string" || !isText(mode) || !isText(model) || typeof finished !== "boolean" || typeof turn !== "boolean" || typeof used !== "boolean" || !Array.isArray(agents) || !agents.every((one) => typeof one === "string") || typeof tasks !== "number" || !isText(baseUrl) || fields.end !== null && end === null)
+  if (typeof sessionId !== "string" || !isSessionId2(sessionId) || typeof pid !== "number" || !isText(procStart) || typeof at !== "number" || typeof cwd !== "string" || !isText(mainCheckout) || typeof name !== "string" || !isText(mode) || !isText(model) || typeof finished !== "boolean" || typeof turn !== "boolean" || typeof used !== "boolean" || typeof continued !== "boolean" || !Array.isArray(agents) || !agents.every((one) => typeof one === "string") || typeof tasks !== "number" || !isText(baseUrl) || fields.end !== null && end === null)
     return null;
   return {
     sessionId,
@@ -30695,6 +30711,7 @@ function openRecordOf(text) {
     finished,
     turn,
     used,
+    ...continued ? { continued } : {},
     agents,
     tasks,
     baseUrl,
@@ -30754,7 +30771,7 @@ async function writeOpenRecord(stateDir, record) {
 function removeOpenRecord(stateDir, sessionId) {
   const file = openRecordPath(stateDir, sessionId);
   if (file !== null)
-    rmSync16(file, { force: true });
+    rmSync17(file, { force: true });
 }
 function openProcessGone(record, facts) {
   return processGone(record, facts);
@@ -30830,7 +30847,7 @@ var init_open_records = __esm(() => {
 });
 
 // src/jobs/package-scripts.ts
-import { existsSync as existsSync58, readFileSync as readFileSync58, statSync as statSync20 } from "fs";
+import { existsSync as existsSync58, readFileSync as readFileSync58, statSync as statSync21 } from "fs";
 import { dirname as dirname25, join as join58, resolve as resolve10 } from "path";
 function foldersToCheckoutRoot(start) {
   const chain = [];
@@ -30900,7 +30917,7 @@ function packageJsonAt(dir) {
 }
 function fileExistsIn(folder, word) {
   try {
-    return statSync20(resolve10(folder, word)).isFile();
+    return statSync21(resolve10(folder, word)).isFile();
   } catch {
     return false;
   }
@@ -30978,7 +30995,7 @@ Use ${AVAILABLE_SKILL} when the person is back: it goes through the list with th
 });
 
 // src/worktrees/in-progress.ts
-import { existsSync as existsSync62, readFileSync as readFileSync62, statSync as statSync21 } from "fs";
+import { existsSync as existsSync62, readFileSync as readFileSync62, statSync as statSync22 } from "fs";
 import { resolve as resolve13 } from "path";
 function readInProgress(worktree, env) {
   if (!existsSync62(worktree))
@@ -30999,7 +31016,7 @@ function readInProgress(worktree, env) {
     let text = "";
     try {
       if (operation.kind === "folder")
-        statSync21(marker);
+        statSync22(marker);
       else
         text = readFileSync62(marker, "utf8");
     } catch (error) {
@@ -31210,7 +31227,7 @@ var init_local_files = __esm(() => {
 });
 
 // src/hooks/worktree-leftovers.ts
-import { closeSync as closeSync10, existsSync as existsSync63, fstatSync as fstatSync2, openSync as openSync10, readSync as readSync5, statSync as statSync22 } from "fs";
+import { closeSync as closeSync10, existsSync as existsSync63, fstatSync as fstatSync2, openSync as openSync10, readSync as readSync5, statSync as statSync23 } from "fs";
 import { basename as basename12, join as join64, resolve as resolve14 } from "path";
 function lastReflogTime(file, now) {
   try {
@@ -31245,7 +31262,7 @@ function idleMinutesOrNull(worktree, now) {
   let last = lastReflogTime(join64(admin, "logs", "HEAD"), now) ?? 0;
   for (const file of ["index", "HEAD"]) {
     try {
-      last = Math.max(last, statSync22(join64(admin, file)).mtimeMs);
+      last = Math.max(last, statSync23(join64(admin, file)).mtimeMs);
     } catch {}
   }
   return last === 0 ? null : (now - last) / 60000;
@@ -31259,7 +31276,7 @@ function judgeWorktree(repo, listed, base, sessions, env, now, patterns) {
   if (listed.prunable)
     return "gone";
   try {
-    statSync22(listed.path);
+    statSync23(listed.path);
   } catch {
     return "gone";
   }
@@ -32092,7 +32109,7 @@ var init_auto_merge = __esm(() => {
 });
 
 // src/project/generated.ts
-import { mkdirSync as mkdirSync27, mkdtempSync as mkdtempSync4, rmSync as rmSync17, writeFileSync as writeFileSync12 } from "fs";
+import { mkdirSync as mkdirSync27, mkdtempSync as mkdtempSync4, rmSync as rmSync18, writeFileSync as writeFileSync12 } from "fs";
 import { tmpdir as tmpdir7 } from "os";
 import { join as join66 } from "path";
 function generatedIn(out) {
@@ -32130,7 +32147,7 @@ function openBaseOnlyGit(commonDir, source) {
 `);
     }
   } catch (error) {
-    rmSync17(folder, { recursive: true, force: true });
+    rmSync18(folder, { recursive: true, force: true });
     throw error;
   }
   const args = (command) => [
@@ -32166,7 +32183,7 @@ function openBaseOnlyGit(commonDir, source) {
       "-u",
       source
     ]),
-    remove: () => rmSync17(folder, { recursive: true, force: true })
+    remove: () => rmSync18(folder, { recursive: true, force: true })
   };
 }
 function readGenerated(commonDir, source, paths, env, timeoutMs) {
@@ -32200,7 +32217,7 @@ var init_generated = __esm(() => {
 });
 
 // src/workflow/review-cover.ts
-import { mkdtempSync as mkdtempSync5, rmSync as rmSync18 } from "fs";
+import { mkdtempSync as mkdtempSync5, rmSync as rmSync19 } from "fs";
 import { tmpdir as tmpdir8 } from "os";
 import { join as join67 } from "path";
 function short(sha) {
@@ -32310,7 +32327,7 @@ async function readCover(checkout, target, records, limits, git) {
     };
   } finally {
     if (objects !== null)
-      rmSync18(objects, { recursive: true, force: true });
+      rmSync19(objects, { recursive: true, force: true });
     attributes.opened?.remove();
   }
 }
@@ -33610,7 +33627,7 @@ import {
   openSync as openSync11,
   readdirSync as readdirSync23,
   readFileSync as readFileSync64,
-  statSync as statSync23,
+  statSync as statSync24,
   unlinkSync as unlinkSync6,
   writeFileSync as writeFileSync13
 } from "fs";
@@ -33685,7 +33702,7 @@ function isTopSkill(top, file) {
 }
 function skillFilesUnder(folder, depth, realRoot, seen = new Set) {
   const real = realTarget(folder);
-  if (seen.has(real) || !existsSync65(folder) || !statSync23(folder).isDirectory())
+  if (seen.has(real) || !existsSync65(folder) || !statSync24(folder).isDirectory())
     return [];
   seen.add(real);
   const found = [];
@@ -33753,7 +33770,7 @@ function planDeploySkill(root, file, mode) {
   if (!isInside(real, realTarget(root))) {
     return refused(root, file, outsideMessage(root, file, real));
   }
-  if (!existsSync65(real) || !statSync23(real).isFile()) {
+  if (!existsSync65(real) || !statSync24(real).isFile()) {
     return refused(root, file, `${shown} is not a file`);
   }
   const before = readFileSync64(real, "utf8");
@@ -33795,11 +33812,11 @@ function planDeploySkill(root, file, mode) {
   };
 }
 function deployCommandUnder(folder, depth) {
-  if (statSync23(folder, { throwIfNoEntry: false })?.isDirectory() !== true)
+  if (statSync24(folder, { throwIfNoEntry: false })?.isDirectory() !== true)
     return null;
   for (const entry of readdirSync23(folder).sort()) {
     const path = join68(folder, entry);
-    const stat = statSync23(path, { throwIfNoEntry: false });
+    const stat = statSync24(path, { throwIfNoEntry: false });
     if (stat?.isFile() === true && DEPLOY_COMMAND_FILE.test(entry))
       return path;
     if (stat?.isDirectory() === true && depth > 0 && entry !== "node_modules") {
@@ -34168,6 +34185,9 @@ function windowsStartTicks(pid, facts) {
 function windowsStartTime(pid, like, facts = realWindowsFacts) {
   if (like !== undefined && !like.startsWith(WINDOWS_START_PREFIX))
     return like;
+  const refused = facts.refusedProgram?.(pid) ?? null;
+  if (refused !== null && programName(refused) !== "bun")
+    return null;
   const ticks = windowsStartTicks(pid, facts);
   return ticks === null ? like ?? null : `${WINDOWS_START_PREFIX}${ticks}`;
 }
@@ -34204,6 +34224,7 @@ var init_windows = __esm(() => {
   init_lock();
   realWindowsFacts = {
     startTicks,
+    refusedProgram,
     powershell: (script) => {
       const run = spawnSync3("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], {
         stdio: ["ignore", "pipe", "ignore"],
@@ -34374,7 +34395,7 @@ function programsWhy(names) {
 var MIN_MERGE_TREE_GIT = "2.38.0", IDLE_MINUTES2 = 60;
 
 // src/worktrees/scan.ts
-import { existsSync as existsSync66, mkdtempSync as mkdtempSync6, readdirSync as readdirSync25, rmSync as rmSync19, statSync as statSync24 } from "fs";
+import { existsSync as existsSync66, mkdtempSync as mkdtempSync6, readdirSync as readdirSync25, rmSync as rmSync20, statSync as statSync25 } from "fs";
 import { tmpdir as tmpdir9 } from "os";
 import { basename as basename14, join as join71 } from "path";
 function parkedOriginal(path) {
@@ -34404,7 +34425,7 @@ function innerWorktreeOf(worktree, all) {
   for (const entry of entries) {
     const folder = join71(claudeOwn, entry);
     try {
-      if (statSync24(folder).isDirectory() && readdirSync25(folder).length > 0)
+      if (statSync25(folder).isDirectory() && readdirSync25(folder).length > 0)
         return folder;
     } catch {}
   }
@@ -34507,7 +34528,7 @@ function replayOntoBase(repo, baseRef, head, env) {
       return "unknown";
     return tree === base.out ? "nothing" : "changes";
   } finally {
-    rmSync19(objects.dir, { recursive: true, force: true });
+    rmSync20(objects.dir, { recursive: true, force: true });
   }
 }
 function replayerFor(repo, env) {
@@ -35022,7 +35043,7 @@ function holdPort(port) {
 var init_hold_port = () => {};
 
 // src/worktrees/scan-parked.ts
-import { existsSync as existsSync67, lstatSync as lstatSync6, readdirSync as readdirSync26, rmSync as rmSync20 } from "fs";
+import { existsSync as existsSync67, lstatSync as lstatSync6, readdirSync as readdirSync26, rmSync as rmSync21 } from "fs";
 import { join as join72, relative as relative4 } from "path";
 function parkedAtOf(path) {
   if (!isParkedWorktree(path))
@@ -35185,7 +35206,7 @@ function finishStrays(repo, options, say, strays = strayParkedFolders(repo, opti
       continue;
     }
     try {
-      rmSync20(stray.path, { recursive: true });
+      rmSync21(stray.path, { recursive: true });
     } catch (error) {
       pass.kept.push({
         path: stray.path,
@@ -35590,7 +35611,7 @@ var init_command2 = __esm(() => {
 });
 
 // src/cli/project-init.ts
-import { existsSync as existsSync68, readFileSync as readFileSync66, statSync as statSync25 } from "fs";
+import { existsSync as existsSync68, readFileSync as readFileSync66, statSync as statSync26 } from "fs";
 import { join as join73, resolve as resolve17 } from "path";
 function realGh(env) {
   if (ghMissing(env))
@@ -36167,7 +36188,7 @@ ${PROJECT_INIT_USAGE}`);
     return 2;
   }
   const flags = parsed.flags;
-  if (flags.deploySkill !== undefined && statSync25(resolve17(context.cwd ?? process.cwd(), flags.deploySkill), {
+  if (flags.deploySkill !== undefined && statSync26(resolve17(context.cwd ?? process.cwd(), flags.deploySkill), {
     throwIfNoEntry: false
   })?.isFile() !== true) {
     context.error(`--deploy-skill: ${flags.deploySkill} is not a file
@@ -37619,7 +37640,7 @@ import {
   readdirSync as readdirSync28,
   readFileSync as readFileSync70,
   renameSync as renameSync5,
-  statSync as statSync27,
+  statSync as statSync28,
   unlinkSync as unlinkSync7,
   utimesSync,
   writeFileSync as writeFileSync14
@@ -37724,7 +37745,7 @@ function leaseStore(options) {
   };
   const removeLeftover = (path) => {
     try {
-      if (Date.now() - statSync27(path).mtimeMs > LEFTOVER_MS)
+      if (Date.now() - statSync28(path).mtimeMs > LEFTOVER_MS)
         removeQuietly(path);
     } catch {}
   };
@@ -37757,7 +37778,7 @@ function leaseStore(options) {
       let text;
       let mtimeMs;
       try {
-        mtimeMs = statSync27(path).mtimeMs;
+        mtimeMs = statSync28(path).mtimeMs;
       } catch (error) {
         if (errorCode(error) === "ENOENT")
           continue;
@@ -37855,7 +37876,7 @@ var init_store = __esm(() => {
 });
 
 // src/jobs/status.ts
-import { mkdirSync as mkdirSync30, readdirSync as readdirSync29, readFileSync as readFileSync71, statSync as statSync28 } from "fs";
+import { mkdirSync as mkdirSync30, readdirSync as readdirSync29, readFileSync as readFileSync71, statSync as statSync29 } from "fs";
 function openStores(ctx) {
   const dir = jobsPaths(ctx.paths.home).stateDir;
   mkdirSync30(dir, { recursive: true });
@@ -38410,7 +38431,7 @@ var init_health2 = __esm(() => {
 });
 
 // src/portal/lifecycle.ts
-import { existsSync as existsSync71, readFileSync as readFileSync72, rmSync as rmSync21 } from "fs";
+import { existsSync as existsSync71, readFileSync as readFileSync72, rmSync as rmSync22 } from "fs";
 import { join as join78 } from "path";
 function portalServerArgv(bunPath, copy, pluginDir) {
   return [
@@ -38579,7 +38600,7 @@ function noteHeldPortOnce(paths, port, nowMs) {
 }
 function clearHeldPort(paths) {
   try {
-    rmSync21(paths.portalHeldFile, { force: true });
+    rmSync22(paths.portalHeldFile, { force: true });
   } catch {}
 }
 var PORTAL_COPY_LOCK_WAIT_MS = 1e4;
@@ -43031,7 +43052,7 @@ var init_plan_guards = __esm(() => {
 });
 
 // src/tasks/ops.ts
-import { existsSync as existsSync74, readFileSync as readFileSync77, rmSync as rmSync22, statSync as statSync29 } from "fs";
+import { existsSync as existsSync74, readFileSync as readFileSync77, rmSync as rmSync23, statSync as statSync30 } from "fs";
 import { join as join82, relative as relative7 } from "path";
 function isPhaseId(value) {
   return value.length <= MAX_PHASE && /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(value) && !value.includes("--");
@@ -43072,7 +43093,7 @@ function deployTasksIn(root) {
 }
 function isFolderOnDisk(root, path) {
   const full = join82(root, path);
-  return existsSync74(full) && statSync29(full).isDirectory();
+  return existsSync74(full) && statSync30(full).isDirectory();
 }
 function value(result) {
   if (!result.ok)
@@ -43668,7 +43689,7 @@ ${historyText(gone, { full: input.history })}`;
             throw new Error(trackedRefusal);
           if (guarded)
             throw new Error(personOnly(task.id, "deletes a blocking deploy task", `delete ${task.id}`));
-          rmSync22(task.file);
+          rmSync23(task.file);
           return {
             ok: true,
             text: `${input.task} \xB7 deleted \xB7 ${relative7(root, task.file)} \xB7 removed from ${root}`
@@ -44225,11 +44246,11 @@ A plan's stack (--stacked-on; set --no-stack clears it): ${STACKED_ON_WORDS}`;
 });
 
 // src/machine/claude.ts
-import { statSync as statSync30 } from "fs";
+import { statSync as statSync31 } from "fs";
 import { join as join83 } from "path";
 function isFile3(path) {
   try {
-    return statSync30(path).isFile();
+    return statSync31(path).isFile();
   } catch {
     return false;
   }
@@ -44315,7 +44336,7 @@ var init_claude = __esm(() => {
 });
 
 // src/cli/launch.ts
-import { rmSync as rmSync23 } from "fs";
+import { rmSync as rmSync24 } from "fs";
 import { join as join84 } from "path";
 function parseLaunchArgs(args) {
   const separator = args.indexOf("--");
@@ -44374,7 +44395,7 @@ function launchSettingsFile(stateDir, mode, pid = process.pid) {
 }
 function removeSettingsFile(file, ctx) {
   try {
-    rmSync23(file, { force: true });
+    rmSync24(file, { force: true });
   } catch (error) {
     ctx.error(`launch: its settings file could not be removed: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -44632,7 +44653,7 @@ var init_safety_checks_read = __esm(() => {
 });
 
 // src/cli/transcripts.ts
-import { readdirSync as readdirSync31, readFileSync as readFileSync80, statSync as statSync31 } from "fs";
+import { readdirSync as readdirSync31, readFileSync as readFileSync80, statSync as statSync32 } from "fs";
 import { join as join85 } from "path";
 function listed(path) {
   try {
@@ -44689,7 +44710,7 @@ function transcriptText(ref) {
 }
 function transcriptChangedAt(ref) {
   try {
-    return statSync31(ref.path).mtimeMs;
+    return statSync32(ref.path).mtimeMs;
   } catch {
     return Number.NEGATIVE_INFINITY;
   }
@@ -45092,7 +45113,7 @@ function transcriptTree2(projectsDir) {
 var init_transcripts2 = () => {};
 
 // src/sessions/flow.ts
-import { closeSync as closeSync13, mkdirSync as mkdirSync32, openSync as openSync13, readFileSync as readFileSync81, readSync as readSync7, statSync as statSync32 } from "fs";
+import { closeSync as closeSync13, mkdirSync as mkdirSync32, openSync as openSync13, readFileSync as readFileSync81, readSync as readSync7, statSync as statSync33 } from "fs";
 import { dirname as dirname32, join as join87 } from "path";
 function isJsonObject15(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -45611,7 +45632,7 @@ function replaced(ref, transcript) {
     return false;
   let stat;
   try {
-    stat = statSync32(ref.path);
+    stat = statSync33(ref.path);
   } catch {
     return false;
   }
@@ -45642,7 +45663,7 @@ function readTranscriptFile(ref, session, transcript, subagent, context) {
   const file = ref.path;
   let stat;
   try {
-    stat = statSync32(file);
+    stat = statSync33(file);
   } catch {
     return false;
   }
@@ -46472,7 +46493,7 @@ var init_apply = __esm(() => {
 });
 
 // src/update/check.ts
-import { mkdtempSync as mkdtempSync7, rmSync as rmSync24 } from "fs";
+import { mkdtempSync as mkdtempSync7, rmSync as rmSync25 } from "fs";
 import { tmpdir as tmpdir10 } from "os";
 import { join as join89 } from "path";
 function localHead(folder, env) {
@@ -46573,7 +46594,7 @@ function remotePluginVersion(url, ref, baseEnv) {
       ok: false
     };
   } finally {
-    rmSync24(dir, { force: true, recursive: true });
+    rmSync25(dir, { force: true, recursive: true });
   }
 }
 var GIT_TIMEOUT_MS2 = 20000;
@@ -46695,8 +46716,8 @@ import {
   readdirSync as readdirSync33,
   readFileSync as readFileSync85,
   readSync as readSync8,
-  rmSync as rmSync25,
-  statSync as statSync33
+  rmSync as rmSync26,
+  statSync as statSync34
 } from "fs";
 import { dirname as dirname33, join as join91, resolve as resolve23 } from "path";
 function readTail(path, size) {
@@ -46722,7 +46743,7 @@ function sessionFiles(projectsDir, folder) {
     if (!name.endsWith(".jsonl"))
       continue;
     const path = join91(projectsDir, folder, name);
-    const stat = statSync33(path, { throwIfNoEntry: false });
+    const stat = statSync34(path, { throwIfNoEntry: false });
     if (stat === undefined || !stat.isFile())
       continue;
     files.push({
@@ -46802,17 +46823,20 @@ function launchRoute(had, plain, routerUrl) {
   return had !== null && plain !== null && normalizedBaseUrl(had) === normalizedBaseUrl(plain) ? [] : null;
 }
 function resumeParts(id, record, continueIt) {
-  const command = record === undefined ? { background: false, mode: null, model: null } : resumeCommandOf({ ...record, model: modelToken(record.model), child: null });
-  const words = resumeArgv("win32", id, null, {
-    ...command,
-    background: continueIt && command.background
-  }).slice(1);
+  const idle = !continueIt;
+  const command = record === undefined ? { background: false, idle, mode: null, model: null } : resumeCommandOf({
+    ...record,
+    model: modelToken(record.model),
+    child: null,
+    continued: idle
+  });
+  const words = resumeArgv("win32", id, null, command).slice(1);
   const at = words.indexOf("--settings");
   if (at === -1)
     return { args: words, env: {} };
   return {
     args: [...words.slice(0, at), ...words.slice(at + 2)],
-    env: continueIt ? { ...JSON.parse(words[at + 1] ?? "{}").env } : {}
+    env: { ...JSON.parse(words[at + 1] ?? "{}").env }
   };
 }
 function resumeWords(id, record, route, command) {
@@ -46859,15 +46883,34 @@ function markOpened(stateDir, id, now) {
   for (const name of readdirSync33(dir)) {
     if (name === id || openedRecently(stateDir, name, now))
       continue;
-    rmSync25(join91(dir, name), { force: true });
+    rmSync26(join91(dir, name), { force: true });
   }
 }
-function openElsewhere(paths, sessionId, facts, now, markerMinutes = OPENED_AGAIN_MINUTES) {
+function unmarkOpened(stateDir, id) {
+  rmSync26(openedMarkerFile(stateDir, id), { force: true });
+}
+function heldByMarker(stateDir, id, now, recordAt, since) {
+  const ages = [recordAt, since].flatMap((at) => at == null ? [] : [(now - at) / 60000]);
+  return openedRecently(stateDir, id, now, Math.min(OPENED_AGAIN_MINUTES, ...ages));
+}
+function recordHeld(record, facts) {
+  return (record.procStart !== null || facts.platform === "win32") && !openProcessGone(record, facts);
+}
+function openElsewhere(paths, sessionId, facts, now, since) {
   const record = readOpenRecord(paths.stateDir, sessionId);
-  const held = record !== null && (record.procStart !== null || facts.platform === "win32") && !openProcessGone(record, facts);
-  if (held || liveSessions(paths.claudeConfigDir, facts).some((one) => one.sessionId === sessionId))
+  if (record !== null && recordHeld(record, facts) || liveSessions(paths.claudeConfigDir, facts).some((one) => one.sessionId === sessionId))
     return "it is open now";
-  return openedRecently(paths.stateDir, sessionId, now, markerMinutes) ? "it was opened a moment ago" : null;
+  return heldByMarker(paths.stateDir, sessionId, now, record?.at, since) ? "it was opened a moment ago" : null;
+}
+async function readSettled(read, sleep) {
+  for (let tries = 1;tries < RECORD_READS; tries += 1) {
+    try {
+      return read();
+    } catch {
+      await sleep(RECORD_READ_PAUSE_MS);
+    }
+  }
+  return read();
 }
 function hcOnSocket(socket, env = process.env, runnerWith = hcRunnerWith, platform = process.platform) {
   const on = runnerWith({ ...env, HC_SOCKET: socket });
@@ -47056,7 +47099,7 @@ async function runSessions(paths, options, deps, cwd = process.cwd()) {
       notPlaced.set(record.sessionId, place.why);
       continue;
     }
-    const stat = statSync33(place.file);
+    const stat = statSync34(place.file);
     const session = readSession2({
       id: record.sessionId,
       path: place.file,
@@ -47070,8 +47113,8 @@ async function runSessions(paths, options, deps, cwd = process.cwd()) {
   const folderOf = (id) => elsewhere.get(id) ?? mainCheckout;
   function openNow() {
     try {
-      const live = liveSessions(paths.claudeConfigDir).map((session) => session.sessionId);
-      const held = [...recorded.values()].filter((record) => record.procStart !== null && !openProcessGone(record, facts));
+      const live = liveSessions(paths.claudeConfigDir, facts).map((session) => session.sessionId);
+      const held = [...recorded.values()].filter((record) => recordHeld(record, facts));
       return new Set([...live, ...held.map((record) => record.sessionId)]);
     } catch {
       return null;
@@ -47094,7 +47137,7 @@ async function runSessions(paths, options, deps, cwd = process.cwd()) {
       const says = recordSays(one.id) ?? "guess";
       return says === "guess" || says === "closed" && closedWithItsWindow(one);
     })
-  ].filter((session) => !openedRecently(paths.stateDir, session.id, deps.now));
+  ].filter((session) => !heldByMarker(paths.stateDir, session.id, deps.now, recorded.get(session.id)?.at, machineStartedAt));
   const windowEnv = withoutSessionVariables(deps.env ?? process.env);
   const gateways = new Map;
   function reopening(id) {
@@ -47205,14 +47248,20 @@ async function runSessions(paths, options, deps, cwd = process.cwd()) {
     return 0;
   }
   let failed = false;
+  let unknown = null;
   for (const session of toOpen) {
-    let already;
-    try {
-      already = openElsewhere(paths, session.id, facts, deps.now);
-    } catch (error) {
-      console.log(`Opened no more: ${messageOf(error)}.`);
+    let already = null;
+    if (unknown === null) {
+      try {
+        already = await readSettled(() => openElsewhere(paths, session.id, facts, deps.now, machineStartedAt), deps.sleep);
+      } catch (error) {
+        unknown = messageOf(error);
+      }
+    }
+    if (unknown !== null) {
+      console.log(`Not opened: ${sessionLabel(session)}: ${unknown}.`);
       failed = true;
-      break;
+      continue;
     }
     if (already !== null) {
       console.log(`Left alone: ${sessionLabel(session)}: ${already}.`);
@@ -47221,10 +47270,11 @@ async function runSessions(paths, options, deps, cwd = process.cwd()) {
     const { words } = reopening(session.id);
     const folder = folderOf(session.id);
     const argv = reopenIn === "windows-terminal" ? windowsTerminalCommand(session, folder, words) : xfceTerminalCommand(session, folder, words);
+    markOpened(paths.stateDir, session.id, deps.now);
     const opened = argv !== null && await openOnDesktop(argv, windowEnv, { outlivesCommand: false }, deps);
     failed ||= !opened;
-    if (opened)
-      markOpened(paths.stateDir, session.id, deps.now);
+    if (!opened)
+      unmarkOpened(paths.stateDir, session.id);
     console.log(`${opened ? "Opened" : "Could NOT open"}: ${sessionLabel(session)}`);
   }
   if (failed) {
@@ -47232,7 +47282,7 @@ async function runSessions(paths, options, deps, cwd = process.cwd()) {
   }
   return failed ? 1 : 0;
 }
-var PIN_HOURS = 48, RESTORE_HOURS = 12, TAIL_BYTES, HANDOVER_MS = 3000, OPENED_AGAIN_MINUTES = 5;
+var PIN_HOURS = 48, RESTORE_HOURS = 12, TAIL_BYTES, HANDOVER_MS = 3000, OPENED_AGAIN_MINUTES = 5, RECORD_READS = 4, RECORD_READ_PAUSE_MS = 500;
 var init_command6 = __esm(() => {
   init_out();
   init_prompt();
@@ -47874,7 +47924,7 @@ Print the version.`;
 });
 
 // src/entries/cli.ts
-import { existsSync as existsSync87, statSync as statSync36 } from "fs";
+import { existsSync as existsSync87, statSync as statSync37 } from "fs";
 import { uptime as uptime4 } from "os";
 import { join as join107, resolve as resolve26 } from "path";
 
@@ -47883,7 +47933,7 @@ init_build_info();
 init_bun_config();
 init_chrome();
 init_token();
-import { existsSync as existsSync4, mkdtempSync, readdirSync as readdirSync3, rmSync, writeFileSync as writeFileSync2 } from "fs";
+import { existsSync as existsSync4, mkdtempSync, readdirSync as readdirSync3, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "fs";
 import { tmpdir } from "os";
 import { join as join4 } from "path";
 import { pathToFileURL } from "url";
@@ -48141,7 +48191,7 @@ async function runBrowserCheck(deps) {
     check("the check runs to the end", false, `${error instanceof Error ? error.message : String(error)} \u2014 ${session.lastStderr()}`);
   } finally {
     await session.stop("SIGTERM");
-    rmSync(home, { force: true, recursive: true });
+    rmSync2(home, { force: true, recursive: true });
     site.stop(true);
   }
   return { failed: results.filter((ok) => !ok).length, total: results.length };
@@ -50137,7 +50187,7 @@ init_build_info();
 init_paths2();
 init_plain_text();
 init_managed_json();
-import { existsSync as existsSync32, rmSync as rmSync6 } from "fs";
+import { existsSync as existsSync32, rmSync as rmSync7 } from "fs";
 import { join as join32 } from "path";
 
 // src/setup/restore.ts
@@ -50924,7 +50974,7 @@ function takeBackClaudeMem(paths, options) {
     const shown = tildify(left.choicesFile, paths.home);
     try {
       if (!options.dryRun)
-        rmSync6(left.choicesFile, { force: true });
+        rmSync7(left.choicesFile, { force: true });
       total.changes.push(`- ${shown}: removed (the choices made in claude-mem's card of the portal; ${PLUGIN} no longer has it)`);
     } catch (error) {
       total.changes.push(`! ${shown}: could not be removed (${failureText(error, left.choicesFile, paths.home)})`);
@@ -51340,7 +51390,7 @@ import {
   readdirSync as readdirSync15,
   readFileSync as readFileSync41,
   rmdirSync as rmdirSync3,
-  rmSync as rmSync7,
+  rmSync as rmSync8,
   statSync as statSync16
 } from "fs";
 import { join as join36 } from "path";
@@ -51626,7 +51676,7 @@ function applySerenaCleanup(paths, plan, dryRun) {
   }
   if (plan.recordDir !== null) {
     if (!dryRun)
-      rmSync7(plan.recordDir, { force: true, recursive: true });
+      rmSync8(plan.recordDir, { force: true, recursive: true });
     changes.push(`- ${short(plan.recordDir)}/: removed (the serena-root hook's records; ${retired})`);
   }
   if (plan.kept !== null) {
@@ -51915,7 +51965,7 @@ init_path_compare();
 init_installed_plugins();
 init_lock();
 init_managed_markdown();
-import { existsSync as existsSync42, readdirSync as readdirSync17, readFileSync as readFileSync45, rmSync as rmSync8 } from "fs";
+import { existsSync as existsSync42, readdirSync as readdirSync17, readFileSync as readFileSync45, rmSync as rmSync9 } from "fs";
 import { join as join39, relative as relative2, sep as sep3 } from "path";
 init_write();
 var ALWAYS_ON_FILE = "core.md";
@@ -52038,7 +52088,7 @@ function setInstructionsOptOut(stateDir, optOut, dryRun) {
     if (optOut) {
       atomicWrite(file, "Written by `cc-smart-dev-kit setup --no-instructions`. While this file is here, setup leaves the instructions out. `cc-smart-dev-kit setup --instructions` removes it.\n", 420);
     } else {
-      rmSync8(file, { force: true });
+      rmSync9(file, { force: true });
     }
   }
   return optOut ? {
@@ -52050,8 +52100,8 @@ function setInstructionsOptOut(stateDir, optOut, dryRun) {
 function forgetInstructionsState(stateDir) {
   const optOut = optOutFile(stateDir);
   const had = existsSync42(optOut);
-  rmSync8(optOut, { force: true });
-  rmSync8(versionStampFile(stateDir), { force: true });
+  rmSync9(optOut, { force: true });
+  rmSync9(versionStampFile(stateDir), { force: true });
   return had ? optOut : null;
 }
 function removeCopies(files, stateDir, dryRun) {
@@ -52145,7 +52195,7 @@ function removeInstructions(paths, dryRun) {
   }
   lines.push(...removeCopies(trackedCopies(paths.target, paths.stateDir), paths.stateDir, dryRun));
   if (!dryRun)
-    rmSync8(versionStampFile(paths.stateDir), { force: true });
+    rmSync9(versionStampFile(paths.stateDir), { force: true });
   return lines;
 }
 
@@ -52193,26 +52243,22 @@ function signinChecks(paths, env, deps) {
   if (deps.platform !== "win32")
     return [];
   try {
-    const on = `${COMMAND} signin on`;
     const facts = signinTaskFacts(deps.runner);
-    if (!facts.registered) {
-      const off = "Sign-in: off, so your sessions do not come back by themselves.";
-      return readAnswer(paths.stateDir) === "yes" ? [{ ok: true, warn: true, text: `${off} It was on, and its task is gone.`, fix: on }] : [{ ok: true, info: true, text: off, fix: on }];
-    }
     const problem = taskProblem(paths, env, facts);
+    const off = "Sign-in: off, so your sessions do not come back by themselves";
     if (problem !== null) {
-      return [
-        { ok: true, warn: true, text: `Sign-in: on, but ${problem.text}.`, fix: problem.fix }
-      ];
+      const head = facts.registered ? "Sign-in: on, but" : `${off}:`;
+      return [{ ok: true, warn: true, text: `${head} ${problem.text}.`, fix: problem.fix }];
+    }
+    if (!facts.registered) {
+      return [{ ok: true, info: true, text: `${off}.`, fix: `${COMMAND} signin on` }];
     }
     const last = readLastRun(paths.stateDir);
     if (last === null)
-      return [{ ok: true, text: "Sign-in: on. It has not run yet." }];
+      return [{ ok: true, text: `Sign-in: on. ${NO_RUN_YET}` }];
     const see = `${COMMAND} signin status`;
     if (last === "damaged") {
-      return [
-        { ok: true, warn: true, text: "Sign-in: on. The last run's record is damaged.", fix: see }
-      ];
+      return [{ ok: true, warn: true, text: `Sign-in: on. ${DAMAGED_RUN}`, fix: see }];
     }
     const date = lastRunDate(last.at);
     const warnings = last.lines.filter((line) => line.mark === "warn").length;
@@ -52300,7 +52346,7 @@ import {
   mkdtempSync as mkdtempSync3,
   readFileSync as readFileSync50,
   realpathSync as realpathSync8,
-  rmSync as rmSync13,
+  rmSync as rmSync14,
   writeFileSync as writeFileSync6
 } from "fs";
 import { tmpdir as tmpdir4 } from "os";
@@ -52539,7 +52585,7 @@ function runLiveCheck(paths, env, deps) {
       lines.push(miss);
     return lines;
   } finally {
-    rmSync13(root, { recursive: true, force: true });
+    rmSync14(root, { recursive: true, force: true });
   }
 }
 
@@ -52561,7 +52607,7 @@ import {
   readFileSync as readFileSync67,
   readSync as readSync6,
   realpathSync as realpathSync12,
-  statSync as statSync26
+  statSync as statSync27
 } from "fs";
 import { isAbsolute as isAbsolute6, join as join74, relative as relative5, resolve as resolve18 } from "path";
 
@@ -54245,7 +54291,7 @@ function sessionGatewayOf(paths, env) {
 // src/hooks/session-name.ts
 init_names();
 init_io();
-import { existsSync as existsSync55, mkdirSync as mkdirSync22, readFileSync as readFileSync55, renameSync as renameSync4, rmSync as rmSync15, writeFileSync as writeFileSync9 } from "fs";
+import { existsSync as existsSync55, mkdirSync as mkdirSync22, readFileSync as readFileSync55, renameSync as renameSync4, rmSync as rmSync16, writeFileSync as writeFileSync9 } from "fs";
 import { tmpdir as tmpdir6 } from "os";
 import { join as join55 } from "path";
 var MAX_SESSION_NAME = 60;
@@ -54315,7 +54361,7 @@ function sessionName(context) {
   const note = namingNote(sessionId, wanted);
   const reminded = join55(namesDir(env), `${sessionId}.reminded`);
   if (event === "SessionStart") {
-    rmSync15(reminded, { force: true });
+    rmSync16(reminded, { force: true });
     return addContext(event, note);
   }
   if (wanted === null) {
@@ -54438,24 +54484,52 @@ import { uptime as uptime3 } from "os";
 
 // src/machine/windows-shutdown.ts
 var SM_SHUTTINGDOWN = 8192;
-function bindUser32() {
-  const { dlopen } = __require("bun:ffi");
+function bindUser32({ dlopen }) {
   return dlopen("user32.dll", { GetSystemMetrics: { args: ["i32"], returns: "i32" } }).symbols;
 }
+function bindShellWindow({ dlopen }) {
+  return dlopen("user32.dll", {
+    GetShellWindow: { args: [], returns: "i64" },
+    GetWindowThreadProcessId: { args: ["i64", "ptr"], returns: "u32" }
+  }).symbols;
+}
 function shuttingDown(platform = process.platform, bind = bindUser32) {
-  if (platform !== "win32")
+  const user32 = windowsLibrary(platform, bind)();
+  return user32 === null ? null : user32.GetSystemMetrics(SM_SHUTTINGDOWN) !== 0;
+}
+function shellProcessId(platform = process.platform, bind = bindShellWindow) {
+  const user32 = windowsLibrary(platform, bind)();
+  if (user32 === null)
     return null;
-  try {
-    return bind().GetSystemMetrics(SM_SHUTTINGDOWN) !== 0;
-  } catch {
+  const window = user32.GetShellWindow();
+  if (!window)
     return null;
-  }
+  const pid = new Uint32Array(1);
+  user32.GetWindowThreadProcessId(window, pid);
+  return pid[0] || null;
 }
 
 // src/hooks/herdr-resume.ts
 init_open_records();
 init_lock();
 init_io();
+
+// src/hooks/prompt-source.ts
+init_labels();
+var NOT_PERSON_PREFIXES = [
+  "<cross-session-message",
+  "<task-notification",
+  "<agent-message",
+  "<hc ",
+  `<${REPORT_TAG}`,
+  STOP_FEEDBACK
+];
+function hasNotPersonWrapper(prompt2) {
+  const text = prompt2.trimStart();
+  return NOT_PERSON_PREFIXES.some((prefix) => text.startsWith(prefix));
+}
+
+// src/hooks/herdr-resume.ts
 init_sessions();
 var HERDR_RESUME_HOOK_TIMEOUT_MS = 5000;
 var LOCK_WAIT_MS = 2000;
@@ -54619,8 +54693,16 @@ function turnAfter(event, input, before) {
     return false;
   return before;
 }
+function endsContinued(event, input) {
+  if (stringField(input.agent_id) !== null)
+    return false;
+  if (event === "Stop")
+    return true;
+  const prompt2 = event === "UserPromptSubmit" ? stringField(input.prompt) : null;
+  return prompt2 !== null && !hasNotPersonWrapper(prompt2) && !prompt2.includes(RESUME_NOTE) && !prompt2.includes(BACKGROUND_NOTE);
+}
 function continuedAfter(event, input, known) {
-  if (event === "Stop" && stringField(input.agent_id) === null)
+  if (endsContinued(event, input))
     return false;
   const source = event === "SessionStart" ? stringField(input.source) : null;
   if (source === null || source === "compact")
@@ -54781,6 +54863,7 @@ async function keepOpenRecord(input, event, context, facts, plain, waitMs) {
       name: session.sessionId === sessionId ? session.name : before?.name ?? sessionId.slice(0, 8),
       ...stateAfter(event, input, prior, before !== null),
       turn: turnAfter(event, input, before?.turn ?? false),
+      ...before?.continued && !endsContinued(event, input) ? { continued: true } : {},
       used: (before?.used ?? false) || event === "UserPromptSubmit" || event === "SessionStart" && stringField(input.source) === "resume",
       baseUrl: keptBaseUrl(env.ANTHROPIC_BASE_URL),
       end: event === "SessionStart" || before?.pid !== pid ? null : before.end
@@ -56173,21 +56256,6 @@ function waitingLines(owned) {
 init_words2();
 init_io();
 
-// src/hooks/prompt-source.ts
-init_labels();
-var NOT_PERSON_PREFIXES = [
-  "<cross-session-message",
-  "<task-notification",
-  "<agent-message",
-  "<hc ",
-  `<${REPORT_TAG}`,
-  STOP_FEEDBACK
-];
-function hasNotPersonWrapper(prompt2) {
-  const text = prompt2.trimStart();
-  return NOT_PERSON_PREFIXES.some((prefix) => text.startsWith(prefix));
-}
-
 // src/hooks/user-away-stop.ts
 init_io();
 function periodTag(state) {
@@ -57175,7 +57243,7 @@ function shadcnFolders(root) {
       const target = realpathSync12(folder);
       if (!isInside(target, realpathSync12(root)))
         return;
-      if (statSync26(folder).isDirectory() && !folders.has(target))
+      if (statSync27(folder).isDirectory() && !folders.has(target))
         folders.set(target, folder);
     } catch {}
   };
@@ -58431,7 +58499,7 @@ init_config();
 init_health();
 init_service();
 init_settings();
-import { existsSync as existsSync78, readdirSync as readdirSync34, readFileSync as readFileSync87, renameSync as renameSync6, rmSync as rmSync26, statSync as statSync34 } from "fs";
+import { existsSync as existsSync78, readdirSync as readdirSync34, readFileSync as readFileSync87, renameSync as renameSync6, rmSync as rmSync27, statSync as statSync35 } from "fs";
 import { basename as basename19, dirname as dirname34, join as join93 } from "path";
 init_path_compare();
 init_file_mode();
@@ -58713,17 +58781,17 @@ function absorbStateFolder(from, to, dryRun) {
         renameSync6(source, target);
       continue;
     }
-    if (statSync34(source).isDirectory() && statSync34(target).isDirectory()) {
+    if (statSync35(source).isDirectory() && statSync35(target).isDirectory()) {
       moved += absorbStateFolder(source, target, dryRun);
       if (!dryRun)
-        rmSync26(source, { recursive: true, force: true });
+        rmSync27(source, { recursive: true, force: true });
       continue;
     }
     if (!dryRun)
-      rmSync26(source, { recursive: true, force: true });
+      rmSync27(source, { recursive: true, force: true });
   }
   if (!dryRun && readdirSync34(from).length === 0)
-    rmSync26(from, { recursive: true, force: true });
+    rmSync27(from, { recursive: true, force: true });
   return moved;
 }
 function rewriteStateFolder(stateDir, renamer, dryRun) {
@@ -58785,7 +58853,7 @@ function rewriteStateFolder(stateDir, renamer, dryRun) {
     if (existsSync78(target)) {
       for (const name of readdirSync34(folderPath))
         renameSync6(join93(folderPath, name), join93(target, name));
-      rmSync26(folderPath, { recursive: true, force: true });
+      rmSync27(folderPath, { recursive: true, force: true });
     } else {
       renameSync6(folderPath, target);
     }
@@ -58823,7 +58891,7 @@ function settingsChanges(settingsFile, stateDir, oldEnv, newEnv) {
   return { set, remove, kept };
 }
 function readOldConfig(file, platform = hostPlatform()) {
-  const mode = statSync34(file).mode;
+  const mode = statSync35(file).mode;
   if (!isOwnerOnly(mode, platform)) {
     throw new ConfigError(`${file} can be read by other users (mode ${(mode & 511).toString(8)}); it holds API keys. Run: chmod 600 ${file}`);
   }
@@ -58891,7 +58959,7 @@ function rewriteLimitState(file, stateDir, renamer, dryRun) {
   if (changed === 0)
     return 0;
   if (!dryRun) {
-    const mode = statSync34(file).mode & 4095;
+    const mode = statSync35(file).mode & 4095;
     backupFile(stateDir, file);
     atomicWrite(file, `${JSON.stringify({ ...parsed, fallbacks }, null, 2)}
 `, mode);
@@ -59084,7 +59152,7 @@ async function runMigrate(paths, options) {
 ${MIGRATE_DRY_RUN}`);
       return 0;
     }
-    rmSync26(progressFile(paths.stateDir), { force: true });
+    rmSync27(progressFile(paths.stateDir), { force: true });
     return 0;
   }
   console.log(`${options.dryRun ? "A real run would do these steps" : "Steps"}: ${steps.join(", ")}.
@@ -59239,7 +59307,7 @@ ${parsed.error}`);
         confirm: null
       });
       for (const unit of existing)
-        rmSync26(unit.file, { force: true });
+        rmSync27(unit.file, { force: true });
       say3("-", existing.map((unit) => short(unit.file)).join(", "), "removed (this version's units are in their place)");
     },
     "old-plugin": () => {
@@ -59280,7 +59348,7 @@ The judge test does not carry over: its proof names the old command. Test the ju
 ${MIGRATE_DRY_RUN}`);
     return 0;
   }
-  rmSync26(progressFile(paths.stateDir), { force: true });
+  rmSync27(progressFile(paths.stateDir), { force: true });
   console.log(`
 Done. Restart every running Claude session: until then they still hold the old names (the router's aliases keep them working).`);
   if (instructionsToSetup(paths, options)) {
@@ -59301,7 +59369,7 @@ init_project_init();
 init_report();
 
 // src/cli/restore.ts
-import { existsSync as existsSync79, rmSync as rmSync27 } from "fs";
+import { existsSync as existsSync79, rmSync as rmSync28 } from "fs";
 import { basename as basename20, dirname as dirname35, join as join94 } from "path";
 init_build_info();
 init_commands();
@@ -59394,7 +59462,7 @@ function removeMcp(paths, options, short) {
   const lines = [...removal.removed, ...removal.notes];
   const ok = !removal.recordsUnreadable && removal.kept.length === 0;
   if (ok && existsSync79(mcpRecordsFile(paths.stateDir))) {
-    rmSync27(mcpRecordsFile(paths.stateDir), { force: true });
+    rmSync28(mcpRecordsFile(paths.stateDir), { force: true });
     lines.push(`- ${short(mcpRecordsFile(paths.stateDir))}: removed (the record of the MCP servers)`);
   }
   return { lines, ok };
@@ -59582,10 +59650,10 @@ async function runRestore(paths, options) {
       const mcp = removeMcp(paths, options, short);
       const browser = removeBrowser(paths, browserRecord, options.runner);
       const signin = restoreSigninTask(paths, options.runner);
-      rmSync27(restartPendingFile(paths.stateDir), { force: true });
+      rmSync28(restartPendingFile(paths.stateDir), { force: true });
       const stateGone = routerTracked && existsSync79(paths.gatewayStateFile);
       if (stateGone)
-        rmSync27(paths.gatewayStateFile, { force: true });
+        rmSync28(paths.gatewayStateFile, { force: true });
       print(results, short);
       if (stateGone) {
         console.log(`- ${short(paths.gatewayStateFile)}: removed (the router's limit state)`);
@@ -59615,7 +59683,7 @@ async function runRestore(paths, options) {
 init_secret_line();
 
 // src/cli/setup.ts
-import { existsSync as existsSync82, mkdirSync as mkdirSync33, rmSync as rmSync29 } from "fs";
+import { existsSync as existsSync82, mkdirSync as mkdirSync33, rmSync as rmSync30 } from "fs";
 import { basename as basename21, delimiter, dirname as dirname36, join as join98, relative as relative9 } from "path";
 init_build_info();
 init_config();
@@ -59670,7 +59738,7 @@ function applyAutoMode(settingsFile, stateDir, wanted, dryRun) {
 init_herdr();
 init_lock();
 init_write();
-import { mkdtempSync as mkdtempSync8, rmSync as rmSync28 } from "fs";
+import { mkdtempSync as mkdtempSync8, rmSync as rmSync29 } from "fs";
 import { join as join96 } from "path";
 async function installHerdr(paths, machine, env) {
   try {
@@ -59715,7 +59783,7 @@ async function installHerdr(paths, machine, env) {
           ]
         };
       } finally {
-        rmSync28(staging, { recursive: true, force: true });
+        rmSync29(staging, { recursive: true, force: true });
       }
     }, { waitMs: 1e4 });
   } catch (error) {
@@ -60438,7 +60506,7 @@ async function runSetup(paths, options) {
 `, 384);
     }
     if (managed.retryWatchdog === "on") {
-      rmSync29(retryWatchdogDeclinedFile(paths.stateDir), { force: true });
+      rmSync30(retryWatchdogDeclinedFile(paths.stateDir), { force: true });
     }
     return {
       gateway: reportLines("gateway", gateway),
@@ -60578,7 +60646,7 @@ import { readFileSync as readFileSync91 } from "fs";
 // src/machine/claude-settings.ts
 init_targets();
 init_user_json();
-import { readFileSync as readFileSync89, statSync as statSync35 } from "fs";
+import { readFileSync as readFileSync89, statSync as statSync36 } from "fs";
 import { basename as basename22, dirname as dirname37, join as join99, resolve as resolve24 } from "path";
 var AUTOCOMPACT_WINDOW_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
 var AUTOCOMPACT_PERCENT_ENV = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE";
@@ -60708,7 +60776,7 @@ function mainCheckoutOfFolder(folder) {
 function checkoutRootAt(dir) {
   const entry = join99(dir, ".git");
   try {
-    if (statSync35(entry).isDirectory())
+    if (statSync36(entry).isDirectory())
       return dir;
     const line = readFileSync89(entry, "utf8").split(`
 `, 1)[0] ?? "";
@@ -61385,7 +61453,7 @@ init_start_words();
 // src/herdr/waiter.ts
 init_lock();
 init_brief();
-import { mkdirSync as mkdirSync34, readFileSync as readFileSync93, rmSync as rmSync30 } from "fs";
+import { mkdirSync as mkdirSync34, readFileSync as readFileSync93, rmSync as rmSync31 } from "fs";
 import { join as join101 } from "path";
 var DETAILS_FILE = "waiter.json";
 function waiterFolder(stateDir, leadId) {
@@ -61416,7 +61484,7 @@ async function onlyWaiter(stateDir, leadId, details, fn) {
       try {
         return await fn();
       } finally {
-        rmSync30(file, { force: true });
+        rmSync31(file, { force: true });
       }
     }, { waitMs: 0 });
     return { ran: true, value };
@@ -62090,7 +62158,7 @@ function remoteResumable(ctx, r, machine) {
   return resumeSupported(core.version);
 }
 function resumeLaunchArgv(platform, record, restart) {
-  const command = resumeCommandOf(record);
+  const command = resumeCommandOf({ ...record, continued: false });
   return terminalArgv(platform, restart ? resumeArgv(platform, record.sessionId, restart.child, command, restart) : resumeArgv(platform, record.sessionId, record.child, command));
 }
 function relaunchFacts(record, name, labels) {
@@ -62264,6 +62332,10 @@ async function resumeChild(target, ctx, r, me) {
   const labels = listed?.labels ?? record?.labels ?? {};
   if (!linkedTo(labels, me))
     return refuse4(ctx, labels[KIT_LEAD] === undefined && listed === null ? `${address} is not listed, and its record does not say whose child it was.` : NOT_YOUR_CHILD, labels[KIT_LEAD] === undefined && listed === null ? START_AGAIN : undefined);
+  if (maybeRecovering(listed)) {
+    await ctx.sleep(RECOVERY_LOOK_MS);
+    listed = hcGet(r, address);
+  }
   const life = paneLife(listed);
   if (life === "claude")
     return refuse4(ctx, `${address} is running: there is nothing to resume.`, `Send it a message with ${COMMAND} herdr send ${address} "<text>", or look at its pane: hc attach ${address}`);
@@ -63383,7 +63455,7 @@ init_hc();
 init_pane_life();
 init_resume();
 init_sessions();
-import { existsSync as existsSync86, readdirSync as readdirSync36, rmSync as rmSync31 } from "fs";
+import { existsSync as existsSync86, readdirSync as readdirSync36, rmSync as rmSync32 } from "fs";
 import { join as join106, win32 as win328 } from "path";
 init_claude();
 init_command6();
@@ -63394,30 +63466,13 @@ init_write();
 
 // src/signin/logon.ts
 init_windows_process();
-function shellPid() {
-  try {
-    const { dlopen } = __require("bun:ffi");
-    const { symbols } = dlopen("user32.dll", {
-      GetShellWindow: { args: [], returns: "i64" },
-      GetWindowThreadProcessId: { args: ["i64", "ptr"], returns: "u32" }
-    });
-    const window = symbols.GetShellWindow();
-    if (!window)
-      return null;
-    const pid = new Uint32Array(1);
-    symbols.GetWindowThreadProcessId(window, pid);
-    return pid[0] || null;
-  } catch {
-    return null;
-  }
-}
 function signedInFor(facts = {}) {
   const ticks = facts.startTicks ?? startTicks;
   const own = ticks(facts.pid ?? process.pid);
   if (own === null)
     return null;
   const ownAge = (facts.uptimeSeconds ?? process.uptime()) * 1000;
-  const shell = (facts.shellPid ?? shellPid)();
+  const shell = (facts.shellPid ?? shellProcessId)();
   const started = shell === null ? null : ticks(shell);
   const before = started === null ? 0 : Number((BigInt(own) - BigInt(started)) / 10000n);
   return ownAge + Math.max(0, before);
@@ -63428,7 +63483,6 @@ init_state2();
 init_task();
 
 // src/signin/window.ts
-init_detached();
 init_user_json();
 init_write();
 import { join as join105 } from "path";
@@ -63454,25 +63508,6 @@ function restoresTabs(env) {
     }
   });
 }
-function startInOwnWindow(argv, options, spawn = Bun.spawnSync) {
-  const start = windowsStart(argv);
-  if (!start.ok)
-    return `cmd.exe cannot carry "${start.argument}": ${start.reason}`;
-  const line = start.argv.map((one) => one.replace('start "" /b ', 'start "" '));
-  try {
-    const { exitCode } = spawn(line, {
-      ...options,
-      stdin: "ignore",
-      stdout: "ignore",
-      stderr: "ignore",
-      windowsHide: true,
-      windowsVerbatimArguments: true
-    });
-    return exitCode === 0 ? null : `cmd /c start failed (exit ${String(exitCode)})`;
-  } catch (error) {
-    return error instanceof Error ? error.message : String(error);
-  }
-}
 
 // src/signin/run.ts
 var CORE_WAIT_MS = 60000;
@@ -63480,26 +63515,41 @@ var ROUTER_WAIT_MS = 60000;
 var TABS_AT_ONCE = 4;
 var BATCH_PAUSE_MS = 1e4;
 var TAB_PAUSE_MS = 1000;
-var TURN_TAIL_BYTES = 2 * 1024 * 1024;
+var INTERRUPTED = "[Request interrupted by user";
 function signinEnv(env) {
-  const inSession = !!(env.CLAUDECODE || env.CLAUDE_PID);
-  const kept = Object.entries(withoutSessionVariables(env)).filter((entry) => {
-    const [name, value] = entry;
-    if (value === undefined || name.startsWith("HC_TERMINAL_"))
-      return false;
-    return !(inSession && name.startsWith("CLAUDE") && name !== "CLAUDE_CONFIG_DIR");
-  });
+  const kept = Object.entries(withoutSessionVariables(env)).filter((entry) => entry[1] !== undefined);
   return Object.fromEntries(kept.map(([name, value]) => [name.toUpperCase() === "SYSTEMROOT" ? "SystemRoot" : name, value]));
 }
-function turnEndedSince(file, since) {
-  return (tailLines(file, TURN_TAIL_BYTES) ?? []).some((line) => {
+function turnTail(file) {
+  const lines = tailLines(file) ?? [];
+  for (let index = lines.length - 1;index >= 0; index -= 1) {
+    let entry;
     try {
-      const entry = JSON.parse(line);
-      return entry?.type === "assistant" && entry.isSidechain !== true && entry.message?.stop_reason === "end_turn" && Date.parse(entry.timestamp) > since;
+      entry = JSON.parse(lines[index] ?? "");
     } catch {
-      return false;
+      continue;
     }
-  });
+    if (entry?.isSidechain === true)
+      continue;
+    const content = entry?.message?.content;
+    const blocks = Array.isArray(content) ? content : [{ type: "text", text: content }];
+    if (entry?.type === "assistant") {
+      const calls = entry.message?.stop_reason === "tool_use" || blocks.some((block) => block?.type === "tool_use");
+      return calls ? "unfinished" : null;
+    }
+    if (entry?.type !== "user")
+      continue;
+    if (blocks.some((block) => block?.type === "tool_result"))
+      return "unfinished";
+    if (stopFeedbackTexts(entry).some((said) => said.startsWith(STOP_FEEDBACK)))
+      return "unfinished";
+    const said = blocks.find((block) => block?.type === "text")?.text;
+    if (typeof said === "string" && said.startsWith(INTERRUPTED))
+      return "stopped";
+    if (entry.isMeta !== true)
+      return null;
+  }
+  return null;
 }
 function gatewayReader(paths, env) {
   const read = new Map;
@@ -63546,9 +63596,10 @@ function terminalOf(hcOn, record) {
     return terminalEnded(error) ? null : "down";
   }
 }
-function nameWaiting(records, hcOn, say) {
+function nameWaiting(records, hcOn, now, say) {
   const seen = new Set;
   const down = new Set;
+  let old = 0;
   for (const record of [...records].sort((a, b) => b.at - a.at)) {
     if (seen.has(record.sessionId))
       continue;
@@ -63556,9 +63607,20 @@ function nameWaiting(records, hcOn, say) {
       continue;
     down.add(record.socket);
     seen.add(record.sessionId);
+    if (now - record.at > RESUME_RECORD_MAX_AGE_MS) {
+      old += 1;
+      continue;
+    }
     say({
       mark: "info",
       text: `Waits for Herdr's core: ${record.address} (${record.name ?? "no name"}), session ${record.sessionId}.`
+    });
+  }
+  if (old > 0) {
+    const days = RESUME_RECORD_MAX_AGE_MS / 86400000;
+    say({
+      mark: "info",
+      text: `Not listed: ${String(old)} session(s) of that core with no word for over ${String(days)} days.`
     });
   }
 }
@@ -63592,7 +63654,7 @@ async function bringHerdrBack(records, runner, hcOn, deps, { dryRun, say }) {
           mark: "warn",
           text: `Herdr's core did not answer in ${CORE_WAIT_MS / 1000} seconds${why}: its sessions are left as they are.`
         });
-        nameWaiting(records, hcOn, say);
+        nameWaiting(records, hcOn, deps.now(), say);
         return;
       }
       await deps.sleep(1000);
@@ -63614,6 +63676,12 @@ async function bringHerdrBack(records, runner, hcOn, deps, { dryRun, say }) {
     }
     await deps.sleep(2000);
   }
+  const recovering = records.some((record) => {
+    const terminal = terminalOf(hcOn, record);
+    return terminal !== "down" && maybeRecovering(terminal);
+  });
+  if (recovering)
+    await deps.sleep(RECOVERY_LOOK_MS);
   say({ mark: "ok", text: "Herdr's core is up and its terminals are back." });
 }
 function reportShells(records, skip, linked, hcOn, say) {
@@ -63647,7 +63715,7 @@ function dropOldSettings(stateDir) {
     return;
   for (const name of readdirSync36(folder)) {
     if (readOpenRecord(stateDir, name.replace(/\.json$/, "")) === null) {
-      rmSync31(join106(folder, name), { force: true });
+      rmSync32(join106(folder, name), { force: true });
     }
   }
 }
@@ -63672,6 +63740,13 @@ function tabArgv(claude, words, folder, terminal) {
   }
   const line = ["-w", COMMAND, "new-tab", "-d", folder, ...program.argv];
   return { argv: windowsTerminalArgv(terminal.wt, line), ownWindow: false };
+}
+async function markContinued(stateDir, id, continued) {
+  await withOpenRecords(stateDir, async () => {
+    const record = readOpenRecord(stateDir, id);
+    if (record !== null)
+      await writeOpenRecord(stateDir, { ...record, continued });
+  });
 }
 async function openPlainSessions(paths, owed, holds, env, deps, { dryRun, say }) {
   if (owed.length === 0) {
@@ -63700,9 +63775,9 @@ async function openPlainSessions(paths, owed, holds, env, deps, { dryRun, say })
   const age = (deps.signedInFor ?? signedInFor)();
   const signedInAt = age === null ? null : deps.now() - age;
   const facts = { ...deps.processes, platform: deps.platform };
-  const continued = new Map([...readContinued(paths.stateDir)].filter(([id]) => readOpenRecord(paths.stateDir, id) !== null));
   let opened = 0;
   let started = true;
+  let unknown = null;
   for (const one of owed) {
     const { record } = one;
     const id = record.sessionId;
@@ -63720,60 +63795,66 @@ async function openPlainSessions(paths, owed, holds, env, deps, { dryRun, say })
       leave(one.why);
       continue;
     }
+    if (unknown !== null) {
+      leave(unknown);
+      continue;
+    }
     if (opened > 0 && !dryRun) {
       await deps.sleep(opened % TABS_AT_ONCE === 0 ? BATCH_PAUSE_MS : TAB_PAUSE_MS);
     }
-    const current = readOpenRecord(paths.stateDir, id);
-    const markerMinutes = Math.min(OPENED_AGAIN_MINUTES, (deps.now() - (current ?? record).at) / 60000, signedInAt === null ? Number.POSITIVE_INFINITY : (deps.now() - signedInAt) / 60000);
     let already;
     try {
-      already = openElsewhere(paths, id, facts, deps.now(), markerMinutes);
+      already = await readSettled(() => openElsewhere(paths, id, facts, deps.now(), signedInAt), deps.sleep);
     } catch (error) {
-      say({ mark: "warn", text: `No more sessions opened: ${messageOf(error)}.` });
-      break;
+      unknown = messageOf(error);
+      started = false;
+      leave(unknown);
+      continue;
     }
     if (already !== null) {
       say({ mark: "info", text: `${name}: ${already}.` });
       continue;
     }
+    const current = readOpenRecord(paths.stateDir, id);
     if (current === null || returnOf(current, deps.platform) !== "back") {
       say({ mark: "info", text: `${name}: it was closed while this run worked.` });
       continue;
     }
-    const cutOff = current.turn || recordWorking(current);
-    const mark = continued.get(id);
-    const stuck = cutOff && mark !== undefined && !turnEndedSince(one.file, mark);
+    const tail = turnTail(one.file);
+    const cutOff = recordWorking(current) || tail === "unfinished" || current.turn && tail !== "stopped";
+    const stuck = cutOff && current.continued === true;
+    const continueIt = cutOff && !stuck;
     if (dryRun) {
       say({ mark: "info", text: `Would open ${name}${stuck ? ", idle" : ""}.` });
       opened += 1;
       continue;
     }
-    const words = claudeWords3(paths, current, cutOff && !stuck, one.route.set);
+    const words = claudeWords3(paths, current, continueIt, one.route.set);
     const tab = tabArgv(claude, words, one.folder, terminal);
     if ("why" in tab) {
       leave(tab.why);
       continue;
     }
+    if (continueIt)
+      await markContinued(paths.stateDir, id, true);
+    markOpened(paths.stateDir, id, deps.now());
     const problem = deps.start(tab.argv, { cwd: one.folder, env, ownWindow: tab.ownWindow });
     if (problem !== null) {
+      unmarkOpened(paths.stateDir, id);
+      if (continueIt)
+        await markContinued(paths.stateDir, id, false);
       say({ mark: "warn", text: `Could not open ${name}: ${problem}` });
       started = false;
       continue;
     }
     opened += 1;
-    markOpened(paths.stateDir, id, deps.now());
     say({ mark: "ok", text: `Opened ${name}.` });
-    if (!cutOff)
-      continued.delete(id);
-    else if (!stuck)
-      continued.set(id, deps.now());
-    else {
+    if (stuck) {
       say({
         mark: "warn",
         text: `${name} waits for you: its turn was continued at the last sign-in and never finished.`
       });
     }
-    writeContinued(paths.stateDir, continued);
   }
   return started;
 }
@@ -63906,9 +63987,7 @@ function realRunDeps(env, platform = process.platform) {
     now: () => Date.now(),
     sleep: (ms) => Bun.sleep(ms),
     which: (name) => Bun.which(name),
-    start: (argv, { ownWindow, ...options }) => {
-      if (ownWindow)
-        return startInOwnWindow(argv, options);
+    start: (argv, options) => {
       let problem = null;
       startDetached(platform, argv, {
         ...options,
@@ -63926,15 +64005,14 @@ function status(paths, deps, out) {
   let code = 0;
   try {
     const facts = signinTaskFacts(deps.runner);
-    if (!facts.registered) {
-      out.line("info", `Signin is off. Turn it on with: ${COMMAND} signin on`);
+    const problem = taskProblem(paths, deps.env, facts);
+    if (problem !== null) {
+      const head = facts.registered ? "Signin is on, but" : "Signin is off:";
+      out.line("warn", `${head} ${problem.text}.`, { fix: problem.fix });
+    } else if (facts.registered) {
+      out.line("ok", `Signin is on: task ${SIGNIN_TASK_NAME}, ${facts.state}.`);
     } else {
-      const problem = taskProblem(paths, deps.env, facts);
-      if (problem === null) {
-        out.line("ok", `Signin is on: task ${SIGNIN_TASK_NAME}, ${facts.state}.`);
-      } else {
-        out.line("warn", `Signin is on, but ${problem.text}.`, { fix: problem.fix });
-      }
+      out.line("info", `Signin is off. Turn it on with: ${COMMAND} signin on`);
     }
   } catch (error) {
     out.line("fail", messageOf(error), { fix: `${COMMAND} signin status` });
@@ -63944,9 +64022,9 @@ function status(paths, deps, out) {
     out.line("info", "The next run is passed over.");
   const last = readLastRun(paths.stateDir);
   if (last === null)
-    out.line("info", "No sign-in run yet.");
+    out.line("info", NO_RUN_YET);
   else if (last === "damaged")
-    out.line("warn", "The record of the last run is damaged.");
+    out.line("warn", DAMAGED_RUN);
   else {
     out.blank();
     out.say(`Last run, ${lastRunDate(last.at)}:`);
@@ -64497,7 +64575,7 @@ async function main(argv) {
         console.error(usageError(`Use ${RETRY_WATCHDOG_FLAG} or ${NO_RETRY_WATCHDOG_FLAG}, not both.`, "setup"));
         return 2;
       }
-      if (!existsSync87(project) || !statSync36(project).isDirectory()) {
+      if (!existsSync87(project) || !statSync37(project).isDirectory()) {
         console.error(`Not a folder: ${project}
 Fix: give the folder of a project, or leave --project out to use the folder you are in`);
         return 1;

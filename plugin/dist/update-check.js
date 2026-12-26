@@ -131,8 +131,8 @@ function cmdArgument(argument) {
   const kept = argument.slice(0, argument.length - trailing.length);
   return { ok: true, text: `"${kept}${trailing}${trailing}"` };
 }
-function windowsStart(argv) {
-  return cmdLine('start "" /b ', argv);
+function windowsStart(argv, ownWindow = false) {
+  return cmdLine(ownWindow ? 'start "" ' : 'start "" /b ', argv);
 }
 function cmdLine(head, argv) {
   if (argv[0] === undefined) {
@@ -166,7 +166,7 @@ function startDetached(platform, argv, options) {
   };
   try {
     if (platform === "win32") {
-      const start = windowsStart(argv);
+      const start = windowsStart(argv, options.ownWindow);
       if (!start.ok) {
         options.onError(`cannot run "${forMessage(start.argument)}" through cmd.exe: ${start.reason}; nothing was started`);
         return;
@@ -274,6 +274,7 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync
@@ -349,11 +350,15 @@ function writeTemp(file, content, mode) {
     }
     setFileMode(temp, mode);
   } catch (error) {
-    if (existsSync2(temp))
-      unlinkSync(temp);
+    removeAfterFailure(temp);
     throw error;
   }
   return temp;
+}
+function removeAfterFailure(path) {
+  try {
+    rmSync(path, { force: true });
+  } catch {}
 }
 function renameWaits(platform = process.platform) {
   return platform === "win32" ? RENAME_RETRY_MS : [];
@@ -361,10 +366,11 @@ function renameWaits(platform = process.platform) {
 function targetHeld(error) {
   return RENAME_HELD.has(error.code ?? "");
 }
-function renameOver(from, to, facts) {
+function renameOver(from, to, facts, beforeRename) {
   const rename = facts.rename ?? renameSync;
   const waits = facts.retry === false ? [] : renameWaits(facts.platform);
   for (const wait of waits) {
+    beforeRename?.();
     try {
       rename(from, to);
       return;
@@ -374,16 +380,15 @@ function renameOver(from, to, facts) {
       Bun.sleepSync(wait);
     }
   }
+  beforeRename?.();
   rename(from, to);
 }
 function atomicWrite(file, content, mode, beforeRename, facts = {}) {
   const temp = writeTemp(file, content, mode);
   try {
-    beforeRename?.();
-    renameOver(temp, file, facts);
+    renameOver(temp, file, facts, beforeRename);
   } catch (error) {
-    if (existsSync2(temp))
-      unlinkSync(temp);
+    removeAfterFailure(temp);
     throw error;
   }
 }
@@ -559,8 +564,8 @@ function writeManagedFile(file, content, options) {
       checkUnchanged(readCurrent(target));
     });
   } catch (error) {
-    if (!isBaseline && existsSync2(backup))
-      unlinkSync(backup);
+    if (!isBaseline)
+      removeAfterFailure(backup);
     throw error;
   }
   return { outcome, backup };
@@ -617,13 +622,13 @@ function startTimeFromStat(stat) {
   return field !== undefined && /^\d+$/.test(field) ? field : null;
 }
 
-// src/machine/windows-process.ts
-function kernel32Source(platform, bind) {
+// src/machine/windows-ffi.ts
+function windowsLibrary(platform, bind) {
   let loaded;
   return () => {
     if (loaded === undefined) {
       try {
-        loaded = platform === "win32" ? bind() : null;
+        loaded = platform === "win32" ? bind(__require("bun:ffi")) : null;
       } catch {
         loaded = null;
       }
@@ -631,8 +636,9 @@ function kernel32Source(platform, bind) {
     return loaded;
   };
 }
-function bindKernel32() {
-  const { dlopen } = __require("bun:ffi");
+
+// src/machine/windows-process.ts
+function bindKernel32({ dlopen }) {
   return dlopen("kernel32.dll", {
     OpenProcess: { args: ["u32", "i32", "u32"], returns: "i64" },
     GetExitCodeProcess: { args: ["i64", "ptr"], returns: "i32" },
@@ -649,7 +655,7 @@ function bindKernel32() {
     WriteConsoleW: { args: ["i64", "ptr", "u32", "ptr", "ptr"], returns: "i32" }
   }).symbols;
 }
-var realKernel32 = kernel32Source(process.platform, bindKernel32);
+var realKernel32 = windowsLibrary(process.platform, bindKernel32);
 var NO_HANDLE = 0n;
 var INVALID_HANDLE = -1n;
 var PROCESS_QUERY_LIMITED_INFORMATION = 4096;
@@ -906,7 +912,7 @@ import {
   readdirSync as readdirSync3,
   readFileSync as readFileSync5,
   renameSync as renameSync2,
-  rmSync,
+  rmSync as rmSync2,
   statSync as statSync3,
   writeFileSync as writeFileSync2
 } from "fs";
@@ -1025,10 +1031,10 @@ function writeFolder(target, content, options, update) {
       throw error;
     }
     if (hadOld)
-      rmSync(old, { force: true, recursive: true });
+      rmSync2(old, { force: true, recursive: true });
   } catch (error) {
-    rmSync(temp, { force: true, recursive: true });
-    rmSync(old, { force: true, recursive: true });
+    rmSync2(temp, { force: true, recursive: true });
+    rmSync2(old, { force: true, recursive: true });
     throw error;
   }
   return { files: count, outcome };
@@ -1045,7 +1051,7 @@ function rewriteFiles(real, content, mode) {
   const wanted = new Set(content.names.map((name) => name.split("/")[0]));
   for (const entry of readdirSync3(real)) {
     if (entry !== OWNED_FOLDER_MARK && !wanted.has(entry)) {
-      rmSync(join5(real, entry), { force: true, recursive: true });
+      rmSync2(join5(real, entry), { force: true, recursive: true });
     }
   }
 }
@@ -1056,7 +1062,7 @@ function removeManagedFolder(target, stateDir) {
   const real = realTarget(target);
   const ours = existsSync3(real) && markedOwned(real);
   if (ours)
-    rmSync(real, { force: true, recursive: true });
+    rmSync2(real, { force: true, recursive: true });
   forgetOwnedFolder(stateDir, real);
   return ours;
 }
@@ -2216,7 +2222,7 @@ function pluginFolderBeside(importDir) {
 }
 
 // src/setup/instructions.ts
-import { existsSync as existsSync12, readdirSync as readdirSync6, readFileSync as readFileSync15, rmSync as rmSync2 } from "fs";
+import { existsSync as existsSync12, readdirSync as readdirSync6, readFileSync as readFileSync15, rmSync as rmSync3 } from "fs";
 import { join as join12, relative as relative2, sep as sep3 } from "path";
 
 // src/setup/managed-markdown.ts
@@ -3349,7 +3355,7 @@ import {
   mkdirSync as mkdirSync4,
   readdirSync as readdirSync7,
   readFileSync as readFileSync19,
-  rmSync as rmSync3,
+  rmSync as rmSync4,
   statSync as statSync5,
   writeFileSync as writeFileSync3
 } from "fs";
@@ -3482,7 +3488,7 @@ function writeHeldMajor(files, held) {
 `, 384);
 }
 function clearHeldMajor(files) {
-  rmSync3(files.major, { force: true });
+  rmSync4(files.major, { force: true });
 }
 function readSession(file) {
   try {
@@ -3508,7 +3514,7 @@ function registerSession(files, pid, version) {
     const file = join15(files.sessions, name);
     const session = readSession(file);
     if (session === null || !isRunning(session))
-      rmSync3(file, { force: true });
+      rmSync4(file, { force: true });
   }
   const record = { pid, start, version };
   atomicWrite(join15(files.sessions, `${pid}.json`), `${JSON.stringify(record)}

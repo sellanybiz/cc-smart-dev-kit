@@ -135,7 +135,7 @@ the default, and `--yes` takes it: the one offered setting with that default, by
 The answer is a file, `<stateDir>/signin/answer`, so setup never asks again. With no terminal nothing is
 asked or changed, and the report names `signin on`. After a yes, a later setup registers the task again
 only when this version writes another definition; a task deleted by hand is not made again, and
-`doctor` says so. `restore` removes the task in its first stage, with every file sign-in kept. What the task
+`doctor` and `signin status` say so. `restore` removes the task in its first stage, with every file sign-in kept. What the task
 does: [Sessions and worktrees](sessions.md) § Everything back at sign-in (Windows).
 
 ## The task system (D75)

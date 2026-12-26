@@ -205,13 +205,13 @@ function startTimeFromStat(stat) {
   return field !== undefined && /^\d+$/.test(field) ? field : null;
 }
 
-// src/machine/windows-process.ts
-function kernel32Source(platform, bind) {
+// src/machine/windows-ffi.ts
+function windowsLibrary(platform, bind) {
   let loaded;
   return () => {
     if (loaded === undefined) {
       try {
-        loaded = platform === "win32" ? bind() : null;
+        loaded = platform === "win32" ? bind(__require("bun:ffi")) : null;
       } catch {
         loaded = null;
       }
@@ -219,8 +219,9 @@ function kernel32Source(platform, bind) {
     return loaded;
   };
 }
-function bindKernel32() {
-  const { dlopen } = __require("bun:ffi");
+
+// src/machine/windows-process.ts
+function bindKernel32({ dlopen }) {
   return dlopen("kernel32.dll", {
     OpenProcess: { args: ["u32", "i32", "u32"], returns: "i64" },
     GetExitCodeProcess: { args: ["i64", "ptr"], returns: "i32" },
@@ -237,7 +238,7 @@ function bindKernel32() {
     WriteConsoleW: { args: ["i64", "ptr", "u32", "ptr", "ptr"], returns: "i32" }
   }).symbols;
 }
-var realKernel32 = kernel32Source(process.platform, bindKernel32);
+var realKernel32 = windowsLibrary(process.platform, bindKernel32);
 var NO_HANDLE = 0n;
 var INVALID_HANDLE = -1n;
 var PROCESS_QUERY_LIMITED_INFORMATION = 4096;
@@ -606,6 +607,7 @@ import {
   readlinkSync as readlinkSync2,
   realpathSync,
   renameSync,
+  rmSync,
   statSync as statSync2,
   unlinkSync as unlinkSync2,
   writeFileSync
@@ -627,11 +629,15 @@ function writeTemp(file, content, mode) {
     }
     setFileMode(temp, mode);
   } catch (error) {
-    if (existsSync(temp))
-      unlinkSync2(temp);
+    removeAfterFailure(temp);
     throw error;
   }
   return temp;
+}
+function removeAfterFailure(path) {
+  try {
+    rmSync(path, { force: true });
+  } catch {}
 }
 function renameWaits(platform = process.platform) {
   return platform === "win32" ? RENAME_RETRY_MS : [];
@@ -639,10 +645,11 @@ function renameWaits(platform = process.platform) {
 function targetHeld(error) {
   return RENAME_HELD.has(error.code ?? "");
 }
-function renameOver(from, to, facts) {
+function renameOver(from, to, facts, beforeRename) {
   const rename = facts.rename ?? renameSync;
   const waits = facts.retry === false ? [] : renameWaits(facts.platform);
   for (const wait of waits) {
+    beforeRename?.();
     try {
       rename(from, to);
       return;
@@ -652,16 +659,15 @@ function renameOver(from, to, facts) {
       Bun.sleepSync(wait);
     }
   }
+  beforeRename?.();
   rename(from, to);
 }
 function atomicWrite(file, content, mode, beforeRename, facts = {}) {
   const temp = writeTemp(file, content, mode);
   try {
-    beforeRename?.();
-    renameOver(temp, file, facts);
+    renameOver(temp, file, facts, beforeRename);
   } catch (error) {
-    if (existsSync(temp))
-      unlinkSync2(temp);
+    removeAfterFailure(temp);
     throw error;
   }
 }
@@ -941,7 +947,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "31ff1cc4799120996fca3d515b5d29345d05d07e063702f5822cabbc329ade13";
+var PARSER_FINGERPRINT = "0b74b3f90ae81ddc5d90d6eb9c10ac09feb398782701e28f322c546f6f8cee67";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -1227,7 +1233,7 @@ import { uptime as uptime3 } from "os";
 
 // src/herdr/resume.ts
 import { createHash as createHash2 } from "crypto";
-import { existsSync as existsSync5, mkdirSync as mkdirSync6, readdirSync as readdirSync4, readFileSync as readFileSync7, rmdirSync, rmSync } from "fs";
+import { existsSync as existsSync5, mkdirSync as mkdirSync6, readdirSync as readdirSync4, readFileSync as readFileSync7, rmdirSync, rmSync as rmSync2 } from "fs";
 import { isAbsolute, join as join9 } from "path";
 
 // src/herdr/brief.ts
@@ -1513,22 +1519,16 @@ function readResumeRecord(stateDir, socket, address) {
 
 // src/machine/windows-shutdown.ts
 var SM_SHUTTINGDOWN = 8192;
-function bindUser32() {
-  const { dlopen } = __require("bun:ffi");
+function bindUser32({ dlopen }) {
   return dlopen("user32.dll", { GetSystemMetrics: { args: ["i32"], returns: "i32" } }).symbols;
 }
 function shuttingDown(platform = process.platform, bind = bindUser32) {
-  if (platform !== "win32")
-    return null;
-  try {
-    return bind().GetSystemMetrics(SM_SHUTTINGDOWN) !== 0;
-  } catch {
-    return null;
-  }
+  const user32 = windowsLibrary(platform, bind)();
+  return user32 === null ? null : user32.GetSystemMetrics(SM_SHUTTINGDOWN) !== 0;
 }
 
 // src/sessions/open-records.ts
-import { readdirSync as readdirSync6, readFileSync as readFileSync9, rmSync as rmSync2 } from "fs";
+import { readdirSync as readdirSync6, readFileSync as readFileSync9, rmSync as rmSync3 } from "fs";
 import { uptime as uptime2 } from "os";
 import { join as join11 } from "path";
 
@@ -1600,12 +1600,11 @@ function processGone(holder, facts = {}) {
   }
   if (platform !== "win32")
     return false;
-  const program = (facts.refusedProgram ?? refusedProgram)(holder.pid);
-  if (program !== null) {
-    return holder.procStart !== null && !CLAUDE_PROGRAMS.has(programName(program));
-  }
   const bootedAt = Date.now() - (facts.uptimeSeconds ?? uptime()) * 1000;
-  return holder.at !== undefined && holder.at < bootedAt;
+  if (holder.at !== undefined && holder.at < bootedAt)
+    return true;
+  const program = (facts.refusedProgram ?? refusedProgram)(holder.pid);
+  return program !== null && holder.procStart !== null && !CLAUDE_PROGRAMS.has(programName(program));
 }
 function sessionRecordOf(claudeConfigDir, pid, facts = {}) {
   if (!(facts.running ?? isRunning)(pid))
@@ -1699,8 +1698,9 @@ function openRecordOf(text) {
   const { sessionId, pid, procStart, at, cwd, mainCheckout, name, mode, model } = fields;
   const { finished, turn, agents, tasks, baseUrl } = fields;
   const used = fields.used ?? (finished === true || turn === true);
+  const { continued = false } = fields;
   const end = fields.end === null ? null : openEndOf(fields.end);
-  if (typeof sessionId !== "string" || !isSessionId(sessionId) || typeof pid !== "number" || !isText(procStart) || typeof at !== "number" || typeof cwd !== "string" || !isText(mainCheckout) || typeof name !== "string" || !isText(mode) || !isText(model) || typeof finished !== "boolean" || typeof turn !== "boolean" || typeof used !== "boolean" || !Array.isArray(agents) || !agents.every((one) => typeof one === "string") || typeof tasks !== "number" || !isText(baseUrl) || fields.end !== null && end === null)
+  if (typeof sessionId !== "string" || !isSessionId(sessionId) || typeof pid !== "number" || !isText(procStart) || typeof at !== "number" || typeof cwd !== "string" || !isText(mainCheckout) || typeof name !== "string" || !isText(mode) || !isText(model) || typeof finished !== "boolean" || typeof turn !== "boolean" || typeof used !== "boolean" || typeof continued !== "boolean" || !Array.isArray(agents) || !agents.every((one) => typeof one === "string") || typeof tasks !== "number" || !isText(baseUrl) || fields.end !== null && end === null)
     return null;
   return {
     sessionId,
@@ -1715,6 +1715,7 @@ function openRecordOf(text) {
     finished,
     turn,
     used,
+    ...continued ? { continued } : {},
     agents,
     tasks,
     baseUrl,
@@ -1774,7 +1775,7 @@ async function writeOpenRecord(stateDir, record) {
 function removeOpenRecord(stateDir, sessionId) {
   const file = openRecordPath(stateDir, sessionId);
   if (file !== null)
-    rmSync2(file, { force: true });
+    rmSync3(file, { force: true });
 }
 function openProcessGone(record, facts) {
   return processGone(record, facts);
@@ -1851,11 +1852,27 @@ function startBudget(env, now = Date.now, ceilingMs = GUARD_BUDGET_MS, startedAt
   return { timeFor: (limitMs) => Math.min(limitMs, budgetAt - now() - BUDGET_MARGIN_MS) };
 }
 
-// src/hooks/session-pid.ts
-function sessionPid(env, ppid) {
-  const pid = Number(env.CLAUDE_PID ?? ppid);
-  return Number.isInteger(pid) && pid > 1 ? pid : null;
-}
+// src/herdr/labels.ts
+var KIT_LEAD = "kit.lead";
+var KIT_REPO = "kit.repo";
+var KIT_TASK = "kit.task";
+var KIT_PLAN = "kit.plan";
+var KIT_FOLLOWUP = "kit.followup";
+var KIT_BASE = "kit.base";
+var KIT_INDEPENDENT = "kit.independent";
+var KIT_STARTED_BY = "kit.started-by";
+var KIT_LABELS = {
+  lead: KIT_LEAD,
+  repo: KIT_REPO,
+  task: KIT_TASK,
+  plan: KIT_PLAN,
+  followup: KIT_FOLLOWUP,
+  base: KIT_BASE,
+  independent: KIT_INDEPENDENT,
+  startedBy: KIT_STARTED_BY
+};
+var KIT_LABEL_NAMES = new Set(Object.values(KIT_LABELS));
+var REPORT_TAG = "kit-report";
 
 // src/hooks/transcript.ts
 import { closeSync as closeSync3, fstatSync, openSync as openSync3, readSync } from "fs";
@@ -1863,6 +1880,7 @@ var TRANSCRIPT_TAIL_BYTES = 512 * 1024;
 function isJsonObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+var STOP_FEEDBACK = "Stop hook feedback:";
 var LEADING_NULS = /^\0+/;
 function splitLines(text) {
   return text.split(`
@@ -1913,6 +1931,26 @@ var NOTICE_HEAD = "<task-notification>\\n<task-id>[^<]*</task-id>\\n<tool-use-id
 var MONITOR_NOTICE_TRAILER = "If this event is something the user would act on now, send a PushNotification\\. Routine or benign output doesn't need one\\.";
 var COMMAND_NOTICE = new RegExp(`^${NOTICE_HEAD}<summary>Background command "[^<]*</summary>\\n</task-notification>$`);
 var MONITOR_NOTICE = new RegExp(`^${NOTICE_HEAD}<summary>Monitor "[^<]*" stream ended</summary>\\n(?:<event>(?:(?!</event>)[\\s\\S])*</event>\\n)?${MONITOR_NOTICE_TRAILER}\\n</task-notification>$`);
+
+// src/hooks/prompt-source.ts
+var NOT_PERSON_PREFIXES = [
+  "<cross-session-message",
+  "<task-notification",
+  "<agent-message",
+  "<hc ",
+  `<${REPORT_TAG}`,
+  STOP_FEEDBACK
+];
+function hasNotPersonWrapper(prompt) {
+  const text = prompt.trimStart();
+  return NOT_PERSON_PREFIXES.some((prefix) => text.startsWith(prefix));
+}
+
+// src/hooks/session-pid.ts
+function sessionPid(env, ppid) {
+  const pid = Number(env.CLAUDE_PID ?? ppid);
+  return Number.isInteger(pid) && pid > 1 ? pid : null;
+}
 
 // src/hooks/herdr-resume.ts
 var HERDR_RESUME_HOOK_TIMEOUT_MS = 5000;
@@ -2077,8 +2115,16 @@ function turnAfter(event, input, before) {
     return false;
   return before;
 }
+function endsContinued(event, input) {
+  if (stringField(input.agent_id) !== null)
+    return false;
+  if (event === "Stop")
+    return true;
+  const prompt = event === "UserPromptSubmit" ? stringField(input.prompt) : null;
+  return prompt !== null && !hasNotPersonWrapper(prompt) && !prompt.includes(RESUME_NOTE) && !prompt.includes(BACKGROUND_NOTE);
+}
 function continuedAfter(event, input, known) {
-  if (event === "Stop" && stringField(input.agent_id) === null)
+  if (endsContinued(event, input))
     return false;
   const source = event === "SessionStart" ? stringField(input.source) : null;
   if (source === null || source === "compact")
@@ -2239,6 +2285,7 @@ async function keepOpenRecord(input, event, context, facts, plain, waitMs) {
       name: session.sessionId === sessionId ? session.name : before?.name ?? sessionId.slice(0, 8),
       ...stateAfter(event, input, prior, before !== null),
       turn: turnAfter(event, input, before?.turn ?? false),
+      ...before?.continued && !endsContinued(event, input) ? { continued: true } : {},
       used: (before?.used ?? false) || event === "UserPromptSubmit" || event === "SessionStart" && stringField(input.source) === "resume",
       baseUrl: keptBaseUrl(env.ANTHROPIC_BASE_URL),
       end: event === "SessionStart" || before?.pid !== pid ? null : before.end

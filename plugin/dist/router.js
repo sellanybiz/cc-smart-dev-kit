@@ -61,6 +61,7 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync
@@ -104,11 +105,15 @@ function writeTemp(file, content, mode) {
     }
     setFileMode(temp, mode);
   } catch (error) {
-    if (existsSync(temp))
-      unlinkSync(temp);
+    removeAfterFailure(temp);
     throw error;
   }
   return temp;
+}
+function removeAfterFailure(path) {
+  try {
+    rmSync(path, { force: true });
+  } catch {}
 }
 function renameWaits(platform = process.platform) {
   return platform === "win32" ? RENAME_RETRY_MS : [];
@@ -132,10 +137,11 @@ function retryByTimer(write, settle, platform) {
   };
   attempt(renameWaits(platform));
 }
-function renameOver(from, to, facts) {
+function renameOver(from, to, facts, beforeRename) {
   const rename = facts.rename ?? renameSync;
   const waits = facts.retry === false ? [] : renameWaits(facts.platform);
   for (const wait of waits) {
+    beforeRename?.();
     try {
       rename(from, to);
       return;
@@ -145,16 +151,15 @@ function renameOver(from, to, facts) {
       Bun.sleepSync(wait);
     }
   }
+  beforeRename?.();
   rename(from, to);
 }
 function atomicWrite(file, content, mode, beforeRename, facts = {}) {
   const temp = writeTemp(file, content, mode);
   try {
-    beforeRename?.();
-    renameOver(temp, file, facts);
+    renameOver(temp, file, facts, beforeRename);
   } catch (error) {
-    if (existsSync(temp))
-      unlinkSync(temp);
+    removeAfterFailure(temp);
     throw error;
   }
 }
@@ -7834,7 +7839,7 @@ function recordsEndedBy(answerModel, headers, limits) {
 }
 
 // src/gateway/listen.ts
-import { mkdtempSync, rmSync } from "fs";
+import { mkdtempSync, rmSync as rmSync2 } from "fs";
 import net from "net";
 import { tmpdir } from "os";
 import { join as join3 } from "path";
@@ -7859,12 +7864,12 @@ function innerSocketPath(env, pid) {
   const runtime = env.RUNTIME_DIRECTORY?.split(":")[0];
   if (runtime) {
     const path = join3(runtime, `router-${pid}.sock`);
-    rmSync(path, { force: true });
-    return { cleanup: () => rmSync(path, { force: true }), path };
+    rmSync2(path, { force: true });
+    return { cleanup: () => rmSync2(path, { force: true }), path };
   }
   const dir = mkdtempSync(join3(tmpdir(), "cc-smart-dev-kit-router-"));
   return {
-    cleanup: () => rmSync(dir, { force: true, recursive: true }),
+    cleanup: () => rmSync2(dir, { force: true, recursive: true }),
     path: join3(dir, "router.sock")
   };
 }

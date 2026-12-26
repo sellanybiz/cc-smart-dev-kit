@@ -12,10 +12,11 @@ child sessions through Herdr. Linux and macOS get the better `sessions --open`.
   there: Herdr's sessions in their terminals, and your plain Claude sessions of every project in one
   Windows Terminal window, a tab each. A turn that was cut off goes on by itself, but only once: one that
   never finishes after that is not started again at each sign-in, and the session waits for you. A new
-  prompt you type counts as a new turn. `setup` asks if you want this, and
-  Enter means yes. Turn it off with `cc-smart-dev-kit signin off`, pass over one sign-in with
-  `signin skip`, and see what came back with `signin status`; it and `doctor` also warn when Windows
-  switched the task off or its last run failed. `restore` removes all of it.
+  prompt you type counts as a new turn. In a plain session, a turn you stopped with Esc is not started
+  again. `setup` asks if you want this, and Enter means yes. Turn it off with
+  `cc-smart-dev-kit signin off`, pass over one sign-in with `signin skip`, and see what came back with
+  `signin status`; it and `doctor` also warn when the task is gone or switched off, when Windows could
+  not start it, and when a run left no record. `restore` removes all of it.
 - **A console window in place of a tab.** Where Windows Terminal is missing or set to reopen its last
   tabs, or for a folder with a `%` in its name, each session gets a console window of its own.
 - **Herdr sessions work on native Windows.** `cc-smart-dev-kit herdr start` starts child sessions there,

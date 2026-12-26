@@ -27,19 +27,25 @@ import {
   terminalEnded,
 } from "../herdr/hc";
 import { leftShell, maybeRecovering, paneLife, RECOVERY_LOOK_MS } from "../herdr/pane-life";
-import { listResumeRecords, type ResumeRecord, recordWorking } from "../herdr/resume";
+import {
+  listResumeRecords,
+  RESUME_RECORD_MAX_AGE_MS,
+  type ResumeRecord,
+  recordWorking,
+} from "../herdr/resume";
 import { liveSessions } from "../hooks/sessions";
-import { tailLines } from "../hooks/transcript";
+import { STOP_FEEDBACK, stopFeedbackTexts, tailLines } from "../hooks/transcript";
 import { findClaude, hostedClaudeArgv } from "../machine/claude";
 import {
   hcOnSocket,
   launchRoute,
   markOpened,
-  OPENED_AGAIN_MINUTES,
   openElsewhere,
   readHerdr,
+  readSettled,
   resumeParts,
   resumePlace,
+  unmarkOpened,
 } from "../sessions/command";
 import {
   listOpenRecords,
@@ -49,6 +55,8 @@ import {
   openRecordExpired,
   readOpenRecord,
   returnOf,
+  withOpenRecords,
+  writeOpenRecord,
 } from "../sessions/open-records";
 import {
   damagedRecordLine,
@@ -64,10 +72,8 @@ import {
   clearSkip,
   type RunLine,
   readAnswer,
-  readContinued,
   signinFiles,
   skipAsked,
-  writeContinued,
   writeLastRun,
 } from "./state";
 import { systemRootOf } from "./task";
@@ -82,8 +88,8 @@ const TABS_AT_ONCE = 4;
 const BATCH_PAUSE_MS = 10_000;
 /** Between two tabs: the first one has to make the window the next one joins. */
 const TAB_PAUSE_MS = 1_000;
-/** How much of a conversation's end is read to tell whether a continued turn finished. */
-const TURN_TAIL_BYTES = 2 * 1024 * 1024;
+/** How the message starts that Claude Code writes for the person who stops a turn with Esc. */
+const INTERRUPTED = "[Request interrupted by user";
 
 type Env = Record<string, string>;
 
@@ -123,18 +129,13 @@ export interface RunOptions {
 
 /**
  * The environment of everything the run starts: nothing of a session or a Herdr terminal the run
- * may be typed in. A core started with a session's variables hands them to every terminal, and
- * a plain shell there then counts as that session. At sign-in there is none, and a person's own
- * `CLAUDE_CODE_*` variables stay.
+ * may be typed in (`withoutSessionVariables`, as for `sessions --open`). A core started with a
+ * session's variables hands them to every terminal, and a plain shell there then counts as that
+ * session.
  */
 export function signinEnv(env: Record<string, string | undefined>): Env {
-  const inSession = !!(env.CLAUDECODE || env.CLAUDE_PID);
   const kept = Object.entries(withoutSessionVariables(env)).filter(
-    (entry): entry is [string, string] => {
-      const [name, value] = entry;
-      if (value === undefined || name.startsWith("HC_TERMINAL_")) return false;
-      return !(inSession && name.startsWith("CLAUDE") && name !== "CLAUDE_CONFIG_DIR");
-    },
+    (entry): entry is [string, string] => entry[1] !== undefined,
   );
   return Object.fromEntries(
     // Windows reads names in any case; a copy does not, and doctor's check asks for `SystemRoot`.
@@ -142,21 +143,40 @@ export function signinEnv(env: Record<string, string | undefined>): Env {
   );
 }
 
-/** Whether the conversation's end holds a turn that finished after `since`. */
-function turnEndedSince(file: string, since: number): boolean {
-  return (tailLines(file, TURN_TAIL_BYTES) ?? []).some((line) => {
+/**
+ * How the conversation ends, by its last entry of the session itself. `unfinished`: a tool call,
+ * a tool result or a Stop hook's feedback, with no answer after it. `stopped`: the person stopped
+ * the turn with Esc. Null for anything else, and for a tail that cannot be read or says nothing.
+ */
+function turnTail(file: string): "stopped" | "unfinished" | null {
+  const lines = tailLines(file) ?? [];
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    let entry: ReturnType<typeof JSON.parse>;
     try {
-      const entry = JSON.parse(line);
-      return (
-        entry?.type === "assistant" &&
-        entry.isSidechain !== true &&
-        entry.message?.stop_reason === "end_turn" &&
-        Date.parse(entry.timestamp) > since
-      );
+      entry = JSON.parse(lines[index] ?? "");
     } catch {
-      return false; // a line cut by the tail, or half written
+      continue; // empty, cut by the tail, or half written
     }
-  });
+    if (entry?.isSidechain === true) continue;
+    const content = entry?.message?.content;
+    const blocks = Array.isArray(content) ? content : [{ type: "text", text: content }];
+    if (entry?.type === "assistant") {
+      // Each block of a reply is a line of its own: the stop reason says a tool call follows.
+      const calls =
+        entry.message?.stop_reason === "tool_use" ||
+        blocks.some((block) => block?.type === "tool_use");
+      return calls ? "unfinished" : null;
+    }
+    if (entry?.type !== "user") continue;
+    if (blocks.some((block) => block?.type === "tool_result")) return "unfinished";
+    if (stopFeedbackTexts(entry).some((said) => said.startsWith(STOP_FEEDBACK)))
+      return "unfinished";
+    const said = blocks.find((block) => block?.type === "text")?.text;
+    if (typeof said === "string" && said.startsWith(INTERRUPTED)) return "stopped";
+    // What Claude Code adds by itself (a skill's text, a reminder) does not end a turn.
+    if (entry.isMeta !== true) return null;
+  }
+  return null;
 }
 
 /** What one session's tab needs from the gateway: the address to set, and the one it ends up on. */
@@ -221,23 +241,39 @@ function terminalOf(hcOn: (socket: string) => HcRunner, record: ResumeRecord) {
   }
 }
 
-/** Names the sessions of every terminal whose core does not answer. */
+/**
+ * Names the sessions of every terminal whose core does not answer. A record nothing has written
+ * for `RESUME_RECORD_MAX_AGE_MS` is of a terminal that likely ended long ago: those are counted.
+ */
 function nameWaiting(
   records: readonly ResumeRecord[],
   hcOn: (socket: string) => HcRunner,
+  now: number,
   say: RunOptions["say"],
 ): void {
   const seen = new Set<string>();
   // A core that did not answer once is not asked again: each question may run to its time limit.
   const down = new Set<string>();
+  let old = 0;
   for (const record of [...records].sort((a, b) => b.at - a.at)) {
     if (seen.has(record.sessionId)) continue;
     if (!down.has(record.socket) && terminalOf(hcOn, record) !== "down") continue;
     down.add(record.socket);
     seen.add(record.sessionId);
+    if (now - record.at > RESUME_RECORD_MAX_AGE_MS) {
+      old += 1;
+      continue;
+    }
     say({
       mark: "info",
       text: `Waits for Herdr's core: ${record.address} (${record.name ?? "no name"}), session ${record.sessionId}.`,
+    });
+  }
+  if (old > 0) {
+    const days = RESUME_RECORD_MAX_AGE_MS / 86_400_000;
+    say({
+      mark: "info",
+      text: `Not listed: ${String(old)} session(s) of that core with no word for over ${String(days)} days.`,
     });
   }
 }
@@ -278,7 +314,7 @@ async function bringHerdrBack(
           mark: "warn",
           text: `Herdr's core did not answer in ${CORE_WAIT_MS / 1000} seconds${why}: its sessions are left as they are.`,
         });
-        nameWaiting(records, hcOn, say);
+        nameWaiting(records, hcOn, deps.now(), say);
         return;
       }
       await deps.sleep(1_000);
@@ -406,6 +442,14 @@ export function tabArgv(
   return { argv: windowsTerminalArgv(terminal.wt, line), ownWindow: false };
 }
 
+/** Sets or takes back the record's `continued` mark, on the record as it is under the lock. */
+async function markContinued(stateDir: string, id: string, continued: boolean): Promise<void> {
+  await withOpenRecords(stateDir, async () => {
+    const record = readOpenRecord(stateDir, id);
+    if (record !== null) await writeOpenRecord(stateDir, { ...record, continued });
+  });
+}
+
 /**
  * Opens the plain sessions that were open when the PC went down; false when one could not be
  * started.
@@ -445,14 +489,10 @@ async function openPlainSessions(
   const age = (deps.signedInFor ?? signedInFor)();
   const signedInAt = age === null ? null : deps.now() - age;
   const facts = { ...deps.processes, platform: deps.platform };
-  // A mark is kept only while its session still has a record.
-  const continued = new Map(
-    [...readContinued(paths.stateDir)].filter(
-      ([id]) => readOpenRecord(paths.stateDir, id) !== null,
-    ),
-  );
   let opened = 0;
   let started = true;
+  // Why it can no longer be told which sessions run: then no more are opened, and each is named.
+  let unknown: string | null = null;
   for (const one of owed) {
     const { record } = one;
     const id = record.sessionId;
@@ -473,66 +513,73 @@ async function openPlainSessions(
       leave(one.why);
       continue;
     }
+    if (unknown !== null) {
+      leave(unknown);
+      continue;
+    }
     if (opened > 0 && !dryRun) {
       await deps.sleep(opened % TABS_AT_ONCE === 0 ? BATCH_PAUSE_MS : TAB_PAUSE_MS);
     }
     // Looked at right before the tab: never two copies of one session, and none that the person
     // closed while this run worked.
-    const current = readOpenRecord(paths.stateDir, id);
-    // A marker older than the record's last word is of a session that did start.
-    const markerMinutes = Math.min(
-      OPENED_AGAIN_MINUTES,
-      (deps.now() - (current ?? record).at) / 60_000,
-      signedInAt === null ? Number.POSITIVE_INFINITY : (deps.now() - signedInAt) / 60_000,
-    );
     let already: string | null;
     try {
-      already = openElsewhere(paths, id, facts, deps.now(), markerMinutes);
+      already = await readSettled(
+        () => openElsewhere(paths, id, facts, deps.now(), signedInAt),
+        deps.sleep,
+      );
     } catch (error) {
-      say({ mark: "warn", text: `No more sessions opened: ${messageOf(error)}.` });
-      break;
+      unknown = messageOf(error);
+      started = false;
+      leave(unknown);
+      continue;
     }
     if (already !== null) {
       say({ mark: "info", text: `${name}: ${already}.` });
       continue;
     }
+    const current = readOpenRecord(paths.stateDir, id);
     if (current === null || returnOf(current, deps.platform) !== "back") {
       say({ mark: "info", text: `${name}: it was closed while this run worked.` });
       continue;
     }
-    const cutOff = current.turn || recordWorking(current);
-    const mark = continued.get(id);
-    const stuck = cutOff && mark !== undefined && !turnEndedSince(one.file, mark);
+    // The record misses a turn that went on after a blocked Stop, and no Stop follows an Esc.
+    const tail = turnTail(one.file);
+    const cutOff =
+      recordWorking(current) || tail === "unfinished" || (current.turn && tail !== "stopped");
+    const stuck = cutOff && current.continued === true;
+    const continueIt = cutOff && !stuck;
     if (dryRun) {
       say({ mark: "info", text: `Would open ${name}${stuck ? ", idle" : ""}.` });
       opened += 1;
       continue;
     }
-    const words = claudeWords(paths, current, cutOff && !stuck, one.route.set);
+    const words = claudeWords(paths, current, continueIt, one.route.set);
     const tab = tabArgv(claude, words, one.folder, terminal);
     if ("why" in tab) {
       leave(tab.why);
       continue;
     }
+    // Both marks before the window: the PC may go down as the turn starts, and `sessions --open`
+    // may check while the window opens.
+    if (continueIt) await markContinued(paths.stateDir, id, true);
+    markOpened(paths.stateDir, id, deps.now());
     const problem = deps.start(tab.argv, { cwd: one.folder, env, ownWindow: tab.ownWindow });
     if (problem !== null) {
+      unmarkOpened(paths.stateDir, id);
+      if (continueIt) await markContinued(paths.stateDir, id, false);
       say({ mark: "warn", text: `Could not open ${name}: ${problem}` });
       started = false;
       continue;
     }
     opened += 1;
-    markOpened(paths.stateDir, id, deps.now());
     say({ mark: "ok", text: `Opened ${name}.` });
-    if (!cutOff) continued.delete(id);
-    else if (!stuck) continued.set(id, deps.now());
-    else {
+    if (stuck) {
       say({
         mark: "warn",
         text: `${name} waits for you: its turn was continued at the last sign-in and never finished.`,
       });
     }
-    // Kept after each tab: the PC may go down again before the run ends.
-    writeContinued(paths.stateDir, continued);
   }
   return started;
 }

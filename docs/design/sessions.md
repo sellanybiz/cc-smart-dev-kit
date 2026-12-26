@@ -12,13 +12,17 @@ asked for (`src/sessions/`, `src/worktrees/`):
   open), and `--open`'s own marker: one small file per session it just opened (a few minutes, in the state folder), because a
   resumed session takes a moment to write to its file and a quick second run would otherwise
   open a second copy. `--open` reopens what was open
-  when the machine last went down or a window closed. The record decides, with one exception: two
+  when the machine last went down or a window closed. A marker holds a session back for five minutes
+  at most: it is written before the window opens (and taken back when none opens), and one from
+  before the machine started, or older than the record's last write, does not count. The record decides, with one exception: two
   or more sessions closed in the same moment since the machine started closed with their window,
   and come back even when their records say closed. A session without a record
   is judged by its file's times, and why one session alone cannot be told from `/exit` that way is
   in the header of `saved-sessions.ts`. Which terminal does the opening
   is picked from the machine (XFCE Terminal on Linux, Windows Terminal on Windows), and
-  a session already running is never opened twice: it asks again right before each window. A session
+  a session already running is never opened twice: it asks again right before each window. A running
+  session's record that does not read is read a few times; if it still does not, no more windows open
+  and each session left is named. A session
   started in a subfolder resumes there, where its conversation is saved. A session belongs to the project when its
   folder is the main checkout, a folder under `<repo>/.claude/worktrees/`, or the exact folder of
   a worktree git lists (`belongsToRepo`): a project's own WorktreeCreate hook may put worktrees
@@ -165,15 +169,24 @@ sign-in task). The code is `src/signin/`; the driver it shares with the router's
   restore its last tabs (`firstWindowPreference` starting with `persisted`), since a restored tab
   would run `claude --resume` again beside the run's own; and for a folder with a `%`, which the
   `cmd` that starts Windows Terminal cannot carry. It is started with `start` without `/b`: with
-  `/b` and no console to share, the program died as it started.
+  `/b` and no console to share, the program died as it started (`windowsStart`'s `ownWindow`,
+  `src/hooks/detached.ts`).
 - **Never two copies.** Right before each tab it asks again which sessions run and reads the record
   again, so one the person closed while the run worked gets none. A session Herdr holds is
-  left to Herdr, and one opened a moment ago is left alone; a mark from before this sign-in (the
+  left to Herdr, and one opened a moment ago is left alone; a marker from before this sign-in (the
   age of `explorer.exe`) does not count. Two runs never work at once (a lock). `sessions --open`
-  asks the same question before each of its windows.
-- **A cut-off turn goes on by itself, once.** The tab starts with the two resume variables. A turn that
-  was continued and still never finished comes back idle the next time, with one line that says why, so a
-  turn that takes the PC down cannot do it at every sign-in.
+  asks the same question before each of its windows (`openElsewhere`), and both mark a session
+  before its window opens. An unreadable running session's record is handled as above.
+- **When a turn counts as cut off.** The record says a turn, an agent or a background task ran; or
+  the conversation ends, in its last 512 KB, in a tool call, a tool result or a Stop hook's
+  feedback. The second rule is for a Stop another hook blocked: the record says the turn ended,
+  and it went on. A turn the person stopped with Esc is not cut off (no Stop follows it); background
+  work still counts.
+- **A cut-off turn goes on by itself, once.** The tab starts with the two resume variables, and the
+  run writes `continued` into the session's open record first. A turn that still has the mark at the
+  next sign-in comes back idle, with one line that says why, so a turn that takes the PC down cannot
+  do it at every sign-in. The hook keeps the mark on the resumed start and clears it at the turn's
+  Stop and at the person's next prompt. A window that does not open takes the mark back.
 - **The settings of a tab travel in a file**, `<stateDir>/signin/settings/<session id>.json`, never as
   JSON on the line: Windows Terminal drops a double quote. The file holds the resume variables and the
   session's model path. It goes when the session's record goes.
@@ -181,17 +194,21 @@ sign-in task). The code is `src/signin/`; the driver it shares with the router's
   shell now may be one whose saved command Herdr dropped, or one the person left with `/exit`: nothing
   tells them apart. The run names it with the command that brings it back.
 - **What it starts gets no session's variables** (`signinEnv`): a core started from inside a Claude
-  session would hand that session's `CLAUDE_PID` to every terminal.
+  session would hand that session's `CLAUDE_PID` to every terminal. It drops the names
+  `sessions --open` drops (`withoutSessionVariables`); a person's own `CLAUDE_CODE_*` stay.
 - **What stays closed is named**: a folder that is gone, a conversation that is not saved, an address
   that cannot be set again, a `claude.cmd` path `cmd` would split, a recorded pid that a process has
-  or that cannot be checked, and each terminal of a Herdr core that did not answer. `signin status` shows the last run's lines, and `<stateDir>/signin/signin.log`
-  keeps them all.
+  or that cannot be checked, and each terminal of a Herdr core that did not answer (those with no
+  word for over 7 days are only counted). `signin status` shows the last run's lines, and
+  `<stateDir>/signin/signin.log` keeps them all.
 - `signin skip` passes over the next run. `signin off` and `restore` remove the task; `restore` also
   removes every file in `<stateDir>/signin/`, the log included. A task the kit registered and could
   not keep a record of is found by its name and its command, and `on` says when that happens.
-- `signin status` and `doctor` warn about a task that is disabled, runs something else or whose last
-  run failed (one function, `taskProblem`). `doctor` has a
-  Sign-in line in its Herdr group. The portal's Machine page has none: that page leaves the whole group
+- `signin status` and `doctor` warn about a task that was turned on and is gone, that is disabled,
+  runs something else, whose last result is a failure, or whose last start left no line in the log
+  (one function, `taskProblem`). The last is needed because `conhost` ends with 0 whatever the run
+  did: Task Scheduler's own start time is compared with the log, after five minutes and only while
+  the task is not running. `doctor` has a Sign-in line in its Herdr group. The portal's Machine page has none: that page leaves the whole group
   out, and the task's state is a PowerShell read.
 
 Proved on Windows 11 with Claude Code 2.1.358 (2026-12-26), from a task with this definition that was

@@ -103,11 +103,14 @@ export type WindowsStart =
  * The argv that starts `argv` on Windows: `cmd`, its switches, and **one** quoted command
  * line — `start "" /b` with every argument quoted. A line cmd.exe cannot carry gives
  * `ok: false` with the argument and the reason, and then no argv starts it safely.
+ *
+ * `ownWindow` leaves `/b` out, for a console program that needs a window of its own: with `/b`,
+ * and no console to share, it died as it started.
  */
-export function windowsStart(argv: string[]): WindowsStart {
+export function windowsStart(argv: string[], ownWindow = false): WindowsStart {
   // The quotes around the whole line are the pair `/s` strips; the text after them is
   // `start`, never a quote, so cmd's own "first character is a quote" rule cannot apply.
-  return cmdLine('start "" /b ', argv);
+  return cmdLine(ownWindow ? 'start "" ' : 'start "" /b ', argv);
 }
 
 /**
@@ -160,6 +163,8 @@ export interface DetachedOptions {
   cwd?: string;
   /** Its environment; the caller's when not given. */
   env?: Record<string, string>;
+  /** Windows: the program gets a console window of its own (`windowsStart`), not none. */
+  ownWindow?: boolean;
   /** One short line when it could not be started. */
   onError: (message: string) => void;
 }
@@ -183,7 +188,7 @@ export function startDetached(
   };
   try {
     if (platform === "win32") {
-      const start = windowsStart(argv);
+      const start = windowsStart(argv, options.ownWindow);
       if (!start.ok) {
         options.onError(
           `cannot run "${forMessage(start.argument)}" through cmd.exe: ${start.reason}; nothing was started`,
@@ -195,7 +200,7 @@ export function startDetached(
         stdin: "ignore",
         stdout: "ignore",
         stderr: "ignore",
-        // No console window for `cmd`, and none for the program it starts.
+        // No console window for `cmd`, and none for the program it starts unless `ownWindow`.
         windowsHide: true,
         // The line is already quoted for cmd.exe (`windowsStart`): the spawner must not
         // quote or escape it a second time.

@@ -1,9 +1,5 @@
-/**
- * The windows the sign-in run opens: what Windows Terminal does when it starts, and how a program
- * gets a console window of its own.
- */
+/** What Windows Terminal does when it starts: whether it reopens its last tabs by itself. */
 import { join } from "node:path";
-import { windowsStart } from "../hooks/detached";
 import { withoutBom } from "../setup/user-json";
 import { readCurrent } from "../setup/write";
 
@@ -34,33 +30,4 @@ export function restoresTabs(env: Record<string, string | undefined>): boolean {
       return false; // Windows Terminal cannot read it either, and starts with its defaults
     }
   });
-}
-
-/**
- * Starts `argv` in a console window of its own; why it could not, or null. `windowsStart`'s line
- * without `/b`: with it, and no console to share, the program died as it started.
- */
-export function startInOwnWindow(
-  argv: string[],
-  options: { cwd: string; env: Record<string, string> },
-  spawn: typeof Bun.spawnSync = Bun.spawnSync,
-): string | null {
-  const start = windowsStart(argv);
-  if (!start.ok) return `cmd.exe cannot carry "${start.argument}": ${start.reason}`;
-  const line = start.argv.map((one) => one.replace('start "" /b ', 'start "" '));
-  try {
-    const { exitCode } = spawn(line, {
-      ...options,
-      stdin: "ignore",
-      stdout: "ignore",
-      stderr: "ignore",
-      // No window for this `cmd`; `start` gives the program its own.
-      windowsHide: true,
-      // The line is quoted for cmd.exe already.
-      windowsVerbatimArguments: true,
-    });
-    return exitCode === 0 ? null : `cmd /c start failed (exit ${String(exitCode)})`;
-  } catch (error) {
-    return error instanceof Error ? error.message : String(error);
-  }
 }

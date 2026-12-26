@@ -24,7 +24,13 @@ function world(platform: NodeJS.Platform = "win32") {
     home: paths.home,
     systemRoot: "C:\\Windows",
   });
-  const task = { registered: false, arguments: wanted.arguments, state: "Ready", last: 0 };
+  const task = {
+    registered: false,
+    arguments: wanted.arguments,
+    state: "Ready",
+    last: 0,
+    ran: "",
+  };
   const scripts: string[] = [];
   const runner: Runner = (argv) => {
     const script = argv.at(-1) ?? "";
@@ -34,7 +40,7 @@ function world(platform: NodeJS.Platform = "win32") {
     if (script.includes("WindowsIdentity")) return { exitCode: 0, output: "PC\\asked\n" };
     if (!script.includes("'registered=false'")) return { exitCode: 0, output: "" };
     const output = task.registered
-      ? `registered=true\nstate=${task.state}\nlast=${task.last}\nexecute=${wanted.execute}\narguments=${task.arguments}\nworking=${wanted.workingDirectory}`
+      ? `registered=true\nstate=${task.state}\nlast=${task.last}\nran=${task.ran}\nexecute=${wanted.execute}\narguments=${task.arguments}\nworking=${wanted.workingDirectory}`
       : "registered=false";
     return { exitCode: 0, output };
   };
@@ -105,6 +111,27 @@ describe("signin", () => {
     const failed = await w.run("status");
     expect(failed.text).toContain("! Signin is on, but its last run failed (result 0x80070002).");
     expect(failed.text).toContain("Fix: cc-smart-dev-kit setup");
+  });
+
+  test("status warns when the task it turned on is gone", async () => {
+    const w = world();
+    await w.run("on");
+    w.task.registered = false;
+    const { code, text } = await w.run("status");
+    expect(code).toBe(0);
+    expect(text).toContain("! Signin is off: its task is gone, though it was on.");
+    expect(text).toContain("Fix: cc-smart-dev-kit signin on");
+    expect(text).not.toContain("Turn it on with");
+  });
+
+  test("status warns about a start that left no record", async () => {
+    const w = world();
+    await w.run("on");
+    w.task.ran = "2020-01-02T08:00:00.0000000Z";
+    const { text } = await w.run("status");
+    expect(text).toContain("! Signin is on, but Windows started it at ");
+    expect(text).toContain("and the run left no record.");
+    expect(text).toContain("Fix: cc-smart-dev-kit setup");
   });
 
   test("skip marks the next run, and status says so", async () => {

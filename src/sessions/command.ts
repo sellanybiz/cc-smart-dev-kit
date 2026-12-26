@@ -282,20 +282,23 @@ export function resumeParts(
   record: OpenRecord | undefined,
   continueIt: boolean,
 ): { args: string[]; env: Record<string, string> } {
+  const idle = !continueIt;
   const command =
     record === undefined
-      ? { background: false, mode: null, model: null }
-      : resumeCommandOf({ ...record, model: modelToken(record.model), child: null });
-  const words = resumeArgv("win32", id, null, {
-    ...command,
-    background: continueIt && command.background,
-  }).slice(1);
+      ? { background: false, idle, mode: null, model: null }
+      : resumeCommandOf({
+          ...record,
+          model: modelToken(record.model),
+          child: null,
+          continued: idle,
+        });
+  const words = resumeArgv("win32", id, null, command).slice(1);
   // Windows carries the variables in `--settings`: each caller sets them its own way.
   const at = words.indexOf("--settings");
   if (at === -1) return { args: words, env: {} };
   return {
     args: [...words.slice(0, at), ...words.slice(at + 2)],
-    env: continueIt ? { ...JSON.parse(words[at + 1] ?? "{}").env } : {},
+    env: { ...JSON.parse(words[at + 1] ?? "{}").env },
   };
 }
 
@@ -394,30 +397,81 @@ export function markOpened(stateDir: string, id: string, now: number): void {
   }
 }
 
+/** Takes a session's marker back: its window did not open, so it can be opened again. */
+export function unmarkOpened(stateDir: string, id: string): void {
+  rmSync(openedMarkerFile(stateDir, id), { force: true });
+}
+
+/**
+ * Whether the marker of `--open` or of the sign-in run still holds a session back. One from before
+ * `since` (this sign-in, or the machine's start) is of a window that went with it, and one older
+ * than the record's last word is of a session that did start.
+ */
+function heldByMarker(
+  stateDir: string,
+  id: string,
+  now: number,
+  recordAt: number | undefined,
+  since: number | null,
+): boolean {
+  const ages = [recordAt, since].flatMap((at) => (at == null ? [] : [(now - at) / 60_000]));
+  return openedRecently(stateDir, id, now, Math.min(OPENED_AGAIN_MINUTES, ...ages));
+}
+
+/** Whether the record's process runs. With no start time, a pid alone says it only on Windows. */
+function recordHeld(record: OpenRecord, facts: OpenProcessFacts): boolean {
+  return (
+    (record.procStart !== null || facts.platform === "win32") && !openProcessGone(record, facts)
+  );
+}
+
 /**
  * Why a session must not be opened now, in the words that say it, or null. `sessions --open` and
  * the sign-in run ask it again right before each window: the other one may be opening the same
- * sessions. A marker counts for `markerMinutes`. Throws when a running session's record does not
- * read.
+ * sessions. `since`: a marker from before it does not count (`heldByMarker`). Throws when a
+ * running session's record does not read.
  */
 export function openElsewhere(
   paths: CliPaths,
   sessionId: string,
   facts: OpenProcessFacts,
   now: number,
-  markerMinutes = OPENED_AGAIN_MINUTES,
+  since: number | null,
 ): string | null {
   const record = readOpenRecord(paths.stateDir, sessionId);
-  // With no start time, a pid alone says it only on Windows, where the run has nothing better.
-  const held =
-    record !== null &&
-    (record.procStart !== null || facts.platform === "win32") &&
-    !openProcessGone(record, facts);
-  if (held || liveSessions(paths.claudeConfigDir, facts).some((one) => one.sessionId === sessionId))
+  if (
+    (record !== null && recordHeld(record, facts)) ||
+    liveSessions(paths.claudeConfigDir, facts).some((one) => one.sessionId === sessionId)
+  )
     return "it is open now";
-  return openedRecently(paths.stateDir, sessionId, now, markerMinutes)
+  return heldByMarker(paths.stateDir, sessionId, now, record?.at, since)
     ? "it was opened a moment ago"
     : null;
+}
+
+/** How often a record that does not read is read, and the pause between. */
+const RECORD_READS = 4;
+const RECORD_READ_PAUSE_MS = 500;
+
+/**
+ * `read`, tried again after a pause while it throws: a running session's record that Claude Code
+ * is writing reads well a moment later. The last error is thrown.
+ *
+ * Similar to `src/setup/write.ts:renameOver`; not shared yet: that one is synchronous and tries
+ * again only while Windows holds its target (code-structure § 5).
+ */
+export async function readSettled<T>(
+  read: () => T,
+  sleep: (ms: number) => Promise<void>,
+): Promise<T> {
+  for (let tries = 1; tries < RECORD_READS; tries += 1) {
+    try {
+      return read();
+    } catch {
+      await sleep(RECORD_READ_PAUSE_MS);
+    }
+  }
+  return read();
 }
 
 /**
@@ -802,10 +856,8 @@ export async function runSessions(
    */
   function openNow(): null | Set<string> {
     try {
-      const live = liveSessions(paths.claudeConfigDir).map((session) => session.sessionId);
-      const held = [...recorded.values()].filter(
-        (record) => record.procStart !== null && !openProcessGone(record, facts),
-      );
+      const live = liveSessions(paths.claudeConfigDir, facts).map((session) => session.sessionId);
+      const held = [...recorded.values()].filter((record) => recordHeld(record, facts));
       return new Set([...live, ...held.map((record) => record.sessionId)]);
     } catch {
       return null;
@@ -856,7 +908,16 @@ export async function runSessions(
               return says === "guess" || (says === "closed" && closedWithItsWindow(one));
             },
           ),
-        ].filter((session) => !openedRecently(paths.stateDir, session.id, deps.now));
+        ].filter(
+          (session) =>
+            !heldByMarker(
+              paths.stateDir,
+              session.id,
+              deps.now,
+              recorded.get(session.id)?.at,
+              machineStartedAt,
+            ),
+        );
 
   // What a new window inherits: nothing of the session this command may run in.
   const windowEnv = withoutSessionVariables(deps.env ?? process.env);
@@ -1004,14 +1065,24 @@ export async function runSessions(
   }
 
   let failed = false;
+  // Why it can no longer be told which sessions run: then no more are opened, and each is named.
+  let unknown: string | null = null;
   for (const session of toOpen) {
-    let already: string | null;
-    try {
-      already = openElsewhere(paths, session.id, facts, deps.now);
-    } catch (error) {
-      console.log(`Opened no more: ${messageOf(error)}.`);
+    let already: string | null = null;
+    if (unknown === null) {
+      try {
+        already = await readSettled(
+          () => openElsewhere(paths, session.id, facts, deps.now, machineStartedAt),
+          deps.sleep,
+        );
+      } catch (error) {
+        unknown = messageOf(error);
+      }
+    }
+    if (unknown !== null) {
+      console.log(`Not opened: ${sessionLabel(session)}: ${unknown}.`);
       failed = true;
-      break;
+      continue;
     }
     if (already !== null) {
       console.log(`Left alone: ${sessionLabel(session)}: ${already}.`);
@@ -1023,11 +1094,13 @@ export async function runSessions(
       reopenIn === "windows-terminal"
         ? windowsTerminalCommand(session, folder, words)
         : xfceTerminalCommand(session, folder, words);
+    // Marked before the window, so a sign-in run that checks while it opens leaves it alone.
+    markOpened(paths.stateDir, session.id, deps.now);
     const opened =
       argv !== null && (await openOnDesktop(argv, windowEnv, { outlivesCommand: false }, deps));
     failed ||= !opened;
-    // Only what really opened is marked: a failed window has to be openable again right away.
-    if (opened) markOpened(paths.stateDir, session.id, deps.now);
+    // A window that did not open has to be openable again right away.
+    if (!opened) unmarkOpened(paths.stateDir, session.id);
     console.log(`${opened ? "Opened" : "Could NOT open"}: ${sessionLabel(session)}`);
   }
   if (failed) {
