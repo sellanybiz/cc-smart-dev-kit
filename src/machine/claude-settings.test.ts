@@ -267,15 +267,74 @@ describe("the autoCompactWindow keys of a session (SL1)", () => {
     write(w.config, "{ not json");
     write(w.worktreeShared, { modelSettings: "nope" });
     write(w.worktreeLocal, { modelSettings: { [OPUS]: 5 } });
-    expect(w.read(OPUS)).toEqual({ env: { percent: null, window: null }, settings: null });
+    expect(w.read(OPUS)).toEqual({
+      autoCompactOff: false,
+      env: { percent: null, window: null },
+      settings: null,
+    });
   });
 
   test("the environment variables come from the same read", () => {
     const w = world();
     write(w.config, { modelSettings: { [OPUS]: { autoCompactWindow: 400_000 } } });
     expect(w.read(OPUS, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "300k" })).toEqual({
+      autoCompactOff: false,
       env: { percent: null, window: 300_000 },
       settings: 400_000,
     });
+  });
+});
+
+describe("auto-compact turned off", () => {
+  function world() {
+    const main = tempDir("off-main");
+    const worktree = tempDir("off-worktree");
+    const config = tempDir("off-config");
+    return {
+      config: join(config, "settings.json"),
+      off: (env: Record<string, string> = {}) =>
+        compactWindowsOf(
+          { configDir: config, env, mainCheckout: main, projectFolder: worktree },
+          "claude-opus-5-5",
+        ).autoCompactOff,
+      worktreeLocal: join(worktree, ".claude", "settings.local.json"),
+      worktreeShared: join(worktree, ".claude", "settings.json"),
+    };
+  }
+
+  test("on by default", () => {
+    expect(world().off()).toBe(false);
+  });
+
+  test("autoCompactEnabled: the highest file that holds it decides", () => {
+    const w = world();
+    write(w.config, { autoCompactEnabled: false });
+    expect(w.off()).toBe(true);
+    write(w.worktreeShared, { autoCompactEnabled: true });
+    expect(w.off()).toBe(false);
+    write(w.worktreeLocal, { autoCompactEnabled: false });
+    expect(w.off()).toBe(true);
+    // Not a boolean: that file does not hold it, so the one below decides.
+    write(w.worktreeLocal, { autoCompactEnabled: "no" });
+    expect(w.off()).toBe(false);
+  });
+
+  test("DISABLE_AUTO_COMPACT or DISABLE_COMPACT, and the key cannot turn it back on", () => {
+    const w = world();
+    write(w.config, { autoCompactEnabled: true });
+    for (const name of ["DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"]) {
+      expect(w.off({ [name]: "1" })).toBe(true);
+      expect(w.off({ [name]: "TRUE" })).toBe(true);
+      expect(w.off({ [name]: "0" })).toBe(false);
+      expect(w.off({ [name]: "" })).toBe(false);
+    }
+  });
+
+  test("a settings file's env beats the shell", () => {
+    const w = world();
+    write(w.config, { env: { DISABLE_AUTO_COMPACT: "0" } });
+    expect(w.off({ DISABLE_AUTO_COMPACT: "1" })).toBe(false);
+    write(w.worktreeLocal, { env: { DISABLE_AUTO_COMPACT: "1" } });
+    expect(w.off()).toBe(true);
   });
 });

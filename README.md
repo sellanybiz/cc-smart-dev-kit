@@ -1602,19 +1602,25 @@ still hits; that login's next 429 writes it again.
     no current work there are no task rows. The command keeps each title whole, with no
     60-character cut; the terminal limits what fits.
   - **The context segment**, always there once Claude Code reports any use, for example
-    `ctx 312k · 78% of 400k · xhigh`: the tokens in the context, the share of the window they
-    fill, and the reasoning effort. Claude Code itself shows its gauge only near auto-compact and
-    has no setting to show it always. The window is the **auto-compact window** you set —
-    `/autocompact 400000` saves it as `modelSettings.<model id>.autoCompactWindow` in your
-    `settings.json`; a top-level `autoCompactWindow`, a project's `.claude/settings.json` or
-    `settings.local.json` and the `CLAUDE_CODE_AUTO_COMPACT_WINDOW` variable count too, in Claude
-    Code's order — and with none, or `"auto"`, the model's own window (`1M` for a current model).
+    `ctx 312k · 63% of 500k · xhigh`: the tokens in the context, the share of the auto-compact
+    window they fill, and the reasoning effort. Claude Code itself shows its gauge only near
+    auto-compact and has no setting to show it always. From Claude Code 2.1.336 the share is
+    Claude Code's own (`used_percentage`), so it is right for the default window too, which only
+    Claude Code knows. The window is named beside it only when the line knows it: the
+    **auto-compact window** you set — `/autocompact 500k` saves it as
+    `modelSettings.<model id>.autoCompactWindow` in your `settings.json`; a top-level
+    `autoCompactWindow`, a project's `.claude/settings.json` or `settings.local.json` and the
+    `CLAUDE_CODE_AUTO_COMPACT_WINDOW` variable count too, in Claude Code's order — or, with
+    auto-compact off (`autoCompactEnabled: false`, `DISABLE_AUTO_COMPACT` or `DISABLE_COMPACT`),
+    the model's full window. With none, or `"auto"`, the line reads `ctx 312k · 85%`.
+    Before 2.1.336, and right after a compaction while Claude Code reports 0, the line works the
+    share out itself: the tokens against your window, else the model's own.
     It starts with `⚠` from the same share as the plan usage (`alerts.usagePercent`). It reads
     Claude Code's settings and writes nothing. A session started with `--autocompact <n>` has
-    its window on the command line, which the status line cannot see: it shows the setting's.
-    Claude Code compacts a little before the window (it keeps about 33 000 tokens free), and
-    `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` lowers that point further; the segment measures against the
-    window itself and does not apply either. No segment shows while Claude Code reports no use.
+    its window on the command line, and managed settings are not read: the window the line names
+    can then differ from the one the share counts against. Claude Code compacts a little before
+    the window, and `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` lowers that point further; the share is
+    against the window itself. No segment shows while Claude Code reports no use.
   - **The effort** is the one the session runs at now (`/effort` shows at the next refresh).
     When the session runs on the gateway and the slot's backend target keeps a pinned effort
     (`gateway effort`), the pinned one is shown: it is what answers (the slot's first target, or

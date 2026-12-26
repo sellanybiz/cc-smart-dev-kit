@@ -15,8 +15,9 @@ import {
 const NOW = Date.UTC(2026, 9, 25, 10, 0, 0);
 
 /** The context part of a status line input as Claude Code 2.1.310 passes it. */
-function input(tokens: unknown, size: unknown = 1_000_000, pct: unknown = null) {
+function input(tokens: unknown, size: unknown = 1_000_000, pct: unknown = null, version?: unknown) {
   return {
+    ...(version === undefined ? {} : { version }),
     context_window: {
       context_window_size: size,
       total_input_tokens: tokens,
@@ -41,11 +42,39 @@ describe("formatTokens", () => {
 
 describe("contextUseOf", () => {
   it("the tokens and the window Claude Code reports", () => {
-    expect(contextUseOf(input(312_000, 1_000_000))).toEqual({ size: 1_000_000, tokens: 312_000 });
+    expect(contextUseOf(input(312_000, 1_000_000))).toEqual({
+      percent: null,
+      size: 1_000_000,
+      tokens: 312_000,
+    });
   });
 
-  it("no tokens but a percentage: the tokens come from it", () => {
-    expect(contextUseOf(input(undefined, 200_000, 8))).toEqual({ size: 200_000, tokens: 16_000 });
+  it("a percentage never stands in for the tokens", () => {
+    expect(contextUseOf(input(undefined, 200_000, 8, "2.1.358"))).toBeNull();
+    expect(contextUseOf(input(undefined, 200_000, 8))).toBeNull();
+  });
+
+  it("from 2.1.336 the share is Claude Code's own", () => {
+    expect(contextUseOf(input(312_000, 1_000_000, 85, "2.1.336"))?.percent).toBe(85);
+    expect(contextUseOf(input(312_000, 1_000_000, 85, "2.1.358"))?.percent).toBe(85);
+    expect(contextUseOf(input(0, 1_000_000, 0, "2.1.358"))?.percent).toBe(0);
+  });
+
+  it("before it, or with no version or no usable share: none", () => {
+    for (const [pct, version] of [
+      [85, "2.1.335"],
+      [85, undefined],
+      [85, 2],
+      [null, "2.1.358"],
+      [-1, "2.1.358"],
+      ["85", "2.1.358"],
+    ]) {
+      expect(contextUseOf(input(312_000, 1_000_000, pct, version))?.percent).toBeNull();
+    }
+  });
+
+  it("0 with tokens in the context, as right after a compaction: none", () => {
+    expect(contextUseOf(input(40_000, 1_000_000, 0, "2.1.358"))?.percent).toBeNull();
   });
 
   it("no context data: nothing", () => {
@@ -57,53 +86,70 @@ describe("contextUseOf", () => {
   });
 
   it("no usable window: the tokens alone", () => {
-    expect(contextUseOf(input(5000, null))).toEqual({ size: null, tokens: 5000 });
-    expect(contextUseOf(input(5000, 0))).toEqual({ size: null, tokens: 5000 });
+    expect(contextUseOf(input(5000, null))).toEqual({ percent: null, size: null, tokens: 5000 });
+    expect(contextUseOf(input(5000, 0))).toEqual({ percent: null, size: null, tokens: 5000 });
   });
 });
 
 describe("contextSegment", () => {
   it("measured against the model's window when no compaction window is set", () => {
-    expect(contextSegment({ size: 1_000_000, tokens: 312_000 }, null, null, 85)).toBe(
-      "ctx 312k · 31% of 1M",
-    );
+    expect(
+      contextSegment({ percent: null, size: 1_000_000, tokens: 312_000 }, null, null, 85),
+    ).toBe("ctx 312k · 31% of 1M");
   });
 
   it("measured against the compaction window when it is the smaller", () => {
-    expect(contextSegment({ size: 1_000_000, tokens: 312_000 }, 400_000, null, 85)).toBe(
-      "ctx 312k · 78% of 400k",
-    );
+    expect(
+      contextSegment({ percent: null, size: 1_000_000, tokens: 312_000 }, 400_000, null, 85),
+    ).toBe("ctx 312k · 78% of 400k");
   });
 
   it("a compaction window above the model's window is held at the model's", () => {
-    expect(contextSegment({ size: 200_000, tokens: 100_000 }, 400_000, null, 85)).toBe(
-      "ctx 100k · 50% of 200k",
-    );
+    expect(
+      contextSegment({ percent: null, size: 200_000, tokens: 100_000 }, 400_000, null, 85),
+    ).toBe("ctx 100k · 50% of 200k");
   });
 
   it("warns from the warning share", () => {
-    expect(contextSegment({ size: 1_000_000, tokens: 340_000 }, 400_000, null, 85)).toBe(
-      "⚠ ctx 340k · 85% of 400k",
-    );
-    expect(contextSegment({ size: 1_000_000, tokens: 336_000 }, 400_000, null, 85)).toBe(
-      "ctx 336k · 84% of 400k",
-    );
+    expect(
+      contextSegment({ percent: null, size: 1_000_000, tokens: 340_000 }, 400_000, null, 85),
+    ).toBe("⚠ ctx 340k · 85% of 400k");
+    expect(
+      contextSegment({ percent: null, size: 1_000_000, tokens: 336_000 }, 400_000, null, 85),
+    ).toBe("ctx 336k · 84% of 400k");
   });
 
   it("the effort goes beside the tokens", () => {
-    expect(contextSegment({ size: 1_000_000, tokens: 312_000 }, 400_000, "xhigh", 85)).toBe(
-      "ctx 312k · 78% of 400k · xhigh",
-    );
+    expect(
+      contextSegment({ percent: null, size: 1_000_000, tokens: 312_000 }, 400_000, "xhigh", 85),
+    ).toBe("ctx 312k · 78% of 400k · xhigh");
   });
 
   it("past the window, the share goes over 100", () => {
-    expect(contextSegment({ size: 1_000_000, tokens: 450_000 }, 400_000, null, 85)).toBe(
-      "⚠ ctx 450k · 113% of 400k",
-    );
+    expect(
+      contextSegment({ percent: null, size: 1_000_000, tokens: 450_000 }, 400_000, null, 85),
+    ).toBe("⚠ ctx 450k · 113% of 400k");
   });
 
   it("no window at all: the tokens alone", () => {
-    expect(contextSegment({ size: null, tokens: 5000 }, null, null, 85)).toBe("ctx 5k");
+    expect(contextSegment({ percent: null, size: null, tokens: 5000 }, null, null, 85)).toBe(
+      "ctx 5k",
+    );
+  });
+
+  it("Claude Code's own share, with no window known, names none", () => {
+    const use = { percent: 85, size: 1_000_000, tokens: 312_000 };
+    expect(contextSegment(use, null, "xhigh", 85)).toBe("⚠ ctx 312k · 85% · xhigh");
+    expect(contextSegment({ ...use, percent: 84 }, null, null, 85)).toBe("ctx 312k · 84%");
+  });
+
+  it("Claude Code's own share stands beside a known window, held at the model's", () => {
+    const use = { percent: 63, size: 1_000_000, tokens: 312_000 };
+    // The tokens would make 62 %: the share is Claude Code's, not worked out here.
+    expect(contextSegment(use, 500_000, null, 85)).toBe("ctx 312k · 63% of 500k");
+    expect(contextSegment({ ...use, size: 200_000 }, 500_000, null, 85)).toBe(
+      "ctx 312k · 63% of 200k",
+    );
   });
 
   it("no context data: no segment, an effort or not", () => {

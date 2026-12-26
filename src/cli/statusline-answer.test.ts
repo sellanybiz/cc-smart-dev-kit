@@ -179,6 +179,7 @@ it("an unset gateway URL never pins backend effort in a direct session", async (
         effort: { level: "low" },
         context_window: {
           context_window_size: 200000,
+          total_input_tokens: 20000,
           used_percentage: 10,
           current_usage: {
             input_tokens: 20000,

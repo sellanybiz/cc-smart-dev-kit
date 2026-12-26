@@ -10,8 +10,9 @@
  *
  * First row, parts joined by ` · `:
  *   - the model's display name;
- *   - the session's context use and reasoning effort, always (`ctx 312k · 78% of 400k · xhigh`,
- *     `statusline-context.ts`): measured against the auto-compact window the person set, and
+ *   - the session's context use and reasoning effort, always (`ctx 312k · 62% of 500k · xhigh`,
+ *     `statusline-context.ts`): Claude Code's own share of the auto-compact window (before
+ *     2.1.336, measured against the window the person set), a window named only when known, and
  *     warning from the same share as the 5h and 7d segments;
  *   - a slot whose first target, a Claude model, is at its plan limit, answering from its
  *     next target (`⚠ claude-opus-5-5 at its limit → omniroute:… until 13:00`). A judge
@@ -39,8 +40,8 @@
  *
  * It reads the router's state file and the gateway's config (the config to tell a profile's
  * address from the machine's, `sessionGatewayOf`, and for a slot target's pinned effort) and
- * Claude Code's settings files (the auto-compact window, each file once, `compactWindowsOf`), and
- * prints; no network. The task lookup resolves the project through git. **A fallback, breaker or
+ * Claude Code's settings files (the auto-compact window and switch, each file once,
+ * `compactWindowsOf`), and prints; no network. The task lookup resolves the project through git. **A fallback, breaker or
  * failing-checks record shows only in a session on its chain** (`sessionGatewayOf`: the
  * `ANTHROPIC_BASE_URL` the command's environment carries is the session's own,
  * `docs/claude-code-contract.md`): the machine's records on the machine's address (or when it
@@ -231,7 +232,10 @@ function isJsonObject(value: unknown): value is Record<string, unknown> {
 
 /** What the context segment needs from outside the input. */
 export interface ContextFacts {
-  /** The auto-compact window the variable or the settings keys give; null for none. */
+  /**
+   * The window known from outside the input: the one the variable or the settings keys give, or
+   * the model's full one when Claude Code's own share counts against it (auto-compact off).
+   */
   compactWindow: null | number;
   /** The effort the slot's backend target pins on this session's chain; null for none. */
   pinnedEffort: null | string;
@@ -255,8 +259,8 @@ export function statuslineText(
    */
   session: Pick<SessionGateway, "gatewayOn" | "profile"> | null = null,
   /**
-   * The context segment's two outside facts: the auto-compact window the person set (the
-   * variable, else the settings keys), and the effort the slot's backend target pins. Null: none.
+   * The context segment's two outside facts: the window to name (`ContextFacts.compactWindow`),
+   * and the effort the slot's backend target pins. Null: none.
    */
   context: ContextFacts = NO_CONTEXT_FACTS,
   answer: LastAnswer | null = null,
@@ -376,7 +380,8 @@ function contextFactsOf(
   const modelId = isJsonObject(input.model) ? input.model.id : undefined;
   const id = typeof modelId === "string" && modelId.trim() !== "" ? modelId : null;
   let compactWindow: null | number = null;
-  if (id !== null && contextUseOf(input) !== null) {
+  const use = contextUseOf(input);
+  if (id !== null && use !== null) {
     const workspace = isJsonObject(input.workspace) ? input.workspace : {};
     const folder = [workspace.project_dir, input.cwd, workspace.current_dir].find(
       (value): value is string => typeof value === "string" && value !== "",
@@ -391,8 +396,12 @@ function contextFactsOf(
       },
       id,
     );
-    // Claude Code's order: the variable, then the keys, then the model's own window.
-    compactWindow = windows.env.window ?? windows.settings;
+    // Claude Code's order: the variable, then the keys, then the model's own window. With
+    // auto-compact off, Claude Code's share counts against the full window, whatever is set.
+    compactWindow =
+      use.percent !== null && windows.autoCompactOff
+        ? use.size
+        : (windows.env.window ?? windows.settings);
   }
   const pinnedEffort =
     session?.gatewayOn === true
