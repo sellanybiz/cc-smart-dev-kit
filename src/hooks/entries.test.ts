@@ -495,9 +495,10 @@ describe("the hook bundles, built as Claude Code runs them", () => {
     // and start time (`machine/windows-process.ts`), the launch forms (`herdr/launch-argv.ts`), the
     // open-session records of plain terminals (`sessions/open-records.ts`: write, sweep and end)
     // and Windows' shutdown question (`machine/windows-shutdown.ts`), the private write's retry of
-    // a rename Windows refuses (`setup/write.ts`), no parser. 81.5 KB measured: the continued-turn
-    // mark, the used flag and the early SessionEnd step came in.
-    "herdr-resume": 82_500,
+    // a rename Windows refuses (`setup/write.ts`), no parser. 83.9 KB measured: the continued-turn
+    // mark, the used flag, the early SessionEnd step, and the one rule for a process that is gone
+    // with its process snapshot came in.
+    "herdr-resume": 92_000,
     // job-route holds no zod module: its chain was cut (`jobs/kind-defaults`, `workflow/merge`).
     // 177.3 KB measured: the Windows start-time reader (`machine/windows-process.ts`) came in.
     "job-route": 178_500,

@@ -1062,7 +1062,7 @@ These are policy checks, not a sandbox; keep that limit explicit.
 | Two plan hand-outs share a file | Both start (6.7.0). The second `start --plan` prints one `warn` line naming the other plan and the shared files, and both plans get an `Overlap:` note; the plan that merges second catches up (`plugin/skills/build/SKILL.md` § 6). |
 | A plan child's pane closes | `child-gone`: `start --plan <slug>` resumes it in its recorded worktree, as its own conversation when a resume record that names the plan exists (with this call's brief, model, effort and mode), else as a new one with the resume brief and a `warn` line. |
 | Power cut, reboot or core stop | Each kept terminal comes back at the core's next start, in place, as `claude --resume <id>`. Linux's clean shutdown stops the core first, so terminals park and come back at the next start (owed live). |
-| A session was working when the machine went down | It continues by itself, lead and child alike (Claude Code's own mid-turn resume with the kit's note). |
+| A session was working when the machine went down | It continues by itself, lead and child alike (Claude Code's own mid-turn resume with the kit's note); on Windows once for each cut turn (above). |
 | A session was idle | It comes back idle: no prompt, nothing re-run. |
 | A lead was idle while its background builders ran | One turn on the kit's note: check what the background work finished and start again what is needed. |
 | A lead was idle while a background shell (or another task that is not a subagent) ran | The same one turn: the hook counts every task a `Stop` or `SubagentStop` lists as `running`, not only subagents. When the task ends, its `Stop` lists none, and the plain command goes back. |

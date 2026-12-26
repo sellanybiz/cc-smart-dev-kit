@@ -1,7 +1,7 @@
 # Windows: Herdr and Claude sessions, and everything back at sign-in
 
 > **Status: approved by the owner on 2026-12-26 and built (7.4.0).** The proofs:
-> `.claude/research/archive/2026-12-25-claude-code-and-windows.md`.
+> `.claude/research/2026-12-25-claude-code-and-windows.md`.
 >
 > **Changed while building:** sessions and locks have no PowerShell fallback when `bun:ffi` cannot
 > load (they then work as before 7.4.0); the variables in `--settings` are written with JSON escapes, not
@@ -170,7 +170,7 @@ Waves: `base`; then `claims` and `herdr`; then `open`; then `signin`; then `docs
 
 | Trigger | What the plan does |
 |---|---|
-| Fast Startup: uptime counts from days ago | Nothing at sign-in reads the uptime |
+| Fast Startup: uptime counts from days ago | The uptime is read only when Windows cannot be asked about a process |
 | The PC was off for a weekend | No 12-hour limit for a session with a record; a record older than 14 days is dropped |
 | Two sign-ins, a double reboot within 5 minutes, or `signin run` by hand | The task never runs twice at once; the live check decides, not `openedRecently`'s 5-minute marker |
 | The person opens Claude before the task has finished | The live check runs again right before each tab |
@@ -180,7 +180,7 @@ Waves: `base`; then `claims` and `herdr`; then `open`; then `signin`; then `docs
 | Many sessions (more than 12) | All come back, opened a few at a time, so the PC stays usable |
 | Windows Terminal is missing | A normal console window for each session |
 | Kit updated, rolled back or half updated at a power cut | hc's saved commands name only `claude`, so Herdr's sessions return without the kit. The task itself needs the launcher |
-| `bun:ffi` cannot load, for example on Windows on ARM | PowerShell answers for start times. The report cannot be sent: one line in `doctor`, and `herdr resume` still works by hand |
+| `bun:ffi` cannot load | Sessions and locks work as before 7.4.0; only the job queue asks PowerShell for a start time. The report cannot be sent: one line in `doctor`, and `herdr resume` still works by hand |
 | A path with `%`, `!`, `&`, `;` or non-ASCII letters; JSON quotes in a `wt` command | A settings file in the private state folder replaces the JSON when quoting fails. `wt` splits at `;`: the folder argument escapes it |
 | The record of an open session is damaged | It is skipped and named; the others open |
 

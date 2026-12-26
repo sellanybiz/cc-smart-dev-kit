@@ -60,6 +60,11 @@ export interface OpenRecord {
    * that was never used has no conversation to bring back.
    */
   used: boolean;
+  /**
+   * The sign-in run continued the session's cut-off turn, and that turn has not finished since.
+   * It is not continued again: one that freezes or kills the PC cannot do it at every sign-in.
+   */
+  continued?: boolean;
   agents: string[];
   tasks: number;
   /** `ANTHROPIC_BASE_URL` as the session had it (`keptBaseUrl`): what tells its launch route. */
@@ -132,6 +137,7 @@ function openRecordOf(text: string): OpenRecord | null {
   const { finished, turn, agents, tasks, baseUrl } = fields;
   // A record an older build wrote has no `used`: a finished or a running turn says it was.
   const used = fields.used ?? (finished === true || turn === true);
+  const { continued = false } = fields;
   const end = fields.end === null ? null : openEndOf(fields.end);
   if (
     typeof sessionId !== "string" ||
@@ -147,6 +153,7 @@ function openRecordOf(text: string): OpenRecord | null {
     typeof finished !== "boolean" ||
     typeof turn !== "boolean" ||
     typeof used !== "boolean" ||
+    typeof continued !== "boolean" ||
     !Array.isArray(agents) ||
     !agents.every((one) => typeof one === "string") ||
     typeof tasks !== "number" ||
@@ -167,6 +174,7 @@ function openRecordOf(text: string): OpenRecord | null {
     finished,
     turn,
     used,
+    ...(continued ? { continued } : {}),
     agents,
     tasks,
     baseUrl,

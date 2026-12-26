@@ -980,9 +980,9 @@ record it warns that the session has not reported yet and says to restart Claude
 session started before the update runs the old hooks), then to open a new Herdr pane if the warning
 stays; outside Claude it says only what it checked (kept, and its core can resume), never a promise. Its child count names the ones Herdr is bringing back or left without Claude. When it read
 this terminal's core, its last line says `Herdr: this terminal's core answered; its kit children were
-not counted`; it says `Herdr: core not checked` only for a core it did not read. A no-start core-status
-read has not been proved, so real doctor does not yet enumerate live or blocked children.
-Use `herdr list --all` to inspect them from a Herdr session.
+not counted`; it says `Herdr: core not checked` only for a core it did not read. On Windows doctor
+asks `hc server status`, which never starts a core, and then counts the kit's children. On Linux and
+macOS no such read is proved, so doctor does not count live or blocked children there. Use `herdr list --all` to inspect them from a Herdr session.
 
 On Windows the group also has a `Sign-in` line: whether your sessions come back when you sign in, and
 whether the last run left something for you to read (`cc-smart-dev-kit signin status`).
@@ -2619,7 +2619,8 @@ cc-smart-dev-kit signin status   # what came back last time, and what did not
 ```
 
 It is a Scheduled Task of your own user, `cc-smart-dev-kit-signin`; it needs no administrator. A session
-you left with `/exit`, or whose window you closed with the X, stays closed. With no Windows Terminal,
+you left with `/exit`, or whose window you closed with the X, stays closed. A session started with
+another `CLAUDE_CONFIG_DIR` than the task has is not brought back. With no Windows Terminal,
 with one set to reopen its last tabs when it starts, or for a folder with a `%` in its name, a session
 gets a console window of its own instead of a tab. A turn is continued only
 once: when it never finished after that, the session comes back and waits for you. A Herdr terminal where
