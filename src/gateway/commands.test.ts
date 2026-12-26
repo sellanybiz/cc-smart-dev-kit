@@ -2014,7 +2014,16 @@ describe("the router as a Windows Scheduled Task", () => {
       registered: boolean;
       router: null | string;
       taskState: string;
-    } = { action: null, lastResult: 267011, registered: false, router: null, taskState: "Ready" };
+      /** The task's own setting. A disable ends nothing, so a running task still says Running. */
+      enabled: boolean;
+    } = {
+      action: null,
+      enabled: true,
+      lastResult: 267011,
+      registered: false,
+      router: null,
+      taskState: "Ready",
+    };
     /**
      * `other`: something that is not this router answers on the port (`gateway serve` by hand).
      * `holder`: what Windows says listens there.
@@ -2039,6 +2048,7 @@ describe("the router as a Windows Scheduled Task", () => {
           output: [
             "registered=true",
             `state=${state.taskState}`,
+            `enabled=${state.enabled ? "True" : "False"}`,
             `last=${String(state.lastResult)}`,
             `execute=${action?.execute ?? ""}`,
             `arguments=${action?.arguments ?? ""}`,
@@ -2058,24 +2068,27 @@ describe("the router as a Windows Scheduled Task", () => {
           workingDirectory: pick("WorkingDirectory"),
         };
         state.registered = true;
+        state.enabled = true;
         state.taskState = "Ready";
         return { exitCode: 0, output: "" };
       }
       if (script.startsWith("Start-ScheduledTask")) {
         actions.push("start");
-        if (state.taskState === "Disabled") return { exitCode: 1, output: "the task is disabled" };
+        if (!state.enabled) return { exitCode: 1, output: "the task is disabled" };
         state.taskState = "Running";
         state.router = state.action?.arguments.replace(/^--headless /, "") ?? "";
         return { exitCode: 0, output: "" };
       }
       if (script.startsWith("Disable-ScheduledTask")) {
         actions.push("disable");
-        state.taskState = "Disabled";
+        state.enabled = false;
+        if (state.taskState !== "Running") state.taskState = "Disabled";
         return { exitCode: 0, output: "" };
       }
       if (script.startsWith("Enable-ScheduledTask")) {
         actions.push("enable");
-        state.taskState = "Ready";
+        state.enabled = true;
+        if (state.taskState === "Disabled") state.taskState = "Ready";
         return { exitCode: 0, output: "" };
       }
       if (script.includes("Win32_Process")) {
@@ -2095,7 +2108,7 @@ describe("the router as a Windows Scheduled Task", () => {
       }
       if (script.startsWith("Stop-ScheduledTask")) {
         actions.push("stop");
-        state.taskState = "Ready";
+        state.taskState = state.enabled ? "Ready" : "Disabled";
         return { exitCode: 0, output: "" };
       }
       if (script.startsWith("Unregister-ScheduledTask")) {
@@ -2123,6 +2136,7 @@ describe("the router as a Windows Scheduled Task", () => {
     const service = () =>
       scheduledTaskService({
         account,
+        copyPath,
         runner,
         say: (line) => events.push(line),
         startTicks: () => kernel.ticks,
@@ -2172,6 +2186,7 @@ describe("the router as a Windows Scheduled Task", () => {
   }
 
   const STARTED = "registered and (re)started the task cc-smart-dev-kit-router";
+  const SWITCHED_ON = "~ the task cc-smart-dev-kit-router: was switched off; it is on again";
   const RESTARTING =
     "restarting the task cc-smart-dev-kit-router (new requests are refused until it answers)";
 
@@ -2261,14 +2276,52 @@ describe("the router as a Windows Scheduled Task", () => {
     ]);
   });
 
-  it("a task the person switched off stays off while its router runs and nothing changed", async () => {
+  it("a task the person switched off is switched on by setup, which says so; no restart", async () => {
     const m = taskMachine();
     await m.install({});
-    m.state.taskState = "Disabled";
+    // Off while its router runs: Windows still says Running.
+    m.state.enabled = false;
+    const router = m.state.router;
     m.actions.length = 0;
+    m.events.length = 0;
     expect(await m.install({})).toBe("up-to-date");
-    expect(m.actions).toEqual(["query", "list", "query", "query", "list"]);
-    expect(m.state.taskState).toBe("Disabled");
+    expect(m.actions).toEqual(["query", "query", "query", "enable"]);
+    expect(m.events).toEqual([SWITCHED_ON, UP_TO_DATE]);
+    expect(m.state.enabled).toBe(true);
+    expect(m.state.router).toBe(router);
+    // Off and its router gone: registered again, which switches it on, and started.
+    m.state.enabled = false;
+    m.state.taskState = "Disabled";
+    m.state.router = null;
+    m.events.length = 0;
+    expect(await m.install({})).toBe("installed");
+    expect(m.events).toEqual([SWITCHED_ON, STARTED]);
+    expect(m.state.enabled).toBe(true);
+    expect(m.state.taskState).toBe("Running");
+  });
+
+  it("a router that runs while its task does not: it still counts as running", async () => {
+    const m = taskMachine();
+    await m.install({});
+    m.state.taskState = "Ready";
+    expect(await m.service().stateAsync(m.runner)).toEqual({ running: true, state: "Ready" });
+    m.state.router = null;
+    expect(await m.service().stateAsync(m.runner)).toEqual({ running: false, state: "Ready" });
+  });
+
+  it("a task removed by hand: its router is found by the copy's path, and ended", async () => {
+    const m = taskMachine();
+    await m.install({});
+    m.state.registered = false;
+    expect(m.service().running(m.runner)).toBe(true);
+    m.actions.length = 0;
+    m.events.length = 0;
+    expect(await m.service().stop(m.runner, FAKE_PORT, m.probe)).toEqual({ kind: "closed" });
+    expect(m.actions).toEqual(["query", "list", "end"]);
+    expect(m.events).toEqual([
+      "  the task cc-smart-dev-kit-router was already gone; the router it left running is ended",
+    ]);
+    expect(m.state.router).toBeNull();
   });
 
   it("a process that cannot be proved is left running and named", async () => {
@@ -2371,7 +2424,7 @@ describe("the router as a Windows Scheduled Task", () => {
     // The task starts, but another program answers on the port, never this router.
     m.port.other = true;
     await expect(m.install({ yes: true })).rejects.toThrow(
-      `the router did not answer on 127.0.0.1:${FAKE_PORT} within 5 s of the task's start (the task cc-smart-dev-kit-router is Running). See why: switch off the task cc-smart-dev-kit-router (\`Disable-ScheduledTask -TaskName cc-smart-dev-kit-router\`) and run \`cc-smart-dev-kit gateway serve\` in a terminal: a task has no console, so the router's log goes nowhere else (\`gateway setup\` switches the task on again). Then run: cc-smart-dev-kit gateway setup again.`,
+      `the router did not answer on 127.0.0.1:${FAKE_PORT} within 5 s of the task's start (the task cc-smart-dev-kit-router is Running). See why: switch off the task cc-smart-dev-kit-router (\`Disable-ScheduledTask -TaskName cc-smart-dev-kit-router\`), end the router's own process if it still runs (\`Stop-Process -Id <pid>\`, with the pid that holds the router's port), and run \`cc-smart-dev-kit gateway serve\` in a terminal: a task has no console, so the router's log goes nowhere else (\`gateway setup\` switches the task on again). Then run: cc-smart-dev-kit gateway setup again.`,
     );
   });
 
@@ -2583,6 +2636,7 @@ describe("the router as a Windows Scheduled Task", () => {
     const asked: string[] = [];
     const service = scheduledTaskService({
       account: null,
+      copyPath: "/opt/router.js",
       runner: (cmd) => {
         asked.push(cmd.at(-1) ?? "");
         return { exitCode: 0, output: "OTHERBOX\\them\n" };

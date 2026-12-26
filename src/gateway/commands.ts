@@ -315,12 +315,16 @@ export function routerService(ctx: {
   service: RouterServiceKind;
   runner: Runner;
   account: null | string;
+  /** Where the task says what it did; the terminal when left out. */
+  print?: (line: string) => void;
 }): RouterService {
   const { paths } = ctx;
   return ctx.service === "scheduled-task"
     ? scheduledTaskService({
         account: ctx.account,
+        copyPath: paths.routerCopy,
         runner: ctx.runner,
+        ...(ctx.print === undefined ? {} : { say: ctx.print }),
         taskPath: paths.routerTaskFile,
       })
     : systemdService({ socketPath: paths.routerSocketFile, unitPath: paths.routerUnitFile });

@@ -365,6 +365,7 @@ describe("doctor: the router's Windows task", () => {
     args: (copy: string) => string,
     holder: string,
     router: "current" | "down",
+    task: { state?: string; enabled?: string; processes?: (copy: string) => string } = {},
   ): Promise<string[]> {
     const m = machine();
     writeFileSync(m.paths.routerTaskFile, "<Task />\n");
@@ -376,7 +377,9 @@ describe("doctor: the router's Windows task", () => {
         exitCode: 0,
         output: cmd.at(-1)?.startsWith("Get-NetTCPConnection")
           ? holder
-          : `registered=true\nstate=Running\nexecute=x\narguments=${args(m.paths.routerCopy)}\n`,
+          : cmd.at(-1)?.includes("Win32_Process")
+            ? (task.processes?.(m.paths.routerCopy) ?? "")
+            : `registered=true\nstate=${task.state ?? "Running"}\nenabled=${task.enabled ?? "True"}\nexecute=x\narguments=${args(m.paths.routerCopy)}\n`,
       }),
       service: "scheduled-task",
       fetch: healthOf(router),
@@ -397,6 +400,23 @@ describe("doctor: the router's Windows task", () => {
     const lines = await taskLines((copy) => `--no-env-file "${copy}"`, "", "current");
     const [check] = found(lines, "✗", "shows a window, and closing it stops the router");
     expect(check).toContain("Fix: cc-smart-dev-kit gateway setup");
+  });
+
+  test("✗ a task that is switched off is named, even while its router runs", async () => {
+    // A plain disable ends nothing: Windows still says Running.
+    const lines = await taskLines(headless, "", "current", { enabled: "False" });
+    const [check] = found(lines, "✗", "the task cc-smart-dev-kit-router is switched off");
+    expect(check).toContain("Fix: cc-smart-dev-kit gateway setup");
+  });
+
+  test("✓ a router whose task was stopped by hand still runs", async () => {
+    const lines = await taskLines(headless, "", "current", {
+      processes: (copy) => `4321|133000000000000000|"C:\\bun\\bun.exe" --no-env-file "${copy}"`,
+      state: "Ready",
+    });
+    expect(found(lines, "✓", "the router service")).toHaveLength(1);
+    const gone = await taskLines(headless, "", "current", { state: "Ready" });
+    expect(found(gone, "✗", "the router service")).toHaveLength(1);
   });
 
   test("✗ a router that does not answer: the program on its port is named", async () => {

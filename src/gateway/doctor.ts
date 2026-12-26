@@ -7,7 +7,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { COMMAND } from "../build-info";
 import type { Check } from "../cli/check";
 import { type CliPaths, tildify } from "../cli/paths";
-import { headlessProgram, portHolderFrom, portHolderQuery } from "../machine/windows-task";
+import {
+  headlessProgram,
+  portHolderFrom,
+  portHolderQuery,
+  switchedOff,
+} from "../machine/windows-task";
 import { getKey, isObject, ownedRecords, ownership, readJsonObject } from "../setup/managed-json";
 import { realTarget } from "../setup/write";
 import type { CommandRunner } from "../update/apply";
@@ -737,6 +742,16 @@ async function taskDefinitionCheck(options: { paths: CliPaths; runner: CommandRu
     };
   }
   const state = facts.state === "Running" ? "open" : "other";
+  if (switchedOff(facts)) {
+    return {
+      check: {
+        ok: false,
+        text: `${TASK_LABEL} is switched off, so the router does not start at sign-in or come back when it ends`,
+        fix: SETUP,
+      },
+      state,
+    };
+  }
   if (facts.action !== null && headlessProgram(facts.action) === null) {
     return {
       check: {
