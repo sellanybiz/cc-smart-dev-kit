@@ -11,6 +11,7 @@ import {
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { readProcFile, startTimeFromStat } from "../machine/proc";
+import { startTicks } from "../machine/windows-process";
 import { setFileMode } from "./file-mode";
 
 /**
@@ -24,10 +25,16 @@ const LOCK_FILE = "lock";
 /** The claim a run holds while it removes a stale lock, so two runs never both remove one. */
 const TAKEOVER_SUFFIX = ".takeover";
 
+/** What marks a start time Windows read: `win:<ticks>`. Values of two systems never compare. */
+export const WINDOWS_START_PREFIX = "win:";
+
 /** A process that holds something: a lock, or a job's lease (`src/jobs/`). */
 export interface ProcessHolder {
   pid: number;
-  /** When the holder process started (`proc:<ticks>` or `ps:<date>`), or null when unknown. */
+  /**
+   * When the holder process started (`proc:<ticks>`, `ps:<date>` or `win:<ticks>`), or null
+   * when unknown.
+   */
   startTime: string | null;
   host: string;
   /**
@@ -101,10 +108,20 @@ function psStartTime(pid: number): string | null {
 
 /**
  * When process `pid` started, as text: the same for the same process, different when the
- * pid was reused. Null when neither /proc nor ps can tell. With `like` (an earlier value)
- * it reads from the same source, so the two values compare.
+ * pid was reused. Null when neither Windows, /proc nor ps can tell. With `like` (an earlier
+ * value) it reads from the same source, so the two values compare. Windows has no PowerShell
+ * fallback here, since a lock is taken inside hooks: an unread holder is judged by its age.
  */
-export function processStartTime(pid: number, like?: string): string | null {
+export function processStartTime(
+  pid: number,
+  like?: string,
+  ticksOf: (pid: number) => string | null = startTicks,
+): string | null {
+  // Windows first: it has neither /proc nor ps, and kernel32 answers without starting a program.
+  if (like === undefined || like.startsWith(WINDOWS_START_PREFIX)) {
+    const ticks = ticksOf(pid);
+    if (ticks !== null) return `${WINDOWS_START_PREFIX}${ticks}`;
+  }
   if (like === undefined || like.startsWith("proc:")) {
     const proc = procStartTime(pid);
     if (proc !== null) return `proc:${proc}`;

@@ -94,6 +94,31 @@ jobs:
           src/shell/command.test.ts
           src/worktrees/auto-clean.test.ts
 
+      - name: Claude sessions on Windows — who a session is, and which are open
+        # The calls to Windows itself (a process's start time and parent), the Scheduled Task
+        # driver, the walk from a command up to its Claude session, the `claude` command Herdr
+        # keeps, the record of each open session, the rename that waits for a file another
+        # program holds, and the sign-in task that brings them all back.
+        run: >
+          bun test
+          src/machine/windows-process.test.ts
+          src/machine/windows-task.test.ts
+          src/machine/windows-shutdown.test.ts
+          src/jobs/ancestry.test.ts
+          src/tasks/work/identity.test.ts
+          src/herdr/launch-argv.test.ts
+          src/sessions/open-records.test.ts
+          src/sessions/open-command.test.ts
+          src/hooks/herdr-resume-open.test.ts
+          src/setup/write.test.ts
+          src/signin/
+
+      - name: Herdr brings the kit's sessions back
+        # A real Herdr core, the kit's built `herdr start` and hook, and a stand-in for `claude`:
+        # the core stops and starts twice, and the same sessions must come back. As a new plain
+        # user, since Herdr drops saved commands for an administrator (scripts/windows-herdr-proof).
+        run: pwsh -NoProfile -File scripts/windows-herdr-proof/run.ps1
+
       - name: A heavy job opens no window of its own
         # Only this test of the file: the others need `sh` and POSIX process ids.
         run: bun test src/jobs/launch.test.ts -t "shares this process's console"

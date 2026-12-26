@@ -64,6 +64,7 @@ import { pluginFolderBeside } from "../setup/bun-config";
 import { instructionsFolder } from "../setup/instructions";
 import { MAX_SUBAGENTS_FLAG, parseMaxSubagents } from "../setup/max-subagents";
 import { NO_RETRY_WATCHDOG_FLAG, RETRY_WATCHDOG_FLAG } from "../setup/retry-watchdog";
+import { realRunDeps, runSignin } from "../signin/command";
 import { runUser } from "../user-away/command";
 import { runWorkflow } from "../workflow/commands";
 import { runWorktrees } from "../worktrees/command";
@@ -325,6 +326,11 @@ async function main(argv: string[]): Promise<number> {
         tavilyKeyStdin = value;
       }
       return runSetup(paths, {
+        signin: {
+          runner,
+          account,
+          confirm: prompts === null ? null : (question) => prompts.confirm(question, true),
+        },
         herdr: !rest.includes(NO_HERDR_FLAG),
         dryRun: rest.includes("--dry-run"),
         tavilyKeyStdin,
@@ -373,6 +379,7 @@ async function main(argv: string[]): Promise<number> {
           browser: realBrowserDoctorDeps(realMachine(process.env, null), paths.home),
           bun: { path: process.execPath, version: Bun.version },
           herdr: defaultHcRunner,
+          signin: { platform: process.platform, runner },
           gateway: {
             bundle: routerBundle(),
             runner,
@@ -751,9 +758,10 @@ async function main(argv: string[]): Promise<number> {
           now: Date.now(),
           platform: process.platform,
           sleep: (ms) => Bun.sleep(ms),
-          spawnDetached: (argv) => {
+          spawnDetached: (argv, env) => {
             const child = Bun.spawn(argv, {
               detached: true,
+              env,
               stdio: ["ignore", "ignore", "ignore"],
             });
             child.unref();
@@ -764,6 +772,14 @@ async function main(argv: string[]): Promise<number> {
         },
       );
     }
+    case "signin":
+      return runSignin(paths, rest, {
+        platform: process.platform,
+        env: process.env,
+        account,
+        runner,
+        run: realRunDeps(process.env),
+      });
     case "worktrees": {
       const removeAt = rest.indexOf("--remove");
       const removeTarget = removeAt === -1 ? null : (rest[removeAt + 1] ?? "");

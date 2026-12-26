@@ -1,4 +1,6 @@
 // @bun
+var __require = import.meta.require;
+
 // src/project/config.ts
 import { posix, win32 } from "path";
 
@@ -5745,7 +5747,7 @@ var COMMAND = "cc-smart-dev-kit";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.3.1",
+  version: "7.4.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -5800,6 +5802,9 @@ function withoutBom(text) {
 function parseUserJson(text) {
   return JSON.parse(withoutBom(text));
 }
+
+// src/setup/write.ts
+var RENAME_HELD = new Set(["EPERM", "EACCES", "EBUSY"]);
 
 // src/setup/managed-json.ts
 function isObject2(value) {
@@ -7853,6 +7858,42 @@ var IGNORE_CASE = process.platform === "win32";
 // src/machine/proc.ts
 var START_TIME_INDEX = 22 - 3;
 
+// src/machine/windows-ffi.ts
+function windowsLibrary(platform, bind) {
+  let loaded;
+  return () => {
+    if (loaded === undefined) {
+      try {
+        loaded = platform === "win32" ? bind(__require("bun:ffi")) : null;
+      } catch {
+        loaded = null;
+      }
+    }
+    return loaded;
+  };
+}
+
+// src/machine/windows-process.ts
+function bindKernel32({ dlopen }) {
+  return dlopen("kernel32.dll", {
+    OpenProcess: { args: ["u32", "i32", "u32"], returns: "i64" },
+    GetExitCodeProcess: { args: ["i64", "ptr"], returns: "i32" },
+    GetProcessTimes: { args: ["i64", "ptr", "ptr", "ptr", "ptr"], returns: "i32" },
+    CloseHandle: { args: ["i64"], returns: "i32" },
+    CreateToolhelp32Snapshot: { args: ["u32", "u32"], returns: "i64" },
+    Process32FirstW: { args: ["i64", "ptr"], returns: "i32" },
+    Process32NextW: { args: ["i64", "ptr"], returns: "i32" },
+    FreeConsole: { args: [], returns: "i32" },
+    AttachConsole: { args: ["u32"], returns: "i32" },
+    CreateFileW: { args: ["ptr", "u32", "u32", "ptr", "u32", "u32", "i64"], returns: "i64" },
+    GetConsoleMode: { args: ["i64", "ptr"], returns: "i32" },
+    SetConsoleMode: { args: ["i64", "u32"], returns: "i32" },
+    WriteConsoleW: { args: ["i64", "ptr", "u32", "ptr", "ptr"], returns: "i32" }
+  }).symbols;
+}
+var realKernel32 = windowsLibrary(process.platform, bindKernel32);
+var INVALID_HANDLE = -1n;
+
 // src/setup/lock.ts
 var FALLBACK_STALE_MS = 10 * 60 * 1000;
 
@@ -7906,7 +7947,7 @@ function parseWorkflowText(text, file) {
 }
 
 // src/entries/config-check.ts
-var FINGERPRINT = "51a458b967ace87b7f191a6856fd56a0e941bc47b732ef00001c971361f48e62";
+var FINGERPRINT = "84214ad51679afbf4ed64d693c0d772080836564c1ea9c22b71986a511687e5f";
 function answerOf(parse, isConfigError) {
   try {
     return { ok: true, value: parse(), fingerprint: FINGERPRINT };

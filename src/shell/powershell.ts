@@ -1,7 +1,7 @@
 /**
  * Text as PowerShell reads it: the one home for the single-quoted literal the Windows toast
- * (`src/hooks/windows-toast.ts`) and the router's Scheduled Task
- * (`src/gateway/service-windows.ts`) put a path or a name into.
+ * (`src/hooks/windows-toast.ts`) and the kit's Scheduled Tasks
+ * (`src/machine/windows-task.ts`) put a path or a name into.
  *
  * PowerShell's tokenizer reads **five** characters as a single quote: `'`, and the four
  * "smart" ones — U+2018, U+2019, U+201A and U+201B (single quotation marks, left, right,

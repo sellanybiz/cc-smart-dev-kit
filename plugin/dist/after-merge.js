@@ -24,6 +24,7 @@ var __esm = (fn, res, err) => () => {
     throw err[0];
   return res;
 };
+var __require = import.meta.require;
 
 // src/build-info/names.ts
 var MARKETPLACE = "cc-smart-dev-kit", PLUGIN = "cc-smart-dev-kit", PLUGIN_ID, COMMAND = "cc-smart-dev-kit";
@@ -186,6 +187,130 @@ var init_proc = __esm(() => {
   START_TIME_INDEX = 22 - 3;
 });
 
+// src/machine/windows-ffi.ts
+function windowsLibrary(platform, bind) {
+  let loaded;
+  return () => {
+    if (loaded === undefined) {
+      try {
+        loaded = platform === "win32" ? bind(__require("bun:ffi")) : null;
+      } catch {
+        loaded = null;
+      }
+    }
+    return loaded;
+  };
+}
+
+// src/machine/windows-process.ts
+function bindKernel32({ dlopen }) {
+  return dlopen("kernel32.dll", {
+    OpenProcess: { args: ["u32", "i32", "u32"], returns: "i64" },
+    GetExitCodeProcess: { args: ["i64", "ptr"], returns: "i32" },
+    GetProcessTimes: { args: ["i64", "ptr", "ptr", "ptr", "ptr"], returns: "i32" },
+    CloseHandle: { args: ["i64"], returns: "i32" },
+    CreateToolhelp32Snapshot: { args: ["u32", "u32"], returns: "i64" },
+    Process32FirstW: { args: ["i64", "ptr"], returns: "i32" },
+    Process32NextW: { args: ["i64", "ptr"], returns: "i32" },
+    FreeConsole: { args: [], returns: "i32" },
+    AttachConsole: { args: ["u32"], returns: "i32" },
+    CreateFileW: { args: ["ptr", "u32", "u32", "ptr", "u32", "u32", "i64"], returns: "i64" },
+    GetConsoleMode: { args: ["i64", "ptr"], returns: "i32" },
+    SetConsoleMode: { args: ["i64", "u32"], returns: "i32" },
+    WriteConsoleW: { args: ["i64", "ptr", "u32", "ptr", "ptr"], returns: "i32" }
+  }).symbols;
+}
+function startTicks(pid, load = realKernel32) {
+  const kernel = load();
+  if (kernel === null)
+    return null;
+  try {
+    const handle = kernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if (handle === NO_HANDLE)
+      return null;
+    try {
+      const code = new Uint32Array(1);
+      if (!kernel.GetExitCodeProcess(handle, code) || code[0] !== STILL_ACTIVE)
+        return null;
+      const created = new BigUint64Array(1);
+      const unread = new BigUint64Array(1);
+      if (!kernel.GetProcessTimes(handle, created, unread, unread, unread))
+        return null;
+      return String(created[0]);
+    } finally {
+      kernel.CloseHandle(handle);
+    }
+  } catch {
+    return null;
+  }
+}
+function refusedProgram(pid, load = realKernel32) {
+  const kernel = load();
+  if (kernel === null)
+    return null;
+  try {
+    const handle = kernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if (handle !== NO_HANDLE) {
+      kernel.CloseHandle(handle);
+      return null;
+    }
+    return snapshotProcesses(kernel)?.get(pid)?.program ?? null;
+  } catch {
+    return null;
+  }
+}
+function snapshotProcesses(kernel) {
+  const snapshot = kernel.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snapshot === INVALID_HANDLE)
+    return null;
+  try {
+    const bytes = new Uint8Array(ENTRY_BYTES);
+    const entry = new DataView(bytes.buffer);
+    entry.setUint32(0, ENTRY_BYTES, true);
+    const name = Buffer.from(bytes.buffer, ENTRY_NAME, ENTRY_NAME_BYTES);
+    const listed = new Map;
+    for (let more = kernel.Process32FirstW(snapshot, bytes);more; more = kernel.Process32NextW(snapshot, bytes)) {
+      listed.set(entry.getUint32(ENTRY_PID, true), {
+        parent: entry.getUint32(ENTRY_PARENT_PID, true),
+        program: name.toString("utf16le").split("\x00", 1)[0] ?? ""
+      });
+    }
+    return listed.size === 0 ? null : listed;
+  } finally {
+    kernel.CloseHandle(snapshot);
+  }
+}
+function startedAfter(parent, child, ticksOf) {
+  const own = ticksOf(child);
+  const other = ticksOf(parent);
+  return own !== null && other !== null && BigInt(other) > BigInt(own);
+}
+function parentReader(load = realKernel32) {
+  const kernel = load();
+  if (kernel === null)
+    return null;
+  let taken;
+  try {
+    taken = snapshotProcesses(kernel);
+  } catch {
+    return null;
+  }
+  if (taken === null)
+    return null;
+  const listed = taken;
+  return (pid) => {
+    const parent = listed.get(pid)?.parent;
+    if (parent === undefined || parent === 0)
+      return null;
+    return startedAfter(parent, pid, (one) => startTicks(one, load)) ? null : parent;
+  };
+}
+var realKernel32, NO_HANDLE = 0n, INVALID_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION = 4096, STILL_ACTIVE = 259, TH32CS_SNAPPROCESS = 2, ENTRY_BYTES = 568, ENTRY_PID = 8, ENTRY_PARENT_PID = 32, ENTRY_NAME = 44, ENTRY_NAME_BYTES = 520;
+var init_windows_process = __esm(() => {
+  realKernel32 = windowsLibrary(process.platform, bindKernel32);
+  INVALID_HANDLE = -1n;
+});
+
 // src/setup/file-mode.ts
 import { chmodSync, fchmodSync } from "fs";
 function failureIsFatal(platform) {
@@ -208,6 +333,7 @@ var init_file_mode = () => {};
 var FALLBACK_STALE_MS;
 var init_lock = __esm(() => {
   init_proc();
+  init_windows_process();
   init_file_mode();
   FALLBACK_STALE_MS = 10 * 60 * 1000;
 });
@@ -225,6 +351,7 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync
@@ -244,25 +371,53 @@ function writeTemp(file, content, mode) {
     }
     setFileMode(temp, mode);
   } catch (error) {
-    if (existsSync(temp))
-      unlinkSync(temp);
+    removeAfterFailure(temp);
     throw error;
   }
   return temp;
 }
-function atomicWrite(file, content, mode, beforeRename) {
+function removeAfterFailure(path) {
+  try {
+    rmSync(path, { force: true });
+  } catch {}
+}
+function renameWaits(platform = process.platform) {
+  return platform === "win32" ? RENAME_RETRY_MS : [];
+}
+function targetHeld(error) {
+  return RENAME_HELD.has(error.code ?? "");
+}
+function renameOver(from, to, facts, beforeRename) {
+  const rename = facts.rename ?? renameSync;
+  const waits = facts.retry === false ? [] : renameWaits(facts.platform);
+  for (const wait of waits) {
+    try {
+      beforeRename?.();
+      rename(from, to);
+      return;
+    } catch (error) {
+      if (!targetHeld(error))
+        throw error;
+      Bun.sleepSync(wait);
+    }
+  }
+  beforeRename?.();
+  rename(from, to);
+}
+function atomicWrite(file, content, mode, beforeRename, facts = {}) {
   const temp = writeTemp(file, content, mode);
   try {
-    beforeRename?.();
-    renameSync(temp, file);
+    renameOver(temp, file, facts, beforeRename);
   } catch (error) {
-    if (existsSync(temp))
-      unlinkSync(temp);
+    removeAfterFailure(temp);
     throw error;
   }
 }
+var RENAME_RETRY_MS, RENAME_HELD;
 var init_write = __esm(() => {
   init_file_mode();
+  RENAME_RETRY_MS = [10, 20, 40, 80, 160, 320];
+  RENAME_HELD = new Set(["EPERM", "EACCES", "EBUSY"]);
 });
 
 // src/workflow/reviews.ts
@@ -533,7 +688,7 @@ import {
   mkdirSync as mkdirSync2,
   readdirSync as readdirSync3,
   readFileSync as readFileSync4,
-  rmSync,
+  rmSync as rmSync2,
   statSync as statSync3,
   writeFileSync as writeFileSync2
 } from "fs";
@@ -562,7 +717,7 @@ var init_state = __esm(() => {
 });
 // src/build-info/index.ts
 var info = {
-  version: "7.3.1",
+  version: "7.4.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -9109,7 +9264,10 @@ function parseSessionRecord(json) {
   };
 }
 function processStart(pid, facts) {
-  if ((facts.platform ?? process.platform) !== "linux")
+  const platform = facts.platform ?? process.platform;
+  if (platform === "win32")
+    return (facts.startTicks ?? startTicks)(pid) ?? undefined;
+  if (platform !== "linux")
     return;
   const stat = facts.readStat === undefined ? readProcFile(pid, "stat") : facts.readStat(pid);
   return (stat === null ? null : startTimeFromStat(stat)) ?? undefined;
@@ -9124,6 +9282,28 @@ function isRunning(pid) {
   } catch (error) {
     return error.code === "EPERM";
   }
+}
+function startsDiffer(recorded, actual, platform) {
+  if (platform === "win32" && !(FILETIME_TEXT.test(recorded) && FILETIME_TEXT.test(actual))) {
+    return false;
+  }
+  return recorded !== actual;
+}
+function processGone(holder, facts = {}) {
+  if (!(facts.running ?? isRunning)(holder.pid))
+    return true;
+  const platform = facts.platform ?? process.platform;
+  const start = processStart(holder.pid, facts);
+  if (start !== undefined) {
+    return holder.procStart !== null && startsDiffer(holder.procStart, start, platform);
+  }
+  if (platform !== "win32")
+    return false;
+  const bootedAt = Date.now() - (facts.uptimeSeconds ?? uptime()) * 1000;
+  if (holder.at !== undefined && holder.at < bootedAt)
+    return true;
+  const program = (facts.refusedProgram ?? refusedProgram)(holder.pid);
+  return program !== null && holder.procStart !== null && !CLAUDE_PROGRAMS.has(programName(program));
 }
 function sessionRecordOf(claudeConfigDir, pid, facts = {}) {
   if (!(facts.running ?? isRunning)(pid))
@@ -9145,10 +9325,8 @@ function sessionRecordOf(claudeConfigDir, pid, facts = {}) {
   if (record === null) {
     throw new Error(`the record of running session ${pid} in ${dir} cannot be read, so it is unknown where it works`);
   }
-  if ((facts.platform ?? process.platform) === "linux" && record.procStart !== undefined) {
-    const start = processStart(pid, facts);
-    if (start !== undefined && record.procStart !== start)
-      return null;
+  if (record.procStart !== undefined && processGone({ pid, procStart: record.procStart }, facts)) {
+    return null;
   }
   return record;
 }
@@ -9167,9 +9345,19 @@ function liveSessions(claudeConfigDir, facts = {}) {
   }
   return live;
 }
+var CLAUDE_PROGRAMS, FILETIME_TEXT;
 var init_sessions = __esm(() => {
   init_proc();
+  init_windows_process();
+  CLAUDE_PROGRAMS = new Set(["claude", "node", "bun"]);
+  FILETIME_TEXT = /^\d{17,19}$/;
 });
+
+// src/hooks/session-pid.ts
+function sessionPid(env, ppid) {
+  const pid = Number(env.CLAUDE_PID ?? ppid);
+  return Number.isInteger(pid) && pid > 1 ? pid : null;
+}
 
 // src/worktrees/machine-facts.ts
 import { readFileSync as readFileSync9, readlinkSync as readlinkSync2 } from "fs";
@@ -9307,9 +9495,55 @@ function ancestorPids(pid, readStat) {
     return stat === null ? null : parentPidFromStat(stat);
   });
 }
+function cutOffSession(chain, facts) {
+  const env = facts.env ?? process.env;
+  const claude = sessionPid(env, 0);
+  if (claude === null || chain.includes(claude))
+    return null;
+  const running = facts.running ?? isRunning;
+  const session = {
+    platform: "win32",
+    startTicks: facts.startTicks ?? startTicks,
+    running
+  };
+  const top = chain.findLast((one) => running(one));
+  const topStart = top === undefined ? null : session.startTicks(top);
+  if (topStart === null)
+    return null;
+  try {
+    const dir = facts.claudeConfigDir ?? cliPaths(env).claudeConfigDir;
+    const record = sessionRecordOf(dir, claude, session);
+    return record?.procStart !== undefined && sessionIdentityProved(record, session) && BigInt(topStart) > BigInt(record.procStart) ? claude : null;
+  } catch {
+    return null;
+  }
+}
+function listedParents(programs) {
+  const rows = programs();
+  if (rows === "unknown")
+    return null;
+  const parents = new Map(rows.map((p) => [p.pid, p.parentPid]));
+  return (pid) => parents.get(pid) ?? null;
+}
+function processAncestors(pid, platform = process.platform, programs = runningPrograms, windows = {}) {
+  if (platform === "linux")
+    return ancestorPids(pid, readProcStat);
+  const native = platform === "win32" ? (windows.snapshot ?? parentReader)() : null;
+  const parents = native ?? listedParents(programs);
+  if (parents === null)
+    return [];
+  const ancestors = ancestorsBy(pid, parents);
+  if (platform !== "win32")
+    return ancestors;
+  const claude = cutOffSession([pid, ...ancestors], windows);
+  return claude === null ? ancestors : [...ancestors, claude, ...ancestorsBy(claude, parents)];
+}
 var MAX_DEPTH = 128, readProcStat = (pid) => readProcFile(pid, "stat");
 var init_ancestry = __esm(() => {
+  init_paths2();
+  init_sessions();
   init_proc();
+  init_windows_process();
   init_machine_facts();
 });
 
@@ -9331,28 +9565,18 @@ function listedParentOf(platform) {
   };
 }
 function claimLive(claim, facts = {}) {
-  const platform = facts.platform ?? process.platform;
-  if (platform !== "linux")
-    return (facts.running ?? isRunning)(claim.pid);
+  if ((facts.platform ?? process.platform) !== "linux")
+    return !claimGone(claim, facts);
   return claim.procStart !== null && sessionIdentityProved({
     pid: claim.pid,
     procStart: claim.procStart,
     sessionId: claim.sessionId ?? "",
     cwd: "",
     name: ""
-  }, { platform, ...facts.readStat ? { readStat: facts.readStat } : {} });
+  }, facts);
 }
 function claimGone(claim, facts = {}) {
-  if (!(facts.running ?? isRunning)(claim.pid))
-    return true;
-  const platform = facts.platform ?? process.platform;
-  if (platform !== "linux" || claim.procStart === null)
-    return false;
-  const start = processStart(claim.pid, {
-    platform,
-    ...facts.readStat ? { readStat: facts.readStat } : {}
-  });
-  return start !== undefined && start !== claim.procStart;
+  return processGone(claim, facts);
 }
 function sessionEnded(claim, facts = {}) {
   if (!claimGone(claim, facts))
@@ -9361,11 +9585,7 @@ function sessionEnded(claim, facts = {}) {
     return true;
   try {
     const dir = facts.claudeConfigDir ?? cliPaths(facts.env ?? process.env).claudeConfigDir;
-    const records = facts.sessions ? facts.sessions(dir) : liveSessions(dir, {
-      ...facts.platform ? { platform: facts.platform } : {},
-      ...facts.readStat ? { readStat: facts.readStat } : {},
-      ...facts.running ? { running: facts.running } : {}
-    });
+    const records = facts.sessions ? facts.sessions(dir) : liveSessions(dir, facts);
     return !records.some((record) => record.sessionId === claim.sessionId);
   } catch {
     return false;
@@ -9378,19 +9598,33 @@ function callerOf(facts = {}) {
   const readStat = facts.readStat ?? readProcStat;
   const config = facts.claudeConfigDir ?? cliPaths(env).claudeConfigDir;
   const cacheKey = `${config}:${pid}:${platform}`;
-  const recordOf = (p) => sessionRecordOf(config, p, {
-    readStat,
-    platform,
-    ...facts.running ? { running: facts.running } : {}
-  });
+  const recordOf = (p) => sessionRecordOf(config, p, { ...facts, readStat, platform });
+  function* processesAbove() {
+    if (platform === "linux") {
+      yield* ancestorPids(pid, readStat);
+      return;
+    }
+    const parent = facts.ppid ?? process.ppid;
+    if (platform !== "win32" || !startedAfter(parent, pid, facts.startTicks ?? startTicks)) {
+      yield parent;
+    }
+    if (platform === "win32") {
+      yield* processAncestors(pid, platform, facts.programs, {
+        ...facts,
+        env,
+        claudeConfigDir: config
+      });
+      return;
+    }
+    const grandparent = (facts.parentOf ?? listedParentOf(platform))(parent);
+    if (grandparent)
+      yield grandparent;
+  }
   const previous = cached2.get(cacheKey);
   const remembered = previous ? recordOf(previous.pid) : null;
   let record = remembered !== null && (remembered.procStart ?? null) === previous?.procStart ? remembered : null;
   if (!record) {
-    const parent = facts.ppid ?? process.ppid;
-    const grandparent = platform === "linux" ? null : (facts.parentOf ?? listedParentOf(platform))(parent);
-    const pids = platform === "linux" ? ancestorPids(pid, readStat) : [parent, ...grandparent ? [grandparent] : []];
-    for (const p of pids) {
+    for (const p of processesAbove()) {
       record = recordOf(p);
       if (record !== null)
         break;
@@ -9421,6 +9655,7 @@ var init_identity = __esm(() => {
   init_paths2();
   init_sessions();
   init_ancestry();
+  init_windows_process();
   init_machine_facts();
   CLAIM_PROCESS = {
     live: (claim) => claimLive(claim),
@@ -9673,7 +9908,7 @@ var init_lead_plans = __esm(() => {
 
 // src/tasks/work/db.ts
 import { Database } from "bun:sqlite";
-import { chmodSync as chmodSync2, existsSync as existsSync8, mkdirSync as mkdirSync5, renameSync as renameSync2, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "fs";
+import { chmodSync as chmodSync2, existsSync as existsSync8, mkdirSync as mkdirSync5, renameSync as renameSync2, rmSync as rmSync3, writeFileSync as writeFileSync3 } from "fs";
 import { dirname as dirname5, join as join10 } from "path";
 function workDbFile(paths) {
   return join10(paths.stateDir, "tasks", "work.db");
@@ -9736,7 +9971,7 @@ function repairTaskLayers(sqlite, file) {
         } catch (error) {
           let cleanup = "";
           try {
-            rmSync2(`${file}.v4.bak.tmp`, { force: true });
+            rmSync3(`${file}.v4.bak.tmp`, { force: true });
           } catch (cleanupError) {
             cleanup = ` Temporary backup cleanup also failed: ${String(cleanupError)}.`;
           }
@@ -9953,8 +10188,8 @@ function cmdArgument(argument) {
   const kept = argument.slice(0, argument.length - trailing.length);
   return { ok: true, text: `"${kept}${trailing}${trailing}"` };
 }
-function windowsStart(argv) {
-  return cmdLine('start "" /b ', argv);
+function windowsStart(argv, ownWindow = false) {
+  return cmdLine(ownWindow ? 'start "" ' : 'start "" /b ', argv);
 }
 function cmdLine(head, argv) {
   if (argv[0] === undefined) {
@@ -9982,7 +10217,7 @@ function startDetached(platform, argv, options) {
   };
   try {
     if (platform === "win32") {
-      const start = windowsStart(argv);
+      const start = windowsStart(argv, options.ownWindow);
       if (!start.ok) {
         options.onError(`cannot run "${forMessage(start.argument)}" through cmd.exe: ${start.reason}; nothing was started`);
         return;
@@ -10234,7 +10469,7 @@ import {
   unlinkSync as unlinkSync2
 } from "fs";
 import { dirname as dirname4, join as join7 } from "path";
-var PARSER_FINGERPRINT = "51a458b967ace87b7f191a6856fd56a0e941bc47b732ef00001c971361f48e62";
+var PARSER_FINGERPRINT = "84214ad51679afbf4ed64d693c0d772080836564c1ea9c22b71986a511687e5f";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -10435,6 +10670,9 @@ async function answer(spec, input, context, observed) {
     if (named === null || !spec.events.includes(named))
       return SILENT;
     event = named;
+    const early = await spec.beforeProject?.(input, event, context);
+    if (early)
+      return early;
     const cwd = stringField(input.cwd);
     const outside = spec.outsideGit ?? (() => SILENT);
     if (cwd === null)

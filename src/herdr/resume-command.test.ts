@@ -13,12 +13,16 @@ import { TEST_HOST_VAR } from "../machine/host";
 import { withLock } from "../setup/lock";
 import { writeResumeRecord } from "../testing/resume-record";
 import { tempDir } from "../testing/temp";
-import { type HerdrContext, LOGIN_SHELL_SCRIPT, runHerdr } from "./command";
+import { type HerdrContext, runHerdr } from "./command";
 import type { HcRunner } from "./hc";
+import { LOGIN_SHELL_SCRIPT } from "./launch-argv";
+import { RECOVERY_LOOK_MS } from "./pane-life";
 import {
   BACKGROUND_NOTE,
   encodeChildLaunch,
   KIT_HERDR_CHILD,
+  RESUME_PROMPT_ENV,
+  RESUME_TURN_ENV,
   type ResumeRecord,
   readResumeRecord,
   resumeArgv,
@@ -117,7 +121,12 @@ function world(version = "0.1.23") {
   const ctx: HerdrContext = {
     paths,
     cwd: dir,
-    env: { HOME: dir, HC_TERMINAL_SOCKET: SOCKET },
+    // The whole-command tests are of the Linux form, whatever machine runs them.
+    env: {
+      HOME: dir,
+      HC_TERMINAL_SOCKET: SOCKET,
+      [TEST_HOST_VAR]: JSON.stringify({ platform: "linux" }),
+    },
     nowMs: 1_000,
     now: () => time,
     sleep: async (ms) => {
@@ -247,13 +256,55 @@ test("an hc below the minimum still refuses every verb", async () => {
   expect(w.text()).toContain("0.1.19 is too old");
 });
 
-test("Windows starts a child with no --keep and no env, whatever hc says", async () => {
+const WINDOWS = JSON.stringify({ platform: "win32" });
+
+test("Windows starts claude itself, kept, with its launch facts and read rule in one settings value", async () => {
   const w = world();
-  w.ctx.env[TEST_HOST_VAR] = JSON.stringify({ platform: "win32" });
+  w.ctx.env[TEST_HOST_VAR] = WINDOWS;
+  expect(await runHerdr([...START, "--", "work"], w.ctx)).toBe(0);
+  const args = launched(w);
+  expect(args).toContain("--keep");
+  const command = args.slice(args.indexOf("--") + 1);
+  expect(command.slice(0, 2)).toEqual(["claude", "--settings"]);
+  const settings = JSON.parse(command[2] ?? "");
+  const facts = JSON.parse(settings.env[KIT_HERDR_CHILD]);
+  expect(facts).toMatchObject({ v: 1, model: "sonnet", effort: "high", mode: "manual" });
+  expect(Object.keys(settings.env)).toEqual([KIT_HERDR_CHILD]);
+  expect(settings.permissions.allow).toHaveLength(1);
+  expect(command.slice(3, 11)).toEqual([
+    "--model",
+    "sonnet",
+    "--effort",
+    "high",
+    "--permission-mode",
+    "manual",
+    "-n",
+    "one",
+  ]);
+  expect(args.join(" ")).not.toContain(LOGIN_SHELL_SCRIPT);
+});
+
+test("Windows with a core before the resume version starts claude with no variables and no --keep", async () => {
+  const w = world("0.1.22");
+  w.ctx.env[TEST_HOST_VAR] = WINDOWS;
   expect(await runHerdr([...START, "--", "work"], w.ctx)).toBe(0);
   const args = launched(w);
   expect(args).not.toContain("--keep");
+  expect(args[args.indexOf("--") + 1]).toBe("claude");
   expect(args.join(" ")).not.toContain(KIT_HERDR_CHILD);
+});
+
+test("Windows resume relaunches claude itself with the settings form", async () => {
+  const w = world();
+  w.ctx.env[TEST_HOST_VAR] = WINDOWS;
+  const record = await gone(w, recordOf(w));
+  w.rows.t2 = child("t2", { keep: true, pid: 7 });
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
+  const args = launched(w);
+  const facts = { ...LAUNCH, name: "kit-one", labels: OWNED };
+  expect(args.slice(args.indexOf("--") + 1)).toEqual(
+    resumeArgv("win32", record.sessionId, facts, { background: false, mode: null, model: null }),
+  );
 });
 
 test("the core's own version decides whether a child is kept, not the hc command line's", async () => {
@@ -612,12 +663,12 @@ test("resume of a shell kills and removes it, then runs the recorded conversatio
   expect(args).toContain("kit.lead=core/t1");
   // The facts it is relaunched with name the new terminal and the labels it has now.
   const facts = { ...LAUNCH, name: "kit-one", labels: OWNED };
-  const [program, ...rest] = resumeArgv(record.sessionId, facts, {
+  const command = resumeArgv("linux", record.sessionId, facts, {
     background: true,
     mode: null,
     model: null,
   });
-  expect(args.slice(args.indexOf("kit") + 1)).toEqual([program ?? "", ...rest]);
+  expect(args.slice(args.indexOf("kit") + 1)).toEqual(command);
   // Never an added folder: Claude Code would stop at its trust prompt.
   expect(args).not.toContain("--add-dir");
   // Its record was the old terminal's: the new one starts without one, and the hook writes it.
@@ -716,6 +767,64 @@ test("resume of a child whose only background work was a shell takes the note's 
   w.rows.t2 = child("t2", { keep: true, pid: 7 });
   expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
   expect(launched(w)).toContain(BACKGROUND_NOTE);
+});
+
+test("resume continues a child marked as continued once: a lead asked for it, so it does not wait", async () => {
+  const w = world();
+  w.ctx.env[TEST_HOST_VAR] = JSON.stringify({ platform: "win32" });
+  await gone(w, recordOf(w, { turn: true, continued: true }));
+  w.rows.t2 = child("t2", { keep: true, pid: 7 });
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
+  const words = launched(w).join(" ");
+  expect(words).toContain(RESUME_TURN_ENV);
+  expect(words).toContain(RESUME_PROMPT_ENV);
+});
+
+/** A Windows pane on the line hc brings it back with: PowerShell in front, Claude not yet there. */
+function recovering(): Row {
+  const argv = [
+    "powershell.exe",
+    "-NoExit",
+    "-Command",
+    "function global:prompt { }; & 'C:\\hc.exe' __resume 'C:\\state\\resume-2.json'",
+  ];
+  return child("t2", { keep: true, pid: 7, argv, foreground: { pid: 7, argv } });
+}
+
+test("resume looks again at a pane on Herdr's recovery line, and leaves it once Claude has started", async () => {
+  const w = world();
+  await gone(w);
+  w.rows.t2 = recovering();
+  w.ctx.sleep = async () => {
+    w.rows.t2 = child("t2", { status: CLAUDE, pid: 7 });
+  };
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(1);
+  expect(w.text()).toContain("t2 is running: there is nothing to resume.");
+  for (const verb of ["run", "kill", "rm"]) expect(w.ran(verb)).toHaveLength(0);
+});
+
+test("resume starts from the record when the pane ends before the second look", async () => {
+  const w = world();
+  await gone(w);
+  w.rows.t2 = recovering();
+  w.ctx.sleep = async () => {
+    delete w.rows.t2;
+  };
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
+  expect(w.ran("run")).toHaveLength(1);
+});
+
+test("resume clears a pane that is still on the recovery line after the second look", async () => {
+  const w = world();
+  await gone(w);
+  w.rows.t2 = recovering();
+  const waited: number[] = [];
+  w.ctx.sleep = async (ms) => {
+    waited.push(ms);
+  };
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
+  expect(waited).toContain(RECOVERY_LOOK_MS);
+  expect(w.ran("kill")).toHaveLength(1);
 });
 
 test("resume of a finished child removes it and runs, without a kill", async () => {

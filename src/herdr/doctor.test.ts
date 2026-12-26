@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TEST_HOST_VAR } from "../machine/host";
 import { writeResumeRecord } from "../testing/resume-record";
 import { tempDir } from "../testing/temp";
-import { herdrChecks } from "./doctor";
+import { configuredShellOf, herdrChecks, type WindowsResumeFacts } from "./doctor";
 import { defaultHcRunner, type HcRunner } from "./hc";
 
 test("doctor counts children and warns about a blocked independent session", () => {
@@ -92,7 +92,8 @@ function resumeRunner(version: string, terminal: Record<string, unknown>): HcRun
           ),
   });
 }
-const IN_PANE = { HC_TERMINAL_ID: "t1" };
+// The terminal tests are of Linux, whatever machine runs them; the Windows ones name it.
+const IN_PANE = { HC_TERMINAL_ID: "t1", [TEST_HOST_VAR]: JSON.stringify({ platform: "linux" }) };
 
 const KEPT_AND_ABLE =
   "Herdr: this terminal is kept, and its core (hc 0.1.23) can resume a Claude session.";
@@ -180,12 +181,112 @@ test("doctor does not say a session reports when its record's last report never 
   expect(check?.fix).toContain("sent again at the next session event");
 });
 
-test("doctor says what Windows lacks, not a promise", () => {
-  const win = { ...IN_PANE, [TEST_HOST_VAR]: JSON.stringify({ platform: "win32" }) };
-  expect(herdrChecks(resumeRunner("0.1.23", { keep: true }), win)[1]).toMatchObject({
-    info: true,
-    text: expect.stringContaining("does not come back after a restart on Windows"),
+const WIN = { ...IN_PANE, [TEST_HOST_VAR]: JSON.stringify({ platform: "win32" }) };
+
+const windows = (elevated = false, shell: string | null = null): WindowsResumeFacts => ({
+  elevated: () => elevated,
+  configuredShell: () => shell,
+});
+
+const windowsCheck = (facts: WindowsResumeFacts, version = "0.1.23") =>
+  herdrChecks(resumeRunner(version, { keep: true }), WIN, undefined, facts)[1];
+
+test("on Windows a kept terminal of a new enough core can resume, with a PowerShell shell or none named", () => {
+  for (const shell of [
+    null,
+    "powershell.exe",
+    "pwsh",
+    "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+  ])
+    expect(windowsCheck(windows(false, shell))).toEqual({ ok: true, text: KEPT_AND_ABLE });
+});
+
+test("doctor names what stops a resume on Windows: an elevated core, another shell, an old hc", () => {
+  expect(windowsCheck(windows(true))).toMatchObject({
+    warn: true,
+    text: "Herdr: Herdr's core runs as administrator, so a Claude session does not come back after a restart.",
+    fix: "Close Herdr, then start it from a window that is not run as administrator.",
   });
+  expect(windowsCheck(windows(false, "C:\\nu\\nu.exe"))).toMatchObject({
+    warn: true,
+    text: "Herdr: Herdr's shell is nu, and it resumes only in PowerShell, so a Claude session does not come back after a restart.",
+  });
+  expect(windowsCheck(windows(), "0.1.22")).toMatchObject({
+    warn: true,
+    fix: expect.stringContaining("hc update"),
+  });
+});
+
+test("doctor says so on Windows when the kit cannot ask about processes, so no report is sent", () => {
+  expect(windowsCheck({ ...windows(), startTimes: () => false })).toMatchObject({
+    warn: true,
+    text: "Herdr: the kit cannot ask Windows about processes (bun:ffi cannot load), so it cannot send Herdr its resume report, so a Claude session does not come back after a restart.",
+    fix: expect.stringContaining("herdr resume <terminal>"),
+  });
+  expect(windowsCheck({ ...windows(), startTimes: () => true })).toEqual({
+    ok: true,
+    text: KEPT_AND_ABLE,
+  });
+});
+
+test("on Windows a stopped core is said, and nothing else is asked of hc: a command could start it", () => {
+  const calls: string[] = [];
+  const stopped: HcRunner = (args) => {
+    calls.push(args.join(" "));
+    return args[0] === "--version"
+      ? { exitCode: 0, stdout: "hc 0.1.23", stderr: "" }
+      : { exitCode: 1, stdout: "", stderr: "no server" };
+  };
+  const outside = { [TEST_HOST_VAR]: JSON.stringify({ platform: "win32" }) };
+  expect(herdrChecks(stopped, outside).slice(1)).toEqual([
+    {
+      ok: true,
+      info: true,
+      text: "Herdr: the core is not running, so its kit children were not counted.",
+    },
+  ]);
+  expect(calls).toEqual(["--version", "server status --json"]);
+});
+
+// The fake `hc` is a shell script: Windows cannot run one as hc.exe.
+test.skipIf(process.platform === "win32")(
+  "with the real runner, doctor on Windows asks a running core for its children",
+  () => {
+    const dir = tempDir();
+    writeFileSync(
+      join(dir, "hc"),
+      `#!/bin/sh
+case "$1" in
+  --version) echo "hc 0.1.23";;
+  server) echo '{"core":{"id":"core","name":"local"},"version":"0.1.23"}';;
+  ls) echo '{"terminals":[]}';;
+esac
+`,
+    );
+    chmodSync(join(dir, "hc"), 0o755);
+    const old = process.env.PATH;
+    try {
+      process.env.PATH = dir;
+      const outside = { [TEST_HOST_VAR]: JSON.stringify({ platform: "win32" }) };
+      expect(herdrChecks(defaultHcRunner, outside)[1]?.text).toBe("Herdr: core core answers.");
+    } finally {
+      if (old === undefined) delete process.env.PATH;
+      else process.env.PATH = old;
+    }
+  },
+);
+
+test("the shell Herdr's config names is read from its config file, when there is one", () => {
+  const appData = tempDir();
+  expect(configuredShellOf(appData)).toBeNull();
+  mkdirSync(join(appData, "herdr-core"));
+  const file = join(appData, "herdr-core", "config.toml");
+  writeFileSync(file, 'notes = false\nshell = ["C:/nu/nu.exe", "-l"]\n');
+  expect(configuredShellOf(appData)).toBe("C:/nu/nu.exe");
+  for (const none of ["notes = false\n", "shell = []\n", "not = [toml\n"]) {
+    writeFileSync(file, none);
+    expect(configuredShellOf(appData)).toBeNull();
+  }
 });
 
 test("doctor says what it read, from hc alone, for a pane that is not kept", () => {

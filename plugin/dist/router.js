@@ -61,6 +61,7 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync
@@ -88,6 +89,8 @@ function isOwnerOnly(mode, platform = hostPlatform()) {
 }
 
 // src/setup/write.ts
+var RENAME_RETRY_MS = [10, 20, 40, 80, 160, 320];
+var RENAME_HELD = new Set(["EPERM", "EACCES", "EBUSY"]);
 function writeTemp(file, content, mode) {
   const dir = dirname(file);
   mkdirSync(dir, { recursive: true });
@@ -102,20 +105,61 @@ function writeTemp(file, content, mode) {
     }
     setFileMode(temp, mode);
   } catch (error) {
-    if (existsSync(temp))
-      unlinkSync(temp);
+    removeAfterFailure(temp);
     throw error;
   }
   return temp;
 }
-function atomicWrite(file, content, mode, beforeRename) {
+function removeAfterFailure(path) {
+  try {
+    rmSync(path, { force: true });
+  } catch {}
+}
+function renameWaits(platform = process.platform) {
+  return platform === "win32" ? RENAME_RETRY_MS : [];
+}
+function targetHeld(error) {
+  return RENAME_HELD.has(error.code ?? "");
+}
+function retryByTimer(write, settle, platform) {
+  const attempt = (waits) => {
+    try {
+      write();
+    } catch (error) {
+      const [wait, ...rest] = waits;
+      if (wait !== undefined && targetHeld(error))
+        setTimeout(attempt, wait, rest);
+      else
+        settle({ error });
+      return;
+    }
+    settle();
+  };
+  attempt(renameWaits(platform));
+}
+function renameOver(from, to, facts, beforeRename) {
+  const rename = facts.rename ?? renameSync;
+  const waits = facts.retry === false ? [] : renameWaits(facts.platform);
+  for (const wait of waits) {
+    try {
+      beforeRename?.();
+      rename(from, to);
+      return;
+    } catch (error) {
+      if (!targetHeld(error))
+        throw error;
+      Bun.sleepSync(wait);
+    }
+  }
+  beforeRename?.();
+  rename(from, to);
+}
+function atomicWrite(file, content, mode, beforeRename, facts = {}) {
   const temp = writeTemp(file, content, mode);
   try {
-    beforeRename?.();
-    renameSync(temp, file);
+    renameOver(temp, file, facts, beforeRename);
   } catch (error) {
-    if (existsSync(temp))
-      unlinkSync(temp);
+    removeAfterFailure(temp);
     throw error;
   }
 }
@@ -7795,7 +7839,7 @@ function recordsEndedBy(answerModel, headers, limits) {
 }
 
 // src/gateway/listen.ts
-import { mkdtempSync, rmSync } from "fs";
+import { mkdtempSync, rmSync as rmSync2 } from "fs";
 import net from "net";
 import { tmpdir } from "os";
 import { join as join3 } from "path";
@@ -7820,12 +7864,12 @@ function innerSocketPath(env, pid) {
   const runtime = env.RUNTIME_DIRECTORY?.split(":")[0];
   if (runtime) {
     const path = join3(runtime, `router-${pid}.sock`);
-    rmSync(path, { force: true });
-    return { cleanup: () => rmSync(path, { force: true }), path };
+    rmSync2(path, { force: true });
+    return { cleanup: () => rmSync2(path, { force: true }), path };
   }
   const dir = mkdtempSync(join3(tmpdir(), "cc-smart-dev-kit-router-"));
   return {
-    cleanup: () => rmSync(dir, { force: true, recursive: true }),
+    cleanup: () => rmSync2(dir, { force: true, recursive: true }),
     path: join3(dir, "router.sock")
   };
 }
@@ -8780,19 +8824,19 @@ function stateWriter(deps, what, save) {
       return;
     queued = true;
     const task = new Promise((resolve) => {
-      setTimeout(() => {
+      const settle = (failed) => {
         queued = false;
-        try {
-          save();
+        if (failed === undefined)
           lastError = "";
-        } catch (error) {
-          const message = messageOf(error);
+        else {
+          const message = messageOf(failed.error);
           if (message !== lastError)
             deps.log(`ERROR cannot write ${what}: ${message}`);
           lastError = message;
         }
         resolve();
-      }, 0);
+      };
+      setTimeout(() => retryByTimer(save, settle, deps.platform), 0);
     });
     deps.background?.(task);
   };
@@ -10309,16 +10353,16 @@ function createRouter(deps) {
     return outcome.response;
   };
 }
+function writeStateFile(file, text, facts) {
+  mkdirSync4(dirname3(file), { mode: 448, recursive: true });
+  atomicWrite(file, text, 384, undefined, { ...facts, retry: false });
+}
 async function startRouter(paths, env = process.env) {
   const log = (line) => console.log(line);
   const configPath = paths.gatewayConfigFile;
   const statePath = paths.gatewayStateFile;
   const source = watchConfig(configPath, log);
   const configPort = source.get().port;
-  const writeState = (file, text) => {
-    mkdirSync4(dirname3(file), { mode: 448, recursive: true });
-    atomicWrite(file, text, 384);
-  };
   const readState = (file) => {
     try {
       return readFileSync3(file, "utf8");
@@ -10345,8 +10389,8 @@ async function startRouter(paths, env = process.env) {
     log,
     now: () => Date.now(),
     port,
-    saveSafetyChecks: (text) => writeState(paths.safetyChecksFile, text),
-    saveState: (text) => writeState(statePath, text),
+    saveSafetyChecks: (text) => writeStateFile(paths.safetyChecksFile, text),
+    saveState: (text) => writeStateFile(statePath, text),
     shutdown: shutdown.signal
   });
   const fd = inheritedListenFd(env, process.pid);

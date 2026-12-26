@@ -17,6 +17,7 @@ import {
   RESUME_PROMPT_ENV,
   RESUME_TURN_ENV,
   readResumeRecord,
+  resumeArgv,
   resumeLockFolder,
   resumeRecordPath,
 } from "../herdr/resume";
@@ -30,6 +31,7 @@ import { GUARD_BUDGET_ENV } from "./budget";
 import {
   ENV_FILE_LINES,
   HERDR_RESUME_HOOK_TIMEOUT_MS,
+  machineFacts,
   type PsRunner,
   type ResumeFacts,
   type TerminalProbe,
@@ -188,7 +190,6 @@ describe("when it stays silent: nothing is sent and nothing is kept", () => {
     ],
     ["no terminal id", { env: { HC_TERMINAL_ID: undefined } }],
     ["a session nobody watches (claude -p)", { env: { CLAUDE_CODE_SESSION_ATTENDED: "0" } }],
-    ["Windows", { platform: "win32" as const }],
     ["a session record that is not interactive", { session: { kind: "sdk-cli" } }],
     ["a session record with no kind", { session: { kind: undefined } }],
     ["a process with no terminal", { terminal: null }],
@@ -1216,6 +1217,93 @@ describe("the model of a lead cut in its first turn", () => {
   });
 });
 
+describe("a turn cut off goes on once (Windows, where the sign-in task starts the core)", () => {
+  /** The command of a session that comes back and waits: no `--settings`, so no continue variables. */
+  const IDLE = ["claude", "--resume", SESSION];
+  async function started() {
+    const w = world({ platform: "win32" });
+    await w.run("SessionStart", { source: "startup" });
+    return { w, startup: w.sent[0]?.bytes };
+  }
+  const restart = (w: World) => w.run("SessionStart", { source: "resume" });
+
+  test("after two resumes with no Stop between them the command carries no continue variables", async () => {
+    const { w, startup } = await started();
+    await w.run("UserPromptSubmit");
+    await restart(w);
+    expect(w.sent.at(-1)?.bytes).toBe(report(IDLE, w.repo));
+    await restart(w);
+    expect(w.sent.at(-1)?.bytes).toBe(report(IDLE, w.repo));
+    expect(w.record()).toMatchObject({ continued: true, reported: "idle" });
+    // A turn that finishes is the session's own again: the command goes back to the normal one.
+    await w.run("Stop");
+    expect(w.sent.at(-1)?.bytes).toBe(startup);
+    expect(w.record()?.continued).toBeUndefined();
+  });
+
+  test("background work that was running at a restart sends no background note a second time", async () => {
+    const { w } = await started();
+    await w.run("SubagentStart", { agent_id: "a1" });
+    await restart(w);
+    expect(w.sent.at(-1)?.bytes).toBe(report(IDLE, w.repo));
+  });
+
+  test("a compaction in the middle of the turn keeps it running", async () => {
+    const { w } = await started();
+    await w.run("UserPromptSubmit");
+    await w.run("SessionStart", { source: "compact" });
+    await restart(w);
+    expect(w.sent.at(-1)?.bytes).toBe(report(IDLE, w.repo));
+  });
+
+  test("a session that was idle keeps the turn note: nothing was continued", async () => {
+    const { w, startup } = await started();
+    await w.run("UserPromptSubmit");
+    await w.run("Stop");
+    await restart(w);
+    expect(w.sent.at(-1)?.bytes).toBe(startup);
+  });
+
+  test("a teammate's Stop does not clear the mark", async () => {
+    const { w } = await started();
+    await w.run("UserPromptSubmit");
+    await restart(w);
+    await w.run("Stop", { agent_id: "a1" });
+    expect(w.record()?.continued).toBe(true);
+  });
+
+  test("a new prompt ends the mark, so that turn is continued once itself; the kit's notes keep it", async () => {
+    const { w, startup } = await started();
+    await w.run("UserPromptSubmit");
+    await restart(w);
+    // The turn Claude Code continues by itself, and prompts that name no new turn of the session.
+    for (const input of [
+      { prompt: RESUME_NOTE },
+      { prompt: `Resumed. ${BACKGROUND_NOTE}` },
+      { prompt: "" },
+      {},
+      { prompt: "look at the log", agent_id: "a1" },
+      { prompt: "<task-notification>\nthe build ended" },
+    ]) {
+      await w.run("UserPromptSubmit", input);
+      expect(w.record()?.continued).toBe(true);
+    }
+    await w.run("UserPromptSubmit", { prompt: "now write the docs" });
+    expect(w.record()?.continued).toBeUndefined();
+    expect(w.sent.at(-1)?.bytes).toBe(startup);
+  });
+
+  test("Linux keeps the command it always had, and records no turn", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    await w.run("UserPromptSubmit");
+    await restart(w);
+    expect(w.sent.at(-1)?.bytes).toBe(report(RESUME_ARGV, w.repo));
+    expect(w.record()).not.toHaveProperty("turn");
+    expect(w.record()).not.toHaveProperty("continued");
+  });
+});
+
 describe("a report that did not reach hc", () => {
   test("is sent again at the next event, while the agents still run", async () => {
     const w = world();
@@ -1789,5 +1877,55 @@ describe("the hook's time", () => {
       .map((hook) => (hook.timeout ?? 0) * 1000);
     expect(timeouts).toHaveLength(herdrResumeSpec().events.length);
     expect(timeouts.every((one) => one === HERDR_RESUME_HOOK_TIMEOUT_MS)).toBe(true);
+  });
+});
+
+describe("on Windows", () => {
+  test("a session start reports claude itself, with the resume variables in its settings", async () => {
+    const w = world({ platform: "win32" });
+    expect(await w.run("SessionStart", { source: "startup" })).toEqual({});
+    const argv = resumeArgv("win32", SESSION, null, {
+      background: false,
+      mode: null,
+      model: null,
+    });
+    expect(argv[0]).toBe("claude");
+    expect(w.sent.map((one) => one.bytes)).toEqual([report(argv, w.repo)]);
+  });
+
+  test("a console that does not take the report is a failed send, sent again at the next event", async () => {
+    const w = world({ platform: "win32" });
+    w.failures.left = 1;
+    expect(await w.run("SessionStart", { source: "startup" })).toMatchObject({
+      exitCode: 0,
+      stderr: expect.stringContaining("the resume report cannot be sent"),
+    });
+    expect(w.record()?.reported).toBeNull();
+    expect(await w.run("UserPromptSubmit")).toEqual({});
+    expect(w.sent).toHaveLength(1);
+  });
+
+  test("the machine writes to the console of Claude's process, and a false answer is a failure", () => {
+    const written: [number, string][] = [];
+    let answer = true;
+    const facts = machineFacts("win32", (pid, text) => {
+      written.push([pid, text]);
+      return answer;
+    });
+    expect(facts.terminalOf(4242)).toBe("4242");
+    facts.send("4242", "frame");
+    expect(written).toEqual([[4242, "frame"]]);
+    answer = false;
+    expect(() => facts.send("4242", "frame")).toThrow("the session's console did not take it");
+  });
+
+  test("Linux and macOS write to the terminal device, never to a console", () => {
+    const never = () => {
+      throw new Error("no console write off Windows");
+    };
+    const file = join(tempDir("device"), "pty");
+    writeFileSync(file, "");
+    machineFacts("linux", never).send(file, "frame");
+    expect(readFileSync(file, "utf8")).toBe("frame");
   });
 });

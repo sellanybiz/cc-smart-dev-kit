@@ -4,7 +4,9 @@ import { TerminalSchema } from "./hc";
 import {
   holdsClaudeSession,
   holdsSession,
+  isLiveClaude,
   leftShell,
+  maybeRecovering,
   notRunningCounts,
   paneIs,
   paneLife,
@@ -205,4 +207,88 @@ test("a kept pane in Herdr's own recovery step holds its session, so no lead tak
       terminal({ pid: 77, argv: LOGIN, foreground: { name: "zsh", argv: recovery } }),
     ),
   ).toBe(false);
+});
+
+test("claude.exe is Claude, by the name hc gives it or by its Windows path", () => {
+  const running = (foreground: Record<string, unknown>) =>
+    paneLife(terminal({ keep: true, pid: 77, foreground }));
+  expect(running({ name: "claude.exe", argv: ["claude.exe"] })).toBe("claude");
+  expect(running({ argv: ["C:\\Users\\a b\\.local\\bin\\claude.exe", "--resume", "x"] })).toBe(
+    "claude",
+  );
+  // A Windows start runs claude as the terminal's own program, before hc has read the foreground.
+  expect(
+    paneLife(terminal({ keep: true, pid: 77, argv: ["C:\\bin\\claude.exe"], foreground: null })),
+  ).toBe("claude");
+});
+
+test("on Windows hc's resume helper in front is a launch step, and PowerShell at its prompt is a shell", () => {
+  const prompt = ["powershell.exe", "-NoExit", "-Command", "function global:prompt { }"];
+  const at = (foreground: Record<string, unknown>) =>
+    terminal({ keep: true, pid: 6052, argv: prompt, foreground });
+  const resumed = at({
+    name: "hc.exe",
+    argv: ["C:\\hc.exe", "__resume", "C:\\state\\resume-3.json", "--first"],
+    pid: 9112,
+  });
+  expect(paneLife(resumed)).toBe("claude");
+  expect(holdsClaudeSession(resumed)).toBe(true);
+  expect(paneLife(at({ name: "powershell.exe", argv: prompt, pid: 6052 }))).toBe("shell");
+});
+
+test("Claude's status left on a PowerShell prompt, after Claude was killed, is no running Claude", () => {
+  const prompt = ["powershell.exe", "-NoExit", "-Command", "function global:prompt { }"];
+  const left = { app: "claude-code", state: "idle" };
+  for (const argv of [prompt, ["C:\\Program Files\\PowerShell\\7\\pwsh.exe"]]) {
+    const at = terminal({
+      keep: true,
+      pid: 6052,
+      argv,
+      status: left,
+      foreground: { argv, pid: 6052 },
+    });
+    expect(isLiveClaude(at)).toBe(false);
+    expect(paneLife(at)).toBe("shell");
+    expect(leftShell(at)).toBe(true);
+    expect(holdsClaudeSession(at)).toBe(false);
+  }
+  // A pane Herdr does not keep takes no text either.
+  const lead = terminal({ pid: 7, status: left, foreground: { name: "pwsh.exe", pid: 7 } });
+  expect(isLiveClaude(lead)).toBe(false);
+});
+
+test("Claude's status counts while another process than the PowerShell at the root is in front", () => {
+  const left = { app: "claude-code", state: "working" };
+  const running = (foreground: Record<string, unknown>) =>
+    isLiveClaude(terminal({ keep: true, pid: 6052, status: left, foreground }));
+  // Claude started from the prompt: its tool runs in front, under another pid.
+  expect(running({ argv: ["powershell.exe", "-Command", "ls"], pid: 9112 })).toBe(true);
+  // A program that is no PowerShell, as the terminal's own process.
+  expect(running({ argv: ["node", "cli.js"], pid: 6052 })).toBe(true);
+  // No foreground read: the status is all there is.
+  expect(isLiveClaude(terminal({ pid: 6052, status: left }))).toBe(true);
+});
+
+test("hc's Windows recovery line is a launch without -NoExit, and with it a shell worth a second look", () => {
+  const line = "function global:prompt { }; & 'C:\\hc.exe' __resume 'C:\\state\\resume-3.json'";
+  const at = (argv: string[]) =>
+    terminal({
+      keep: true,
+      pid: 9112,
+      argv: ["powershell.exe"],
+      foreground: { name: "powershell.exe", argv, pid: 9112 },
+    });
+  // The first form ends with its program: it is never a prompt that was left behind.
+  const first = at(["powershell.exe", "-Command", `${line} --first; exit $LASTEXITCODE`]);
+  expect(paneLife(first)).toBe("claude");
+  expect(leftShell(first)).toBe(false);
+  expect(maybeRecovering(first)).toBe(false);
+  const later = at(["powershell.exe", "-NoExit", "-Command", line]);
+  expect(paneLife(later)).toBe("shell");
+  expect(maybeRecovering(later)).toBe(true);
+  // A plain prompt is no recovery.
+  expect(maybeRecovering(at(["powershell.exe", "-NoExit", "-Command", "function f { }"]))).toBe(
+    false,
+  );
+  expect(maybeRecovering(null)).toBe(false);
 });

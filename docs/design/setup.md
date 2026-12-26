@@ -28,7 +28,9 @@ The guarantees:
      backup comes first;
   3. write a temp file and fsync it;
   4. compare the file with the text read earlier;
-  5. rename the temp file over it. A reader never sees half a file.
+  5. rename the temp file over it. A reader never sees half a file. Windows refuses a
+     rename while another program holds the file: it is tried again for a bounded time,
+     with the compare of step 4 before every try, since that program may change the file.
 
   A cheap compare also runs before the backup, so a file that changed already gets no
   backup. A backup from a failed try is removed, unless it became the baseline.
@@ -44,7 +46,7 @@ The guarantees:
 - **A lock** against two runs at once. It holds the pid, that process's start time and
   the host name. It is stale only when the pid is dead, or alive with a different start
   time (the pid was reused). When the holder cannot be judged, it is stale after 10
-  minutes: neither `/proc` nor `ps` gives the start time, the lock was written on
+  minutes: nothing gives the start time (`/proc`, `ps`, or Windows itself), the lock was written on
   another host (a home folder shared between machines), or the lock cannot be read.
   Otherwise a live holder is never taken over, and there is no refresh timer. A run
   that removes a stale lock first takes a claim file, `lock.takeover` (O_EXCL), so it
@@ -125,6 +127,16 @@ in that worktree's. So a plan approved in plan mode from the main checkout of a 
 keeps its main folder for the person lands there, and the `plan-task` skill copies it into the worktree and removes the original. A home-root project
 or a Windows path with a backslash may fall back to the config folder's `plans` directory, and
 is [still to prove](../claude-code-contract.md#relied-on-not-proved-yet).
+
+## The sign-in task
+
+On Windows, setup asks once whether sessions come back at sign-in (`src/signin/setup-step.ts`). Yes is
+the default, and `--yes` takes it: the one offered setting with that default, by the owner's decision.
+The answer is a file, `<stateDir>/signin/answer`, so setup never asks again. With no terminal nothing is
+asked or changed, and the report names `signin on`. After a yes, a later setup registers the task again
+only when this version writes another definition; a task deleted by hand is not made again, and
+`doctor` and `signin status` say so. `restore` removes the task in its first stage, with every file sign-in kept. What the task
+does: [Sessions and worktrees](sessions.md) § Everything back at sign-in (Windows).
 
 ## The task system (D75)
 

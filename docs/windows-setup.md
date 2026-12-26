@@ -18,6 +18,7 @@ Windows yet.
 | The hooks | Need Git Bash (`doctor` checks it). The hook launch path itself is the hook work in `claude-code-contract.md`. |
 | The portal | Opens the person's browser with `cmd.exe /c start "" <url>`. |
 | `sessions` | Lists sessions. `--open` brings sessions back in a **Windows Terminal** window each (`wt.exe`), else it says what to do by hand. Old saved tabs are left alone. |
+| Everything back at sign-in | `signin on` registers the Scheduled Task `cc-smart-dev-kit-signin`: Herdr's sessions and the plain Claude sessions come back by themselves after a restart. `setup` asks once. See [Sessions and worktrees](design/sessions.md) § Everything back at sign-in (Windows). |
 | `worktrees` | The scan and the removal are already Windows-aware (a PowerShell process scan, `hostPath`, move-before-delete). |
 | The gateway service | A per-user **Scheduled Task**, `cc-smart-dev-kit-router`, instead of the systemd units: `gateway setup` writes its definition and registers it, `doctor` reads its state, `restore` stops and removes it. No socket activation and no journal (`windows-gateway.md`). |
 | The heavy-job queue | As many heavy runs at once as `job set max` allows (default 1). A named-file run bypasses the queue; no CPU or memory limits, no priority settings. See [Windows jobs](windows-jobs.md). |
@@ -93,7 +94,9 @@ Things the `.cmd` has to do differently, and why:
   `%BUN_INSTALL%\bin\bun.exe`, then `bun.exe` on `PATH`.
 - **The plugin lookup** prints the folder into a file in `%TEMP%` and `set /p` reads it back.
   A `for /f` over a command whose program path holds spaces (`C:\Program Files\…`) is the
-  classic `cmd` quoting trap; a temp file has no such trap.
+  classic `cmd` quoting trap; a temp file has no such trap. bun writes it as UTF-8 and `set /p`
+  reads in the console's code page, so the script switches the page to UTF-8 (`chcp 65001`) for
+  that line and puts it back: a home folder with a letter outside ASCII would read as missing.
 - **The one-liner carries no double quote** (the whole script passes it as one double-quoted
   `cmd` argument), and no `%` (which `cmd` would read as a variable). Both are checked by a
   test.
@@ -198,12 +201,14 @@ The gateway and the heavy-job queue have Windows answers of their own (`windows-
   no `xdg-open` on Windows. One home for that rule (`src/machine/open-url.ts`), used by the
   portal and by `sessions` alike.
 - **`sessions --open`** brings sessions back in a **Windows Terminal** window each:
-  `wt.exe -d <main checkout> cmd /k "claude --resume <id>"`. `cmd /k` keeps the window open
-  after Claude exits. With no Windows Terminal it prints each resume command instead.
-- **A clean shutdown**: Windows' own shutdown log (`wevtutil qe System`) is not read. The sign
-  every platform uses is the time one — several sessions that closed in the same moment before
-  the machine started were closed by the shutdown. One session alone still cannot be told from
-  one closed with `/exit`, on Windows too.
+  `wt.exe -d <main checkout> cmd /k "claude --resume <id>"`, with the session's own mode and route
+  added, each `;` escaped. `cmd /k` keeps the window open after Claude exits. With no Windows Terminal
+  it prints each resume command instead.
+- **A clean shutdown**: the session's own end hook asks Windows whether it is shutting down, and the
+  open-session record keeps the answer (`docs/design/sessions.md` § Which plain sessions are open).
+  So one session alone is told from one closed with `/exit` or with the X. A session with no record
+  (older than the hook) is judged by times, as before: several sessions that closed in the same
+  moment before the machine started were closed by the shutdown.
 - **`worktrees`** already branches for Windows where it matters: the process scan goes through
   PowerShell, `hostPath()` converts drive-letter paths, and a worktree is **moved** before it is
   deleted, because a folder a program still uses cannot be renamed on Windows — so the move
@@ -218,7 +223,7 @@ The gateway and the heavy-job queue have Windows answers of their own (`windows-
 
 ## The owner's checklist: run these on a real Windows PC
 
-Native Windows (not WSL), Windows 10 or 11, with **Git for Windows** installed. Run the six in
+Native Windows (not WSL), Windows 10 or 11, with **Git for Windows** installed. Run them in
 order, in PowerShell 5.1 (the one Windows ships) or `pwsh`; the exact commands are there so
 nothing has to be worked out on the machine. Each says what it must show. `<owner>` is the
 repository's publisher, as in `README.md` § Install.
@@ -279,6 +284,29 @@ task; Task Scheduler no longer lists it.
 Shows: the default browser opens the portal at `http://127.0.0.1:<port>`; the pages load with no
 console errors; Ctrl+C in the console ends it, and `echo $LASTEXITCODE` (PowerShell) or
 `echo %ERRORLEVEL%` (cmd) right after is **130**.
+
+**6. Everything back after a restart.** Save your other work first: this step switches the PC off.
+
+```powershell
+$kit = "$env:USERPROFILE\.local\bin\cc-smart-dev-kit.cmd"
+& $kit signin on
+& $kit signin status
+```
+
+Shows: `Signin is on: task cc-smart-dev-kit-signin`. Now open three sessions and give each one short
+prompt: one in a Herdr terminal and two in plain terminals. In one plain session ask for a command that
+takes long, such as `sleep 600`, and leave it running. `& $kit signin run --dry-run` must name the two
+plain ones. Then do these one at a time, and sign in after each:
+
+1. **Restart** from the Start menu.
+2. **Hold the power button** until the PC is off, and start it again.
+3. **Shut down**, and start the PC hours later.
+
+Shows, within about two minutes of each sign-in and with nothing typed: Herdr's session is back in its
+terminal; one Windows Terminal window holds the two plain sessions, a tab each; the cut-off one went on
+by itself the first time, and waits for you the next time when it never finished; no session runs twice;
+no other window flashes. `& $kit signin status` lists what came back and names anything that did not.
+Then close one plain session with `/exit` and restart: it must stay closed. `& $kit signin off` ends it.
 
 **The other live checks, one line each** — their detail is in the page named, and none of them
 blocks 1.0.0 on Windows: Chrome through the Playwright extension (`browser setup`, `browser

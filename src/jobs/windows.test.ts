@@ -1,19 +1,20 @@
 /**
- * The Windows side of the queue (`windows.ts`): a process's start time through PowerShell
- * (one call per check, `win:<ticks>`), the fail-safe that keeps a holder nobody can judge,
- * the platform-aware reader the lease store uses, and ending a job's process tree with
- * `taskkill`. No test starts PowerShell, `taskkill` or a real Windows process: the facts
+ * The Windows side of the queue (`windows.ts`): a process's start time from kernel32, with
+ * PowerShell when that gives none (`win:<ticks>`), the fail-safe that keeps a holder nobody
+ * can judge, the platform-aware reader the lease store uses, and ending a job's process tree
+ * with `taskkill`. No test starts PowerShell, `taskkill` or a real Windows process: the facts
  * are fakes, and the only real children are `sleep`s on this machine.
  */
 import { describe, expect, spyOn, test } from "bun:test";
 import { hostname } from "node:os";
-import { processStartTime } from "../setup/lock";
+import { refusedProgram, startTicks } from "../machine/windows-process";
+import { holderIsGone, processStartTime, WINDOWS_START_PREFIX } from "../setup/lock";
 import {
   endJobTree,
   leaseHolder,
   processIsGone,
+  realWindowsFacts,
   startTimeReader,
-  WINDOWS_START_PREFIX,
   type WindowsFacts,
   windowsStartTicks,
   windowsStartTime,
@@ -120,6 +121,62 @@ describe("a process's start time on Windows", () => {
       expect(windowsStartTime(4242, like, windows)).toBe(like);
     }
     expect(asked).toEqual([]); // and no PowerShell call is wasted on it
+  });
+});
+
+describe("kernel32 answers first", () => {
+  test("its number is the lease's value, and PowerShell is not asked", () => {
+    const { windows, asked } = facts({ 4242: "1000" });
+    const native = { ...windows, startTicks: () => "134426892523052508" };
+    expect(windowsStartTime(4242, undefined, native)).toBe(
+      `${WINDOWS_START_PREFIX}134426892523052508`,
+    );
+    expect(asked).toEqual([]);
+  });
+
+  test("no answer from it asks PowerShell, as before", () => {
+    const { windows, asked } = facts({ 4242: "1000" });
+    const native = { ...windows, startTicks: () => null };
+    expect(windowsStartTime(4242, undefined, native)).toBe(`${WINDOWS_START_PREFIX}1000`);
+    expect(asked).toEqual([START_TIME_SCRIPT(4242)]);
+  });
+
+  test("the real facts hold the kernel32 reader", () => {
+    expect(realWindowsFacts.startTicks).toBe(startTicks);
+  });
+});
+
+describe("a pid Windows will not open", () => {
+  const recorded = `${WINDOWS_START_PREFIX}1000`;
+  /** PowerShell gives no answer for a process that does not open either. */
+  const refusing = (program: string) => {
+    const { windows, asked } = facts(null);
+    return { windows: { ...windows, refusedProgram: () => program }, asked };
+  };
+
+  test("another program took it: no start, and PowerShell is not asked", () => {
+    for (const program of ["System", "svchost.exe", "node.exe"]) {
+      const { windows, asked } = refusing(program);
+      expect(windowsStartTime(4, recorded, windows)).toBeNull();
+      expect(asked).toEqual([]);
+    }
+  });
+
+  test("a bun may be the job runner: the holder stays", () => {
+    for (const program of ["bun.exe", "Bun.EXE"]) {
+      expect(windowsStartTime(4, recorded, refusing(program).windows)).toBe(recorded);
+    }
+  });
+
+  test("its lease is dead only once the heartbeat stopped", () => {
+    const reader = startTimeReader("win32", refusing("System").windows);
+    const holder = { pid: process.pid, host: hostname(), startTime: recorded, pidns: null };
+    expect(holderIsGone(holder, Date.now(), 30_000, reader)).toBe(false);
+    expect(holderIsGone(holder, Date.now() - 31_000, 30_000, reader)).toBe(true);
+  });
+
+  test("the real facts ask the kernel32 snapshot", () => {
+    expect(realWindowsFacts.refusedProgram).toBe(refusedProgram);
   });
 });
 

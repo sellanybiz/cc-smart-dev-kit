@@ -49,6 +49,10 @@ root, or writes a trust rule. How it writes: `setup-and-managed-files.md`. How i
   terminal; a "no" is a file in the state folder (`statusline-declined`) that stops the question;
   a flag turns it on without asking; with no terminal nothing is asked or changed, and
   `--dry-run` says so. Its keys are owned keys.
+- **One offered setting has yes as the default: the sign-in task** (`src/signin/setup-step.ts`,
+  Windows only; the owner decided it). Asked once; the answer is a file in the state folder
+  (`signin/answer`); `--yes` takes the yes; with no terminal nothing is asked or changed;
+  `signin on` and `signin off` change the answer, and `restore` removes the task and forgets it.
 - **The retry watchdog is on by default** (D56, `src/setup/retry-watchdog.ts`): setup writes its
   three owned keys without a question, with or without a terminal and with `--yes`, unless a "no"
   is on file (`retry-watchdog-declined`) or a key of the person's own is in the settings;

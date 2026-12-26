@@ -6,6 +6,7 @@ import { VERSION } from "../build-info";
 import { COMMAND } from "../build-info/names";
 import { cliPaths } from "../cli/paths";
 import { createOut } from "../cli/ui/out";
+import { TEST_HOST_VAR } from "../machine/host";
 import { withLock } from "../setup/lock";
 import { taskContext } from "../tasks/context";
 import { createTaskOps } from "../tasks/ops";
@@ -22,14 +23,13 @@ import { briefPath } from "./brief";
 import {
   type HerdrContext,
   LAUNCH_POLL_MS,
-  LOGIN_SHELL_SCRIPT,
-  loginShellArgv,
   runHerdr,
   SEND_STATES,
   WaitBarrier,
   WORKTREE_BIND_WAIT_MS,
 } from "./command";
 import type { HcRunner } from "./hc";
+import { LOGIN_SHELL_SCRIPT, loginShellArgv } from "./launch-argv";
 import { launchedHere, launchRecordsFolder } from "./launch-record";
 import { PLAN_POLL_MS, type PrState } from "./plans";
 import { readResumeRecord } from "./resume";
@@ -152,7 +152,8 @@ function world() {
   const ctx: HerdrContext = {
     paths,
     cwd: dir,
-    env: { ...cleanGitEnv(), HOME: dir },
+    // The whole-command tests are of the Linux form, whatever machine runs them.
+    env: { ...cleanGitEnv(), HOME: dir, [TEST_HOST_VAR]: JSON.stringify({ platform: "linux" }) },
     nowMs: 123,
     now: () => time,
     sleep: async (ms) => {

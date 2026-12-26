@@ -1,4 +1,6 @@
 // @bun
+var __require = import.meta.require;
+
 // src/build-info/names.ts
 var MARKETPLACE = "cc-smart-dev-kit";
 var PLUGIN = "cc-smart-dev-kit";
@@ -176,6 +178,111 @@ function startTimeFromStat(stat) {
   return field !== undefined && /^\d+$/.test(field) ? field : null;
 }
 
+// src/machine/windows-ffi.ts
+function windowsLibrary(platform, bind) {
+  let loaded;
+  return () => {
+    if (loaded === undefined) {
+      try {
+        loaded = platform === "win32" ? bind(__require("bun:ffi")) : null;
+      } catch {
+        loaded = null;
+      }
+    }
+    return loaded;
+  };
+}
+
+// src/machine/windows-process.ts
+function bindKernel32({ dlopen }) {
+  return dlopen("kernel32.dll", {
+    OpenProcess: { args: ["u32", "i32", "u32"], returns: "i64" },
+    GetExitCodeProcess: { args: ["i64", "ptr"], returns: "i32" },
+    GetProcessTimes: { args: ["i64", "ptr", "ptr", "ptr", "ptr"], returns: "i32" },
+    CloseHandle: { args: ["i64"], returns: "i32" },
+    CreateToolhelp32Snapshot: { args: ["u32", "u32"], returns: "i64" },
+    Process32FirstW: { args: ["i64", "ptr"], returns: "i32" },
+    Process32NextW: { args: ["i64", "ptr"], returns: "i32" },
+    FreeConsole: { args: [], returns: "i32" },
+    AttachConsole: { args: ["u32"], returns: "i32" },
+    CreateFileW: { args: ["ptr", "u32", "u32", "ptr", "u32", "u32", "i64"], returns: "i64" },
+    GetConsoleMode: { args: ["i64", "ptr"], returns: "i32" },
+    SetConsoleMode: { args: ["i64", "u32"], returns: "i32" },
+    WriteConsoleW: { args: ["i64", "ptr", "u32", "ptr", "ptr"], returns: "i32" }
+  }).symbols;
+}
+var realKernel32 = windowsLibrary(process.platform, bindKernel32);
+var NO_HANDLE = 0n;
+var INVALID_HANDLE = -1n;
+var PROCESS_QUERY_LIMITED_INFORMATION = 4096;
+var STILL_ACTIVE = 259;
+var TH32CS_SNAPPROCESS = 2;
+var ENTRY_BYTES = 568;
+var ENTRY_PID = 8;
+var ENTRY_PARENT_PID = 32;
+var ENTRY_NAME = 44;
+var ENTRY_NAME_BYTES = 520;
+function startTicks(pid, load = realKernel32) {
+  const kernel = load();
+  if (kernel === null)
+    return null;
+  try {
+    const handle = kernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if (handle === NO_HANDLE)
+      return null;
+    try {
+      const code = new Uint32Array(1);
+      if (!kernel.GetExitCodeProcess(handle, code) || code[0] !== STILL_ACTIVE)
+        return null;
+      const created = new BigUint64Array(1);
+      const unread = new BigUint64Array(1);
+      if (!kernel.GetProcessTimes(handle, created, unread, unread, unread))
+        return null;
+      return String(created[0]);
+    } finally {
+      kernel.CloseHandle(handle);
+    }
+  } catch {
+    return null;
+  }
+}
+function refusedProgram(pid, load = realKernel32) {
+  const kernel = load();
+  if (kernel === null)
+    return null;
+  try {
+    const handle = kernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if (handle !== NO_HANDLE) {
+      kernel.CloseHandle(handle);
+      return null;
+    }
+    return snapshotProcesses(kernel)?.get(pid)?.program ?? null;
+  } catch {
+    return null;
+  }
+}
+function snapshotProcesses(kernel) {
+  const snapshot = kernel.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snapshot === INVALID_HANDLE)
+    return null;
+  try {
+    const bytes = new Uint8Array(ENTRY_BYTES);
+    const entry = new DataView(bytes.buffer);
+    entry.setUint32(0, ENTRY_BYTES, true);
+    const name = Buffer.from(bytes.buffer, ENTRY_NAME, ENTRY_NAME_BYTES);
+    const listed = new Map;
+    for (let more = kernel.Process32FirstW(snapshot, bytes);more; more = kernel.Process32NextW(snapshot, bytes)) {
+      listed.set(entry.getUint32(ENTRY_PID, true), {
+        parent: entry.getUint32(ENTRY_PARENT_PID, true),
+        program: name.toString("utf16le").split("\x00", 1)[0] ?? ""
+      });
+    }
+    return listed.size === 0 ? null : listed;
+  } finally {
+    kernel.CloseHandle(snapshot);
+  }
+}
+
 // src/setup/file-mode.ts
 import { chmodSync, fchmodSync } from "fs";
 function failureIsFatal(platform) {
@@ -195,6 +302,7 @@ function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
 
 // src/setup/lock.ts
 var FALLBACK_STALE_MS = 10 * 60 * 1000;
+var WINDOWS_START_PREFIX = "win:";
 function procStartTime(pid) {
   const stat = readProcFile(pid, "stat");
   return stat === null ? null : startTimeFromStat(stat);
@@ -215,7 +323,12 @@ function psStartTime(pid) {
     return null;
   }
 }
-function processStartTime(pid, like) {
+function processStartTime(pid, like, ticksOf = startTicks) {
+  if (like === undefined || like.startsWith(WINDOWS_START_PREFIX)) {
+    const ticks = ticksOf(pid);
+    if (ticks !== null)
+      return `${WINDOWS_START_PREFIX}${ticks}`;
+  }
   if (like === undefined || like.startsWith("proc:")) {
     const proc = procStartTime(pid);
     if (proc !== null)
@@ -249,11 +362,14 @@ import {
   readlinkSync as readlinkSync2,
   realpathSync,
   renameSync,
+  rmSync,
   statSync as statSync2,
   unlinkSync as unlinkSync2,
   writeFileSync
 } from "fs";
 import { basename, dirname as dirname2, join as join3, resolve as resolve2 } from "path";
+var RENAME_RETRY_MS = [10, 20, 40, 80, 160, 320];
+var RENAME_HELD = new Set(["EPERM", "EACCES", "EBUSY"]);
 function writeTemp(file, content, mode) {
   const dir = dirname2(file);
   mkdirSync2(dir, { recursive: true });
@@ -268,20 +384,45 @@ function writeTemp(file, content, mode) {
     }
     setFileMode(temp, mode);
   } catch (error) {
-    if (existsSync(temp))
-      unlinkSync2(temp);
+    removeAfterFailure(temp);
     throw error;
   }
   return temp;
 }
-function atomicWrite(file, content, mode, beforeRename) {
+function removeAfterFailure(path) {
+  try {
+    rmSync(path, { force: true });
+  } catch {}
+}
+function renameWaits(platform = process.platform) {
+  return platform === "win32" ? RENAME_RETRY_MS : [];
+}
+function targetHeld(error) {
+  return RENAME_HELD.has(error.code ?? "");
+}
+function renameOver(from, to, facts, beforeRename) {
+  const rename = facts.rename ?? renameSync;
+  const waits = facts.retry === false ? [] : renameWaits(facts.platform);
+  for (const wait of waits) {
+    try {
+      beforeRename?.();
+      rename(from, to);
+      return;
+    } catch (error) {
+      if (!targetHeld(error))
+        throw error;
+      Bun.sleepSync(wait);
+    }
+  }
+  beforeRename?.();
+  rename(from, to);
+}
+function atomicWrite(file, content, mode, beforeRename, facts = {}) {
   const temp = writeTemp(file, content, mode);
   try {
-    beforeRename?.();
-    renameSync(temp, file);
+    renameOver(temp, file, facts, beforeRename);
   } catch (error) {
-    if (existsSync(temp))
-      unlinkSync2(temp);
+    removeAfterFailure(temp);
     throw error;
   }
 }
@@ -402,6 +543,13 @@ function reflogEntryTime(line) {
 import { existsSync as existsSync2, readdirSync as readdirSync3, readFileSync as readFileSync5, statSync as statSync3 } from "fs";
 import { uptime } from "os";
 import { join as join5 } from "path";
+
+// src/shell/program-name.ts
+function programName(word) {
+  return (word.split(/[\\/]/).pop() ?? word).toLowerCase().replace(/\.(exe|cmd|ps1|bat)$/, "");
+}
+
+// src/hooks/sessions.ts
 function parseSessionRecord(json) {
   let value;
   try {
@@ -425,7 +573,10 @@ function parseSessionRecord(json) {
   };
 }
 function processStart(pid, facts) {
-  if ((facts.platform ?? process.platform) !== "linux")
+  const platform = facts.platform ?? process.platform;
+  if (platform === "win32")
+    return (facts.startTicks ?? startTicks)(pid) ?? undefined;
+  if (platform !== "linux")
     return;
   const stat = facts.readStat === undefined ? readProcFile(pid, "stat") : facts.readStat(pid);
   return (stat === null ? null : startTimeFromStat(stat)) ?? undefined;
@@ -437,6 +588,30 @@ function isRunning(pid) {
   } catch (error) {
     return error.code === "EPERM";
   }
+}
+var CLAUDE_PROGRAMS = new Set(["claude", "node", "bun"]);
+var FILETIME_TEXT = /^\d{17,19}$/;
+function startsDiffer(recorded, actual, platform) {
+  if (platform === "win32" && !(FILETIME_TEXT.test(recorded) && FILETIME_TEXT.test(actual))) {
+    return false;
+  }
+  return recorded !== actual;
+}
+function processGone(holder, facts = {}) {
+  if (!(facts.running ?? isRunning)(holder.pid))
+    return true;
+  const platform = facts.platform ?? process.platform;
+  const start = processStart(holder.pid, facts);
+  if (start !== undefined) {
+    return holder.procStart !== null && startsDiffer(holder.procStart, start, platform);
+  }
+  if (platform !== "win32")
+    return false;
+  const bootedAt = Date.now() - (facts.uptimeSeconds ?? uptime()) * 1000;
+  if (holder.at !== undefined && holder.at < bootedAt)
+    return true;
+  const program = (facts.refusedProgram ?? refusedProgram)(holder.pid);
+  return program !== null && holder.procStart !== null && !CLAUDE_PROGRAMS.has(programName(program));
 }
 function sessionRecordOf(claudeConfigDir, pid, facts = {}) {
   if (!(facts.running ?? isRunning)(pid))
@@ -458,10 +633,8 @@ function sessionRecordOf(claudeConfigDir, pid, facts = {}) {
   if (record === null) {
     throw new Error(`the record of running session ${pid} in ${dir} cannot be read, so it is unknown where it works`);
   }
-  if ((facts.platform ?? process.platform) === "linux" && record.procStart !== undefined) {
-    const start = processStart(pid, facts);
-    if (start !== undefined && record.procStart !== start)
-      return null;
+  if (record.procStart !== undefined && processGone({ pid, procStart: record.procStart }, facts)) {
+    return null;
   }
   return record;
 }
@@ -6222,7 +6395,7 @@ function preprocess(fn, schema) {
 }
 // src/build-info/index.ts
 var info = {
-  version: "7.3.1",
+  version: "7.4.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -6281,11 +6454,6 @@ function parseUserJson(text) {
 // src/setup/managed-json.ts
 function isObject2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-// src/shell/program-name.ts
-function programName(word) {
-  return (word.split(/[\\/]/).pop() ?? word).toLowerCase().replace(/\.(exe|cmd|ps1|bat)$/, "");
 }
 
 // src/shell/kit-invocation.ts
@@ -8505,7 +8673,7 @@ import {
   mkdirSync as mkdirSync3,
   readdirSync as readdirSync4,
   readFileSync as readFileSync7,
-  rmSync,
+  rmSync as rmSync2,
   statSync as statSync5,
   writeFileSync as writeFileSync2
 } from "fs";
@@ -8782,7 +8950,7 @@ import { existsSync as existsSync7 } from "fs";
 
 // src/tasks/work/db.ts
 import { Database } from "bun:sqlite";
-import { chmodSync as chmodSync2, existsSync as existsSync6, mkdirSync as mkdirSync5, renameSync as renameSync2, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "fs";
+import { chmodSync as chmodSync2, existsSync as existsSync6, mkdirSync as mkdirSync5, renameSync as renameSync2, rmSync as rmSync3, writeFileSync as writeFileSync3 } from "fs";
 import { dirname as dirname5, join as join9 } from "path";
 var WORK_SCHEMA_VERSION = 7;
 var LEGACY_LIFT_REASON = "lift legacy nested task";
@@ -8893,7 +9061,7 @@ function repairTaskLayers(sqlite, file) {
         } catch (error) {
           let cleanup = "";
           try {
-            rmSync2(`${file}.v4.bak.tmp`, { force: true });
+            rmSync3(`${file}.v4.bak.tmp`, { force: true });
           } catch (cleanupError) {
             cleanup = ` Temporary backup cleanup also failed: ${String(cleanupError)}.`;
           }
@@ -9371,7 +9539,7 @@ function worktreeFolders(repoRoot, listed) {
 }
 
 // src/worktrees/scan.ts
-import { existsSync as existsSync10, mkdtempSync, readdirSync as readdirSync7, rmSync as rmSync3, statSync as statSync8 } from "fs";
+import { existsSync as existsSync10, mkdtempSync, readdirSync as readdirSync7, rmSync as rmSync4, statSync as statSync8 } from "fs";
 import { tmpdir } from "os";
 import { basename as basename5, join as join15 } from "path";
 
@@ -10211,7 +10379,7 @@ function replayOntoBase(repo, baseRef, head, env) {
       return "unknown";
     return tree === base.out ? "nothing" : "changes";
   } finally {
-    rmSync3(objects.dir, { recursive: true, force: true });
+    rmSync4(objects.dir, { recursive: true, force: true });
   }
 }
 function replayerFor(repo, env) {
@@ -10666,7 +10834,7 @@ var LOCK_PORTS = {
 };
 
 // src/worktrees/scan-parked.ts
-import { existsSync as existsSync11, lstatSync as lstatSync4, readdirSync as readdirSync8, rmSync as rmSync4 } from "fs";
+import { existsSync as existsSync11, lstatSync as lstatSync4, readdirSync as readdirSync8, rmSync as rmSync5 } from "fs";
 import { join as join16, relative } from "path";
 function parkedAtOf(path) {
   if (!isParkedWorktree(path))
@@ -10831,7 +10999,7 @@ function finishStrays(repo, options, say, strays = strayParkedFolders(repo, opti
       continue;
     }
     try {
-      rmSync4(stray.path, { recursive: true });
+      rmSync5(stray.path, { recursive: true });
     } catch (error) {
       pass.kept.push({
         path: stray.path,

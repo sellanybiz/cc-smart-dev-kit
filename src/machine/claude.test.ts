@@ -7,6 +7,7 @@ import {
   callClaude,
   claudeArgv,
   findClaude,
+  hostedClaudeArgv,
   parseAgentPresence,
   parseAgents,
   realRunProgram,
@@ -79,6 +80,24 @@ describe("the argv", () => {
       why: 'cmd.exe cannot carry "C:\\a%b\\claude.cmd": a % is read as a variable name, inside double quotes too',
     });
   });
+});
+
+describe("claude in a host that quotes only a word with a space", () => {
+  test("a program is run as it is, a batch file through cmd", () => {
+    expect(hostedClaudeArgv("C:\\a&b\\claude.exe", ["--resume", "x"])).toEqual({
+      argv: ["C:\\a&b\\claude.exe", "--resume", "x"],
+    });
+    expect(hostedClaudeArgv("C:\\a & b\\claude.cmd", ["--resume"])).toEqual({
+      argv: ["cmd.exe", "/d", "/c", "call", "C:\\a & b\\claude.cmd", "--resume"],
+    });
+  });
+
+  test.each(["C:\\a&b\\claude.cmd", "C:\\a %b\\claude.cmd", "C:\\a ^b\\claude.bat"])(
+    "%s is refused",
+    (binary) => {
+      expect(hostedClaudeArgv(binary, [])).toEqual({ why: `cmd.exe cannot carry "${binary}"` });
+    },
+  );
 });
 
 describe("what claude agents --json prints", () => {

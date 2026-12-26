@@ -9,6 +9,8 @@ import { uptime } from "node:os";
 import { join } from "node:path";
 import type { StatReader } from "../jobs/ancestry";
 import { readProcFile, startTimeFromStat } from "../machine/proc";
+import { refusedProgram, startTicks } from "../machine/windows-process";
+import { programName } from "../shell/program-name";
 
 export interface SessionRecord {
   pid: number;
@@ -43,11 +45,22 @@ export function parseSessionRecord(json: string): SessionRecord | null {
   };
 }
 
-type SessionIdentityFacts = { readStat?: StatReader; platform?: NodeJS.Platform };
+type SessionIdentityFacts = {
+  readStat?: StatReader;
+  platform?: NodeJS.Platform;
+  /** Windows: a process's creation time (`startTicks`); tests fake it. */
+  startTicks?: (pid: number) => string | null;
+};
 
-/** A process's start time from `/proc` on Linux; undefined elsewhere, or when it cannot be read. */
+/**
+ * A process's start time as Claude Code writes `procStart`: clock ticks from `/proc` on Linux,
+ * a bare FILETIME on Windows. Undefined on macOS, or when it cannot be read: that is "unknown",
+ * never "gone". Windows has no PowerShell fallback here: hooks ask this at every prompt.
+ */
 export function processStart(pid: number, facts: SessionIdentityFacts): string | undefined {
-  if ((facts.platform ?? process.platform) !== "linux") return undefined;
+  const platform = facts.platform ?? process.platform;
+  if (platform === "win32") return (facts.startTicks ?? startTicks)(pid) ?? undefined;
+  if (platform !== "linux") return undefined;
   const stat = facts.readStat === undefined ? readProcFile(pid, "stat") : facts.readStat(pid);
   return (stat === null ? null : startTimeFromStat(stat)) ?? undefined;
 }
@@ -71,17 +84,64 @@ export function isRunning(pid: number): boolean {
   }
 }
 
-type LiveFacts = {
+export type ProcessFacts = SessionIdentityFacts & {
   running?: (pid: number) => boolean;
-  readStat?: StatReader;
-  platform?: NodeJS.Platform;
+  /** Windows: the program of a process Windows will not open (`refusedProgram`); tests fake it. */
+  refusedProgram?: (pid: number) => string | null;
+  uptimeSeconds?: number;
 };
+
+/** The programs a Claude session runs as on Windows: its own, or npm's through node or bun. */
+const CLAUDE_PROGRAMS = new Set(["claude", "node", "bun"]);
+
+/** A start time on Windows: a FILETIME, 100 ns ticks since 1601, as decimal text. */
+const FILETIME_TEXT = /^\d{17,19}$/;
+
+/**
+ * Whether a recorded start and the one read now prove two processes. On Windows only two
+ * FILETIMEs compare: `procStart` in another form, as a later Claude Code might write it, proves
+ * nothing, and reading it as a mismatch would end every running session.
+ */
+function startsDiffer(recorded: string, actual: string, platform: NodeJS.Platform): boolean {
+  if (platform === "win32" && !(FILETIME_TEXT.test(recorded) && FILETIME_TEXT.test(actual))) {
+    return false;
+  }
+  return recorded !== actual;
+}
+
+/**
+ * Whether the process a holder names is proved gone: the one rule for a task claim, a running
+ * session's record and an open-session record. No process has its pid, or the one that has it
+ * started at another time. When that start cannot be read, Linux and macOS say nothing. Windows:
+ * - The holder was written (`at`) before this boot: gone, whatever has its pid now.
+ * - It will not open the process, and the holder recorded a start: gone, unless the program is one
+ *   that can be Claude. A system program that took the pid is the usual case.
+ * Anything else is unknown, never gone: a wrong "gone" opens a second copy of a running session.
+ */
+export function processGone(
+  holder: { pid: number; procStart: string | null; at?: number },
+  facts: ProcessFacts = {},
+): boolean {
+  if (!(facts.running ?? isRunning)(holder.pid)) return true;
+  const platform = facts.platform ?? process.platform;
+  const start = processStart(holder.pid, facts);
+  if (start !== undefined) {
+    return holder.procStart !== null && startsDiffer(holder.procStart, start, platform);
+  }
+  if (platform !== "win32") return false;
+  const bootedAt = Date.now() - (facts.uptimeSeconds ?? uptime()) * 1000;
+  if (holder.at !== undefined && holder.at < bootedAt) return true;
+  const program = (facts.refusedProgram ?? refusedProgram)(holder.pid);
+  return (
+    program !== null && holder.procStart !== null && !CLAUDE_PROGRAMS.has(programName(program))
+  );
+}
 
 /**
  * The record of one running session, or null when that pid has none that counts: no file, a
  * process that is gone, a record written before the machine started (its pid may now be another
- * program's), or, on Linux, a proved process-start mismatch. An unproved identity stays live:
- * absence needs proof before adoption or cleanup.
+ * program's), or a process that is not the one the record names (`processGone`). An unproved
+ * identity stays live: absence needs proof before adoption or cleanup.
  *
  * Throws when a RUNNING process's record cannot be read: then nobody can say where that
  * session works, and a caller that needs to know must not guess.
@@ -89,7 +149,7 @@ type LiveFacts = {
 export function sessionRecordOf(
   claudeConfigDir: string,
   pid: number,
-  facts: LiveFacts = {},
+  facts: ProcessFacts = {},
 ): SessionRecord | null {
   if (!(facts.running ?? isRunning)(pid)) return null;
   const dir = join(claudeConfigDir, "sessions");
@@ -109,10 +169,8 @@ export function sessionRecordOf(
       `the record of running session ${pid} in ${dir} cannot be read, so it is unknown where it works`,
     );
   }
-  if ((facts.platform ?? process.platform) === "linux" && record.procStart !== undefined) {
-    const start = processStart(pid, facts);
-    // Only a proved mismatch establishes pid reuse. An unproved identity stays live.
-    if (start !== undefined && record.procStart !== start) return null;
+  if (record.procStart !== undefined && processGone({ pid, procStart: record.procStart }, facts)) {
+    return null;
   }
   return record;
 }
@@ -121,7 +179,7 @@ export function sessionRecordOf(
  * The records of the running sessions (`sessionRecordOf`, for each record file). Throws when a
  * running process's record cannot be read.
  */
-export function liveSessions(claudeConfigDir: string, facts: LiveFacts = {}): SessionRecord[] {
+export function liveSessions(claudeConfigDir: string, facts: ProcessFacts = {}): SessionRecord[] {
   const dir = join(claudeConfigDir, "sessions");
   if (!existsSync(dir)) return [];
   const live: SessionRecord[] = [];

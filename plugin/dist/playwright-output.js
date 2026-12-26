@@ -89,6 +89,11 @@ function cliPaths(env = process.env) {
 // src/mcp/records.ts
 import { existsSync, readFileSync } from "fs";
 import { join as join3 } from "path";
+
+// src/setup/write.ts
+var RENAME_HELD = new Set(["EPERM", "EACCES", "EBUSY"]);
+
+// src/mcp/records.ts
 var RECORD_FILE = "mcp-servers.json";
 function mcpRecordsFile(stateDir) {
   return join3(stateDir, RECORD_FILE);

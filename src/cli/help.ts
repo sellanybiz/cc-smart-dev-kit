@@ -38,6 +38,7 @@ import {
   RETRY_WATCHDOG_ENV,
   RETRY_WATCHDOG_FLAG,
 } from "../setup/retry-watchdog";
+import { SIGNIN_USAGE } from "../signin/words";
 import { TASK_USAGE } from "../tasks/command";
 import { USER_USAGE } from "../user-away/words";
 import { WORKFLOW_USAGE } from "../workflow/commands";
@@ -102,8 +103,9 @@ your settings. Once per machine, a gateway set up before the Claude defaults mov
 every slot on Claude, every fallback off, the gateway off, a backup first and one line per
 change. The entries are trust rules: they are shown and asked on a terminal (--yes: shown,
 not asked); with no terminal they are left out, also with --yes. --yes skips the status-line
-question; the retry watchdog is on by default. It prints a section per part, one verdict
-line, and the next steps to run, in order.
+question; the retry watchdog is on by default. On Windows it asks once, with yes as the
+default, whether your sessions come back when you sign in (--yes: they do). It prints a
+section per part, one verdict line, and the next steps to run, in order.
 
   ${NO_HERDR_FLAG}           skip the default latest Herdr GUI offer for this run. Otherwise,
                        setup shows its official installer and normal core bootstrap and
@@ -172,7 +174,8 @@ const RESTORE_HELP = `Usage: ${COMMAND} restore [--yes] [--now]
 Removes what cc-smart-dev-kit added, and keeps everything else: its settings keys and entries
 (the auto-mode entries included), its Markdown blocks, and the files it created
 (the launcher, the instructions, the router copy and units). Each changed file gets a backup
-first. Plugins and marketplaces setup added stay installed.
+first. On Windows the sign-in task goes too. Plugins and marketplaces setup added stay
+installed.
 
 With the gateway on, it runs in two stages: first everything but the router, which the running
 sessions still use; after you restart them, again to stop and remove the router (it asks;
@@ -328,6 +331,7 @@ export const COMMAND_HELP: readonly CommandHelp[] = [
   { name: "migrate", listed: "more", help: MIGRATE_HELP },
   { name: "launch", listed: "more", help: LAUNCH_USAGE },
   { name: "sessions", listed: "more", help: SESSIONS_HELP },
+  { name: "signin", listed: "more", help: SIGNIN_USAGE },
   { name: "worktrees", listed: "more", help: WORKTREES_HELP },
   { name: "usage", listed: "more", help: USAGE_HELP },
   { name: "report", listed: "more", help: REPORT_USAGE },

@@ -7,15 +7,23 @@ asked for (`src/sessions/`, `src/worktrees/`):
 - **`cc-smart-dev-kit sessions`** reads Claude Code's own session files
   (`<config folder>/projects/<project folder>/*.jsonl`): the name is the last `agent-name` or
   `ai-title` entry, the folder and worktree come from the last `cwd`, `relocated` or
-  `worktree-state` entry, and a session that ended cleanly ends with `cost-state`. Nothing is
-  tracked on the side, so a crash cannot leave half a record — except `--open`'s own marker:
-  one small file per session it just opened (a few minutes, in the state folder), because a
+  `worktree-state` entry, and a session that ended cleanly ends with `cost-state`. Two things are
+  tracked on the side: which sessions in a plain terminal are open (§ Which plain sessions are
+  open), and `--open`'s own marker: one small file per session it just opened (a few minutes, in the state folder), because a
   resumed session takes a moment to write to its file and a quick second run would otherwise
   open a second copy. `--open` reopens what was open
-  when the machine last went down or a window closed; the whole rule, and why one session
-  alone cannot be told from `/exit`, is in the file's header. Which terminal does the opening
+  when the machine last went down or a window closed. A marker holds a session back for five minutes
+  at most: it is written before the window opens (and taken back when none opens), and one from
+  before the machine started, or older than the record's last write, does not count. The record decides, with one exception: two
+  or more sessions closed in the same moment since the machine started closed with their window,
+  and come back even when their records say closed. A session without a record
+  is judged by its file's times, and why one session alone cannot be told from `/exit` that way is
+  in the header of `saved-sessions.ts`. Which terminal does the opening
   is picked from the machine (XFCE Terminal on Linux, Windows Terminal on Windows), and
-  a session already running is never opened twice. A session belongs to the project when its
+  a session already running is never opened twice: it asks again right before each window. A running
+  session's record that does not read is read a few times; if it still does not, no more windows open
+  and each session left is named. A session
+  started in a subfolder resumes there, where its conversation is saved. A session belongs to the project when its
   folder is the main checkout, a folder under `<repo>/.claude/worktrees/`, or the exact folder of
   a worktree git lists (`belongsToRepo`): a project's own WorktreeCreate hook may put worktrees
   elsewhere. Each listed path is matched in both separator forms, with either drive-letter case,
@@ -90,6 +98,124 @@ asked for (`src/sessions/`, `src/worktrees/`):
     in the line. The listing (the sweep's `list` mode) applies the same keeps as `--clean`, in
     the same order, so it never says a branch goes that `--clean` keeps.
     A kept branch's line names the ref it was compared with (`origin/<base>`, `comparedWith`).
+
+### Which plain sessions are open
+
+The `herdr-resume` hook keeps one record for each Claude session a person started in a terminal that
+is not Herdr's: `<stateDir>/open-sessions/<session id>.json` (`src/sessions/open-records.ts`). It holds
+the folder, the main checkout, the name, the permission mode, the model, whether a turn or background
+work runs, whether the session was used (a prompt, or a resumed conversation; one that never was has
+nothing to bring back), the base URL (never one that may hold a secret) and the Claude process (pid and start
+time). The VS Code panel, the desktop app, background sessions and `claude -p` get none, and a start
+in Herdr or another app removes the session's record.
+
+The record lives in the state folder of the session's Claude config folder. The sign-in task runs
+with the default environment, so only sessions of the config folder it runs with come back: a
+session started with another `CLAUDE_CONFIG_DIR` is neither opened nor named.
+
+How the session ended decides what a restart does with it:
+
+| The end | The record | After a restart |
+|---|---|---|
+| `/exit`, a logout, an in-session `/resume` of another session | removed | stays closed |
+| `/clear` | the new session writes over it | the new session comes back |
+| Its window closed with the X | the end, with `shutdown: false` | stays closed at sign-in; `--open` brings back two or more that closed together |
+| Windows shut down or signed out | the end, with `shutdown: true` | comes back |
+| Nothing said so (a power cut, a kill, an end cut off) | no end, or `shutdown: null` | comes back on Windows; on Linux and macOS a missing end comes back and a `null` leaves it to the files' times |
+| An end with no answer, and the PC seen still on a minute later | `shutdown: false` (Linux and macOS: only the end of a process that died) | stays closed |
+
+- **SessionEnd is short**: Claude Code gives a plugin's hook 1.5 seconds. The hook writes the end
+  first and only then asks Windows whether it is shutting down (`src/machine/windows-shutdown.ts`):
+  that call loads `user32.dll`, which may not return during a shutdown.
+- **A process that died with no end** while the PC stayed on is closed too, in two sightings a minute
+  apart (`sweepOpenRecords`). On Windows the second sighting also closes an end whose shutdown
+  question was never answered, such as a window closed with the X whose hook was cut off. One sighting is not enough: a shutdown can kill one session just before
+  a hook of another runs. On Windows only a process that still runs proves the PC stayed on, since
+  Fast Startup keeps the uptime across a shutdown.
+- **When a process counts as gone** (`processGone` in `src/hooks/sessions.ts`, the one rule for a
+  task claim, a running session's record and these records): no process has its pid, or the one that
+  has it started at another time. A start that cannot be read is unknown on Linux and macOS. On
+  Windows, two starts compare only when both are FILETIMEs, so a `procStart` written in another form
+  ends nothing. A record written before this boot is gone, whatever has its pid now. A pid
+  Windows will not open counts as gone when a start was recorded (a system program took the
+  number), unless the program, which a snapshot names without opening it, is one that can be
+  Claude: `claude`, `node` or `bun`. A claim carries no time, so the boot says nothing of it.
+- **One lock for the folder**, since a `/clear` changes two records. A record is dropped 14 days after
+  its end. A damaged one is skipped and `sessions` names it.
+- `sessions --open` gives a session its permission mode back, its model when its first turn never
+  finished, and its route (`cc-smart-dev-kit launch`) when a plain `claude` would take another. The
+  new window gets none of the variables of a Claude session the command runs in
+  (`withoutSessionVariables`).
+
+### Everything back at sign-in (Windows)
+
+`cc-smart-dev-kit signin on` registers a per-user Scheduled Task, `cc-smart-dev-kit-signin`: at this
+person's logon, with their own rights, no window and normal priority (5; the sessions it opens inherit
+it). It has no restart rule. It runs the launcher, so a plugin update never leaves it at an old
+version's folder. `setup` asks for it once, with yes as the default (`docs/design/setup.md` § The
+sign-in task). The code is `src/signin/`; the driver it shares with the router's task is
+`src/machine/windows-task.ts`.
+
+`signin run` is what the task does, in this order. It asks nothing and every wait has an end:
+
+1. **The router**, for at most 60 seconds, only when a session to bring back uses it.
+2. **Herdr's core**: `hc server start`, then up to 60 seconds until it answers and none of its
+   terminals is still coming back. The core brings its own sessions back.
+3. **The plain sessions of every project** whose open record says "comes back" (the table above), in
+   one Windows Terminal window with a tab each. They open one second apart, with a longer pause after
+   every four.
+
+- **A console window of its own** instead of a tab: with no Windows Terminal; with one whose settings
+  restore its last tabs (`firstWindowPreference` starting with `persisted`), since a restored tab
+  would run `claude --resume` again beside the run's own; and for a folder with a `%`, which the
+  `cmd` that starts Windows Terminal cannot carry. It is started with `start` without `/b`: with
+  `/b` and no console to share, the program died as it started (`windowsStart`'s `ownWindow`,
+  `src/hooks/detached.ts`).
+- **Never two copies.** Right before each tab it asks again which sessions run and reads the record
+  again, so one the person closed while the run worked gets none. A session Herdr holds is
+  left to Herdr, and one opened a moment ago is left alone; a marker from before this sign-in (the
+  age of `explorer.exe`) does not count. Two runs never work at once (a lock). `sessions --open`
+  asks the same question before each of its windows (`openElsewhere`), and both mark a session
+  before its window opens. An unreadable running session's record is handled as above.
+- **When a turn counts as cut off.** The record says a turn, an agent or a background task ran; or
+  the conversation ends, in its last 512 KB, in a tool call, a tool result or a Stop hook's
+  feedback. The second rule is for a Stop another hook blocked: the record says the turn ended,
+  and it went on. A turn the person stopped with Esc is not cut off (no Stop follows it); background
+  work still counts.
+- **A cut-off turn goes on by itself, once.** The tab starts with the two resume variables, and the
+  run writes `continued` into the session's open record first. A turn that still has the mark at the
+  next sign-in comes back idle, with one line that says why, so a turn that takes the PC down cannot
+  do it at every sign-in. The hook keeps the mark on the resumed start and clears it at the turn's
+  Stop and at the person's next prompt. A window that does not open takes the mark back.
+- **The settings of a tab travel in a file**, `<stateDir>/signin/settings/<session id>.json`, never as
+  JSON on the line: Windows Terminal drops a double quote. The file holds the resume variables and the
+  session's model path. It goes when the session's record goes.
+- **It types nothing into a Herdr terminal.** A terminal that ran a Claude session and holds only a
+  shell now may be one whose saved command Herdr dropped, or one the person left with `/exit`: nothing
+  tells them apart. The run names it with the command that brings it back.
+- **What it starts gets no session's variables** (`signinEnv`): a core started from inside a Claude
+  session would hand that session's `CLAUDE_PID` to every terminal. It drops the names
+  `sessions --open` drops (`withoutSessionVariables`); a person's own `CLAUDE_CODE_*` stay.
+- **What stays closed is named**: a folder that is gone, a conversation that is not saved, an address
+  that cannot be set again, a `claude.cmd` path `cmd` would split, a recorded pid that a process has
+  or that cannot be checked, and each terminal of a Herdr core that did not answer (those with no
+  word for over 7 days are only counted). `signin status` shows the last run's lines, and
+  `<stateDir>/signin/signin.log` keeps them all.
+- `signin skip` passes over the next run. `signin off` and `restore` remove the task; `restore` also
+  removes every file in `<stateDir>/signin/`, the log included. A task the kit registered and could
+  not keep a record of is found by its name and its command, and `on` says when that happens.
+- `signin status` and `doctor` warn about a task that was turned on and is gone, that is disabled,
+  runs something else, whose last result is a failure, or whose last start left no line in the log
+  (one function, `taskProblem`). The last is needed because `conhost` ends with 0 whatever the run
+  did: Task Scheduler's own start time is compared with the log, after five minutes and only while
+  the task is not running. `doctor` has a Sign-in line in its Herdr group. The portal's Machine page has none: that page leaves the whole group
+  out, and the task's state is a PowerShell read.
+
+Proved on Windows 11 with Claude Code 2.1.358 (2026-12-26), from a task with this definition that was
+started by hand: an idle session, a session cut inside a command, and a Herdr session whose core was
+stopped each came back once; the cut-off one went on; the core stayed up after the task ended.
+**Not proved yet:** the real logon after a restart, a power cut or a shutdown overnight
+(`docs/windows-setup.md` § The owner's checklist, step 6), and the console-window form.
 
 ### Finished background sessions
 

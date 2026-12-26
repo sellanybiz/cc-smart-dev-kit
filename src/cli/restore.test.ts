@@ -15,6 +15,7 @@ import { LAUNCHER_NAME } from "../setup/launcher";
 import { applyManagedJson } from "../setup/managed-json";
 import { writeManagedFile } from "../setup/write";
 import { shellQuote } from "../shell/quote";
+import { signinFiles, writeAnswer } from "../signin/state";
 import { TODO_TOOLS_KEY } from "../tasks/words";
 import { capturePrinted, printed } from "../testing/fake-machine";
 import { takenOverRecord, takenSecretRecord, writeOwnedRecords } from "../testing/owned-records";
@@ -662,5 +663,58 @@ describe("restore: a project's gateway key keeps the router up (GP4a)", () => {
     // Nothing switches here: no session of that project ever pointed at the router once the
     // project was off with Anthropic's own address (GP4a), and stage 1 has nothing to write.
     expect(printed.join("\n")).not.toContain("switches to Anthropic by itself");
+  });
+});
+
+describe("restore takes out the sign-in task", () => {
+  /** A machine that turned signin on, and a fake PowerShell that has the task. */
+  function signedIn(refused = false) {
+    const w = machine();
+    const scripts: string[] = [];
+    let registered = true;
+    const runner = (argv: string[]) => {
+      const script = argv.at(-1) ?? "";
+      scripts.push(script);
+      if (script.startsWith("Unregister-ScheduledTask")) {
+        if (refused) return { exitCode: 1, output: "Access is denied" };
+        registered = false;
+      }
+      const facts = registered ? "registered=true\nstate=Ready" : "registered=false";
+      return { exitCode: 0, output: script.includes("'registered=false'") ? facts : "" };
+    };
+    const files = signinFiles(w.paths.stateDir);
+    mkdirSync(files.folder, { recursive: true });
+    writeFileSync(files.task, "<Task/>");
+    writeAnswer(w.paths.stateDir, "yes");
+    return { ...w, files, run: () => runRestore(w.paths, { ...w.options(true), runner }), scripts };
+  }
+
+  test("the task goes, with the kept answer, and a second restore runs nothing", async () => {
+    const w = signedIn();
+    expect(await w.run()).toBe(0);
+    expect(printed.join("\n")).toContain("- cc-smart-dev-kit-signin: removed (the sign-in task)");
+    expect(w.scripts.some((script) => script.startsWith("Unregister-ScheduledTask"))).toBe(true);
+    expect(existsSync(w.files.task)).toBe(false);
+    expect(existsSync(w.files.answer)).toBe(false);
+    const ran = w.scripts.length;
+    printed.length = 0;
+    expect(await w.run()).toBe(0);
+    expect(w.scripts).toHaveLength(ran);
+    expect(printed.join("\n")).toContain("Nothing to restore");
+  });
+
+  test("a task that cannot be removed fails restore and stays on record", async () => {
+    const w = signedIn(true);
+    expect(await w.run()).toBe(1);
+    expect(printed.join("\n")).toContain("the sign-in task is still there");
+    expect(existsSync(w.files.task)).toBe(true);
+  });
+
+  test("a kept no is forgotten, so the next setup asks again", async () => {
+    const w = machine();
+    writeAnswer(w.paths.stateDir, "no");
+    expect(await runRestore(w.paths, w.options(true))).toBe(0);
+    expect(printed.join("\n")).toContain("removed (your answer about sign-in)");
+    expect(existsSync(signinFiles(w.paths.stateDir).answer)).toBe(false);
   });
 });

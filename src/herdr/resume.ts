@@ -12,6 +12,7 @@ import { messageOf } from "../error-message";
 import { stringField } from "../hooks/io";
 import { LockBusyError, withLock } from "../setup/lock";
 import { writePrivate } from "./brief";
+import { type ClaudeLaunch, launchArgv } from "./launch-argv";
 
 /** The first hc core that resumes a program from an OSC 7577 report. `hc.ts` re-exports it. */
 export const RESUME_HC_VERSION = "0.1.23";
@@ -21,9 +22,9 @@ export function hcVersionAtLeast(version: string, minimum: string): boolean {
   return /^\d+\.\d+\.\d+$/.test(version) && !isOlder(version, minimum);
 }
 
-/** Resume needs hc's report, which Windows has no pty for, and a core at `RESUME_HC_VERSION` or newer. */
-export function resumeSupported(platform: NodeJS.Platform, coreVersion: string): boolean {
-  return platform !== "win32" && hcVersionAtLeast(coreVersion, RESUME_HC_VERSION);
+/** Resume needs hc's report, from a core at `RESUME_HC_VERSION` or newer. */
+export function resumeSupported(coreVersion: string): boolean {
+  return hcVersionAtLeast(coreVersion, RESUME_HC_VERSION);
 }
 
 /** What hc reads: at most this many bytes of one report, and this many argv elements. */
@@ -97,9 +98,9 @@ export function encodeChildLaunch(child: HerdrChildLaunch): string {
   return JSON.stringify(child);
 }
 
-/** The `env` word that hands a child's launch facts to the hook: the one place it is built. */
-export function childLaunchEnv(child: HerdrChildLaunch): string {
-  return `${KIT_HERDR_CHILD}=${encodeChildLaunch(child)}`;
+/** The variable that hands a child's launch facts to the hook: the one place it is built. */
+export function childLaunchVars(child: HerdrChildLaunch): Record<string, string> {
+  return { [KIT_HERDR_CHILD]: encodeChildLaunch(child) };
 }
 
 function childLaunchOf(value: unknown): HerdrChildLaunch | null {
@@ -155,33 +156,14 @@ export const BACKGROUND_NOTE =
   "This session was resumed after a restart or power cut while its background work was running; it stopped. Check what it finished (git, your tasks) and start again what is still needed. If nothing was left, say so in one line and wait.";
 
 /**
- * The settings that let a session read one folder with no prompt, and do nothing else there. A
- * rule names an absolute path with two slashes, and a Windows drive as `//c/`; it is a gitignore
- * pattern, so a pattern character in the folder's name is escaped. It goes in `--settings` and not
- * in `--allowedTools`, which splits a rule at a `)` in the folder's name.
+ * What a kit child's `claude` gets, at a first start and at a resume: read access to its brief
+ * folder, then its model and effort. Never `--add-dir`: Claude Code asks the person to trust an
+ * added folder at every launch, and the child would wait there for an answer.
  */
-function readFolderSettings(folder: string): string {
-  const path = /^[A-Za-z]:[\\/]/.test(folder)
-    ? `/${folder.charAt(0).toLowerCase()}${folder.slice(2).replaceAll("\\", "/")}`
-    : folder;
-  const literal = path.replace(/[\\[\]*?]/g, "\\$&");
-  return JSON.stringify({ permissions: { allow: [`Read(/${literal}/**)`] } });
-}
-
-/**
- * The flags a kit child's `claude` gets, at a first start and at a resume: read access to its
- * brief folder, then its model and effort. Never `--add-dir`: Claude Code asks the person to
- * trust an added folder at every launch, and the child would wait there for an answer.
- */
-export function childClaudeFlags(child: HerdrChildLaunch): string[] {
-  return [
-    "--settings",
-    readFolderSettings(child.addDir),
-    "--model",
-    child.model,
-    "--effort",
-    child.effort,
-  ];
+export function childClaudeFlags(
+  child: HerdrChildLaunch,
+): Pick<ClaudeLaunch, "readFolder" | "args"> {
+  return { readFolder: child.addDir, args: ["--model", child.model, "--effort", child.effort] };
 }
 
 /**
@@ -219,6 +201,8 @@ export function modelToken(value: string | null | undefined): string | null {
 export interface ResumeCommand {
   /** Background agents or tasks were running: the session takes one turn on `BACKGROUND_NOTE`. */
   background: boolean;
+  /** The session comes back and waits, with no continued turn and no note (`ResumeRecord.continued`). */
+  idle?: boolean;
   mode: string | null;
   /**
    * The model a lead's command names, or null to leave it to Claude Code. A resume restores the
@@ -229,40 +213,46 @@ export interface ResumeCommand {
 }
 
 /**
- * The command hc runs to bring a session back: bare names only (`env`, `claude`), so a plugin
- * update never breaks a saved command. A kit child also carries its launch facts and the flags it
- * was started with (`childClaudeFlags`). Without background work a session cut off mid-turn
- * continues with `RESUME_NOTE` and an idle one comes back idle; with it the session takes one turn
- * on `BACKGROUND_NOTE`, since a finished turn with work running would not continue by itself. The session's permission mode
- * comes back with it (`restorableMode`): a resume does not always restore the mode it ended in.
- * A lead cut before its first turn finished also names its model (`ResumeCommand.model`): a resume
- * restores the model only after a finished turn.
+ * The command hc runs to bring a session back (`launchArgv`): bare names only (`env`, `claude`),
+ * so a plugin update never breaks a saved command. A kit child also carries its launch facts and
+ * what it was started with (`childClaudeFlags`). Without background work a session cut off
+ * mid-turn continues with `RESUME_NOTE` and an idle one comes back idle; with it the session takes
+ * one turn on `BACKGROUND_NOTE`, since a finished turn with work running would not continue by
+ * itself. An `idle` command does neither. The session's permission mode comes back with it
+ * (`restorableMode`): a resume does not always restore the mode it ended in. A lead cut before its
+ * first turn finished also names its model (`ResumeCommand.model`): a resume restores the model
+ * only after a finished turn.
  * A lead's start that continues the plan's conversation gives `restart` instead: this call's
  * permission mode, and its own first message (the lead's current brief) in place of both notes.
  */
 export function resumeArgv(
+  platform: NodeJS.Platform,
   sessionId: string,
   child: HerdrChildLaunch | null,
   command: ResumeCommand,
   restart?: { permissionMode: string; prompt: string },
 ): string[] {
-  const noted = !command.background && restart === undefined;
+  const noted = !command.idle && !command.background && restart === undefined;
   const mode = restorableMode(command.mode);
-  return [
-    "env",
-    ...(child ? [childLaunchEnv(child)] : []),
-    ...(noted ? [`${RESUME_TURN_ENV}=1`, `${RESUME_PROMPT_ENV}=${RESUME_NOTE}`] : []),
-    "claude",
-    "--resume",
-    sessionId,
-    ...(child ? childClaudeFlags(child) : command.model === null ? [] : ["--model", command.model]),
-    ...(restart
-      ? ["--permission-mode", restart.permissionMode, restart.prompt]
-      : [
-          ...(mode === null ? [] : ["--permission-mode", mode]),
-          ...(command.background ? [BACKGROUND_NOTE] : []),
-        ]),
-  ];
+  const kit = child === null ? null : childClaudeFlags(child);
+  const model = command.model === null ? [] : ["--model", command.model];
+  return launchArgv(platform, {
+    env: {
+      ...(child === null ? {} : childLaunchVars(child)),
+      ...(noted ? { [RESUME_TURN_ENV]: "1", [RESUME_PROMPT_ENV]: RESUME_NOTE } : {}),
+    },
+    head: ["--resume", sessionId],
+    readFolder: kit?.readFolder ?? null,
+    args: [
+      ...(kit?.args ?? model),
+      ...(restart
+        ? ["--permission-mode", restart.permissionMode, restart.prompt]
+        : [
+            ...(mode === null ? [] : ["--permission-mode", mode]),
+            ...(command.background ? [BACKGROUND_NOTE] : []),
+          ]),
+    ],
+  });
 }
 
 /**
@@ -311,6 +301,15 @@ export interface ResumeRecord {
    * so until then the command carries `model`.
    */
   finished: boolean;
+  /** A turn of the session runs (Windows only): a prompt started it, no Stop ended it. */
+  turn?: boolean;
+  /**
+   * The session was started again while a turn or background work was running, and since then no
+   * Stop has come and the person has typed no prompt (Windows only). The command then carries no continue variables and no background
+   * note: a turn that was continued once and never finished is not continued again, so one that
+   * freezes or kills the PC cannot do it at every sign-in.
+   */
+  continued?: boolean;
   /**
    * The command hc was last told for this session, or null when nothing was sent or the last send
    * failed. The next event sends again whenever the command it wants differs, so a lost report
@@ -329,34 +328,39 @@ export function recordWorking(record: Pick<ResumeRecord, "agents" | "tasks">): b
  * never names one; a lead's does until its first turn has finished.
  */
 export function resumeCommandOf(
-  state: Pick<ResumeRecord, "agents" | "tasks" | "mode" | "model" | "finished" | "child">,
+  state: Pick<
+    ResumeRecord,
+    "agents" | "tasks" | "mode" | "model" | "finished" | "child" | "continued"
+  >,
 ): ResumeCommand {
+  const idle = state.continued === true;
   return {
-    background: recordWorking(state),
+    ...(idle ? { idle } : {}),
+    background: !idle && recordWorking(state),
     mode: state.mode ?? state.child?.mode ?? null,
     model: state.child !== null || state.finished ? null : state.model,
   };
 }
 
-type ReportedKind = "plain" | "background";
+type ReportedKind = "plain" | "background" | "idle";
 type ReportedWithMode = ReportedKind | `${ReportedKind}:${RestorableMode}`;
 
 /**
- * The command hc was told: `plain` (no background work) or `background`, then `:<mode>` when the
- * command passes a permission mode, then `+model` when it passes the model. Written by
+ * The command hc was told: `plain` (no background work), `background` or `idle`, then `:<mode>`
+ * when the command passes a permission mode, then `+model` when it passes the model. Written by
  * `reportedCommand` only: a change in any part is a new report.
  */
 export type ReportedCommand = ReportedWithMode | `${ReportedWithMode}+model`;
 
 export function reportedCommand(command: ResumeCommand): ReportedCommand {
-  const kind = command.background ? "background" : "plain";
+  const kind = command.idle ? "idle" : command.background ? "background" : "plain";
   const mode = restorableMode(command.mode);
   const named = mode === null ? kind : (`${kind}:${mode}` as const);
   return command.model === null ? named : `${named}+model`;
 }
 
 const REPORTED_COMMAND = new RegExp(
-  `^(plain|background)(:(${RESTORABLE_MODES.join("|")}))?(\\+model)?$`,
+  `^(plain|background|idle)(:(${RESTORABLE_MODES.join("|")}))?(\\+model)?$`,
 );
 
 function isReportedCommand(value: unknown): value is ReportedCommand {
@@ -409,12 +413,13 @@ function resumeRecordOf(text: string): ResumeRecord | null {
   // A command this build does not know (a record a newer build wrote) reads as nothing reported:
   // the next event sends the right one, and the rest of the record stays.
   const reported = isReportedCommand(fields.reported) ? fields.reported : null;
-  // A record a build before `tasks`, `mode`, `model` and `finished` wrote has none of them: no
-  // tasks, no mode seen, and no model to pass (a finished turn makes it not matter).
+  // A record an older build wrote has none of `tasks`, `mode`, `model` and `finished`: no tasks,
+  // no mode seen, and no model to pass (a finished turn makes it not matter).
   const tasks = fields.tasks ?? 0;
   const mode = fields.mode ?? null;
   const model = fields.model ?? null;
   const finished = fields.finished ?? true;
+  const { turn = false, continued = false } = fields;
   const launch = child === null ? null : childLaunchOf(child);
   if (
     sessionId === null ||
@@ -431,7 +436,9 @@ function resumeRecordOf(text: string): ResumeRecord | null {
     typeof tasks !== "number" ||
     (mode !== null && typeof mode !== "string") ||
     (model !== null && typeof model !== "string") ||
-    typeof finished !== "boolean"
+    typeof finished !== "boolean" ||
+    typeof turn !== "boolean" ||
+    typeof continued !== "boolean"
   )
     return null;
   return {
@@ -449,6 +456,8 @@ function resumeRecordOf(text: string): ResumeRecord | null {
     mode,
     model: modelToken(model),
     finished,
+    ...(turn ? { turn } : {}),
+    ...(continued ? { continued } : {}),
     reported,
   };
 }

@@ -309,8 +309,27 @@ describe("processStartTime", () => {
     const own = processStartTime(process.pid);
     expect(own).not.toBeNull();
     if (process.platform === "linux") expect(own).toMatch(/^proc:\d+$/);
+    if (process.platform === "win32") expect(own).toMatch(/^win:\d+$/);
     expect(processStartTime(process.pid)).toBe(own);
     expect(processStartTime(await deadPid())).toBeNull();
+  });
+
+  test("a Windows start time is win:<ticks>, asked only for a new value or a win one", () => {
+    const asked: number[] = [];
+    const ticks = (pid: number) => {
+      asked.push(pid);
+      return "134091234567890123";
+    };
+    expect(processStartTime(4242, undefined, ticks)).toBe("win:134091234567890123");
+    expect(processStartTime(4242, "win:1", ticks)).toBe("win:134091234567890123");
+    expect(asked).toEqual([4242, 4242]);
+    processStartTime(process.pid, "proc:1", ticks);
+    processStartTime(process.pid, "ps:then", ticks);
+    expect(asked).toEqual([4242, 4242]);
+  });
+
+  test("an unreadable Windows start time is unknown, so the lock is judged by age", () => {
+    expect(processStartTime(process.pid, "win:1", () => null)).toBeNull();
   });
 
   test("reads from the source of an earlier value: ps for a ps value", () => {

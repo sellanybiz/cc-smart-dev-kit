@@ -47,6 +47,7 @@ import { samePath } from "../setup/managed-json";
 import { type RestoreResult, restore } from "../setup/restore";
 import { readChanged, realTarget } from "../setup/write";
 import { shellQuote } from "../shell/quote";
+import { restoreSigninTask } from "../signin/task";
 import { type CliPaths, tildify } from "./paths";
 
 function describe(result: RestoreResult, short: (path: string) => string): string {
@@ -536,6 +537,9 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
           for (const line of removeBrowser(paths, browserRecord, options.runner).lines) {
             console.log(line);
           }
+          // In the first stage too: a sign-in must not open sessions in a kit on its way out.
+          const signin = restoreSigninTask(paths, options.runner);
+          for (const line of signin.lines) console.log(line);
           forgetInstructionChoice(paths.stateDir, short);
           console.log(
             stageOneDone(
@@ -546,7 +550,8 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
               hadLauncher,
             ),
           );
-          return !mcp.ok || !claudeMem.ok || results.some((r) => r.action === "no-backup") ? 1 : 0;
+          const failed = !mcp.ok || !signin.ok || !claudeMem.ok;
+          return failed || results.some((r) => r.action === "no-backup") ? 1 : 0;
         } finally {
           claudeMem.printRerun();
         }
@@ -638,6 +643,7 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
         // The MCP servers setup registered, and the record of them.
         const mcp = removeMcp(paths, options, short);
         const browser = removeBrowser(paths, browserRecord, options.runner);
+        const signin = restoreSigninTask(paths, options.runner);
         // The router is gone: a setup that did not finish has nothing left to finish.
         rmSync(restartPendingFile(paths.stateDir), { force: true });
         // So is its limit state: no status line or alert may read a stale fallback from it.
@@ -649,18 +655,21 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
         }
         for (const line of mcp.lines) console.log(line);
         for (const line of browser.lines) console.log(line);
+        for (const line of signin.lines) console.log(line);
         const forgotInstructions = forgetInstructionChoice(paths.stateDir, short);
         const forgot = forgotInstructions || claudeMem.printed;
         if (
           results.length === 0 &&
           !stateGone &&
           mcp.lines.length === 0 &&
-          browser.lines.length === 0
+          browser.lines.length === 0 &&
+          signin.lines.length === 0
         ) {
           if (!forgot) console.log("Nothing to restore: cc-smart-dev-kit has nothing in any file.");
           return claudeMem.ok ? 0 : 1;
         }
-        return !mcp.ok || !claudeMem.ok || results.some((r) => r.action === "no-backup") ? 1 : 0;
+        const failed = !mcp.ok || !signin.ok || !claudeMem.ok;
+        return failed || results.some((r) => r.action === "no-backup") ? 1 : 0;
       } finally {
         claudeMem.printRerun();
       }

@@ -220,11 +220,18 @@ export function coreId(runner: HcRunner): string {
   return coreStatus(runner).id;
 }
 /**
- * Whether the core behind a socket is stopped: its socket file is gone. A command to a stopped
- * core starts it, so whatever only reads (`doctor`, `sessions`) must not run hc then.
+ * Whether the core behind a socket is stopped. A command to a stopped core starts it, so whatever
+ * only reads (`doctor`, `sessions`) must not run hc then. On Linux and macOS a stopped core's
+ * socket file is gone. On Windows the socket is a named pipe, which is no file to look for, so
+ * `hc` is asked for the core's status: that one command never starts a core there.
  */
-export function coreStopped(socket: string): boolean {
-  return !existsSync(socket);
+export function coreStopped(
+  socket: string,
+  platform: NodeJS.Platform = process.platform,
+  hc: HcRunner = hcRunnerWith({ ...process.env, HC_SOCKET: socket }),
+): boolean {
+  if (platform !== "win32") return !existsSync(socket);
+  return hc(["server", "status", "--json"]).exitCode !== 0;
 }
 /** Whether a failed hc call says its terminal is finished or no longer listed. */
 export function terminalEnded(error: unknown): boolean {

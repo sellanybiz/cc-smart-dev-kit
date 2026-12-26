@@ -1,4 +1,6 @@
 // @bun
+var __require = import.meta.require;
+
 // src/build-info/names.ts
 var MARKETPLACE = "cc-smart-dev-kit";
 var PLUGIN = "cc-smart-dev-kit";
@@ -7,7 +9,7 @@ var COMMAND = "cc-smart-dev-kit";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.3.1",
+  version: "7.4.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -129,8 +131,8 @@ function cmdArgument(argument) {
   const kept = argument.slice(0, argument.length - trailing.length);
   return { ok: true, text: `"${kept}${trailing}${trailing}"` };
 }
-function windowsStart(argv) {
-  return cmdLine('start "" /b ', argv);
+function windowsStart(argv, ownWindow = false) {
+  return cmdLine(ownWindow ? 'start "" ' : 'start "" /b ', argv);
 }
 function cmdLine(head, argv) {
   if (argv[0] === undefined) {
@@ -164,7 +166,7 @@ function startDetached(platform, argv, options) {
   };
   try {
     if (platform === "win32") {
-      const start = windowsStart(argv);
+      const start = windowsStart(argv, options.ownWindow);
       if (!start.ok) {
         options.onError(`cannot run "${forMessage(start.argument)}" through cmd.exe: ${start.reason}; nothing was started`);
         return;
@@ -272,6 +274,7 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync
@@ -301,6 +304,8 @@ var BACKUP_INFIX = ".bak-cc-smart-dev-kit-";
 var ABSENT_SUFFIX = ".absent";
 var CHANGED_FILE = "changed.json";
 var MAX_LINKS = 40;
+var RENAME_RETRY_MS = [10, 20, 40, 80, 160, 320];
+var RENAME_HELD = new Set(["EPERM", "EACCES", "EBUSY"]);
 function utcStamp(date = new Date) {
   return date.toISOString().replace(/[-:.]/g, "");
 }
@@ -345,20 +350,45 @@ function writeTemp(file, content, mode) {
     }
     setFileMode(temp, mode);
   } catch (error) {
-    if (existsSync2(temp))
-      unlinkSync(temp);
+    removeAfterFailure(temp);
     throw error;
   }
   return temp;
 }
-function atomicWrite(file, content, mode, beforeRename) {
+function removeAfterFailure(path) {
+  try {
+    rmSync(path, { force: true });
+  } catch {}
+}
+function renameWaits(platform = process.platform) {
+  return platform === "win32" ? RENAME_RETRY_MS : [];
+}
+function targetHeld(error) {
+  return RENAME_HELD.has(error.code ?? "");
+}
+function renameOver(from, to, facts, beforeRename) {
+  const rename = facts.rename ?? renameSync;
+  const waits = facts.retry === false ? [] : renameWaits(facts.platform);
+  for (const wait of waits) {
+    try {
+      beforeRename?.();
+      rename(from, to);
+      return;
+    } catch (error) {
+      if (!targetHeld(error))
+        throw error;
+      Bun.sleepSync(wait);
+    }
+  }
+  beforeRename?.();
+  rename(from, to);
+}
+function atomicWrite(file, content, mode, beforeRename, facts = {}) {
   const temp = writeTemp(file, content, mode);
   try {
-    beforeRename?.();
-    renameSync(temp, file);
+    renameOver(temp, file, facts, beforeRename);
   } catch (error) {
-    if (existsSync2(temp))
-      unlinkSync(temp);
+    removeAfterFailure(temp);
     throw error;
   }
 }
@@ -534,8 +564,8 @@ function writeManagedFile(file, content, options) {
       checkUnchanged(readCurrent(target));
     });
   } catch (error) {
-    if (!isBaseline && existsSync2(backup))
-      unlinkSync(backup);
+    if (!isBaseline)
+      removeAfterFailure(backup);
     throw error;
   }
   return { outcome, backup };
@@ -592,10 +622,74 @@ function startTimeFromStat(stat) {
   return field !== undefined && /^\d+$/.test(field) ? field : null;
 }
 
+// src/machine/windows-ffi.ts
+function windowsLibrary(platform, bind) {
+  let loaded;
+  return () => {
+    if (loaded === undefined) {
+      try {
+        loaded = platform === "win32" ? bind(__require("bun:ffi")) : null;
+      } catch {
+        loaded = null;
+      }
+    }
+    return loaded;
+  };
+}
+
+// src/machine/windows-process.ts
+function bindKernel32({ dlopen }) {
+  return dlopen("kernel32.dll", {
+    OpenProcess: { args: ["u32", "i32", "u32"], returns: "i64" },
+    GetExitCodeProcess: { args: ["i64", "ptr"], returns: "i32" },
+    GetProcessTimes: { args: ["i64", "ptr", "ptr", "ptr", "ptr"], returns: "i32" },
+    CloseHandle: { args: ["i64"], returns: "i32" },
+    CreateToolhelp32Snapshot: { args: ["u32", "u32"], returns: "i64" },
+    Process32FirstW: { args: ["i64", "ptr"], returns: "i32" },
+    Process32NextW: { args: ["i64", "ptr"], returns: "i32" },
+    FreeConsole: { args: [], returns: "i32" },
+    AttachConsole: { args: ["u32"], returns: "i32" },
+    CreateFileW: { args: ["ptr", "u32", "u32", "ptr", "u32", "u32", "i64"], returns: "i64" },
+    GetConsoleMode: { args: ["i64", "ptr"], returns: "i32" },
+    SetConsoleMode: { args: ["i64", "u32"], returns: "i32" },
+    WriteConsoleW: { args: ["i64", "ptr", "u32", "ptr", "ptr"], returns: "i32" }
+  }).symbols;
+}
+var realKernel32 = windowsLibrary(process.platform, bindKernel32);
+var NO_HANDLE = 0n;
+var INVALID_HANDLE = -1n;
+var PROCESS_QUERY_LIMITED_INFORMATION = 4096;
+var STILL_ACTIVE = 259;
+function startTicks(pid, load = realKernel32) {
+  const kernel = load();
+  if (kernel === null)
+    return null;
+  try {
+    const handle = kernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if (handle === NO_HANDLE)
+      return null;
+    try {
+      const code = new Uint32Array(1);
+      if (!kernel.GetExitCodeProcess(handle, code) || code[0] !== STILL_ACTIVE)
+        return null;
+      const created = new BigUint64Array(1);
+      const unread = new BigUint64Array(1);
+      if (!kernel.GetProcessTimes(handle, created, unread, unread, unread))
+        return null;
+      return String(created[0]);
+    } finally {
+      kernel.CloseHandle(handle);
+    }
+  } catch {
+    return null;
+  }
+}
+
 // src/setup/lock.ts
 var FALLBACK_STALE_MS = 10 * 60 * 1000;
 var LOCK_FILE = "lock";
 var TAKEOVER_SUFFIX = ".takeover";
+var WINDOWS_START_PREFIX = "win:";
 
 class LockBusyError extends Error {
   name = "LockBusyError";
@@ -620,7 +714,12 @@ function psStartTime(pid) {
     return null;
   }
 }
-function processStartTime(pid, like) {
+function processStartTime(pid, like, ticksOf = startTicks) {
+  if (like === undefined || like.startsWith(WINDOWS_START_PREFIX)) {
+    const ticks = ticksOf(pid);
+    if (ticks !== null)
+      return `${WINDOWS_START_PREFIX}${ticks}`;
+  }
   if (like === undefined || like.startsWith("proc:")) {
     const proc = procStartTime(pid);
     if (proc !== null)
@@ -813,7 +912,7 @@ import {
   readdirSync as readdirSync3,
   readFileSync as readFileSync5,
   renameSync as renameSync2,
-  rmSync,
+  rmSync as rmSync2,
   statSync as statSync3,
   writeFileSync as writeFileSync2
 } from "fs";
@@ -932,10 +1031,10 @@ function writeFolder(target, content, options, update) {
       throw error;
     }
     if (hadOld)
-      rmSync(old, { force: true, recursive: true });
+      rmSync2(old, { force: true, recursive: true });
   } catch (error) {
-    rmSync(temp, { force: true, recursive: true });
-    rmSync(old, { force: true, recursive: true });
+    rmSync2(temp, { force: true, recursive: true });
+    rmSync2(old, { force: true, recursive: true });
     throw error;
   }
   return { files: count, outcome };
@@ -952,7 +1051,7 @@ function rewriteFiles(real, content, mode) {
   const wanted = new Set(content.names.map((name) => name.split("/")[0]));
   for (const entry of readdirSync3(real)) {
     if (entry !== OWNED_FOLDER_MARK && !wanted.has(entry)) {
-      rmSync(join5(real, entry), { force: true, recursive: true });
+      rmSync2(join5(real, entry), { force: true, recursive: true });
     }
   }
 }
@@ -963,7 +1062,7 @@ function removeManagedFolder(target, stateDir) {
   const real = realTarget(target);
   const ours = existsSync3(real) && markedOwned(real);
   if (ours)
-    rmSync(real, { force: true, recursive: true });
+    rmSync2(real, { force: true, recursive: true });
   forgetOwnedFolder(stateDir, real);
   return ours;
 }
@@ -2123,7 +2222,7 @@ function pluginFolderBeside(importDir) {
 }
 
 // src/setup/instructions.ts
-import { existsSync as existsSync12, readdirSync as readdirSync6, readFileSync as readFileSync15, rmSync as rmSync2 } from "fs";
+import { existsSync as existsSync12, readdirSync as readdirSync6, readFileSync as readFileSync15, rmSync as rmSync3 } from "fs";
 import { join as join12, relative as relative2, sep as sep3 } from "path";
 
 // src/setup/managed-markdown.ts
@@ -3256,7 +3355,7 @@ import {
   mkdirSync as mkdirSync4,
   readdirSync as readdirSync7,
   readFileSync as readFileSync19,
-  rmSync as rmSync3,
+  rmSync as rmSync4,
   statSync as statSync5,
   writeFileSync as writeFileSync3
 } from "fs";
@@ -3389,7 +3488,7 @@ function writeHeldMajor(files, held) {
 `, 384);
 }
 function clearHeldMajor(files) {
-  rmSync3(files.major, { force: true });
+  rmSync4(files.major, { force: true });
 }
 function readSession(file) {
   try {
@@ -3415,7 +3514,7 @@ function registerSession(files, pid, version) {
     const file = join15(files.sessions, name);
     const session = readSession(file);
     if (session === null || !isRunning(session))
-      rmSync3(file, { force: true });
+      rmSync4(file, { force: true });
   }
   const record = { pid, start, version };
   atomicWrite(join15(files.sessions, `${pid}.json`), `${JSON.stringify(record)}

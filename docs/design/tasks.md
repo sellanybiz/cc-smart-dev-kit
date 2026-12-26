@@ -376,10 +376,10 @@ claims in another session's plan makes neither that plan its default plan, nor i
 the stop guard's to start. A row made before schema 5 has no maker process and is its session's
 own only. `task_take` rewrites the maker to the taker, and records the old and new maker in the
 task's history (`made by`); a take made by an older kit version leaves the old maker in place
-until the old version folders are gone. Off
-Linux there is no start time, so a claim and the maker rule there also need the caller's
-session id (`claimHeldBy`): a later process that gets a dead one's pid holds none of its claims,
-and a `/clear` there drops the claims and the queue's ownership until the task is started again. The
+until the old version folders are gone. Linux
+and Windows give a start time. macOS has none, so a claim and the maker rule there also need the
+caller's session id (`claimHeldBy`): a later process that gets a dead one's pid holds none of its
+claims, and a `/clear` there drops the claims and the queue's ownership until the task is started again. The
 server finds that process through ancestry and reads its current session record on each
 call. The record supplies the session id and cwd, including a move into a worktree. Thus
 `/clear` and a background fork keep the process's tasks. Another process's in-progress
@@ -390,11 +390,12 @@ A reopened session (`claude --resume`, `cc-smart-dev-kit sessions --open`) keeps
 in a new process, so its in-progress claims name a process that is gone. A claim like that is a
 **resumed claim** (`resumedClaim` in `queries.ts`): the caller has a process and a session id,
 the claim carries that session id, the caller's process does not hold it, and the claim's
-process is proved gone (`claimGone` in `identity.ts`: its pid no longer runs, or on Linux the pid
-now has another start time). A claim whose process may still run is never the caller's, even
+process is proved gone (`claimGone` in `identity.ts`: its pid no longer runs, or on Linux and
+Windows the pid now has another start time, or Windows will not open the pid and it is no program
+that can be Claude; `docs/design/sessions.md` § Which plain sessions are open). A claim whose process may still run is never the caller's, even
 when its liveness cannot be proved (a record with no start time): two processes that opened one
 conversation never pass a claim between them. The price: where there is no start time to compare
-(off Linux, or a record without one), a dead claim whose pid an unrelated program now runs stays
+(macOS, or a record without one), a dead claim whose pid an unrelated program now runs stays
 put until that program ends; `task_take` moves it sooner. Every read that asks "is this my running work" counts a
 resumed claim as the caller's (`claimIsMine`: the status line's rows, `claimState`, the keep-going
 guard's phases); a question about who holds a claim now (a take's refusal, a claim's liveness)
@@ -972,7 +973,7 @@ separate: progress says how much work closed, and `holdingUnder` says what holds
 one task, into the calling session. A phase alone cannot move. One `BEGIN IMMEDIATE` transaction
 checks the project, optional source session and every claim before changing anything. A live
 claim refuses and names the session; `force` takes it and says so. A dead claim needs no force.
-Linux checks both pid and start time; elsewhere a reused live pid needs force. Each row's history
+Linux and Windows check both pid and start time; on macOS a reused live pid needs force. Each row's history
 keeps both session ids. A caller with only a session id gets ownership but no process claim;
 a caller with no identity cannot take work.
 

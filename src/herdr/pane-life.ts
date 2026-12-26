@@ -3,9 +3,10 @@
  * verb, `doctor` and `sessions --open` share. It has its own small module so that the sessions
  * code, which the portal bundle carries, does not pull in the plan code.
  */
-import { basename } from "node:path";
+import { win32 } from "node:path";
 import { COMMAND } from "../build-info/names";
 import { runsCommandString } from "../shell/command";
+import { programName } from "../shell/program-name";
 import type { Terminal } from "./hc";
 import { CLAUDE_CODE_APP } from "./labels";
 
@@ -16,10 +17,33 @@ export function isLiveClaude(t: Terminal | null | undefined): boolean {
 function runsClaude(t: Terminal): boolean {
   return (
     t.state === "live" &&
-    (t.status?.app === CLAUDE_CODE_APP ||
-      t.foreground?.name === "claude" ||
-      basename(t.foreground?.argv?.[0] ?? "") === "claude")
+    ((t.status?.app === CLAUDE_CODE_APP && !atPowerShellPrompt(t)) ||
+      isClaudeProgram(t.foreground?.name) ||
+      isClaudeProgram(t.foreground?.argv?.[0]))
   );
+}
+
+/** Whether `program` is Windows PowerShell or PowerShell 7, by any path, with or without `.exe`. */
+export function isPowerShell(program: string): boolean {
+  return ["powershell", "pwsh"].includes(programName(program));
+}
+
+/**
+ * Whether PowerShell itself is in front, the terminal's own process: it waits at its prompt. hc
+ * does not clear Claude's status there when Claude is killed (its manual: PowerShell does not
+ * clear on shell return yet), so that status is not proof. Text sent to the terminal would run as
+ * PowerShell commands.
+ */
+function atPowerShellPrompt(t: Terminal): boolean {
+  const front = t.foreground;
+  return (
+    front?.pid != null && front.pid === t.pid && isPowerShell(front.argv?.[0] ?? front.name ?? "")
+  );
+}
+
+/** `claude`, or `claude.exe` as hc names it on Windows, with or without its folder. */
+function isClaudeProgram(program: string | null | undefined): boolean {
+  return programName(program ?? "") === "claude";
 }
 
 /**
@@ -32,13 +56,26 @@ function runsClaude(t: Terminal): boolean {
 export type PaneLife = "claude" | "coming-back" | "shell" | "gone";
 
 /**
+ * Whether this is hc's recovery line on Windows: `powershell.exe [-NoExit] -Command "<prompt hook>;
+ * & '<hc.exe>' __resume '<file>' …"` (herdr-core 0.1.23, `platform/windows_resume.rs`). PowerShell
+ * is in front until its child has started.
+ */
+function isPowerShellResume(argv: readonly string[] | undefined): boolean {
+  return isPowerShell(argv?.[0] ?? "") && argv?.some((one) => one.includes(" __resume ")) === true;
+}
+
+/**
  * Whether this command line is a step of a launch on its way to Claude, not a shell at a prompt:
  * a shell given a command string (the login-shell launch of a start, and of `herdr resume`; hc's
- * own recovery, `<shell> -lic '… __resume …'`), the `env` that execs Claude, or hc's resume
- * helper. A shell left behind runs with only login and interactive flags (`zsh -l`, `zsh -li`).
+ * own recovery, `<shell> -lic '… __resume …'`, and its PowerShell line without `-NoExit`, a shell
+ * that ends with its program), the `env` that execs Claude, hc's resume helper, or `claude`
+ * itself, which a Windows start runs as the terminal's program. A shell left behind runs with only
+ * login and interactive flags (`zsh -l`, `zsh -li`).
  */
 function launchStep(argv: readonly string[] | undefined): boolean {
-  const program = basename(argv?.[0] ?? "");
+  if (isClaudeProgram(argv?.[0])) return true;
+  if (isPowerShellResume(argv)) return argv?.includes("-NoExit") !== true;
+  const program = win32.basename(argv?.[0] ?? "");
   if (program === "env" || argv?.includes("__resume")) return true;
   return runsCommandString(program, argv?.slice(1) ?? []);
 }
@@ -68,6 +105,21 @@ export function paneLife(terminal: Terminal | null | undefined): PaneLife {
  */
 export function leftShell(terminal: Terminal | null | undefined): boolean {
   return paneLife(terminal) === "shell" && terminal?.foreground?.pid === terminal?.pid;
+}
+
+/** How long a caller waits before it looks again at a pane that `maybeRecovering`. */
+export const RECOVERY_LOOK_MS = 5_000;
+
+/**
+ * Whether a pane that reads `shell` may still be on its way to Claude: hc's PowerShell recovery
+ * line with `-NoExit` looks the same before Claude starts and after Claude ends. A caller that
+ * acts on the shell looks again after `RECOVERY_LOOK_MS`.
+ */
+export function maybeRecovering(terminal: Terminal | null | undefined): boolean {
+  return (
+    paneLife(terminal) === "shell" &&
+    isPowerShellResume(terminal?.foreground?.argv ?? terminal?.argv)
+  );
 }
 
 /** Whether a pane life holds a session: Claude runs in it (or a launch is on its way), or Herdr is bringing it back. */

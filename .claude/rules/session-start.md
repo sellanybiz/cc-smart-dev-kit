@@ -47,6 +47,12 @@ version's session) under the state lock; it never creates the folder, changes th
 
 ## The Herdr resume report
 
+In a plain terminal the same hook writes the open-session record instead
+(`docs/design/sessions.md` § Which plain sessions are open): private files under
+`<stateDir>/open-sessions/`, one lock, the same bounded wait, no terminal write. At a SessionEnd it
+has 1.5 seconds in all, so it runs before the frame reads git or the project file, writes first,
+waits at most half a second for the lock and starts nothing.
+
 The `herdr-resume` hook (`src/hooks/herdr-resume.ts`) runs at every session start, whatever the
 source (and on a prompt, a subagent's start or stop, a turn's `Stop` and a change of folder, `CwdChanged`), and does two writes, never a question or a service change: one private state file (the
 resume record under `<stateDir>/herdr/resume/`, atomic, mode 600) and one terminal write (an OSC
@@ -54,10 +60,11 @@ resume record under `<stateDir>/herdr/resume/`, atomic, mode 600) and one termin
 record's lock; the report's time is read inside it, at the send. The record's `reported` field
 says which command hc was last told (the work, and the permission mode it passes), so a report that
 failed is sent again at the next event, and a change of mode is a new report. A `Stop` comes every
-turn: with nothing changed the hook reads the record and ends, with no lock, write or report. The lock is
+turn: with nothing changed the hook reads the record and ends, with no lock, write or report (on
+Windows the record also holds whether a turn runs, so a prompt and a Stop write it there). The lock is
 the one wait the hook may have, bounded to 2 seconds inside its 5-second timeout; a lock it cannot
 have is one stderr line and no report. It acts only in a Herdr terminal
-that holds the token, in an attended session, off Windows. It never prints to stdout, never waits
+that holds the token, in an attended session. It never prints to stdout, never waits
 for the terminal, and a failure is one stderr line with exit 0. The token comes from the environment
 only, is hashed in the hook's own process, and is never written to a file or a log. It then appends
 plain `export NAME='value'` lines that empty the token and the resume variables (`0` for

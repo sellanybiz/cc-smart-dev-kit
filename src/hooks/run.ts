@@ -2,7 +2,8 @@
  * The frame every hook runs in, in this order:
  *
  * 1. Read the input. Not a JSON object, a wrong event, or a `cwd` that is not a folder in
- *    git: nothing to do.
+ *    git: nothing to do. A spec's `beforeProject` step runs here, after the event is known and
+ *    before anything of git or the project file is read; an answer from it ends the run.
  * 2. **The project's own copy**: when the project's cc-smart-dev-kit.json lists the hook in
  *    `ownHooks`, exit 0 and print nothing, so the project's copy runs alone (a hook with
  *    `alwaysOn` skips this step: the project cannot switch it off). Only that field is read
@@ -97,6 +98,15 @@ export interface HookSpec {
   name: string;
   /** The events it is wired for. Any other event: nothing to do. */
   events: string[];
+  /**
+   * The work of an event that cannot wait for git or the project file (a SessionEnd has 1.5
+   * seconds). Null: the frame goes on. An answer ends the run, so `ownHooks` does not silence it.
+   */
+  beforeProject?: (
+    input: HookInput,
+    event: string,
+    context: HookEnvContext,
+  ) => HookResult | null | Promise<HookResult | null>;
   /**
    * The answer when cc-smart-dev-kit.json is broken or needs a newer plugin: fail closed.
    * `context` (the environment and paths): for a hook whose answer does not depend on the
@@ -234,6 +244,8 @@ async function answer(
     const named = stringField(input.hook_event_name);
     if (named === null || !spec.events.includes(named)) return SILENT;
     event = named;
+    const early = await spec.beforeProject?.(input, event, context);
+    if (early) return early;
     const cwd = stringField(input.cwd);
     const outside = spec.outsideGit ?? (() => SILENT);
     if (cwd === null) return await outside(input, event, "the hook input has no cwd", context);

@@ -18,7 +18,9 @@
  * The script is plain `cmd` on purpose (no PowerShell, no Git Bash): it must work in a bare
  * `cmd.exe` too. The plugin lookup prints the folder into a temporary file and `set /p` reads
  * it back: a `for /f` over a command whose program path holds spaces (`C:\Program Files\…`)
- * is the classic `cmd` quoting trap.
+ * is the classic `cmd` quoting trap. bun writes that file as UTF-8 and `set /p` reads in the
+ * console's code page, so the page is UTF-8 (65001) for that one line: without it a folder with a
+ * letter outside ASCII is garbled in a console on another page, and reads as missing.
  *
  * The second trap is a folder holding cmd's own characters: a `&` starts a second command, a
  * `^` eats the character after it, `%name%` becomes a variable's value, and a `!` is a
@@ -135,7 +137,13 @@ if exist "%answer%" del "%answer%" >nul 2>&1
 goto not_installed
 :looked_up
 set "install_path="
+rem bun wrote the folder as UTF-8: read it as UTF-8, then give the console its own page back.
+rem chcp prints its words, a colon and the page, in some languages with a dot after it.
+set "page="
+for /f "tokens=2 delims=:." %%p in ('"%SystemRoot%\\System32\\chcp.com"') do set "page=%%p"
+"%SystemRoot%\\System32\\chcp.com" 65001 >nul
 set /p install_path=<"%answer%"
+if defined page "%SystemRoot%\\System32\\chcp.com" %page% >nul
 del "%answer%" >nul 2>&1
 if not defined install_path goto not_installed
 if not exist "%install_path%\\dist\\cli.js" goto missing_folder

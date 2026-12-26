@@ -130,7 +130,7 @@ Each of them:
   with O_EXCL (only one process can create it). It holds the pid, the start time of that
   process, and the host name. It is stale only when that pid is dead, or alive with a
   different start time (the pid was reused). When the holder cannot be judged, it is
-  stale after 10 minutes: neither `/proc` nor `ps` gives the start time, the lock was
+  stale after 10 minutes: nothing gives the start time (`/proc`, `ps`, or Windows itself), the lock was
   written on another host (a home folder shared between machines), or the lock file
   cannot be read. Otherwise a live holder is never taken over, however long it runs.
   There is no refresh timer. A run that removes a stale lock first takes the claim file

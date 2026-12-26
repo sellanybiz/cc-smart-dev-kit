@@ -1,4 +1,6 @@
 // @bun
+var __require = import.meta.require;
+
 // node_modules/@modelcontextprotocol/server/dist/chunk-vYduTEsO.mjs
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -21525,7 +21527,7 @@ var COMMAND = "cc-smart-dev-kit";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.3.1",
+  version: "7.4.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -21545,7 +21547,7 @@ var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 var TASKS_SERVER_NAME = `${COMMAND}-tasks`;
 
 // src/tasks/ops.ts
-import { existsSync as existsSync9, readFileSync as readFileSync9, rmSync as rmSync4, statSync as statSync4 } from "fs";
+import { existsSync as existsSync9, readFileSync as readFileSync9, rmSync as rmSync5, statSync as statSync4 } from "fs";
 import { join as join9, relative } from "path";
 
 // src/tasks/schemas.ts
@@ -21925,6 +21927,136 @@ function startTimeFromStat(stat) {
   return field !== undefined && /^\d+$/.test(field) ? field : null;
 }
 
+// src/machine/windows-ffi.ts
+function windowsLibrary(platform, bind) {
+  let loaded;
+  return () => {
+    if (loaded === undefined) {
+      try {
+        loaded = platform === "win32" ? bind(__require("bun:ffi")) : null;
+      } catch {
+        loaded = null;
+      }
+    }
+    return loaded;
+  };
+}
+
+// src/machine/windows-process.ts
+function bindKernel32({ dlopen }) {
+  return dlopen("kernel32.dll", {
+    OpenProcess: { args: ["u32", "i32", "u32"], returns: "i64" },
+    GetExitCodeProcess: { args: ["i64", "ptr"], returns: "i32" },
+    GetProcessTimes: { args: ["i64", "ptr", "ptr", "ptr", "ptr"], returns: "i32" },
+    CloseHandle: { args: ["i64"], returns: "i32" },
+    CreateToolhelp32Snapshot: { args: ["u32", "u32"], returns: "i64" },
+    Process32FirstW: { args: ["i64", "ptr"], returns: "i32" },
+    Process32NextW: { args: ["i64", "ptr"], returns: "i32" },
+    FreeConsole: { args: [], returns: "i32" },
+    AttachConsole: { args: ["u32"], returns: "i32" },
+    CreateFileW: { args: ["ptr", "u32", "u32", "ptr", "u32", "u32", "i64"], returns: "i64" },
+    GetConsoleMode: { args: ["i64", "ptr"], returns: "i32" },
+    SetConsoleMode: { args: ["i64", "u32"], returns: "i32" },
+    WriteConsoleW: { args: ["i64", "ptr", "u32", "ptr", "ptr"], returns: "i32" }
+  }).symbols;
+}
+var realKernel32 = windowsLibrary(process.platform, bindKernel32);
+var NO_HANDLE = 0n;
+var INVALID_HANDLE = -1n;
+var PROCESS_QUERY_LIMITED_INFORMATION = 4096;
+var STILL_ACTIVE = 259;
+var TH32CS_SNAPPROCESS = 2;
+var ENTRY_BYTES = 568;
+var ENTRY_PID = 8;
+var ENTRY_PARENT_PID = 32;
+var ENTRY_NAME = 44;
+var ENTRY_NAME_BYTES = 520;
+function startTicks(pid, load = realKernel32) {
+  const kernel = load();
+  if (kernel === null)
+    return null;
+  try {
+    const handle = kernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if (handle === NO_HANDLE)
+      return null;
+    try {
+      const code = new Uint32Array(1);
+      if (!kernel.GetExitCodeProcess(handle, code) || code[0] !== STILL_ACTIVE)
+        return null;
+      const created = new BigUint64Array(1);
+      const unread = new BigUint64Array(1);
+      if (!kernel.GetProcessTimes(handle, created, unread, unread, unread))
+        return null;
+      return String(created[0]);
+    } finally {
+      kernel.CloseHandle(handle);
+    }
+  } catch {
+    return null;
+  }
+}
+function refusedProgram(pid, load = realKernel32) {
+  const kernel = load();
+  if (kernel === null)
+    return null;
+  try {
+    const handle = kernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if (handle !== NO_HANDLE) {
+      kernel.CloseHandle(handle);
+      return null;
+    }
+    return snapshotProcesses(kernel)?.get(pid)?.program ?? null;
+  } catch {
+    return null;
+  }
+}
+function snapshotProcesses(kernel) {
+  const snapshot = kernel.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snapshot === INVALID_HANDLE)
+    return null;
+  try {
+    const bytes = new Uint8Array(ENTRY_BYTES);
+    const entry = new DataView(bytes.buffer);
+    entry.setUint32(0, ENTRY_BYTES, true);
+    const name = Buffer.from(bytes.buffer, ENTRY_NAME, ENTRY_NAME_BYTES);
+    const listed = new Map;
+    for (let more = kernel.Process32FirstW(snapshot, bytes);more; more = kernel.Process32NextW(snapshot, bytes)) {
+      listed.set(entry.getUint32(ENTRY_PID, true), {
+        parent: entry.getUint32(ENTRY_PARENT_PID, true),
+        program: name.toString("utf16le").split("\x00", 1)[0] ?? ""
+      });
+    }
+    return listed.size === 0 ? null : listed;
+  } finally {
+    kernel.CloseHandle(snapshot);
+  }
+}
+function startedAfter(parent, child, ticksOf) {
+  const own = ticksOf(child);
+  const other = ticksOf(parent);
+  return own !== null && other !== null && BigInt(other) > BigInt(own);
+}
+function parentReader(load = realKernel32) {
+  const kernel = load();
+  if (kernel === null)
+    return null;
+  let taken;
+  try {
+    taken = snapshotProcesses(kernel);
+  } catch {
+    return null;
+  }
+  if (taken === null)
+    return null;
+  const listed = taken;
+  return (pid) => {
+    const parent = listed.get(pid)?.parent;
+    if (parent === undefined || parent === 0)
+      return null;
+    return startedAfter(parent, pid, (one) => startTicks(one, load)) ? null : parent;
+  };
+}
+
 // src/setup/file-mode.ts
 import { chmodSync, fchmodSync } from "fs";
 function failureIsFatal(platform) {
@@ -21958,11 +22090,14 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync
 } from "fs";
 import { basename, dirname as dirname2, join as join3, resolve as resolve2 } from "path";
+var RENAME_RETRY_MS = [10, 20, 40, 80, 160, 320];
+var RENAME_HELD = new Set(["EPERM", "EACCES", "EBUSY"]);
 function writeTemp(file, content, mode) {
   const dir = dirname2(file);
   mkdirSync(dir, { recursive: true });
@@ -21977,20 +22112,45 @@ function writeTemp(file, content, mode) {
     }
     setFileMode(temp, mode);
   } catch (error) {
-    if (existsSync(temp))
-      unlinkSync(temp);
+    removeAfterFailure(temp);
     throw error;
   }
   return temp;
 }
-function atomicWrite(file, content, mode, beforeRename) {
+function removeAfterFailure(path) {
+  try {
+    rmSync(path, { force: true });
+  } catch {}
+}
+function renameWaits(platform = process.platform) {
+  return platform === "win32" ? RENAME_RETRY_MS : [];
+}
+function targetHeld(error) {
+  return RENAME_HELD.has(error.code ?? "");
+}
+function renameOver(from, to, facts, beforeRename) {
+  const rename = facts.rename ?? renameSync;
+  const waits = facts.retry === false ? [] : renameWaits(facts.platform);
+  for (const wait of waits) {
+    try {
+      beforeRename?.();
+      rename(from, to);
+      return;
+    } catch (error) {
+      if (!targetHeld(error))
+        throw error;
+      Bun.sleepSync(wait);
+    }
+  }
+  beforeRename?.();
+  rename(from, to);
+}
+function atomicWrite(file, content, mode, beforeRename, facts = {}) {
   const temp = writeTemp(file, content, mode);
   try {
-    beforeRename?.();
-    renameSync(temp, file);
+    renameOver(temp, file, facts, beforeRename);
   } catch (error) {
-    if (existsSync(temp))
-      unlinkSync(temp);
+    removeAfterFailure(temp);
     throw error;
   }
 }
@@ -24617,7 +24777,7 @@ function findUserInstall(installedPluginsFile, pluginId = PLUGIN_ID) {
 }
 
 // src/tasks/deploy/files.ts
-import { existsSync as existsSync6, mkdirSync as mkdirSync2, readdirSync as readdirSync3, readFileSync as readFileSync6, rmSync, writeFileSync as writeFileSync2 } from "fs";
+import { existsSync as existsSync6, mkdirSync as mkdirSync2, readdirSync as readdirSync3, readFileSync as readFileSync6, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "fs";
 import { basename as basename2, dirname as dirname3, isAbsolute as isAbsolute2, join as join5, resolve as resolve3 } from "path";
 var DEFAULT_TASKS_DIR = ".claude/tasks";
 var OUTSIDE_CHECKOUT = "Task folder must be inside the checkout";
@@ -24745,7 +24905,7 @@ function claim2(dir, task, sources) {
   const own = basename2(task.file);
   const rival = [envFolder(dir, task.env), archiveFolder(dir, task.env)].filter((folder) => existsSync6(folder)).flatMap((folder) => readdirSync3(folder)).some((name) => name !== own && deployIdOfFileName(name) === task.id);
   if (rival)
-    rmSync(task.file, { force: true });
+    rmSync2(task.file, { force: true });
   return !rival;
 }
 function createDeployTask(dir, input, sources) {
@@ -24775,7 +24935,7 @@ function createDeployPair(dir, input, sources, envs) {
       claimed = claim2(dir, prod, sources);
     } finally {
       if (!claimed)
-        rmSync(staging.file, { force: true });
+        rmSync2(staging.file, { force: true });
     }
     if (claimed)
       return { staging, prod };
@@ -24847,7 +25007,7 @@ function closeDeployTask(dir, id, options, now) {
     throw new Error(`Archive task already exists: ${destination}`);
   const saved = save({ ...closed, file: destination });
   if (destination !== task.file)
-    rmSync(task.file, { force: true });
+    rmSync2(task.file, { force: true });
   return saved;
 }
 function reopenDeployTask(dir, id, now, note) {
@@ -24863,7 +25023,7 @@ function reopenDeployTask(dir, id, now, note) {
   const destination = join5(envFolder(dir, task.env), basename2(task.file));
   const saved = save({ ...reopened, file: destination });
   if (destination !== task.file)
-    rmSync(task.file, { force: true });
+    rmSync2(task.file, { force: true });
   return saved;
 }
 
@@ -25414,7 +25574,7 @@ function claimState(task, process2, who) {
 
 // src/tasks/work/db.ts
 import { Database } from "bun:sqlite";
-import { chmodSync as chmodSync2, existsSync as existsSync7, mkdirSync as mkdirSync3, renameSync as renameSync2, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "fs";
+import { chmodSync as chmodSync2, existsSync as existsSync7, mkdirSync as mkdirSync3, renameSync as renameSync2, rmSync as rmSync3, writeFileSync as writeFileSync3 } from "fs";
 import { dirname as dirname4, join as join6 } from "path";
 var WORK_SCHEMA_VERSION = 7;
 var LEGACY_LIFT_REASON = "lift legacy nested task";
@@ -25525,7 +25685,7 @@ function repairTaskLayers(sqlite, file) {
         } catch (error) {
           let cleanup = "";
           try {
-            rmSync2(`${file}.v4.bak.tmp`, { force: true });
+            rmSync3(`${file}.v4.bak.tmp`, { force: true });
           } catch (cleanupError) {
             cleanup = ` Temporary backup cleanup also failed: ${String(cleanupError)}.`;
           }
@@ -25789,7 +25949,10 @@ function parseSessionRecord(json) {
   };
 }
 function processStart(pid, facts) {
-  if ((facts.platform ?? process.platform) !== "linux")
+  const platform = facts.platform ?? process.platform;
+  if (platform === "win32")
+    return (facts.startTicks ?? startTicks)(pid) ?? undefined;
+  if (platform !== "linux")
     return;
   const stat = facts.readStat === undefined ? readProcFile(pid, "stat") : facts.readStat(pid);
   return (stat === null ? null : startTimeFromStat(stat)) ?? undefined;
@@ -25804,6 +25967,30 @@ function isRunning(pid) {
   } catch (error) {
     return error.code === "EPERM";
   }
+}
+var CLAUDE_PROGRAMS = new Set(["claude", "node", "bun"]);
+var FILETIME_TEXT = /^\d{17,19}$/;
+function startsDiffer(recorded, actual, platform) {
+  if (platform === "win32" && !(FILETIME_TEXT.test(recorded) && FILETIME_TEXT.test(actual))) {
+    return false;
+  }
+  return recorded !== actual;
+}
+function processGone(holder, facts = {}) {
+  if (!(facts.running ?? isRunning)(holder.pid))
+    return true;
+  const platform = facts.platform ?? process.platform;
+  const start = processStart(holder.pid, facts);
+  if (start !== undefined) {
+    return holder.procStart !== null && startsDiffer(holder.procStart, start, platform);
+  }
+  if (platform !== "win32")
+    return false;
+  const bootedAt = Date.now() - (facts.uptimeSeconds ?? uptime()) * 1000;
+  if (holder.at !== undefined && holder.at < bootedAt)
+    return true;
+  const program = (facts.refusedProgram ?? refusedProgram)(holder.pid);
+  return program !== null && holder.procStart !== null && !CLAUDE_PROGRAMS.has(programName(program));
 }
 function sessionRecordOf(claudeConfigDir, pid, facts = {}) {
   if (!(facts.running ?? isRunning)(pid))
@@ -25825,10 +26012,8 @@ function sessionRecordOf(claudeConfigDir, pid, facts = {}) {
   if (record === null) {
     throw new Error(`the record of running session ${pid} in ${dir} cannot be read, so it is unknown where it works`);
   }
-  if ((facts.platform ?? process.platform) === "linux" && record.procStart !== undefined) {
-    const start = processStart(pid, facts);
-    if (start !== undefined && record.procStart !== start)
-      return null;
+  if (record.procStart !== undefined && processGone({ pid, procStart: record.procStart }, facts)) {
+    return null;
   }
   return record;
 }
@@ -25846,6 +26031,12 @@ function liveSessions(claudeConfigDir, facts = {}) {
       live.push(record);
   }
   return live;
+}
+
+// src/hooks/session-pid.ts
+function sessionPid(env, ppid) {
+  const pid = Number(env.CLAUDE_PID ?? ppid);
+  return Number.isInteger(pid) && pid > 1 ? pid : null;
 }
 
 // src/worktrees/machine-facts.ts
@@ -25981,6 +26172,49 @@ function ancestorPids(pid, readStat) {
     return stat === null ? null : parentPidFromStat(stat);
   });
 }
+function cutOffSession(chain, facts) {
+  const env = facts.env ?? process.env;
+  const claude = sessionPid(env, 0);
+  if (claude === null || chain.includes(claude))
+    return null;
+  const running = facts.running ?? isRunning;
+  const session = {
+    platform: "win32",
+    startTicks: facts.startTicks ?? startTicks,
+    running
+  };
+  const top = chain.findLast((one) => running(one));
+  const topStart = top === undefined ? null : session.startTicks(top);
+  if (topStart === null)
+    return null;
+  try {
+    const dir = facts.claudeConfigDir ?? cliPaths(env).claudeConfigDir;
+    const record = sessionRecordOf(dir, claude, session);
+    return record?.procStart !== undefined && sessionIdentityProved(record, session) && BigInt(topStart) > BigInt(record.procStart) ? claude : null;
+  } catch {
+    return null;
+  }
+}
+function listedParents(programs) {
+  const rows = programs();
+  if (rows === "unknown")
+    return null;
+  const parents = new Map(rows.map((p) => [p.pid, p.parentPid]));
+  return (pid) => parents.get(pid) ?? null;
+}
+function processAncestors(pid, platform = process.platform, programs = runningPrograms, windows = {}) {
+  if (platform === "linux")
+    return ancestorPids(pid, readProcStat);
+  const native = platform === "win32" ? (windows.snapshot ?? parentReader)() : null;
+  const parents = native ?? listedParents(programs);
+  if (parents === null)
+    return [];
+  const ancestors = ancestorsBy(pid, parents);
+  if (platform !== "win32")
+    return ancestors;
+  const claude = cutOffSession([pid, ...ancestors], windows);
+  return claude === null ? ancestors : [...ancestors, claude, ...ancestorsBy(claude, parents)];
+}
 var readProcStat = (pid) => readProcFile(pid, "stat");
 
 // src/tasks/work/identity.ts
@@ -25995,28 +26229,18 @@ function listedParentOf(platform) {
   };
 }
 function claimLive(claim, facts = {}) {
-  const platform = facts.platform ?? process.platform;
-  if (platform !== "linux")
-    return (facts.running ?? isRunning)(claim.pid);
+  if ((facts.platform ?? process.platform) !== "linux")
+    return !claimGone(claim, facts);
   return claim.procStart !== null && sessionIdentityProved({
     pid: claim.pid,
     procStart: claim.procStart,
     sessionId: claim.sessionId ?? "",
     cwd: "",
     name: ""
-  }, { platform, ...facts.readStat ? { readStat: facts.readStat } : {} });
+  }, facts);
 }
 function claimGone(claim, facts = {}) {
-  if (!(facts.running ?? isRunning)(claim.pid))
-    return true;
-  const platform = facts.platform ?? process.platform;
-  if (platform !== "linux" || claim.procStart === null)
-    return false;
-  const start = processStart(claim.pid, {
-    platform,
-    ...facts.readStat ? { readStat: facts.readStat } : {}
-  });
-  return start !== undefined && start !== claim.procStart;
+  return processGone(claim, facts);
 }
 function sessionEnded(claim, facts = {}) {
   if (!claimGone(claim, facts))
@@ -26025,11 +26249,7 @@ function sessionEnded(claim, facts = {}) {
     return true;
   try {
     const dir = facts.claudeConfigDir ?? cliPaths(facts.env ?? process.env).claudeConfigDir;
-    const records = facts.sessions ? facts.sessions(dir) : liveSessions(dir, {
-      ...facts.platform ? { platform: facts.platform } : {},
-      ...facts.readStat ? { readStat: facts.readStat } : {},
-      ...facts.running ? { running: facts.running } : {}
-    });
+    const records = facts.sessions ? facts.sessions(dir) : liveSessions(dir, facts);
     return !records.some((record) => record.sessionId === claim.sessionId);
   } catch {
     return false;
@@ -26048,19 +26268,33 @@ function callerOf(facts = {}) {
   const readStat = facts.readStat ?? readProcStat;
   const config = facts.claudeConfigDir ?? cliPaths(env).claudeConfigDir;
   const cacheKey = `${config}:${pid}:${platform}`;
-  const recordOf = (p) => sessionRecordOf(config, p, {
-    readStat,
-    platform,
-    ...facts.running ? { running: facts.running } : {}
-  });
+  const recordOf = (p) => sessionRecordOf(config, p, { ...facts, readStat, platform });
+  function* processesAbove() {
+    if (platform === "linux") {
+      yield* ancestorPids(pid, readStat);
+      return;
+    }
+    const parent = facts.ppid ?? process.ppid;
+    if (platform !== "win32" || !startedAfter(parent, pid, facts.startTicks ?? startTicks)) {
+      yield parent;
+    }
+    if (platform === "win32") {
+      yield* processAncestors(pid, platform, facts.programs, {
+        ...facts,
+        env,
+        claudeConfigDir: config
+      });
+      return;
+    }
+    const grandparent = (facts.parentOf ?? listedParentOf(platform))(parent);
+    if (grandparent)
+      yield grandparent;
+  }
   const previous = cached2.get(cacheKey);
   const remembered = previous ? recordOf(previous.pid) : null;
   let record = remembered !== null && (remembered.procStart ?? null) === previous?.procStart ? remembered : null;
   if (!record) {
-    const parent = facts.ppid ?? process.ppid;
-    const grandparent = platform === "linux" ? null : (facts.parentOf ?? listedParentOf(platform))(parent);
-    const pids = platform === "linux" ? ancestorPids(pid, readStat) : [parent, ...grandparent ? [grandparent] : []];
-    for (const p of pids) {
+    for (const p of processesAbove()) {
       record = recordOf(p);
       if (record !== null)
         break;
@@ -26134,7 +26368,7 @@ var CHECKED_FILE_MAX_BYTES = 256 * 1024;
 var REFLOG_TAIL_BYTES = 8 * 1024;
 
 // src/project/generated.ts
-import { mkdirSync as mkdirSync4, mkdtempSync, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "fs";
+import { mkdirSync as mkdirSync4, mkdtempSync, rmSync as rmSync4, writeFileSync as writeFileSync4 } from "fs";
 import { tmpdir } from "os";
 import { join as join8 } from "path";
 var GENERATED_ATTRIBUTE = "linguist-generated";
@@ -26175,7 +26409,7 @@ function openBaseOnlyGit(commonDir, source) {
 `);
     }
   } catch (error) {
-    rmSync3(folder, { recursive: true, force: true });
+    rmSync4(folder, { recursive: true, force: true });
     throw error;
   }
   const args = (command) => [
@@ -26211,7 +26445,7 @@ function openBaseOnlyGit(commonDir, source) {
       "-u",
       source
     ]),
-    remove: () => rmSync3(folder, { recursive: true, force: true })
+    remove: () => rmSync4(folder, { recursive: true, force: true })
   };
 }
 function readGenerated(commonDir, source, paths, env, timeoutMs) {
@@ -27878,7 +28112,7 @@ ${historyText(gone, { full: input.history })}`;
             throw new Error(trackedRefusal);
           if (guarded)
             throw new Error(personOnly(task.id, "deletes a blocking deploy task", `delete ${task.id}`));
-          rmSync4(task.file);
+          rmSync5(task.file);
           return {
             ok: true,
             text: `${input.task} \xB7 deleted \xB7 ${relative(root, task.file)} \xB7 removed from ${root}`

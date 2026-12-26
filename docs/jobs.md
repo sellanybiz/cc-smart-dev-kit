@@ -617,7 +617,7 @@ the same files, so:
 - **Each file names its writer:** the pid, that process's start time, the host name and the pid
   namespace. The record inside (who, what, where, since) is data for the waiting lines, read as
   untrusted text; one that does not parse is "unknown". On Windows the start time comes from
-  PowerShell (`windows-jobs.md`).
+  Windows itself (`windows-jobs.md`).
 - **Stale files clean themselves up.** A file is stale when its writer is gone: its pid is dead,
   or alive with another start time (the pid was reused). This is the same judge as setup's lock
   (`holderIsGone` in `src/setup/lock.ts`). A stale file counts for nothing, and the next look

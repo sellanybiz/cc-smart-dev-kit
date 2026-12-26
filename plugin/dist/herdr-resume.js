@@ -1,4 +1,6 @@
 // @bun
+var __require = import.meta.require;
+
 // src/hooks/run.ts
 import { appendFileSync as appendFileSync2 } from "fs";
 
@@ -203,6 +205,158 @@ function startTimeFromStat(stat) {
   return field !== undefined && /^\d+$/.test(field) ? field : null;
 }
 
+// src/machine/windows-ffi.ts
+function windowsLibrary(platform, bind) {
+  let loaded;
+  return () => {
+    if (loaded === undefined) {
+      try {
+        loaded = platform === "win32" ? bind(__require("bun:ffi")) : null;
+      } catch {
+        loaded = null;
+      }
+    }
+    return loaded;
+  };
+}
+
+// src/machine/windows-process.ts
+function bindKernel32({ dlopen }) {
+  return dlopen("kernel32.dll", {
+    OpenProcess: { args: ["u32", "i32", "u32"], returns: "i64" },
+    GetExitCodeProcess: { args: ["i64", "ptr"], returns: "i32" },
+    GetProcessTimes: { args: ["i64", "ptr", "ptr", "ptr", "ptr"], returns: "i32" },
+    CloseHandle: { args: ["i64"], returns: "i32" },
+    CreateToolhelp32Snapshot: { args: ["u32", "u32"], returns: "i64" },
+    Process32FirstW: { args: ["i64", "ptr"], returns: "i32" },
+    Process32NextW: { args: ["i64", "ptr"], returns: "i32" },
+    FreeConsole: { args: [], returns: "i32" },
+    AttachConsole: { args: ["u32"], returns: "i32" },
+    CreateFileW: { args: ["ptr", "u32", "u32", "ptr", "u32", "u32", "i64"], returns: "i64" },
+    GetConsoleMode: { args: ["i64", "ptr"], returns: "i32" },
+    SetConsoleMode: { args: ["i64", "u32"], returns: "i32" },
+    WriteConsoleW: { args: ["i64", "ptr", "u32", "ptr", "ptr"], returns: "i32" }
+  }).symbols;
+}
+var realKernel32 = windowsLibrary(process.platform, bindKernel32);
+var NO_HANDLE = 0n;
+var INVALID_HANDLE = -1n;
+var PROCESS_QUERY_LIMITED_INFORMATION = 4096;
+var STILL_ACTIVE = 259;
+var TH32CS_SNAPPROCESS = 2;
+var ENTRY_BYTES = 568;
+var ENTRY_PID = 8;
+var ENTRY_PARENT_PID = 32;
+var ENTRY_NAME = 44;
+var ENTRY_NAME_BYTES = 520;
+var GENERIC_READ_WRITE = 3221225472;
+var FILE_SHARE_READ_WRITE = 3;
+var OPEN_EXISTING = 3;
+var ENABLE_PROCESSED_OUTPUT = 1;
+var ENABLE_VIRTUAL_TERMINAL_PROCESSING = 4;
+var utf16 = (text) => Buffer.from(text, "utf16le");
+function startTicks(pid, load = realKernel32) {
+  const kernel = load();
+  if (kernel === null)
+    return null;
+  try {
+    const handle = kernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if (handle === NO_HANDLE)
+      return null;
+    try {
+      const code = new Uint32Array(1);
+      if (!kernel.GetExitCodeProcess(handle, code) || code[0] !== STILL_ACTIVE)
+        return null;
+      const created = new BigUint64Array(1);
+      const unread = new BigUint64Array(1);
+      if (!kernel.GetProcessTimes(handle, created, unread, unread, unread))
+        return null;
+      return String(created[0]);
+    } finally {
+      kernel.CloseHandle(handle);
+    }
+  } catch {
+    return null;
+  }
+}
+function refusedProgram(pid, load = realKernel32) {
+  const kernel = load();
+  if (kernel === null)
+    return null;
+  try {
+    const handle = kernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if (handle !== NO_HANDLE) {
+      kernel.CloseHandle(handle);
+      return null;
+    }
+    return snapshotProcesses(kernel)?.get(pid)?.program ?? null;
+  } catch {
+    return null;
+  }
+}
+function snapshotProcesses(kernel) {
+  const snapshot = kernel.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snapshot === INVALID_HANDLE)
+    return null;
+  try {
+    const bytes = new Uint8Array(ENTRY_BYTES);
+    const entry = new DataView(bytes.buffer);
+    entry.setUint32(0, ENTRY_BYTES, true);
+    const name = Buffer.from(bytes.buffer, ENTRY_NAME, ENTRY_NAME_BYTES);
+    const listed = new Map;
+    for (let more = kernel.Process32FirstW(snapshot, bytes);more; more = kernel.Process32NextW(snapshot, bytes)) {
+      listed.set(entry.getUint32(ENTRY_PID, true), {
+        parent: entry.getUint32(ENTRY_PARENT_PID, true),
+        program: name.toString("utf16le").split("\x00", 1)[0] ?? ""
+      });
+    }
+    return listed.size === 0 ? null : listed;
+  } finally {
+    kernel.CloseHandle(snapshot);
+  }
+}
+function writeToAttachedConsole(kernel, text) {
+  const output = kernel.CreateFileW(utf16("CONOUT$\x00"), GENERIC_READ_WRITE, FILE_SHARE_READ_WRITE, null, OPEN_EXISTING, 0, NO_HANDLE);
+  if (output === INVALID_HANDLE)
+    return false;
+  try {
+    const mode = new Uint32Array(1);
+    if (!kernel.GetConsoleMode(output, mode))
+      return false;
+    const [before = 0] = mode;
+    const escapes = (before & ENABLE_VIRTUAL_TERMINAL_PROCESSING) !== 0;
+    const wanted = before | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+    if (!escapes && !kernel.SetConsoleMode(output, wanted))
+      return false;
+    try {
+      const written = new Uint32Array(1);
+      return kernel.WriteConsoleW(output, utf16(text), text.length, written, null) !== 0 && written[0] === text.length;
+    } finally {
+      if (!escapes)
+        kernel.SetConsoleMode(output, before);
+    }
+  } finally {
+    kernel.CloseHandle(output);
+  }
+}
+function writeToConsoleOf(pid, text, load = realKernel32) {
+  const kernel = load();
+  if (kernel === null)
+    return false;
+  try {
+    kernel.FreeConsole();
+    if (!kernel.AttachConsole(pid))
+      return false;
+    try {
+      return writeToAttachedConsole(kernel, text);
+    } finally {
+      kernel.FreeConsole();
+    }
+  } catch {
+    return false;
+  }
+}
+
 // src/setup/file-mode.ts
 import { chmodSync, fchmodSync } from "fs";
 function failureIsFatal(platform) {
@@ -224,6 +378,7 @@ function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
 var FALLBACK_STALE_MS = 10 * 60 * 1000;
 var LOCK_FILE = "lock";
 var TAKEOVER_SUFFIX = ".takeover";
+var WINDOWS_START_PREFIX = "win:";
 
 class LockBusyError extends Error {
   name = "LockBusyError";
@@ -248,7 +403,12 @@ function psStartTime(pid) {
     return null;
   }
 }
-function processStartTime(pid, like) {
+function processStartTime(pid, like, ticksOf = startTicks) {
+  if (like === undefined || like.startsWith(WINDOWS_START_PREFIX)) {
+    const ticks = ticksOf(pid);
+    if (ticks !== null)
+      return `${WINDOWS_START_PREFIX}${ticks}`;
+  }
   if (like === undefined || like.startsWith("proc:")) {
     const proc = procStartTime(pid);
     if (proc !== null)
@@ -447,11 +607,14 @@ import {
   readlinkSync as readlinkSync2,
   realpathSync,
   renameSync,
+  rmSync,
   statSync as statSync2,
   unlinkSync as unlinkSync2,
   writeFileSync
 } from "fs";
 import { basename, dirname, join as join4, resolve } from "path";
+var RENAME_RETRY_MS = [10, 20, 40, 80, 160, 320];
+var RENAME_HELD = new Set(["EPERM", "EACCES", "EBUSY"]);
 function writeTemp(file, content, mode) {
   const dir = dirname(file);
   mkdirSync2(dir, { recursive: true });
@@ -466,20 +629,45 @@ function writeTemp(file, content, mode) {
     }
     setFileMode(temp, mode);
   } catch (error) {
-    if (existsSync(temp))
-      unlinkSync2(temp);
+    removeAfterFailure(temp);
     throw error;
   }
   return temp;
 }
-function atomicWrite(file, content, mode, beforeRename) {
+function removeAfterFailure(path) {
+  try {
+    rmSync(path, { force: true });
+  } catch {}
+}
+function renameWaits(platform = process.platform) {
+  return platform === "win32" ? RENAME_RETRY_MS : [];
+}
+function targetHeld(error) {
+  return RENAME_HELD.has(error.code ?? "");
+}
+function renameOver(from, to, facts, beforeRename) {
+  const rename = facts.rename ?? renameSync;
+  const waits = facts.retry === false ? [] : renameWaits(facts.platform);
+  for (const wait of waits) {
+    try {
+      beforeRename?.();
+      rename(from, to);
+      return;
+    } catch (error) {
+      if (!targetHeld(error))
+        throw error;
+      Bun.sleepSync(wait);
+    }
+  }
+  beforeRename?.();
+  rename(from, to);
+}
+function atomicWrite(file, content, mode, beforeRename, facts = {}) {
   const temp = writeTemp(file, content, mode);
   try {
-    beforeRename?.();
-    renameSync(temp, file);
+    renameOver(temp, file, facts, beforeRename);
   } catch (error) {
-    if (existsSync(temp))
-      unlinkSync2(temp);
+    removeAfterFailure(temp);
     throw error;
   }
 }
@@ -742,7 +930,7 @@ import { dirname as dirname3, join as join7 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.3.1",
+  version: "7.4.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -759,7 +947,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "51a458b967ace87b7f191a6856fd56a0e941bc47b732ef00001c971361f48e62";
+var PARSER_FINGERPRINT = "84214ad51679afbf4ed64d693c0d772080836564c1ea9c22b71986a511687e5f";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -949,6 +1137,9 @@ async function answer(spec, input, context, observed) {
     if (named === null || !spec.events.includes(named))
       return SILENT;
     event = named;
+    const early = await spec.beforeProject?.(input, event, context);
+    if (early)
+      return early;
     const cwd = stringField(input.cwd);
     const outside = spec.outsideGit ?? (() => SILENT);
     if (cwd === null)
@@ -1034,14 +1225,15 @@ import {
   constants as constants2,
   existsSync as existsSync7,
   openSync as openSync4,
-  readFileSync as readFileSync9,
+  readFileSync as readFileSync10,
   readlinkSync as readlinkSync3,
   writeSync as writeSync2
 } from "fs";
+import { uptime as uptime3 } from "os";
 
 // src/herdr/resume.ts
 import { createHash as createHash2 } from "crypto";
-import { existsSync as existsSync5, mkdirSync as mkdirSync6, readdirSync as readdirSync4, readFileSync as readFileSync7, rmdirSync, rmSync } from "fs";
+import { existsSync as existsSync5, mkdirSync as mkdirSync6, readdirSync as readdirSync4, readFileSync as readFileSync7, rmdirSync, rmSync as rmSync2 } from "fs";
 import { isAbsolute, join as join9 } from "path";
 
 // src/herdr/brief.ts
@@ -1066,6 +1258,31 @@ async function writePrivate(file, text) {
   mkdirSync5(folder, { recursive: true, mode: 448 });
   chmodSync2(folder, 448);
   atomicWrite(file, text, 384);
+}
+
+// src/herdr/launch-argv.ts
+function readPermissions(folder) {
+  const path = /^[A-Za-z]:[\\/]/.test(folder) ? `/${folder.charAt(0).toLowerCase()}${folder.slice(2).replaceAll("\\", "/")}` : folder;
+  const literal = path.replace(/[\\[\]*?]/g, "\\$&");
+  return { allow: [`Read(/${literal}/**)`] };
+}
+function commandLineJson(settings) {
+  return JSON.stringify(settings).replace(/[^\x20-\x7e]|[!%&;<>^|]/g, (one) => `\\u${one.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+function launchArgv(platform, launch) {
+  const { env, head, readFolder, args } = launch;
+  const permissions = readFolder === null ? null : { permissions: readPermissions(readFolder) };
+  if (platform === "win32") {
+    const settings = {
+      ...env !== null && Object.keys(env).length > 0 ? { env } : {},
+      ...permissions
+    };
+    const flags = Object.keys(settings).length > 0 ? ["--settings", commandLineJson(settings)] : [];
+    return ["claude", ...head, ...flags, ...args];
+  }
+  const words = env === null ? [] : ["env", ...Object.entries(env).map(([name, value]) => `${name}=${value}`)];
+  const flags = permissions === null ? [] : ["--settings", JSON.stringify(permissions)];
+  return [...words, "claude", ...head, ...flags, ...args];
 }
 
 // src/herdr/resume.ts
@@ -1094,8 +1311,8 @@ var KIT_HERDR_CHILD = "KIT_HERDR_CHILD";
 function encodeChildLaunch(child) {
   return JSON.stringify(child);
 }
-function childLaunchEnv(child) {
-  return `${KIT_HERDR_CHILD}=${encodeChildLaunch(child)}`;
+function childLaunchVars(child) {
+  return { [KIT_HERDR_CHILD]: encodeChildLaunch(child) };
 }
 function childLaunchOf(value) {
   if (typeof value !== "object" || value === null)
@@ -1136,20 +1353,8 @@ var RESUME_TURN_ENV = "CLAUDE_CODE_RESUME_INTERRUPTED_TURN";
 var RESUME_PROMPT_ENV = "CLAUDE_CODE_RESUME_PROMPT";
 var RESUME_NOTE = "Continue from where you left off. This session was resumed after a restart or power cut: commands and agents it had running stopped; check their state and start again what is still needed.";
 var BACKGROUND_NOTE = "This session was resumed after a restart or power cut while its background work was running; it stopped. Check what it finished (git, your tasks) and start again what is still needed. If nothing was left, say so in one line and wait.";
-function readFolderSettings(folder) {
-  const path = /^[A-Za-z]:[\\/]/.test(folder) ? `/${folder.charAt(0).toLowerCase()}${folder.slice(2).replaceAll("\\", "/")}` : folder;
-  const literal = path.replace(/[\\[\]*?]/g, "\\$&");
-  return JSON.stringify({ permissions: { allow: [`Read(/${literal}/**)`] } });
-}
 function childClaudeFlags(child) {
-  return [
-    "--settings",
-    readFolderSettings(child.addDir),
-    "--model",
-    child.model,
-    "--effort",
-    child.effort
-  ];
+  return { readFolder: child.addDir, args: ["--model", child.model, "--effort", child.effort] };
 }
 var RESTORABLE_MODES = ["acceptEdits", "auto", "manual", "dontAsk", "plan"];
 function restorableMode(mode) {
@@ -1160,40 +1365,46 @@ var MODEL_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,127}$/;
 function modelToken(value) {
   return typeof value === "string" && MODEL_TOKEN.test(value) ? value : null;
 }
-function resumeArgv(sessionId, child, command, restart) {
-  const noted = !command.background && restart === undefined;
+function resumeArgv(platform, sessionId, child, command, restart) {
+  const noted = !command.idle && !command.background && restart === undefined;
   const mode = restorableMode(command.mode);
-  return [
-    "env",
-    ...child ? [childLaunchEnv(child)] : [],
-    ...noted ? [`${RESUME_TURN_ENV}=1`, `${RESUME_PROMPT_ENV}=${RESUME_NOTE}`] : [],
-    "claude",
-    "--resume",
-    sessionId,
-    ...child ? childClaudeFlags(child) : command.model === null ? [] : ["--model", command.model],
-    ...restart ? ["--permission-mode", restart.permissionMode, restart.prompt] : [
-      ...mode === null ? [] : ["--permission-mode", mode],
-      ...command.background ? [BACKGROUND_NOTE] : []
+  const kit = child === null ? null : childClaudeFlags(child);
+  const model = command.model === null ? [] : ["--model", command.model];
+  return launchArgv(platform, {
+    env: {
+      ...child === null ? {} : childLaunchVars(child),
+      ...noted ? { [RESUME_TURN_ENV]: "1", [RESUME_PROMPT_ENV]: RESUME_NOTE } : {}
+    },
+    head: ["--resume", sessionId],
+    readFolder: kit?.readFolder ?? null,
+    args: [
+      ...kit?.args ?? model,
+      ...restart ? ["--permission-mode", restart.permissionMode, restart.prompt] : [
+        ...mode === null ? [] : ["--permission-mode", mode],
+        ...command.background ? [BACKGROUND_NOTE] : []
+      ]
     ]
-  ];
+  });
 }
 function recordWorking(record) {
   return record.agents.length > 0 || record.tasks > 0;
 }
 function resumeCommandOf(state) {
+  const idle = state.continued === true;
   return {
-    background: recordWorking(state),
+    ...idle ? { idle } : {},
+    background: !idle && recordWorking(state),
     mode: state.mode ?? state.child?.mode ?? null,
     model: state.child !== null || state.finished ? null : state.model
   };
 }
 function reportedCommand(command) {
-  const kind = command.background ? "background" : "plain";
+  const kind = command.idle ? "idle" : command.background ? "background" : "plain";
   const mode = restorableMode(command.mode);
   const named = mode === null ? kind : `${kind}:${mode}`;
   return command.model === null ? named : `${named}+model`;
 }
-var REPORTED_COMMAND = new RegExp(`^(plain|background)(:(${RESTORABLE_MODES.join("|")}))?(\\+model)?$`);
+var REPORTED_COMMAND = new RegExp(`^(plain|background|idle)(:(${RESTORABLE_MODES.join("|")}))?(\\+model)?$`);
 function isReportedCommand(value) {
   return typeof value === "string" && REPORTED_COMMAND.test(value);
 }
@@ -1233,8 +1444,9 @@ function resumeRecordOf(text) {
   const mode = fields.mode ?? null;
   const model = fields.model ?? null;
   const finished = fields.finished ?? true;
+  const { turn = false, continued = false } = fields;
   const launch = child === null ? null : childLaunchOf(child);
-  if (sessionId === null || cwd === null || typeof at !== "number" || typeof pid !== "number" || socket === null || address === null || name !== null && typeof name !== "string" || !isTextMap(labels) || child !== null && launch === null || !Array.isArray(agents) || !agents.every((one) => typeof one === "string") || typeof tasks !== "number" || mode !== null && typeof mode !== "string" || model !== null && typeof model !== "string" || typeof finished !== "boolean")
+  if (sessionId === null || cwd === null || typeof at !== "number" || typeof pid !== "number" || socket === null || address === null || name !== null && typeof name !== "string" || !isTextMap(labels) || child !== null && launch === null || !Array.isArray(agents) || !agents.every((one) => typeof one === "string") || typeof tasks !== "number" || mode !== null && typeof mode !== "string" || model !== null && typeof model !== "string" || typeof finished !== "boolean" || typeof turn !== "boolean" || typeof continued !== "boolean")
     return null;
   return {
     sessionId,
@@ -1251,6 +1463,8 @@ function resumeRecordOf(text) {
     mode,
     model: modelToken(model),
     finished,
+    ...turn ? { turn } : {},
+    ...continued ? { continued } : {},
     reported
   };
 }
@@ -1303,39 +1517,32 @@ function readResumeRecord(stateDir, socket, address) {
   return file === null ? null : readRecordFile(file);
 }
 
-// src/shell/quote.ts
-function shellQuote(value) {
-  return `'${value.replaceAll("'", "'\\''")}'`;
+// src/machine/windows-shutdown.ts
+var SM_SHUTTINGDOWN = 8192;
+function bindUser32({ dlopen }) {
+  return dlopen("user32.dll", { GetSystemMetrics: { args: ["i32"], returns: "i32" } }).symbols;
+}
+function shuttingDown(platform = process.platform, bind = bindUser32) {
+  const user32 = windowsLibrary(platform, bind)();
+  return user32 === null ? null : user32.GetSystemMetrics(SM_SHUTTINGDOWN) !== 0;
 }
 
-// src/hooks/attended.ts
-function isAttended(env) {
-  return env.CLAUDE_CODE_SESSION_ATTENDED !== "0";
-}
-
-// src/hooks/budget.ts
-var GUARD_BUDGET_MS = 25000;
-var BUDGET_MARGIN_MS = 2000;
-var GUARD_BUDGET_ENV = "CC_SMART_DEV_KIT_GUARD_BUDGET_MS";
-function budgetMs(env, ceilingMs = GUARD_BUDGET_MS) {
-  const given = Number(env[GUARD_BUDGET_ENV]);
-  return Number.isFinite(given) && given > 0 ? Math.min(given, ceilingMs) : ceilingMs;
-}
-function startBudget(env, now = Date.now, ceilingMs = GUARD_BUDGET_MS, startedAtMs) {
-  const budgetAt = (startedAtMs ?? now()) + budgetMs(env, ceilingMs);
-  return { timeFor: (limitMs) => Math.min(limitMs, budgetAt - now() - BUDGET_MARGIN_MS) };
-}
-
-// src/hooks/session-pid.ts
-function sessionPid(env, ppid) {
-  const pid = Number(env.CLAUDE_PID ?? ppid);
-  return Number.isInteger(pid) && pid > 1 ? pid : null;
-}
+// src/sessions/open-records.ts
+import { readdirSync as readdirSync6, readFileSync as readFileSync9, rmSync as rmSync3 } from "fs";
+import { uptime as uptime2 } from "os";
+import { join as join11 } from "path";
 
 // src/hooks/sessions.ts
 import { existsSync as existsSync6, readdirSync as readdirSync5, readFileSync as readFileSync8, statSync as statSync6 } from "fs";
 import { uptime } from "os";
 import { join as join10 } from "path";
+
+// src/shell/program-name.ts
+function programName(word) {
+  return (word.split(/[\\/]/).pop() ?? word).toLowerCase().replace(/\.(exe|cmd|ps1|bat)$/, "");
+}
+
+// src/hooks/sessions.ts
 function parseSessionRecord(json) {
   let value;
   try {
@@ -1359,7 +1566,10 @@ function parseSessionRecord(json) {
   };
 }
 function processStart(pid, facts) {
-  if ((facts.platform ?? process.platform) !== "linux")
+  const platform = facts.platform ?? process.platform;
+  if (platform === "win32")
+    return (facts.startTicks ?? startTicks)(pid) ?? undefined;
+  if (platform !== "linux")
     return;
   const stat = facts.readStat === undefined ? readProcFile(pid, "stat") : facts.readStat(pid);
   return (stat === null ? null : startTimeFromStat(stat)) ?? undefined;
@@ -1371,6 +1581,30 @@ function isRunning(pid) {
   } catch (error) {
     return error.code === "EPERM";
   }
+}
+var CLAUDE_PROGRAMS = new Set(["claude", "node", "bun"]);
+var FILETIME_TEXT = /^\d{17,19}$/;
+function startsDiffer(recorded, actual, platform) {
+  if (platform === "win32" && !(FILETIME_TEXT.test(recorded) && FILETIME_TEXT.test(actual))) {
+    return false;
+  }
+  return recorded !== actual;
+}
+function processGone(holder, facts = {}) {
+  if (!(facts.running ?? isRunning)(holder.pid))
+    return true;
+  const platform = facts.platform ?? process.platform;
+  const start = processStart(holder.pid, facts);
+  if (start !== undefined) {
+    return holder.procStart !== null && startsDiffer(holder.procStart, start, platform);
+  }
+  if (platform !== "win32")
+    return false;
+  const bootedAt = Date.now() - (facts.uptimeSeconds ?? uptime()) * 1000;
+  if (holder.at !== undefined && holder.at < bootedAt)
+    return true;
+  const program = (facts.refusedProgram ?? refusedProgram)(holder.pid);
+  return program !== null && holder.procStart !== null && !CLAUDE_PROGRAMS.has(programName(program));
 }
 function sessionRecordOf(claudeConfigDir, pid, facts = {}) {
   if (!(facts.running ?? isRunning)(pid))
@@ -1392,13 +1626,253 @@ function sessionRecordOf(claudeConfigDir, pid, facts = {}) {
   if (record === null) {
     throw new Error(`the record of running session ${pid} in ${dir} cannot be read, so it is unknown where it works`);
   }
-  if ((facts.platform ?? process.platform) === "linux" && record.procStart !== undefined) {
-    const start = processStart(pid, facts);
-    if (start !== undefined && record.procStart !== start)
-      return null;
+  if (record.procStart !== undefined && processGone({ pid, procStart: record.procStart }, facts)) {
+    return null;
   }
   return record;
 }
+
+// src/shell/quote.ts
+function shellQuote(value) {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+// src/worktrees/paths.ts
+var WORKTREES_FOLDER_SEGMENTS = [".claude", "worktrees"];
+var WORKTREES_GITIGNORE_ENTRY = `${WORKTREES_FOLDER_SEGMENTS.join("/")}/`;
+function worktreeBranch(name) {
+  return `worktree-${name}`;
+}
+var SUBAGENT_NAME_PREFIX = "agent-";
+var SUBAGENT_BRANCH_PREFIX = worktreeBranch(SUBAGENT_NAME_PREFIX);
+
+// src/sessions/saved-sessions.ts
+function isSessionId(id) {
+  return /^[A-Za-z0-9-]{8,64}$/.test(id);
+}
+
+// src/sessions/open-records.ts
+var GONE_CONFIRM_MS = 60000;
+var OPEN_RECORD_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+var UNKEPT_BASE_URL = "not kept";
+function keptBaseUrl(url) {
+  if (!url)
+    return null;
+  try {
+    const { username, password, search, hash } = new URL(url);
+    return username || password || search || hash ? UNKEPT_BASE_URL : url;
+  } catch {
+    return UNKEPT_BASE_URL;
+  }
+}
+function recordsFolder(stateDir) {
+  return join11(stateDir, "open-sessions");
+}
+function openRecordPath(stateDir, sessionId) {
+  return isSessionId(sessionId) ? join11(recordsFolder(stateDir), `${sessionId}.json`) : null;
+}
+function openEndOf(value) {
+  if (typeof value !== "object" || value === null)
+    return null;
+  const { at, reason, shutdown } = value;
+  const why = stringField(reason);
+  if (typeof at !== "number" || why === null)
+    return null;
+  if (shutdown !== null && typeof shutdown !== "boolean")
+    return null;
+  return { at, reason: why, shutdown };
+}
+function isText(value) {
+  return value === null || typeof value === "string";
+}
+function openRecordOf(text) {
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null)
+    return null;
+  const fields = parsed;
+  const { sessionId, pid, procStart, at, cwd, mainCheckout, name, mode, model } = fields;
+  const { finished, turn, agents, tasks, baseUrl } = fields;
+  const used = fields.used ?? (finished === true || turn === true);
+  const { continued = false } = fields;
+  const end = fields.end === null ? null : openEndOf(fields.end);
+  if (typeof sessionId !== "string" || !isSessionId(sessionId) || typeof pid !== "number" || !isText(procStart) || typeof at !== "number" || typeof cwd !== "string" || !isText(mainCheckout) || typeof name !== "string" || !isText(mode) || !isText(model) || typeof finished !== "boolean" || typeof turn !== "boolean" || typeof used !== "boolean" || typeof continued !== "boolean" || !Array.isArray(agents) || !agents.every((one) => typeof one === "string") || typeof tasks !== "number" || !isText(baseUrl) || fields.end !== null && end === null)
+    return null;
+  return {
+    sessionId,
+    pid,
+    procStart,
+    at,
+    cwd,
+    mainCheckout,
+    name,
+    mode,
+    model,
+    finished,
+    turn,
+    used,
+    ...continued ? { continued } : {},
+    agents,
+    tasks,
+    baseUrl,
+    end
+  };
+}
+function readRecordFile2(file) {
+  let text;
+  try {
+    text = readFileSync9(file, "utf8");
+  } catch (error) {
+    return error.code === "ENOENT" ? null : "damaged";
+  }
+  return openRecordOf(text) ?? "damaged";
+}
+function readOpenRecord(stateDir, sessionId) {
+  const file = openRecordPath(stateDir, sessionId);
+  const read = file === null ? null : readRecordFile2(file);
+  return read === "damaged" ? null : read;
+}
+function listOpenRecords(stateDir) {
+  const records = [];
+  const damaged = [];
+  let names;
+  try {
+    names = readdirSync6(recordsFolder(stateDir));
+  } catch (error) {
+    if (error.code !== "ENOENT")
+      throw error;
+    return { records, damaged };
+  }
+  for (const name of names) {
+    if (!name.endsWith(".json"))
+      continue;
+    const file = join11(recordsFolder(stateDir), name);
+    const read = readRecordFile2(file);
+    if (read === "damaged")
+      damaged.push(file);
+    else if (read !== null)
+      records.push(read);
+  }
+  return { records, damaged };
+}
+async function withOpenRecords(stateDir, change, waitMs = RECORD_LOCK_WAIT_MS) {
+  return await withLock(join11(stateDir, "open-sessions.lock"), change, {
+    waitMs,
+    fallbackStaleMs: RECORD_LOCK_STALE_MS
+  });
+}
+async function writeOpenRecord(stateDir, record) {
+  const file = openRecordPath(stateDir, record.sessionId);
+  if (file === null)
+    return;
+  await writePrivate(file, `${JSON.stringify(record)}
+`);
+}
+function removeOpenRecord(stateDir, sessionId) {
+  const file = openRecordPath(stateDir, sessionId);
+  if (file !== null)
+    rmSync3(file, { force: true });
+}
+function openProcessGone(record, facts) {
+  return processGone(record, facts);
+}
+function sameProcess(record, pid, procStart, bootedAt) {
+  return record.pid === pid && record.procStart === procStart && (procStart !== null || record.at >= bootedAt);
+}
+function openRecordExpired(record, now) {
+  return now - (record.end?.at ?? record.at) > OPEN_RECORD_MAX_AGE_MS;
+}
+var FILETIME_EPOCH_MS = 11644473600000;
+function filetimeMs(filetime) {
+  return /^\d+$/.test(filetime) ? Number(BigInt(filetime) / 10000n) - FILETIME_EPOCH_MS : null;
+}
+function stayedOnSince(records, facts) {
+  if (facts.platform !== "win32")
+    return facts.now - (facts.uptimeSeconds ?? uptime2()) * 1000;
+  const own = facts.ownPid === null ? undefined : processStart(facts.ownPid, facts);
+  const others = records.flatMap((record) => record.procStart !== null && processStart(record.pid, facts) === record.procStart ? [record.procStart] : []);
+  const starts = [...own === undefined ? [] : [own], ...others].flatMap((start) => filetimeMs(start) ?? []);
+  return starts.length === 0 ? null : Math.min(...starts);
+}
+function sweepChanges(records, facts) {
+  const gone = records.filter((record) => openProcessGone(record, facts));
+  if (gone.length === 0)
+    return [];
+  const since = stayedOnSince(records, facts);
+  return gone.flatMap((record) => {
+    const { sessionId } = record;
+    if (openRecordExpired(record, facts.now))
+      return [{ sessionId, next: null }];
+    if (since === null || record.at <= since)
+      return [];
+    const { end } = record;
+    if (end === null) {
+      const seen = { at: facts.now, reason: "gone", shutdown: null };
+      return [{ sessionId, next: { ...record, end: seen } }];
+    }
+    const unanswered = facts.platform === "win32" || end.reason === "gone";
+    if (!unanswered || end.shutdown !== null || facts.now - end.at < GONE_CONFIRM_MS)
+      return [];
+    return [{ sessionId, next: { ...record, end: { ...end, shutdown: false } } }];
+  });
+}
+async function sweepOpenRecords(stateDir, facts, waitMs) {
+  const changes = () => sweepChanges(listOpenRecords(stateDir).records, facts);
+  if (changes().length === 0)
+    return;
+  await withOpenRecords(stateDir, async () => {
+    for (const { sessionId, next } of changes()) {
+      if (next === null)
+        removeOpenRecord(stateDir, sessionId);
+      else
+        await writeOpenRecord(stateDir, next);
+    }
+  }, waitMs);
+}
+
+// src/hooks/attended.ts
+function isAttended(env) {
+  return env.CLAUDE_CODE_SESSION_ATTENDED !== "0";
+}
+
+// src/hooks/budget.ts
+var GUARD_BUDGET_MS = 25000;
+var BUDGET_MARGIN_MS = 2000;
+var GUARD_BUDGET_ENV = "CC_SMART_DEV_KIT_GUARD_BUDGET_MS";
+function budgetMs(env, ceilingMs = GUARD_BUDGET_MS) {
+  const given = Number(env[GUARD_BUDGET_ENV]);
+  return Number.isFinite(given) && given > 0 ? Math.min(given, ceilingMs) : ceilingMs;
+}
+function startBudget(env, now = Date.now, ceilingMs = GUARD_BUDGET_MS, startedAtMs) {
+  const budgetAt = (startedAtMs ?? now()) + budgetMs(env, ceilingMs);
+  return { timeFor: (limitMs) => Math.min(limitMs, budgetAt - now() - BUDGET_MARGIN_MS) };
+}
+
+// src/herdr/labels.ts
+var KIT_LEAD = "kit.lead";
+var KIT_REPO = "kit.repo";
+var KIT_TASK = "kit.task";
+var KIT_PLAN = "kit.plan";
+var KIT_FOLLOWUP = "kit.followup";
+var KIT_BASE = "kit.base";
+var KIT_INDEPENDENT = "kit.independent";
+var KIT_STARTED_BY = "kit.started-by";
+var KIT_LABELS = {
+  lead: KIT_LEAD,
+  repo: KIT_REPO,
+  task: KIT_TASK,
+  plan: KIT_PLAN,
+  followup: KIT_FOLLOWUP,
+  base: KIT_BASE,
+  independent: KIT_INDEPENDENT,
+  startedBy: KIT_STARTED_BY
+};
+var KIT_LABEL_NAMES = new Set(Object.values(KIT_LABELS));
+var REPORT_TAG = "kit-report";
 
 // src/hooks/transcript.ts
 import { closeSync as closeSync3, fstatSync, openSync as openSync3, readSync } from "fs";
@@ -1406,6 +1880,7 @@ var TRANSCRIPT_TAIL_BYTES = 512 * 1024;
 function isJsonObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+var STOP_FEEDBACK = "Stop hook feedback:";
 var LEADING_NULS = /^\0+/;
 function splitLines(text) {
   return text.split(`
@@ -1457,9 +1932,31 @@ var MONITOR_NOTICE_TRAILER = "If this event is something the user would act on n
 var COMMAND_NOTICE = new RegExp(`^${NOTICE_HEAD}<summary>Background command "[^<]*</summary>\\n</task-notification>$`);
 var MONITOR_NOTICE = new RegExp(`^${NOTICE_HEAD}<summary>Monitor "[^<]*" stream ended</summary>\\n(?:<event>(?:(?!</event>)[\\s\\S])*</event>\\n)?${MONITOR_NOTICE_TRAILER}\\n</task-notification>$`);
 
+// src/hooks/prompt-source.ts
+var NOT_PERSON_PREFIXES = [
+  "<cross-session-message",
+  "<task-notification",
+  "<agent-message",
+  "<hc ",
+  `<${REPORT_TAG}`,
+  STOP_FEEDBACK
+];
+function hasNotPersonWrapper(prompt) {
+  const text = prompt.trimStart();
+  return NOT_PERSON_PREFIXES.some((prefix) => text.startsWith(prefix));
+}
+
+// src/hooks/session-pid.ts
+function sessionPid(env, ppid) {
+  const pid = Number(env.CLAUDE_PID ?? ppid);
+  return Number.isInteger(pid) && pid > 1 ? pid : null;
+}
+
 // src/hooks/herdr-resume.ts
 var HERDR_RESUME_HOOK_TIMEOUT_MS = 5000;
 var LOCK_WAIT_MS = 2000;
+var END_LOCK_WAIT_MS = 500;
+var ENDED_BY_PERSON = new Set(["prompt_input_exit", "logout", "resume"]);
 var NEUTRAL_VALUES = {
   OSC7577_TOKEN: "",
   [RESUME_TURN_ENV]: "0",
@@ -1468,6 +1965,9 @@ var NEUTRAL_VALUES = {
 };
 var ENV_FILE_LINES = Object.entries(NEUTRAL_VALUES).map(([name, value]) => `export ${name}=${shellQuote(value)}
 `).join("");
+function processFacts(facts) {
+  return { ...facts.processes, platform: facts.platform };
+}
 var LINUX_TERMINAL = /^\/dev\/(?:pts\/|tty)/;
 var MACOS_TERMINAL = /^tty[a-z0-9]+$/;
 function terminalDevice(pid, platform, probe) {
@@ -1516,16 +2016,24 @@ function writeToTerminal(device, bytes) {
     closeSync4(fd);
   }
 }
-var MACHINE = {
-  platform: process.platform,
-  terminalOf: (pid) => terminalDevice(pid, process.platform, PROBE),
-  send: writeToTerminal,
-  now: Date.now
-};
+function machineFacts(platform, toConsole = writeToConsoleOf, askShutdown = () => shuttingDown(platform)) {
+  const windows = platform === "win32";
+  return {
+    platform,
+    terminalOf: (pid) => windows ? String(pid) : terminalDevice(pid, platform, PROBE),
+    send: windows ? (pid, bytes) => {
+      if (!toConsole(Number(pid), bytes))
+        throw new Error("the session's console did not take it");
+    } : writeToTerminal,
+    now: Date.now,
+    shuttingDown: askShutdown
+  };
+}
+var MACHINE = machineFacts(process.platform);
 function hideFromTools(envFile) {
   let text = "";
   try {
-    text = readFileSync9(envFile, "utf8");
+    text = readFileSync10(envFile, "utf8");
   } catch (error) {
     if (error.code !== "ENOENT")
       throw error;
@@ -1596,11 +2104,57 @@ function finishedAfter(event, input, before) {
     return before ?? true;
   return false;
 }
+function turnAfter(event, input, before) {
+  if (stringField(input.agent_id) === null) {
+    if (event === "UserPromptSubmit")
+      return true;
+    if (event === "Stop")
+      return false;
+  }
+  if (event === "SessionStart" && stringField(input.source) !== "compact")
+    return false;
+  return before;
+}
+function endsContinued(event, input) {
+  if (stringField(input.agent_id) !== null)
+    return false;
+  if (event === "Stop")
+    return true;
+  const prompt = event === "UserPromptSubmit" ? stringField(input.prompt) : null;
+  return prompt !== null && !hasNotPersonWrapper(prompt) && !prompt.includes(RESUME_NOTE) && !prompt.includes(BACKGROUND_NOTE);
+}
+function continuedAfter(event, input, known) {
+  if (endsContinued(event, input))
+    return false;
+  const source = event === "SessionStart" ? stringField(input.source) : null;
+  if (source === null || source === "compact")
+    return known?.continued ?? false;
+  if (source !== "resume" || known === null)
+    return false;
+  return known.continued === true || known.turn === true || recordWorking(known);
+}
+function eventFolders(input, session, sessionId) {
+  return [
+    session.sessionId === sessionId ? session.cwd : null,
+    stringField(input.new_cwd),
+    stringField(input.cwd)
+  ].filter((folder) => !!folder);
+}
+function stateAfter(event, input, prior, sameSession) {
+  const known = sameSession ? prior : null;
+  return {
+    agents: agentsAfter(event, known?.agents ?? [], input),
+    tasks: tasksAfter(event, known?.tasks ?? 0, input),
+    mode: liveMode(event, input) ?? prior?.mode ?? null,
+    model: known !== null && modelSwitchedInFirstTurn(event, input, known) ? null : modelAfter(event, input, prior?.model ?? null, sameSession),
+    finished: finishedAfter(event, input, known?.finished ?? null)
+  };
+}
 function sendReport(terminal, device, facts, report, command) {
   const frame = osc7577Report({
     pid: terminal.pid,
     time: Math.floor(facts.now() / 1000),
-    argv: resumeArgv(report.sessionId, report.child, command),
+    argv: resumeArgv(facts.platform, report.sessionId, report.child, command),
     cwd: report.cwd,
     token: terminal.token
   });
@@ -1627,11 +2181,9 @@ async function recordAndReport(input, event, context, terminal, facts) {
   if (sessionId === null)
     return "the hook input names no session";
   const named = [
-    child?.worktree,
-    session.sessionId === sessionId ? session.cwd : null,
-    stringField(input.new_cwd),
-    stringField(input.cwd)
-  ].filter((folder) => !!folder);
+    ...child?.worktree ? [child.worktree] : [],
+    ...eventFolders(input, session, sessionId)
+  ];
   const [first] = named;
   if (first === undefined)
     return noFolderToReport("none named");
@@ -1639,16 +2191,17 @@ async function recordAndReport(input, event, context, terminal, facts) {
   const decide = (before) => {
     const sameSession = before?.sessionId === sessionId;
     const sameTerminal = sameSession || before?.pid === terminal.pid;
-    const known = sameSession ? before.agents : [];
-    const agents = agentsAfter(event, known, input);
-    const tasks = tasksAfter(event, sameSession ? before.tasks : 0, input);
-    const mode = liveMode(event, input) ?? (sameTerminal ? before?.mode : null) ?? child?.mode ?? null;
-    const model = sameSession && modelSwitchedInFirstTurn(event, input, before) ? null : modelAfter(event, input, sameTerminal ? before?.model ?? null : null, sameSession);
-    const finished = finishedAfter(event, input, sameSession ? before.finished : null);
-    const command = resumeCommandOf({ agents, tasks, mode, model, finished, child });
+    const state = stateAfter(event, input, sameTerminal ? before : null, sameSession);
+    const { agents, tasks, model, finished } = state;
+    const mode = state.mode ?? child?.mode ?? null;
+    const known = sameSession ? before : null;
+    const windows = facts.platform === "win32";
+    const turn = windows && turnAfter(event, input, known?.turn ?? false);
+    const continued = windows && continuedAfter(event, input, known);
+    const command = resumeCommandOf({ agents, tasks, mode, model, finished, child, continued });
     const wanted = reportedCommand(command);
     const report = cwd !== undefined && (event === "SessionStart" || !sameSession || before.reported !== wanted || before.cwd !== cwd);
-    if (!report && event !== "SessionStart" && sameSession && agents.length === known.length && tasks === before.tasks && mode === before.mode && model === before.model && finished === before.finished)
+    if (!report && event !== "SessionStart" && sameSession && agents.length === before.agents.length && tasks === before.tasks && mode === before.mode && model === before.model && finished === before.finished && turn === (before.turn ?? false) && continued === (before.continued ?? false))
       return { record: null };
     const record = {
       sessionId,
@@ -1665,6 +2218,8 @@ async function recordAndReport(input, event, context, terminal, facts) {
       mode,
       model,
       finished,
+      ...turn ? { turn } : {},
+      ...continued ? { continued } : {},
       reported: report || !sameSession ? null : before.reported
     };
     if (!report || cwd === undefined)
@@ -1704,13 +2259,122 @@ async function recordAndReport(input, event, context, terminal, facts) {
     return `the resume record cannot be written (${messageOf(error)}): no report is sent`;
   }
 }
-async function resumeReport(input, event, context, facts = MACHINE) {
+async function keepOpenRecord(input, event, context, facts, plain, waitMs) {
   const { env, paths } = context;
-  const token = env.OSC7577_TOKEN;
-  const address = env.HC_TERMINAL_ID;
-  if (!token || !address || !isAttended(env) || facts.platform === "win32")
+  const { sessionId, pid, session, checkout } = plain;
+  const machine = processFacts(facts);
+  const procStart = processStart(pid, machine) ?? null;
+  await withOpenRecords(paths.stateDir, async () => {
+    const now = facts.now();
+    const since = now - (machine.uptimeSeconds ?? uptime3()) * 1000;
+    const { records } = listOpenRecords(paths.stateDir);
+    const before = records.find((one) => one.sessionId === sessionId) ?? null;
+    const replaced = records.filter((one) => one.sessionId !== sessionId && sameProcess(one, pid, procStart, since));
+    const prior = before ?? replaced.sort((a, b) => b.at - a.at)[0] ?? null;
+    const named = eventFolders(input, session, sessionId);
+    const cwd = named.find((folder) => existsSync7(folder)) ?? before?.cwd ?? named[0];
+    if (cwd === undefined)
+      return;
+    await writeOpenRecord(paths.stateDir, {
+      sessionId,
+      pid,
+      procStart,
+      at: now,
+      cwd,
+      mainCheckout: checkout === null ? before?.mainCheckout ?? null : checkout.mainCheckout ?? checkout.root,
+      name: session.sessionId === sessionId ? session.name : before?.name ?? sessionId.slice(0, 8),
+      ...stateAfter(event, input, prior, before !== null),
+      turn: turnAfter(event, input, before?.turn ?? false),
+      ...before?.continued && !endsContinued(event, input) ? { continued: true } : {},
+      used: (before?.used ?? false) || event === "UserPromptSubmit" || event === "SessionStart" && stringField(input.source) === "resume",
+      baseUrl: keptBaseUrl(env.ANTHROPIC_BASE_URL),
+      end: event === "SessionStart" || before?.pid !== pid ? null : before.end
+    });
+    for (const one of replaced)
+      removeOpenRecord(paths.stateDir, one.sessionId);
+  }, waitMs);
+}
+async function followOpenRecords(input, event, context, facts, checkout, pid) {
+  const { env, paths, nowMs } = context;
+  const budget = startBudget(env, Date.now, HERDR_RESUME_HOOK_TIMEOUT_MS, nowMs);
+  const waitMs = Math.max(0, budget.timeFor(LOCK_WAIT_MS));
+  const sessionId = stringField(input.session_id);
+  const file = sessionId === null ? null : openRecordPath(paths.stateDir, sessionId);
+  if (env.HC_TERMINAL_ID || env.CLAUDE_CODE_ENTRYPOINT !== "cli") {
+    if (event === "SessionStart" && sessionId !== null && file !== null && existsSync7(file)) {
+      await withOpenRecords(paths.stateDir, () => removeOpenRecord(paths.stateDir, sessionId), waitMs);
+    }
+  } else if (pid !== null && file !== null) {
+    const session = sessionRecordOf(paths.claudeConfigDir, pid);
+    if (sessionId !== null && session?.kind === "interactive" && (event === "SessionStart" || sessionId === session.sessionId)) {
+      const plain = { sessionId, pid, session, checkout };
+      await keepOpenRecord(input, event, context, facts, plain, waitMs);
+    }
+  }
+  await sweepOpenRecords(paths.stateDir, { ...processFacts(facts), now: facts.now(), ownPid: pid }, waitMs);
+}
+async function endOpenRecord(input, context, facts) {
+  const { env, paths } = context;
+  const sessionId = stringField(input.session_id);
+  const reason = stringField("reason" in input ? input.reason : null) ?? "other";
+  if (sessionId === null || reason === "clear")
+    return;
+  const record = readOpenRecord(paths.stateDir, sessionId);
+  if (record === null)
+    return;
+  const own = record.pid === sessionPid(env, process.ppid);
+  if (!own && !openProcessGone(record, processFacts(facts)))
+    return;
+  const change = (next) => withOpenRecords(paths.stateDir, async () => {
+    const current = readOpenRecord(paths.stateDir, sessionId);
+    if (current === null)
+      return;
+    const wanted = next(current);
+    if (wanted === null)
+      removeOpenRecord(paths.stateDir, sessionId);
+    else
+      await writeOpenRecord(paths.stateDir, wanted);
+  }, END_LOCK_WAIT_MS);
+  if (ENDED_BY_PERSON.has(reason)) {
+    await change(() => null);
+    return;
+  }
+  const at = facts.now();
+  await change((current) => ({ ...current, at, end: { at, reason, shutdown: null } }));
+  const shutdown = facts.shuttingDown?.() ?? null;
+  if (shutdown === null)
+    return;
+  await change((current) => current.end === null ? current : { ...current, end: { ...current.end, shutdown } });
+}
+function openRecordProblem(error) {
+  return error instanceof LockBusyError ? "the open-session records are held by another run for too long" : `the open-session record cannot be kept (${messageOf(error)})`;
+}
+function answerWith(problems) {
+  return problems.length === 0 ? SILENT : { exitCode: 0, stderr: `cc-smart-dev-kit herdr-resume: ${problems.join("; ")}` };
+}
+async function resumeReport(input, event, context, facts = MACHINE, checkout = null) {
+  const { env, paths } = context;
+  if (!isAttended(env))
     return SILENT;
   const problems = [];
+  if (event === "SessionEnd") {
+    try {
+      await endOpenRecord(input, context, facts);
+    } catch (error) {
+      problems.push(openRecordProblem(error));
+    }
+    return answerWith(problems);
+  }
+  const pid = sessionPid(env, process.ppid);
+  try {
+    await followOpenRecords(input, event, context, facts, checkout, pid);
+  } catch (error) {
+    problems.push(openRecordProblem(error));
+  }
+  const token = env.OSC7577_TOKEN;
+  const address = env.HC_TERMINAL_ID;
+  if (!token || !address)
+    return answerWith(problems);
   if (event === "SessionStart" && env.CLAUDE_ENV_FILE) {
     try {
       hideFromTools(env.CLAUDE_ENV_FILE);
@@ -1722,7 +2386,6 @@ async function resumeReport(input, event, context, facts = MACHINE) {
   if (!socket) {
     problems.push("Herdr gave this terminal a token but no core socket (HC_TERMINAL_SOCKET)");
   } else {
-    const pid = sessionPid(env, process.ppid);
     const session = pid === null ? null : sessionRecordOf(paths.claudeConfigDir, pid);
     if (pid !== null && session === null) {
       problems.push(`Claude Code has no session record for process ${String(pid)} yet, so nothing is reported`);
@@ -1733,7 +2396,7 @@ async function resumeReport(input, event, context, facts = MACHINE) {
         problems.push(problem);
     }
   }
-  return problems.length === 0 ? SILENT : { exitCode: 0, stderr: `cc-smart-dev-kit herdr-resume: ${problems.join("; ")}` };
+  return answerWith(problems);
 }
 
 // src/hooks/specs/herdr-resume.ts
@@ -1746,11 +2409,13 @@ function herdrResumeSpec(facts) {
       "SubagentStart",
       "SubagentStop",
       "Stop",
-      "CwdChanged"
+      "CwdChanged",
+      "SessionEnd"
     ],
-    onConfigProblem: (_message, input, event, _checkout, context) => resumeReport(input, event, context, facts),
+    beforeProject: (input, event, context) => event === "SessionEnd" ? resumeReport(input, event, context, facts) : null,
+    onConfigProblem: (_message, input, event, checkout, context) => resumeReport(input, event, context, facts, checkout),
     outsideGit: (input, event, _why, context) => resumeReport(input, event, context, facts),
-    run: ({ input, event, ...context }) => resumeReport(input, event, context, facts)
+    run: ({ input, event, project, ...context }) => resumeReport(input, event, context, facts, project)
   };
 }
 var herdrResumeHook = herdrResumeSpec();

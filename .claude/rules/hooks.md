@@ -53,7 +53,7 @@ loses Claude Code's lock, its cleanup marker, `-w "#123"` and its Git LFS handli
 
 **A plugin SubagentStop hook that touches no worktree is fine.** Five are wired, all on the
 subagent's stop (`review-record` and `herdr-resume` also run on SubagentStart, and `herdr-resume` on
-SessionStart, UserPromptSubmit, Stop and CwdChanged too): `review-record`,
+SessionStart, UserPromptSubmit, Stop, CwdChanged and SessionEnd too): `review-record`,
 `subagent-background`, `builder-finish`, `agent-usage` and `herdr-resume`. `agent-usage` (the
 person's spend), `builder-finish` (their task list) and `herdr-resume` (their terminal) are
 machine-wide; the other two are silent for a project that never opted in. None removes anything,
@@ -136,7 +136,10 @@ Every entry in `plugin/hooks/hooks.json` uses the shell form, never the exec for
 
 `handleHook` runs each hook in this order; never skip a step in a new hook.
 
-1. **Read the input**; not JSON, another event, or a `cwd` outside git: nothing to do.
+1. **Read the input**; not JSON, another event, or a `cwd` outside git: nothing to do. A spec's
+   `beforeProject` runs here, before anything of git or the project file is read, and an answer
+   from it ends the run: only for work a short budget cannot wait with (`herdr-resume`'s
+   SessionEnd, whose end mark is so written whatever `ownHooks` says).
 2. **`ownHooks`** (`hooks-guards.md` § The project's own copy).
 3. **Read `cc-smart-dev-kit.json`**, once, through the checked cache; broken or too new: fail closed (`hooks-guards.md` § Fail closed).
 4. **Run.** `user-away`'s question-tool crash answers through `onCrash` (`hooks-guards.md` § Fail safe).

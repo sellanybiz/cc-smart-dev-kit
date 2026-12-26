@@ -296,6 +296,8 @@ describe("the supported terminals", () => {
     expect(
       windowsTerminalCommand(session({ id: "not a session; rm -rf /" }), "C:\\work"),
     ).toBeNull();
+    // Windows Terminal ends a command at a `;`, also inside the folder's name.
+    expect(windowsTerminalCommand(session(), "C:\\work\\a;b")?.[2]).toBe("C:\\work\\a\\;b");
   });
 
   test("which terminal brings sessions back ignores retired Warp programs", () => {
@@ -1221,6 +1223,25 @@ describe("the sessions command", () => {
       });
       expect(
         await run(byForeground, { dryRun: true, open: true }, { hcOnSocket: viaShell.hcOnSocket }),
+      ).toContain("Would open 1 session(s):");
+      // After a resume on Windows hc shows only its helper in front: the record's process tells.
+      const afterResume = world([stoppedSession()], withOtherSession(process.pid));
+      await writeResumeRecord(afterResume.paths.stateDir, recordOf({ pid: process.pid }));
+      const helper = hcWorld({
+        [`${socket} t7`]: {
+          address: "t7",
+          foreground: {
+            argv: ["hc.exe", "__resume", "r.json"],
+            name: "hc.exe",
+            pid: 2_000_000_000,
+          },
+          keep: true,
+          pid: 2_000_000_001,
+          state: "live",
+        },
+      });
+      expect(
+        await run(afterResume, { dryRun: true, open: true }, { hcOnSocket: helper.hcOnSocket }),
       ).toContain("Would open 1 session(s):");
       // No process record for the terminal's pid, and no pid at all: nothing says it is another.
       for (const terminal of [

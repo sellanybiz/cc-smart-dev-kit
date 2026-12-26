@@ -10,6 +10,7 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -34,6 +35,22 @@ const CHANGED_FILE = "changed.json";
 
 /** How many symlinks realTarget follows before it gives up (a loop). */
 const MAX_LINKS = 40;
+
+/** The waits before each new try of a rename Windows refused, in ms: 630 in all. */
+const RENAME_RETRY_MS = [10, 20, 40, 80, 160, 320];
+/** What Windows answers while the target is held open. */
+const RENAME_HELD = new Set(["EPERM", "EACCES", "EBUSY"]);
+
+/** How the rename is made. The platform and the rename itself are what tests fake. */
+export interface RenameFacts {
+  platform?: NodeJS.Platform;
+  rename?: (from: string, to: string) => void;
+  /**
+   * `false` for a process that serves requests: a refused rename throws at once instead of
+   * sleeping on its thread, and the caller tries again with `retryByTimer`.
+   */
+  retry?: false;
+}
 
 /** A UTC stamp that sorts by time as text: 20261015T143005123Z. */
 export function utcStamp(date = new Date()): string {
@@ -94,31 +111,105 @@ function writeTemp(file: string, content: string, mode: number): string {
     // openSync's mode passes through the umask; set the bits we were asked for.
     setFileMode(temp, mode);
   } catch (error) {
-    if (existsSync(temp)) unlinkSync(temp);
+    removeAfterFailure(temp);
     throw error;
   }
   return temp;
 }
 
 /**
+ * Removes what a failed write leaves behind. It never throws: the caller throws the error that
+ * made the write fail, which `retryOnConcurrentChange` must see to try again.
+ */
+function removeAfterFailure(path: string): void {
+  try {
+    rmSync(path, { force: true });
+  } catch {
+    // The file stays: only clutter, and the next error would hide the first one.
+  }
+}
+
+/** The waits before each new try of a refused rename: none where no open file holds one off. */
+function renameWaits(platform: NodeJS.Platform = process.platform): readonly number[] {
+  return platform === "win32" ? RENAME_RETRY_MS : [];
+}
+
+function targetHeld(error: unknown): boolean {
+  return RENAME_HELD.has((error as NodeJS.ErrnoException).code ?? "");
+}
+
+/**
+ * Runs `write` now and, while Windows refuses it because its target is held, again after each of
+ * the waits, by a timer: for a process that serves requests and must not sleep on its thread.
+ * `settle` is called once, with the last error when no try worked.
+ *
+ * Similar to `src/setup/write.ts:renameOver`; not shared yet: that one sleeps between tries and
+ * returns when done, this one gives the thread back (code-structure § 5).
+ */
+export function retryByTimer(
+  write: () => void,
+  settle: (failed?: { error: unknown }) => void,
+  platform?: NodeJS.Platform,
+): void {
+  const attempt = (waits: readonly number[]): void => {
+    try {
+      write();
+    } catch (error) {
+      const [wait, ...rest] = waits;
+      if (wait !== undefined && targetHeld(error)) setTimeout(attempt, wait, rest);
+      else settle({ error });
+      return;
+    }
+    settle();
+  };
+  attempt(renameWaits(platform));
+}
+
+/**
+ * Renames `from` over `to`. Windows cannot replace a file another process holds open (a second
+ * hook reading the record, a virus scanner), so there a refusal is normal and passes in
+ * moments: it is tried again, for a bounded time, then the error stands.
+ *
+ * `beforeRename` runs before every try: the program that holds the target may change it during
+ * a wait.
+ */
+function renameOver(from: string, to: string, facts: RenameFacts, beforeRename?: () => void): void {
+  const rename = facts.rename ?? renameSync;
+  const waits = facts.retry === false ? [] : renameWaits(facts.platform);
+  for (const wait of waits) {
+    try {
+      // Inside: a target held so that it cannot be read either is tried again too.
+      beforeRename?.();
+      rename(from, to);
+      return;
+    } catch (error) {
+      if (!targetHeld(error)) throw error;
+      Bun.sleepSync(wait);
+    }
+  }
+  beforeRename?.();
+  rename(from, to);
+}
+
+/**
  * Writes `content` to `file` atomically: a temp file in the same folder, fsync, then rename.
  * A reader sees the old file or the new one, never half of one.
  *
- * `beforeRename` runs when the temp file is safely on disk, just before the rename. When
- * it throws, the temp file is removed and `file` stays as it was.
+ * `beforeRename` runs when the temp file is safely on disk, just before each try of the rename.
+ * When it throws, the temp file is removed and `file` stays as it was.
  */
 export function atomicWrite(
   file: string,
   content: string,
   mode: number,
   beforeRename?: () => void,
+  facts: RenameFacts = {},
 ): void {
   const temp = writeTemp(file, content, mode);
   try {
-    beforeRename?.();
-    renameSync(temp, file);
+    renameOver(temp, file, facts, beforeRename);
   } catch (error) {
-    if (existsSync(temp)) unlinkSync(temp);
+    removeAfterFailure(temp);
     throw error;
   }
 }
@@ -407,7 +498,7 @@ export interface ManagedWriteOptions {
    * something else now, nothing is written and ConcurrentChangeError is thrown.
    */
   expectedContent?: string | null;
-  /** Tests only: runs just before the last compare, to play another program's write. */
+  /** Tests only: runs just before each compare at the rename, to play another program's write. */
   onBeforeCompare?: () => void;
 }
 
@@ -420,7 +511,7 @@ export interface WriteResult {
 }
 
 /** The file's text now, or null when it does not exist. */
-function readCurrent(file: string): string | null {
+export function readCurrent(file: string): string | null {
   return existsSync(file) ? readFileSync(file, "utf8") : null;
 }
 
@@ -435,7 +526,7 @@ function readCurrent(file: string): string | null {
  *    harmless: restore finds the file as it was and reports it unchanged.
  * 2. the temp file, written and fsynced;
  * 3. with `expectedContent`: the file on disk is compared with the text the caller read;
- * 4. the rename, at once.
+ * 4. the rename, at once. A rename Windows refuses is tried again, after step 3 again.
  * Steps 3 and 4 sit next to each other, which narrows the window in which another
  * program's write could be lost. It does not close it.
  */
@@ -475,7 +566,7 @@ export function writeManagedFile(
     });
   } catch (error) {
     // Nothing was written. A backup that is not the baseline is only clutter now.
-    if (!isBaseline && existsSync(backup)) unlinkSync(backup);
+    if (!isBaseline) removeAfterFailure(backup);
     throw error;
   }
   return { outcome, backup };

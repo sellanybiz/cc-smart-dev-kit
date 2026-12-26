@@ -76,6 +76,7 @@ import { maxSubagentsLine, maxSubagentsState } from "../setup/max-subagents";
 import { retryWatchdogLine, retryWatchdogState } from "../setup/retry-watchdog";
 import { TASK_ALLOW_PATH, TASK_DENY_PATH } from "../setup/task-tools";
 import { readUserJson } from "../setup/user-json";
+import { type SigninDoctorDeps, signinChecks } from "../signin/doctor";
 import { RETIRED_TASK_TOOLS, TASK_TOOLS_ALLOW_RULE, TODO_TOOLS_KEY } from "../tasks/words";
 import { openWorkDb, WORK_SCHEMA_VERSION, workDbFile } from "../tasks/work/db";
 import type { CommandRunner } from "../update/apply";
@@ -1229,6 +1230,8 @@ export interface DoctorOptions {
   read?: CommandRunner;
   /** Also run the live check (`doctor --live`), which starts real Claude Code sessions. */
   live: LiveDeps | null;
+  /** The Windows sign-in task (`signin/doctor.ts`); left out, it is not checked. */
+  signin?: SigninDoctorDeps | null;
 }
 
 /** What `doctor` runs for one group of its report. */
@@ -1245,11 +1248,9 @@ interface GroupRun {
  * On a Bun older than `MIN_BUN` the gateway checks are skipped: they send the backend key,
  * and that Bun would send it through a proxy from the environment.
  */
-function doctorGroups(
-  paths: CliPaths,
-  env: Env,
-  { browser, bun, gateway, herdr, limits, local, mcp, portal, project, read, live }: DoctorOptions,
-): GroupRun[] {
+function doctorGroups(paths: CliPaths, env: Env, options: DoctorOptions): GroupRun[] {
+  const { browser, bun, gateway, herdr, limits, local, mcp, portal, project, read, live } = options;
+  const { signin } = options;
   const settings = readSettings(paths.settingsFile);
   const runtime = checkBun(bun, paths);
   const machine = gateway.machine;
@@ -1334,7 +1335,10 @@ function doctorGroups(
     },
     {
       group: "herdr",
-      run: async () => (herdr ? herdrChecks(herdr, env, () => resumeProofOf(paths)) : []),
+      run: async () => [
+        ...(herdr ? herdrChecks(herdr, env, () => resumeProofOf(paths)) : []),
+        ...(signin == null ? [] : signinChecks(paths, env, signin)),
+      ],
     },
     {
       group: "live",

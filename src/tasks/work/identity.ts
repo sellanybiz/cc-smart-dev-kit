@@ -1,8 +1,8 @@
 import { cliPaths } from "../../cli/paths";
 import {
-  isRunning,
   liveSessions,
-  processStart,
+  type ProcessFacts,
+  processGone,
   type SessionRecord,
   sessionIdentityProved,
   sessionRecordOf,
@@ -10,16 +10,19 @@ import {
 import {
   ancestorPids,
   type ParentReader,
+  processAncestors,
   readProcStat,
   type StatReader,
+  type WindowsAncestry,
 } from "../../jobs/ancestry";
+import { startedAfter, startTicks } from "../../machine/windows-process";
 import { type RunningProgram, runningPrograms } from "../../worktrees/machine-facts";
 import type { ClaimProcess, Who, WorkClaim } from "./types";
 
 /**
- * The parent of a process off Linux, from one listing of the running processes, made on the
+ * The parent of a process on macOS, from one listing of the running processes, made on the
  * first question (`runningPrograms`); a listing that fails answers null for every pid. Linux
- * reads `/proc` instead (`ancestorPids`).
+ * reads `/proc` instead (`ancestorPids`), Windows `processAncestors`.
  */
 function listedParentOf(platform: NodeJS.Platform): ParentReader {
   let listed: Map<number, RunningProgram> | null = null;
@@ -32,20 +35,14 @@ function listedParentOf(platform: NodeJS.Platform): ParentReader {
   };
 }
 
-export interface ClaimFacts {
-  platform?: NodeJS.Platform;
-  readStat?: StatReader;
-  running?: (pid: number) => boolean;
-}
-
 /**
  * Whether a claim's Claude process still runs: the one test the server, the command and the
- * hooks use. On Linux the process's start time must match, so a reused pid is not the claimer;
- * elsewhere the pid alone answers, the same evidence `callerOf` had when the claim was made.
+ * hooks use. On Linux the process's start time must match, so a reused pid is not the claimer.
+ * Elsewhere a claim is live until its end is proved (`claimGone`): Windows compares start times
+ * too, and macOS has none, so there the pid alone answers.
  */
-export function claimLive(claim: WorkClaim, facts: ClaimFacts = {}): boolean {
-  const platform = facts.platform ?? process.platform;
-  if (platform !== "linux") return (facts.running ?? isRunning)(claim.pid);
+export function claimLive(claim: WorkClaim, facts: ProcessFacts = {}): boolean {
+  if ((facts.platform ?? process.platform) !== "linux") return !claimGone(claim, facts);
   return (
     claim.procStart !== null &&
     sessionIdentityProved(
@@ -56,28 +53,19 @@ export function claimLive(claim: WorkClaim, facts: ClaimFacts = {}): boolean {
         cwd: "",
         name: "",
       },
-      { platform, ...(facts.readStat ? { readStat: facts.readStat } : {}) },
+      facts,
     )
   );
 }
 /**
- * Whether a claim's Claude process is proved to have ended: its pid no longer runs, or on Linux
- * the pid now has another start time (a reused pid). A running pid whose start time cannot be
- * compared (none on the claim, or `/proc` unreadable) is not gone: only a proved end lets a
- * resumed session move the claim (`resumedClaim`), so two live processes of one conversation
- * never pass a claim back and forth.
+ * Whether a claim's Claude process is proved to have ended (`processGone`; a claim carries no
+ * time). Only a proved end lets a resumed session move the claim (`resumedClaim`), so two live
+ * processes of one conversation never pass a claim back and forth.
  */
-export function claimGone(claim: WorkClaim, facts: ClaimFacts = {}): boolean {
-  if (!(facts.running ?? isRunning)(claim.pid)) return true;
-  const platform = facts.platform ?? process.platform;
-  if (platform !== "linux" || claim.procStart === null) return false;
-  const start = processStart(claim.pid, {
-    platform,
-    ...(facts.readStat ? { readStat: facts.readStat } : {}),
-  });
-  return start !== undefined && start !== claim.procStart;
+export function claimGone(claim: WorkClaim, facts: ProcessFacts = {}): boolean {
+  return processGone(claim, facts);
 }
-export interface SessionEndFacts extends ClaimFacts {
+export interface SessionEndFacts extends ProcessFacts {
   claudeConfigDir?: string;
   env?: Record<string, string | undefined>;
   /** The records of the running sessions in a Claude config folder (`liveSessions`; faked in tests). */
@@ -101,13 +89,7 @@ export function sessionEnded(claim: WorkClaim, facts: SessionEndFacts = {}): boo
   if (claim.sessionId === null) return true;
   try {
     const dir = facts.claudeConfigDir ?? cliPaths(facts.env ?? process.env).claudeConfigDir;
-    const records = facts.sessions
-      ? facts.sessions(dir)
-      : liveSessions(dir, {
-          ...(facts.platform ? { platform: facts.platform } : {}),
-          ...(facts.readStat ? { readStat: facts.readStat } : {}),
-          ...(facts.running ? { running: facts.running } : {}),
-        });
+    const records = facts.sessions ? facts.sessions(dir) : liveSessions(dir, facts);
     return !records.some((record) => record.sessionId === claim.sessionId);
   } catch {
     // An unreadable record may be the running session's own: not ended.
@@ -120,16 +102,16 @@ export const CLAIM_PROCESS: ClaimProcess = {
   gone: (claim) => claimGone(claim),
   ended: (claim) => sessionEnded(claim),
 };
-export interface CallerFacts {
-  claudeConfigDir?: string;
-  env?: Record<string, string | undefined>;
+export interface CallerFacts extends WindowsAncestry {
   pid?: number;
   ppid?: number;
   cwd?: string;
   platform?: NodeJS.Platform;
   readStat?: StatReader;
+  /** One process's parent on macOS, instead of the listing. */
   parentOf?: ParentReader;
-  running?: (pid: number) => boolean;
+  /** Windows: the listing of the running processes, where kernel32 cannot be asked. */
+  programs?: () => "unknown" | RunningProgram[];
 }
 /** Keep only process identity in the cache; a session record is never cached. */
 const cached = new Map<string, { pid: number; procStart: string | null }>();
@@ -145,12 +127,30 @@ export function callerOf(
   // Only the caller's own record is read, never every running session's: an unrelated session's
   // record, unreadable at this moment, must not blank the caller's rows. The caller's own
   // unreadable record still throws.
-  const recordOf = (p: number) =>
-    sessionRecordOf(config, p, {
-      readStat,
-      platform,
-      ...(facts.running ? { running: facts.running } : {}),
-    });
+  const recordOf = (p: number) => sessionRecordOf(config, p, { ...facts, readStat, platform });
+  // The processes that may be the session, nearest first. Off Linux the parent comes first:
+  // one that is the session costs no listing and no snapshot.
+  function* processesAbove(): Generator<number> {
+    if (platform === "linux") {
+      yield* ancestorPids(pid, readStat);
+      return;
+    }
+    const parent = facts.ppid ?? process.ppid;
+    // A newer process with the dead parent's number may be another session: not the caller's.
+    if (platform !== "win32" || !startedAfter(parent, pid, facts.startTicks ?? startTicks)) {
+      yield parent;
+    }
+    if (platform === "win32") {
+      yield* processAncestors(pid, platform, facts.programs, {
+        ...facts,
+        env,
+        claudeConfigDir: config,
+      });
+      return;
+    }
+    const grandparent = (facts.parentOf ?? listedParentOf(platform))(parent);
+    if (grandparent) yield grandparent;
+  }
   const previous = cached.get(cacheKey);
   const remembered = previous ? recordOf(previous.pid) : null;
   let record =
@@ -158,14 +158,7 @@ export function callerOf(
       ? remembered
       : null;
   if (!record) {
-    const parent = facts.ppid ?? process.ppid;
-    const grandparent =
-      platform === "linux" ? null : (facts.parentOf ?? listedParentOf(platform))(parent);
-    const pids =
-      platform === "linux"
-        ? ancestorPids(pid, readStat)
-        : [parent, ...(grandparent ? [grandparent] : [])];
-    for (const p of pids) {
+    for (const p of processesAbove()) {
       record = recordOf(p);
       if (record !== null) break;
     }

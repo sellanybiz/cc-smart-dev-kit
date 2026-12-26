@@ -14,7 +14,10 @@ export interface IdentityFacts {
 export function checkedIdentity(
   env: Env,
   runner: HcRunner,
-  facts: IdentityFacts = { pid: process.pid, ancestors: processAncestors },
+  facts: IdentityFacts = {
+    pid: process.pid,
+    ancestors: (pid) => processAncestors(pid, process.platform, undefined, { env }),
+  },
 ): Identity | { why: string } {
   const refuse = (why: string) => ({
     why: `This session is not inside a Herdr terminal (${why}).`,

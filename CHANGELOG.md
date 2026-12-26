@@ -3,6 +3,53 @@
 What each release changed, newest first. A release's **What to run** steps are the ones to do
 in your own terminal after the update; the user guide is [README.md](README.md).
 
+## 7.4.0
+
+On Windows, your sessions now come back by themselves after a restart, and Claude sessions can start
+child sessions through Herdr. Linux and macOS get the better `sessions --open`.
+
+- **Everything back at sign-in (Windows).** After a restart or a power cut, you sign in and your work is
+  there: Herdr's sessions in their terminals, and your plain Claude sessions of every project in one
+  Windows Terminal window, a tab each. A turn that was cut off goes on by itself, but only once: one that
+  never finishes after that is not started again at each sign-in, and the session waits for you. A new
+  prompt you type counts as a new turn. In a plain session, a turn you stopped with Esc is not started
+  again. `setup` asks if you want this, and Enter means yes. Turn it off with
+  `cc-smart-dev-kit signin off`, pass over one sign-in with `signin skip`, and see what came back with
+  `signin status`; it and `doctor` also warn when the task is gone or switched off, when Windows could
+  not start it, and when a run left no record. `restore` removes all of it.
+- **A console window in place of a tab.** Where Windows Terminal is missing or set to reopen its last
+  tabs, or for a folder with a `%` in its name, each session gets a console window of its own.
+- **Herdr sessions work on native Windows.** `cc-smart-dev-kit herdr start` starts child sessions there,
+  their reports reach the lead, and a session that the PC or Herdr's core stopped comes back in its
+  own terminal and goes on. The kit needs hc 0.1.23 or newer for this, a PowerShell terminal, and a
+  core that does not run as administrator; `doctor` says when one is missing. A remote Windows machine
+  (`--on`) is still refused.
+- **`sessions --open` knows which sessions were open.** The kit now keeps a small private record of each
+  session in a plain terminal and how it ended. One you left with `/exit`, or whose window you closed
+  with the X on Windows, stays closed; one that a shutdown, a power cut or a crash ended comes back, with
+  its permission mode and its model path. A session started in a subfolder comes back there. On
+  Windows, `--open` also offers the sessions whose windows closed together. Before, the kit guessed from file times. Sessions that started
+  before this version are still guessed.
+- **Who holds what, on Windows.** Task claims and the kit's locks now check a process's start time
+  there, as on Linux. A number that Windows gave to another program, a system one included, no
+  longer counts as your old session, and a task or a note is no longer credited to a newer session
+  that took a dead one's number. A heavy job that a restart cut off no longer holds the job queue when
+  a system program took its number.
+- **"Access is denied" while saving a file.** On Windows a virus scanner can hold a file for a moment.
+  The kit now tries such a save again for up to 0.6 seconds, and fails with the real error after that.
+  Before each try it checks that no other program changed the file in the meantime. The router and the
+  portal's project list wait without stopping their other work.
+- **No text typed into an empty PowerShell.** When Claude was killed in a Herdr terminal, `herdr send`
+  and `herdr report` could type into the PowerShell prompt left there. They now see that Claude is gone.
+- **The `cc-smart-dev-kit` command works from a home folder with letters outside English** (such as é or
+  ü) in a console on another code page.
+- **Not proved yet:** a real restart, a held power button and a shutdown overnight. The steps to try them
+  are in `docs/windows-setup.md` § The owner's checklist, step 6.
+- **What to run:** on Windows, `cc-smart-dev-kit setup` in your own terminal, and answer its question
+  about sign-in. Then restart Claude Code, in Herdr terminals too, so each session gets its record. On a
+  machine that uses the gateway, `cc-smart-dev-kit gateway setup`: the router's code changed (how it
+  saves its files), so it asks before it restarts the router. Elsewhere, nothing.
+
 ## 7.3.1
 
 - **No more empty windows during heavy jobs on Windows.** While a heavy command ran through the kit's
