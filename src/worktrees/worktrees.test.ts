@@ -2462,17 +2462,21 @@ describe("removing a worktree with folder links", () => {
     return { ...made, store };
   }
 
-  test("a node_modules link out goes as a link, and its target stays", () => {
-    const { main, worktree, store } = linkedWorktree();
-    symlinkSync(store, join(worktree, "node_modules"), "junction");
-    const options = quietFacts();
-    const found = linked(main, options);
-    expect(found.state).toMatchObject({ finished: true });
-    expect(removeWorktree(main, found.listed, options).status).toBe("removed");
-    expect(existsSync(worktree)).toBe(false);
-    expect(leftBehind(worktree)).toEqual([]);
-    expect(readFileSync(join(store, "deep", "index.js"), "utf8")).toBe("kept\n");
-  });
+  // A junction is a folder to git. Elsewhere the link is a file git does not keep, so it stays.
+  test.skipIf(process.platform !== "win32")(
+    "a node_modules link out goes as a link, and its target stays",
+    () => {
+      const { main, worktree, store } = linkedWorktree();
+      symlinkSync(store, join(worktree, "node_modules"), "junction");
+      const options = quietFacts();
+      const found = linked(main, options);
+      expect(found.state).toMatchObject({ finished: true });
+      expect(removeWorktree(main, found.listed, options).status).toBe("removed");
+      expect(existsSync(worktree)).toBe(false);
+      expect(leftBehind(worktree)).toEqual([]);
+      expect(readFileSync(join(store, "deep", "index.js"), "utf8")).toBe("kept\n");
+    },
+  );
 
   test("links inside a real node_modules go too, out of the folder and within it", () => {
     const { main, worktree, store } = linkedWorktree();

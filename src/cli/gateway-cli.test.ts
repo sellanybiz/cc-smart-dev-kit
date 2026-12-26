@@ -3357,8 +3357,17 @@ describe("cc-smart-dev-kit gateway on Windows: the router as a Scheduled Task", 
       `<Arguments>--headless "${process.execPath}" --no-env-file "${m.paths.copy}"</Arguments>`,
     );
     expect(definition).toMatch(/<Command>[^<]*\\System32\\conhost\.exe<\/Command>/);
-    // The read-only pass asks the task twice, the writing pass twice, then registers and starts.
-    expect(m.taskCalls).toEqual(["query", "query", "query", "query", "register", "start"]);
+    // The read-only pass asks the task twice, the writing pass twice; then it registers, ends a
+    // router an older task left, and starts.
+    expect(m.taskCalls).toEqual([
+      "query",
+      "query",
+      "query",
+      "query",
+      "register",
+      "processes",
+      "start",
+    ]);
     expect(m.task.registered).toBe(true);
     expect(m.task.state).toBe("Running");
     // Not one systemctl call: this machine has no units.
@@ -3374,7 +3383,7 @@ describe("cc-smart-dev-kit gateway on Windows: the router as a Scheduled Task", 
     expect(again.stdout).toContain("router already up to date (no restart)\n");
     // Two more passes: both ask the task's state, whether it runs what setup writes, and
     // its state again. Nothing changed, so nothing is registered or started.
-    expect(m.taskCalls.slice(6)).toEqual(["query", "query", "query", "query", "query"]);
+    expect(m.taskCalls.slice(7)).toEqual(["query", "query", "query", "query", "query"]);
   });
 
   test("restore stops the task, removes it, and waits for its port to close", async () => {
