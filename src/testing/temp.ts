@@ -1,12 +1,14 @@
-import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
+import { shellQuote } from "../shell/quote";
+import { writeFakeProgram } from "./fake-program";
 
 const created: string[] = [];
 
-/** A fresh temp folder (real path, no symlinks), removed after each test. */
+/** A fresh temp folder (real path: no symlinks, no 8.3 short names), removed after each test. */
 export function tempDir(label = "test"): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), `cc-smart-dev-kit-${label}-`)));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), `cc-smart-dev-kit-${label}-`)));
   created.push(dir);
   return dir;
 }
@@ -51,7 +53,9 @@ const SESSION_PREFIXES: readonly string[] = [
  * without the Claude session's own variables (`SESSION_VARIABLES`, `SESSION_PREFIXES`), the
  * kit's own included, so a test run from a session sees the same clean machine as CI. `CLAUDE_PROJECT_DIR` goes
  * with them: a test run from a session must not read that session's project. A test that wants
- * one of the kit's variables sets it on its own environment.
+ * one of the kit's variables sets it on its own environment. On Windows the search path is
+ * always named `PATH`: the system's own name is `Path`, and a test that adds `PATH` beside it
+ * would leave the child two.
  */
 export function cleanGitEnv(): Record<string, string> {
   const env: Record<string, string> = {};
@@ -60,7 +64,7 @@ export function cleanGitEnv(): Record<string, string> {
     if (key.startsWith("GIT_")) continue;
     if (SESSION_VARIABLES.includes(key)) continue;
     if (SESSION_PREFIXES.some((prefix) => key.startsWith(prefix))) continue;
-    env[key] = value;
+    env[process.platform === "win32" && key.toUpperCase() === "PATH" ? "PATH" : key] = value;
   }
   return {
     ...env,
@@ -97,6 +101,7 @@ function runTestGit(cwd: string, args: string[], env: Record<string, string>): s
     env,
     stdout: "pipe",
     stderr: "pipe",
+    windowsHide: true,
   });
   if (result.exitCode !== 0) {
     throw new Error(`git ${args.join(" ")} failed: ${result.stderr.toString()}`);
@@ -114,10 +119,10 @@ export function withGitVersion(
 ): Record<string, string> {
   const dir = tempDir("old-git");
   const real = Bun.which("git") ?? "/usr/bin/git";
-  writeFileSync(
-    join(dir, "git"),
-    `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "git version ${version}"; exit 0; fi\nexec "${real}" "$@"\n`,
+  writeFakeProgram(
+    dir,
+    "git",
+    `if [ "$1" = "--version" ]; then echo "git version ${version}"; exit 0; fi\nexec ${shellQuote(real)} "$@"`,
   );
-  chmodSync(join(dir, "git"), 0o755);
-  return { ...env, PATH: `${dir}:${env.PATH ?? ""}` };
+  return { ...env, PATH: `${dir}${delimiter}${env.PATH ?? ""}` };
 }

@@ -1,8 +1,12 @@
 /**
  * A per-user Scheduled Task on Windows: the task's definition (the XML that registers it),
- * the PowerShell commands that register, ask about, start, stop and remove it, and the
- * comparison of what Windows holds with what the kit writes. The caller says what the task
- * is: its name, action, triggers, priority and restart rule.
+ * the PowerShell commands that register, ask about, start, stop, switch off and on, and remove
+ * it, and the comparison of what Windows holds with what the kit writes. The caller says what
+ * the task is: its name, action, triggers, priority and restart rule.
+ *
+ * A program that stays running goes behind `headlessAction`, which shows no window. The task
+ * then holds `conhost`, not the program: `Stop-ScheduledTask` ends `conhost` alone, and
+ * `endTaskProgram` ends the program, found by its own command line and start time.
  *
  * Why a task, and not a Windows service: `sc create`, NSSM and WinSW make a machine-wide
  * service, which needs an administrator. A task in the per-user Task Scheduler runs at the
@@ -23,12 +27,16 @@
  * (`ExecutionTimeLimit` `PT0S`: Task Scheduler's default is three days).
  */
 
+import { win32 } from "node:path";
 import { oneLine } from "../gateway/plain-text";
 import type { Runner } from "../gateway/service";
 import { powershellLiteral } from "../shell/powershell";
+import { startTicks } from "./windows-process";
 
 const POWERSHELL = "powershell";
 const PS_FLAGS = ["-NoProfile", "-NonInteractive", "-Command"];
+/** PowerShell writes a pipe in the console's code page by default, which loses other letters. */
+const UTF8_OUTPUT = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8";
 
 /** What the task runs: the program, its arguments and its folder. */
 export interface TaskAction {
@@ -52,8 +60,12 @@ export interface TaskFacts {
 /** Task Scheduler gives a task that never ran a date in 1999, or the zero date. */
 const NEVER_RAN_BEFORE = Date.UTC(2000, 0, 1);
 
-/** When Task Scheduler starts the task by itself: at the person's logon. */
-export type TaskTrigger = { kind: "logon" };
+/**
+ * When Task Scheduler starts the task by itself: at the person's logon, or every minute. A
+ * minute's start of a task that runs does nothing (`IgnoreNew`), and a task that is switched
+ * off is never started.
+ */
+export type TaskTrigger = { kind: "logon" } | { kind: "every-minute" };
 
 export interface TaskDefinition {
   /** The account the task runs as, and whose logon starts it: `MACHINE\user`. */
@@ -98,7 +110,44 @@ function triggerXml(trigger: TaskTrigger, account: string): string {
       <Enabled>true</Enabled>
       <UserId>${account}</UserId>
     </LogonTrigger>`;
+    case "every-minute":
+      // A fixed day in the past: the definition must not change from one setup to the next.
+      return `    <TimeTrigger>
+      <Repetition>
+        <Interval>PT1M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+      <StartBoundary>2000-01-01T00:00:00</StartBoundary>
+      <Enabled>true</Enabled>
+    </TimeTrigger>`;
   }
+}
+
+/**
+ * `action` run with no window, under `conhost.exe --headless`: a program a task starts as the
+ * person opens a console window, and closing that window ends the program. `conhost` hands the
+ * program the rest of the line, quotes and all. `systemRoot` is `%SystemRoot%`.
+ *
+ * Similar to src/signin/task.ts:signinTaskXml; not shared yet: that one runs a `.cmd` launcher
+ * through `cmd /c call`, and its definition must not change (code-structure § 5).
+ */
+export function headlessAction(action: TaskAction, systemRoot: string): TaskAction {
+  checkTaskPath(action.execute);
+  return {
+    execute: win32.join(systemRoot, "System32", "conhost.exe"),
+    arguments: `--headless "${action.execute}" ${action.arguments}`,
+    workingDirectory: action.workingDirectory,
+  };
+}
+
+/** The program a task runs: `headlessAction`'s input, without the folder. */
+export type TaskProgram = Pick<TaskAction, "execute" | "arguments">;
+
+/** The program behind a registered action; `null` when the action is not a headless one. */
+export function headlessProgram(action: TaskAction): TaskProgram | null {
+  const found = /^--headless "([^"]+)" (.*)$/.exec(action.arguments);
+  const [, execute, rest] = found ?? [];
+  return execute === undefined || rest === undefined ? null : { execute, arguments: rest };
 }
 
 /**
@@ -177,6 +226,7 @@ function queryScript(name: string): string {
   return [
     `$n=${powershellLiteral(name)}`,
     "$t=Get-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue",
+    UTF8_OUTPUT,
     `if($null -eq $t){'registered=false'}else{$a=@($t.Actions)[0];$i=Get-ScheduledTaskInfo -TaskName $n;'registered=true'`,
     `'state='+$t.State`,
     `'last='+$i.LastTaskResult`,
@@ -282,6 +332,23 @@ export function stopWindowsTask(runner: Runner, name: string): void {
   );
 }
 
+/** Switches the task off: no trigger starts it until `enableWindowsTask`. */
+export function disableWindowsTask(runner: Runner, name: string): void {
+  runTask(
+    runner,
+    `Disable-ScheduledTask -TaskName ${powershellLiteral(name)} | Out-Null`,
+    `switching off ${taskLabel(name)}`,
+  );
+}
+
+export function enableWindowsTask(runner: Runner, name: string): void {
+  runTask(
+    runner,
+    `Enable-ScheduledTask -TaskName ${powershellLiteral(name)} | Out-Null`,
+    `switching on ${taskLabel(name)}`,
+  );
+}
+
 export function removeWindowsTask(runner: Runner, name: string): void {
   runTask(
     runner,
@@ -319,4 +386,106 @@ export function actionMatches(facts: TaskFacts, wanted: TaskAction): boolean {
     samePath(facts.action.arguments, wanted.arguments) &&
     samePath(facts.action.workingDirectory, wanted.workingDirectory)
   );
+}
+
+/** The command that asks which program listens on `port`: `portHolderFrom` reads its answer. */
+export function portHolderQuery(port: number): string[] {
+  return [
+    POWERSHELL,
+    ...PS_FLAGS,
+    `Get-NetTCPConnection -State Listen -LocalPort ${port} -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -in '127.0.0.1','0.0.0.0','::' } | Select-Object -First 1 | ForEach-Object { "$($_.OwningProcess)|$((Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName)" };exit 0`,
+  ];
+}
+
+/** `node (pid 4)` from that answer; `null` when no program listens there, or Windows did not say. */
+export function portHolderFrom(result: { exitCode: number; output: string }): null | string {
+  const [, pid, name] = /^(\d+)\|(.*)$/m.exec(result.output.trim()) ?? [];
+  if (result.exitCode !== 0 || pid === undefined) return null;
+  return `${name?.trim() || "a process"} (pid ${pid})`;
+}
+
+/**
+ * A command line as this file compares it: no quotes (`conhost` writes its program's line again),
+ * one slash, one case.
+ */
+function comparableLine(line: string): string {
+  return line.replaceAll('"', "").replaceAll("/", "\\").trim().toLowerCase();
+}
+
+/** A process that runs a task's program. */
+export interface ProgramProcess {
+  pid: number;
+  /** When it was created, as `startTicks` writes it, to the microsecond. */
+  created: string;
+}
+
+/**
+ * The processes that run `program`: of the program's own file name, with a command line that
+ * ends with its arguments. The program may sit in another folder than `program.execute` says
+ * (an older Bun's). Another program is never in the answer.
+ */
+export function taskProgramProcesses(runner: Runner, program: TaskProgram): ProgramProcess[] {
+  const image = win32.basename(program.execute).replaceAll("'", "\\'");
+  // Similar to src/browser/legacy.ts:WINDOWS_LIST; not shared yet: this one asks for one
+  // program's processes, with when each was created (code-structure § 5).
+  const result = runner([
+    POWERSHELL,
+    ...PS_FLAGS,
+    [
+      UTF8_OUTPUT,
+      `Get-CimInstance Win32_Process -Filter ${powershellLiteral(`Name='${image}'`)} | ForEach-Object { "$($_.ProcessId)|$($_.CreationDate.ToFileTimeUtc())|$($_.CommandLine)" }`,
+    ].join(";"),
+  ]);
+  if (result.exitCode !== 0) {
+    throw new Error(
+      `could not ask Windows which ${win32.basename(program.execute)} processes run (exit ${result.exitCode}): ${oneLine(result.output, 300)}`,
+    );
+  }
+  const wanted = ` ${comparableLine(program.arguments)}`;
+  return result.output.split(/\r?\n/).flatMap((line) => {
+    const [, pid, created, command] = /^(\d+)\|(\d+)\|(.*)$/.exec(line.trim()) ?? [];
+    if (created === undefined || command === undefined) return [];
+    return comparableLine(command).endsWith(wanted) ? [{ pid: Number(pid), created }] : [];
+  });
+}
+
+/** Whether the kernel's start time is the listed one: the listing drops the last digit. */
+function sameStart(ticks: string, listed: string): boolean {
+  const gap = BigInt(ticks) - BigInt(listed);
+  return gap > -10n && gap < 10n;
+}
+
+/**
+ * Ends the process `pid` only while its start time is still `ticks`: the handle taken first
+ * keeps the number from going to another process meanwhile. Prints `ended`, `gone` or `left`.
+ */
+function endScript(pid: number, ticks: string): string {
+  return [
+    `$p=Get-Process -Id ${pid} -ErrorAction SilentlyContinue`,
+    `if($null -eq $p){'gone'}else{$null=$p.Handle;if($p.StartTime.ToFileTimeUtc() -eq ${ticks}){$p.Kill();if($p.WaitForExit(5000)){'ended'}else{'left'}}else{'left'}}`,
+  ].join(";");
+}
+
+/**
+ * Ends every process that runs `program`. A process is ended only when it is proved: its command
+ * line is the program's, and the kernel's start time is the one the listing gave with that line.
+ * One that cannot be proved, or that Windows will not end, stays and is in `left`.
+ */
+export function endTaskProgram(
+  runner: Runner,
+  program: TaskProgram,
+  ticksOf: (pid: number) => string | null = startTicks,
+): { ended: number[]; left: number[] } {
+  const ended: number[] = [];
+  const left: number[] = [];
+  for (const { pid, created } of taskProgramProcesses(runner, program)) {
+    const ticks = ticksOf(pid);
+    const proved = ticks !== null && sameStart(ticks, created);
+    // No process started at -1: an unproved one is only asked whether it is still there.
+    const answer = runner([POWERSHELL, ...PS_FLAGS, endScript(pid, proved ? ticks : "-1")]);
+    const word = answer.output.trim();
+    if (word === "ended") ended.push(pid);
+    else if (word !== "gone") left.push(pid);
+  }
+  return { ended, left };
 }

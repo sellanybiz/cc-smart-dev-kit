@@ -403,6 +403,20 @@ block whose signature it did not issue. So, in `fallback-answer.ts`:
   must never claim the Linux guarantee. Its definition file
   (`paths.routerTaskFile`) is the one home for what the task runs; the registered action is
   what `doctor` checks. Everything PowerShell, never `schtasks` (its words are localized).
+- **The task runs the router under `conhost.exe --headless`** (`headlessAction`,
+  `src/machine/windows-task.ts`): a task that runs `bun.exe` as the person shows a window, and
+  closing it stops the router. So `Stop-ScheduledTask` ends `conhost` alone, `conhost` ends
+  with 0 whatever the router did, and the task's own restart rule never fires (all measured).
+  Therefore:
+  - a time trigger starts the task every minute; a running task ignores it, and a disabled
+    one never starts. Only `gateway setup` enables the task, and a restart there disables it
+    around ending the router, then enables it;
+  - whatever ends the router (a restart, `restore`) ends the program itself
+    (`endTaskProgram`): matched by its name and command line, proved by its start time, never
+    by the port. One that cannot be proved is left alone and named;
+  - "the router runs" means the task runs **or** its own process does (a task stopped by hand
+    leaves the process behind);
+  - `gateway off` never touches the task: a running session keeps its old address.
 - **The port belongs to `cc-smart-dev-kit-router.socket`**, never to the router alone: systemd
   holds it across restarts and passes it as fd 3 (`src/gateway/listen.ts`). Keep the
   router able to serve both ways (inherited socket, or its own bind for `gateway serve`),
