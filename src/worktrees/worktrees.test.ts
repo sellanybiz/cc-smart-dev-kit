@@ -2508,6 +2508,36 @@ describe("removing a worktree with folder links", () => {
     expect(existsSync(worktree)).toBe(true);
   });
 
+  // Git for Windows stops at 260 characters unless `core.longpaths` is on, and a package
+  // manager writes longer paths without asking.
+  test.skipIf(process.platform !== "win32")(
+    "a worktree with a path over 260 characters is removed",
+    () => {
+      const { main, worktree } = repo();
+      writeFileSync(join(main, ".git", "info", "exclude"), "node_modules\n");
+      const deep = join(worktree, "node_modules", ...Array<string>(6).fill("p".repeat(40)));
+      mkdirSync(deep, { recursive: true });
+      writeFileSync(join(deep, "index.js"), "x\n");
+      expect(join(deep, "index.js").length).toBeGreaterThan(260);
+      // This PC's own settings are out of the way: the removal must not need them.
+      const options = quietFacts();
+      const set = Bun.spawnSync(["git", "config", "--get", "core.longpaths"], {
+        cwd: main,
+        env: options.env,
+        windowsHide: true,
+      });
+      expect(set.stdout.toString()).toBe("");
+      const found = linked(main, options);
+      expect(found.state).toMatchObject({ finished: true });
+      expect(removeWorktree(main, found.listed, options).said).toEqual([
+        `removed ${worktree}`,
+        "deleted branch fix/login",
+      ]);
+      expect(existsSync(worktree)).toBe(false);
+      expect(leftBehind(worktree)).toEqual([]);
+    },
+  );
+
   /** A git that notes, when asked to remove a worktree, each of `links` still in the folder. */
   function watchingGit(links: readonly string[]) {
     const bin = tempDir("watching-git");
@@ -2518,14 +2548,14 @@ describe("removing a worktree with folder links", () => {
       bin,
       "git",
       [
-        'if [ "$1 $2" = "worktree remove" ]; then',
+        'case "$*" in *"worktree remove"*)',
         "  for folder; do :; done",
         `  echo asked >> ${shellQuote(noted)}`,
         ...links.map(
           (link) =>
             `  if [ -e "$folder/${link}" ] || [ -L "$folder/${link}" ]; then echo ${link} >> ${shellQuote(noted)}; fi`,
         ),
-        "fi",
+        "esac",
         `exec ${shellQuote(realGit)} "$@"`,
       ].join("\n"),
     );

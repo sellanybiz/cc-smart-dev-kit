@@ -1069,9 +1069,12 @@ export function removeWorktree(
   const own = { ownDeletions: alreadyParked };
   const proof = savedFingerprint(parked, look.ref, options.env, own);
   const proved = proof !== null && folderFingerprint(parked, options.env, own) === proof;
+  // Git for Windows stops at 260 characters unless told otherwise, and dependency folders go
+  // deeper.
+  const longPaths = look.platform === "win32" ? ["-c", "core.longpaths=true"] : [];
   const removed = runGit(
     repo,
-    proved ? ["worktree", "remove", "--force", parked] : ["worktree", "remove", parked],
+    [...longPaths, "worktree", "remove", ...(proved ? ["--force"] : []), parked],
     options.env,
     REMOVAL_TIMEOUT_MS,
   );
