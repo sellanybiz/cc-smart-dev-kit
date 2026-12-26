@@ -38,7 +38,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { win32 } from "node:path";
-import { findGitBash } from "../cli/git-bash";
+import { gitBash } from "../cli/git-bash";
 import { parentReader, refusedProgram, startedAfter, startTicks } from "../machine/windows-process";
 import {
   currentHolder,
@@ -181,11 +181,6 @@ export function processIsGone(pid: number): boolean {
 
 /** How long `ps` may take to list the Git Bash processes before the check goes on without it. */
 const PS_TIMEOUT_MS = 5_000;
-
-/** Where Git Bash is, the way Claude Code finds it; null when this machine has none. */
-export function gitBash(): string | null {
-  return findGitBash(process.env, { exists: existsSync, which: Bun.which }).path;
-}
 
 /**
  * Git Bash's `ps -a`: each of its processes with its parent and its Windows pid. Null when

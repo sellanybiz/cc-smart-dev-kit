@@ -21,6 +21,7 @@
  * Every lookup takes its file checks as values, so a Linux or macOS test drives it with a
  * fake file system and the Windows rules are still exercised.
  */
+import { existsSync } from "node:fs";
 import { win32 } from "node:path";
 import { COMMAND } from "../build-info/names";
 import type { CommandRunner } from "../update/apply";
@@ -81,6 +82,11 @@ export function findGitBash(
     if (facts.exists(beside)) return { ignoredVariable, path: beside };
   }
   return { ignoredVariable, path: null };
+}
+
+/** Where this machine's Git Bash is, the way Claude Code finds it; null when it has none. */
+export function gitBash(): string | null {
+  return findGitBash(process.env, { exists: existsSync, which: Bun.which }).path;
 }
 
 /** What doctor prints for one check: the shape `Check` in `doctor.ts` (`info`/`warn` optional). */

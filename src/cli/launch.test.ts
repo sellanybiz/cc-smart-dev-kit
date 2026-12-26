@@ -17,7 +17,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, sep } from "node:path";
+import { dirname, join } from "node:path";
 import { DEFAULT_ANTHROPIC_BASE_URL } from "../gateway/config";
 import type { HealthFetch } from "../gateway/health";
 import { keepsModes } from "../setup/file-mode";
@@ -25,7 +25,7 @@ import { applyManagedJson } from "../setup/managed-json";
 import { writeFakeProgram } from "../testing/fake-program";
 import { nativeHomePaths, nativePath } from "../testing/native-path";
 import { subprocessGuard } from "../testing/port-guard";
-import { cleanGitEnv, tempDir } from "../testing/temp";
+import { cleanGitEnv, slashPath, tempDir } from "../testing/temp";
 import {
   type LaunchContext,
   launcherSignals,
@@ -166,11 +166,6 @@ function runLog(world: World): string[] {
   return existsSync(world.log) ? readFileSync(world.log, "utf8").trimEnd().split("\n") : [];
 }
 
-/** A folder as the fake `claude` writes it: with `/` on every system. */
-function loggedFolder(folder: string): string {
-  return folder.split(sep).join("/");
-}
-
 /** The settings file's text the fake `claude` read, as it read it. */
 function loggedSettings(world: World): string {
   const lines = runLog(world);
@@ -239,7 +234,7 @@ describe("launch", () => {
 
     const settingsFile = settingsFileOf(home, "no-gateway");
     expect(runLog(home)).toEqual([
-      `cwd=${loggedFolder(home.cwd)}`,
+      `cwd=${slashPath(home.cwd)}`,
       "arg=--settings",
       `arg=${settingsFile}`,
       "settings:",
@@ -298,7 +293,7 @@ describe("launch", () => {
     const plainCtx = context(plain);
     expect(await runLaunch(["--", "-p", "hi"], plainCtx)).toBe(7);
     expect(existsSync(join(plain.stateDir, "launch"))).toBe(false);
-    expect(runLog(plain)).toEqual([`cwd=${loggedFolder(plain.cwd)}`, "arg=-p", "arg=hi"]);
+    expect(runLog(plain)).toEqual([`cwd=${slashPath(plain.cwd)}`, "arg=-p", "arg=hi"]);
     expect(plainCtx.printed).toEqual(["launch: this machine's settings · no --settings file"]);
   });
 

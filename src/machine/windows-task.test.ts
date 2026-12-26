@@ -10,6 +10,7 @@ import { describe, expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "../testing/temp";
+import { until } from "../testing/until";
 import {
   actionMatches,
   checkTaskPath,
@@ -361,12 +362,6 @@ function realRunner(cmd: string[]) {
   return { exitCode: run.exitCode, output: `${run.stdout.toString()}${run.stderr.toString()}` };
 }
 
-/** Waits for `done`, for up to 30 s. */
-async function until(done: () => boolean): Promise<void> {
-  for (const end = Date.now() + 30_000; Date.now() < end && !done(); ) await Bun.sleep(100);
-  expect(done()).toBe(true);
-}
-
 describe.skipIf(process.platform !== "win32")("on this Windows", () => {
   test("Task Scheduler's own parser reads both triggers and the headless action", () => {
     const action = headlessAction(DEFINITION.action, "C:\\Windows");
@@ -433,7 +428,7 @@ setTimeout(() => process.exit(), 60_000);`,
       windowsHide: true,
     });
     try {
-      await until(() => existsSync(`${mine}.up`) && existsSync(`${other}.up`));
+      await until(() => existsSync(`${mine}.up`) && existsSync(`${other}.up`), 30_000);
       expect(JSON.parse(readFileSync(`${mine}.up`, "utf8"))).toEqual([mine]);
       expect(taskProgramProcesses(realRunner, program)).toHaveLength(1);
       const { ended, left } = endTaskProgram(realRunner, program);

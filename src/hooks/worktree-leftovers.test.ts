@@ -187,6 +187,24 @@ describe("worktree-leftovers", () => {
     });
   });
 
+  // Git for Windows leaves a file past 260 characters out of its listings without
+  // `core.longpaths`, which this test's git does not have set.
+  test.skipIf(process.platform !== "win32").each(["", "notes\n"])(
+    "a file past 260 characters that no commit holds is not finished (excluded: %p)",
+    async (excluded) => {
+      const { repo, add } = project();
+      writeFileSync(join(repo, ".git", "info", "exclude"), excluded);
+      const worktree = add("deep");
+      const deep = join(worktree, "notes", ...Array<string>(6).fill("p".repeat(40)));
+      mkdirSync(deep, { recursive: true });
+      const file = join(deep, ".env.local");
+      writeFileSync(file, "SECRET=1\n");
+      expect(file.length).toBeGreaterThan(260);
+      makeIdle(worktree);
+      expect(await runHook(worktreeLeftoversHook, start(repo), hookEnv())).toEqual({});
+    },
+  );
+
   test("the project's own rebuildable folders count as disposable, from the main checkout's file", async () => {
     const { repo, add } = project();
     const done = add("done");

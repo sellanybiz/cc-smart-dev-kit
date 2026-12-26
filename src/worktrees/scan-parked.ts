@@ -223,12 +223,13 @@ function walkLeftover(root: string, limitMs: number): Walk {
       }
       const path = join(folder, entry.name);
       let stat: Stats;
-      let kind: EntryKind;
+      let kind: EntryKind | undefined;
       try {
-        stat = lstatSync(path);
         kind = entryKind(path, entry);
+        stat = lstatSync(path);
       } catch {
-        walk.unreadable = true;
+        // A socket file, whose `lstat` Windows refuses (`entryKind`), holds nothing to lose.
+        if (!entry.isSymbolicLink() || kind !== "file") walk.unreadable = true;
         continue;
       }
       if (stat.dev !== rootDevice || kind === "mount") {

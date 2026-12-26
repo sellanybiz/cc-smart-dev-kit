@@ -5,6 +5,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "../testing/temp";
+import { until } from "../testing/until";
 import {
   ancestorPids,
   isInsideHeavyJob,
@@ -357,10 +358,10 @@ describe("spawnAndWait in a scope", () => {
         { scope },
       );
       await waitForPid(pidFile);
-      expect(await until(() => existsSync(outerReady), 5_000)).toBe(true);
+      await until(() => existsSync(outerReady), 5_000);
       outerSignals.emit("SIGINT");
       // The INT the outer wrapper sent to its group reaches the nested wrapper, which forwards it.
-      expect(await until(() => existsSync(relay), 5_000)).toBe(true);
+      await until(() => existsSync(relay), 5_000);
       nestedSignals.emit("SIGINT");
       await Bun.sleep(400);
       writeFileSync(stop, "");
@@ -737,16 +738,6 @@ describe("a process of the job's group outside the slice", () => {
     },
   );
 });
-
-/** Polls `check` until it holds or `ms` pass. */
-async function until(check: () => boolean, ms: number): Promise<boolean> {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    if (check()) return true;
-    await Bun.sleep(20);
-  }
-  return check();
-}
 
 /** Waits for a pid file a child writes, and returns the pid. */
 async function waitForPid(file: string): Promise<number> {

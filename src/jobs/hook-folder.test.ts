@@ -17,11 +17,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, sep } from "node:path";
-import { findGitBash } from "../cli/git-bash";
 import { cliPaths } from "../cli/paths";
 import { LAUNCHER_NAME } from "../setup/launcher";
 import { shellQuote } from "../shell/quote";
-import { writeFakeProgram } from "../testing/fake-program";
+import { testGitBash, writeFakeProgram } from "../testing/fake-program";
 import {
   type GitHookWorld,
   gitHookWorld,
@@ -41,6 +40,8 @@ import {
 } from "./hook-folder";
 
 const WINDOWS = process.platform === "win32";
+/** Windows keeps no execute bit, so no test can take one away there. */
+const NO_EXECUTE_BIT = WINDOWS;
 
 // A script run there starts Git Bash and git several times, and each start is slow.
 if (WINDOWS) setDefaultTimeout(30_000);
@@ -48,8 +49,7 @@ if (WINDOWS) setDefaultTimeout(30_000);
 /** How a test starts a script of the kit's folder by hand: Windows starts none by itself. */
 function scriptArgv(script: string, ...args: string[]): string[] {
   if (!WINDOWS) return [script, ...args];
-  const bash = findGitBash(process.env, { exists: existsSync, which: Bun.which }).path;
-  return [bash ?? "sh", slashPath(script), ...args];
+  return [testGitBash(), slashPath(script), ...args];
 }
 
 /** A hook that writes `marker` into `<repo>/<file>` (and exits `code`). */
@@ -97,7 +97,7 @@ describe("the folder", () => {
     expect(existsSync(world.paths.stateDir)).toBe(false);
   });
 
-  test.skipIf(WINDOWS)("a folder whose scripts lost their execute bit is rewritten", () => {
+  test.skipIf(NO_EXECUTE_BIT)("a folder whose scripts lost their execute bit is rewritten", () => {
     const world = gitHookWorld();
     installGitHooksFolder(world.paths);
     chmodSync(join(world.paths.gitHooksFolder, "pre-commit"), 0o644);
@@ -300,22 +300,25 @@ describe("the script, run by real git", () => {
     expect(world.calls()).toEqual([]);
   });
 
-  test.skipIf(WINDOWS)("a hook that is not executable: git's own hint, exit 0, nothing run", () => {
-    const world = installed("queue test:run");
-    const marker = join(world.repo, "marker");
-    const hook = join(world.repo, ".git", "hooks", "pre-commit");
-    writeFileIn(hook, markerHook(marker), 0o644);
-    stageFile(world.repo);
-    const result = world.run(world.repo, ["commit", "-q", "-m", "two"]);
-    expect(result.code).toBe(0);
-    expect(result.err).toContain(
-      `hint: The '${hook}' hook was ignored because it's not set as executable.`,
-    );
-    expect(existsSync(marker)).toBe(false);
-    expect(world.calls()).toEqual([]);
-  });
+  test.skipIf(NO_EXECUTE_BIT)(
+    "a hook that is not executable: git's own hint, exit 0, nothing run",
+    () => {
+      const world = installed("queue test:run");
+      const marker = join(world.repo, "marker");
+      const hook = join(world.repo, ".git", "hooks", "pre-commit");
+      writeFileIn(hook, markerHook(marker), 0o644);
+      stageFile(world.repo);
+      const result = world.run(world.repo, ["commit", "-q", "-m", "two"]);
+      expect(result.code).toBe(0);
+      expect(result.err).toContain(
+        `hint: The '${hook}' hook was ignored because it's not set as executable.`,
+      );
+      expect(existsSync(marker)).toBe(false);
+      expect(world.calls()).toEqual([]);
+    },
+  );
 
-  test.skipIf(WINDOWS)(
+  test.skipIf(NO_EXECUTE_BIT)(
     "the hint for a hook that is not executable follows git's own switches: advice.ignoredHook and GIT_ADVICE",
     () => {
       const world = installed("queue test:run");
@@ -395,9 +398,8 @@ describe("the script, run by real git", () => {
   // before it: its `sh` finds the file by the name without `.exe`. `job hook` finds no text to
   // read there and answers direct.
   test.skipIf(!WINDOWS)("on Windows a pre-commit.exe hook is run too", () => {
-    const bash = findGitBash(process.env, { exists: existsSync, which: Bun.which }).path ?? "";
     // Git's own `false.exe`, a program that exits 1; `bin\\bash.exe` sits beside `usr\\bin`.
-    const failing = join(dirname(bash), "..", "usr", "bin", "false.exe");
+    const failing = join(dirname(testGitBash()), "..", "usr", "bin", "false.exe");
     const world = installed("direct");
     copyFileSync(failing, join(world.repo, ".git", "hooks", "pre-commit.exe"));
     const script = join(world.paths.gitHooksFolder, "pre-commit");

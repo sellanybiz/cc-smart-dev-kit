@@ -28,7 +28,7 @@ import { pathForm } from "../path-compare";
 import { type Checkout, loadProjectConfig, locateCheckout } from "../project/resolve";
 import { shellQuote } from "../shell/quote";
 import { writeFakeProgram } from "../testing/fake-program";
-import { CAN_LINK_FILES } from "../testing/links";
+import { CAN_LINK_FILES, staleSocket } from "../testing/links";
 import { NO_TASK_RECORDS } from "../testing/task-records";
 import { cleanGitEnv, git, tempDir, withGitVersion } from "../testing/temp";
 import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
@@ -1640,6 +1640,15 @@ describe("the worktrees command", () => {
       expect(existsSync(own)).toBe(true);
     });
 
+    // `lstat` refuses a socket file on Windows, and it holds nothing: it is no unreadable file.
+    test.skipIf(process.platform !== "win32")("a Unix socket file does not keep it", () => {
+      const { main } = repo();
+      const folder = leftover(dirname(main));
+      staleSocket(join(folder, "docs", "app.sock"));
+      expect(finishStrays(main, options(), () => undefined).removed).toEqual([folder]);
+      expect(existsSync(folder)).toBe(false);
+    });
+
     // A file link needs developer mode on Windows: `leftover-folders.test.ts` removes a stray
     // that holds Windows' own folder links.
     test.skipIf(process.platform === "win32")(
@@ -2512,6 +2521,29 @@ describe("removing a worktree with folder links", () => {
     expect(existsSync(worktree)).toBe(true);
   });
 
+  // A daemon's socket file, which `lstat` refuses on Windows: one where the verdict reads, one in
+  // a dependency folder, which only the removal reads.
+  test.skipIf(process.platform !== "win32")(
+    "a worktree that holds Unix socket files is removed",
+    () => {
+      const { main, worktree } = repo();
+      writeFileSync(join(main, ".git", "info", "exclude"), "node_modules\n.venv\n");
+      for (const folder of [".venv", join("node_modules", ".cache")]) {
+        mkdirSync(join(worktree, folder), { recursive: true });
+        staleSocket(join(worktree, folder, "app.sock"));
+      }
+      const options = quietFacts();
+      const found = linked(main, options);
+      expect(found.state).toMatchObject({ finished: true });
+      expect(removeWorktree(main, found.listed, options).said).toEqual([
+        `removed ${worktree}`,
+        "deleted branch fix/login",
+      ]);
+      expect(existsSync(worktree)).toBe(false);
+      expect(leftBehind(worktree)).toEqual([]);
+    },
+  );
+
   // Git for Windows stops at 260 characters unless `core.longpaths` is on, and a package
   // manager writes longer paths without asking.
   test.skipIf(process.platform !== "win32")(
@@ -2730,6 +2762,37 @@ describe("Windows worktree locks", () => {
       parentOf: () => null,
     });
     expect(linked(main, judged).state).toMatchObject({ finished: given.released });
+  });
+
+  // A move fails on Windows while a program holds the folder. The lock put back is a new file,
+  // and its time is what says a program that took the pid later is not the owner.
+  test("a removal that fails puts the lock back with the time it had", () => {
+    const { main, worktree, file, options } = locked("claude session lead (pid 424242)");
+    const written = new Date(Date.now() - 3_600_000);
+    utimesSync(file, written, written);
+    const took = startedAt(file, 60n);
+    const bin = tempDir("no-move-git");
+    const realGit = Bun.which("git");
+    if (realGit === null) throw new Error("test requires git");
+    writeFakeProgram(
+      bin,
+      "git",
+      `case "$*" in *"worktree move"*) echo refused >&2; exit 1;; esac\nexec ${shellQuote(realGit)} "$@"`,
+    );
+    const judged = options({
+      processIsGone: () => false,
+      processStartTime: () => took,
+      parentOf: () => null,
+      commandLines: [],
+    });
+    const env = { ...cleanGitEnv(), PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` };
+    const found = linked(main, judged);
+    expect(found.state).toMatchObject({ finished: true });
+    const removal = removeWorktree(main, found.listed, { ...judged, env });
+    expect(removal.status).toBe("held");
+    expect(removal.said.at(-1)).toBe(`locked ${worktree} again, with the same reason`);
+    expect(statSync(file).mtimeMs).toBeCloseTo(written.getTime(), -1);
+    expect(linked(main, judged).state).toMatchObject({ finished: true });
   });
 
   test.each([

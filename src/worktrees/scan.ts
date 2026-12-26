@@ -17,6 +17,7 @@ import {
   isInside,
   type ListedWorktree,
   listWorktrees,
+  longPathsEnv,
   realPath,
   runGit,
   runGitRaw,
@@ -29,6 +30,7 @@ import { folderFingerprint, hasUnsavedChanges, savedFingerprint } from "../hooks
 import { idleMinutesOrNull } from "../hooks/worktree-leftovers";
 import { ancestorsBy, type ParentReader } from "../jobs/ancestry";
 import { processIsGone } from "../jobs/windows";
+import { withSlashes } from "../path-compare";
 import { loadCcSmartDevKitConfig } from "../project/config";
 import { CONFIG_PATH } from "../project/config-facts";
 import { ownPidNamespace, processStartTime } from "../setup/lock";
@@ -41,9 +43,10 @@ import {
   lockWrittenAt,
   ownsClaudeLock,
   parseClaudeLock,
+  setLockWrittenAt,
   writtenElsewhere,
 } from "./agent-lock";
-import { removeEmptyFolders, takeOutLinks } from "./folder-links";
+import { removeLinksAndEmptyFolders, takeOutLinks } from "./folder-links";
 import { branchInProgressWhy, inProgressWhy } from "./in-progress";
 import {
   type ContainerMounts,
@@ -798,22 +801,9 @@ export function comparedWith(options: Pick<ScanOptions, "against" | "base">): st
   return options.against?.label ?? `origin/${options.base}`;
 }
 
-/**
- * Git for Windows stops at 260 characters unless told otherwise, and dependency folders go
- * deeper. Past that it leaves a file out of its listings, so a folder reads as clean, and cannot
- * delete it. So every git call that judges or removes a worktree gets `core.longpaths`, as one
- * more pair of git's configuration variables.
- */
+/** The options whose git sees past 260 characters on Windows (`longPathsEnv`). */
 function seeingLongPaths<T extends ScanOptions>(options: T): T {
-  if ((options.facts?.platform ?? process.platform) !== "win32") return options;
-  const at = Number(options.env.GIT_CONFIG_COUNT ?? 0);
-  const env = {
-    ...options.env,
-    GIT_CONFIG_COUNT: String(at + 1),
-    [`GIT_CONFIG_KEY_${at}`]: "core.longpaths",
-    [`GIT_CONFIG_VALUE_${at}`]: "true",
-  };
-  return { ...options, env };
+  return { ...options, env: longPathsEnv(options.env, options.facts?.platform) };
 }
 
 /** The machine's facts, read once for a whole scan (or one removal). */
@@ -938,7 +928,7 @@ function ownLinks(folder: string, env: Env): (path: string) => boolean {
           : [],
       );
     }
-    return tracked.has(relative(folder, path).replaceAll("\\", "/"));
+    return tracked.has(withSlashes(relative(folder, path)));
   };
 }
 
@@ -991,6 +981,7 @@ export function removeWorktree(
     };
   }
   let released = false;
+  let writtenAt: number | null = null;
   const keptAfterUnlock = (removal: Removal, path = current.path): Removal => {
     if (!released) return removal;
     const relocked = runGit(
@@ -1003,6 +994,12 @@ export function removeWorktree(
         ? `locked ${path} again, with the same reason`
         : `note: ${path} could not be locked again (${relocked.err}); its removal is not finished`,
     );
+    // The relock is a new file: with its new time, a pid given out again would read as the owner.
+    if (relocked.ok && writtenAt !== null && !setLockWrittenAt(path, writtenAt)) {
+      removal.said.push(
+        `note: the lock of ${path} has a new time, so it may read as live for longer`,
+      );
+    }
     return removal;
   };
   if (current.locked) {
@@ -1024,6 +1021,7 @@ export function removeWorktree(
     ) {
       return { said: [`kept ${listed.path}: lock state changed during removal`], status: "kept" };
     }
+    writtenAt = lockWrittenAt(current.path);
     const unlocked = runGit(repo, ["worktree", "unlock", current.path], options.env);
     if (!unlocked.ok) {
       return {
@@ -1115,7 +1113,7 @@ export function removeWorktree(
       ? `unlocked stale Claude lock and removed ${listed.path}`
       : `removed ${listed.path}`,
   ];
-  if (look.platform === "win32" && existsSync(parked) && !removeEmptyFolders(parked)) {
+  if (look.platform === "win32" && existsSync(parked) && !removeLinksAndEmptyFolders(parked)) {
     said.push(`${parked} stays: something in it is neither a link nor an empty folder`);
   }
   if (listed.branch !== null) {

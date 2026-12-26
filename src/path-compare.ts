@@ -40,6 +40,14 @@ export function pathForm(path: string, ignoreCase = IGNORE_CASE): string {
   return ignoreCase ? forward.toLowerCase() : forward;
 }
 
+/**
+ * `path` written with `/`, for text a person or a POSIX shell reads. Only Windows writes `\`
+ * between folders: elsewhere it is a letter of a name, and stays.
+ */
+export function withSlashes(path: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? path.replaceAll("\\", "/") : path;
+}
+
 /** Are `a` and `b` the same place (as `isInside` reads them)? */
 export function samePath(a: string, b: string, ignoreCase = IGNORE_CASE): boolean {
   return isInside(a, b, ignoreCase) && isInside(b, a, ignoreCase);

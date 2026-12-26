@@ -215,6 +215,7 @@ describe("hasUnsavedChanges", () => {
     expect(unsaved()).toBe(false);
   });
 
+  // Windows keeps no execute bit: `chmod` cannot make the mode differ there.
   test.skipIf(process.platform === "win32")(
     "a mode the base never had is unsaved, though the bytes match",
     () => {

@@ -121,6 +121,8 @@ Every test whether one path is inside another goes through one function, `isInsi
 on Windows only. A `${folder}/` prefix test never matches a Windows path, which is what kept the
 instructions' copy "not installed" there (doctor failed, and a restore left the copy's empty
 folders). The tests give it `path.win32` paths, so a Linux run checks the Windows case too.
+`withSlashes` in the same file writes a path with `/` for text a person or a shell reads: on Windows
+only, since elsewhere `\` is a letter of a name.
 
 **A path Claude Code reads is written with `/`.** The `@` import in `~/.claude/CLAUDE.md` is
 `@~/.claude/cc-smart-dev-kit/instructions/core.md` on Windows too (`claudeImportPath`): Claude
@@ -222,14 +224,18 @@ The gateway and the heavy-job queue have Windows answers of their own (`windows-
     every link out before it runs git, those inside `node_modules` too, and never touches what a link
     points to. A link that cannot be taken out keeps the folder, and git is not run. A symbolic link
     that git tracks stays for git, which removes it as a link.
+  - **Socket files.** A Unix socket file, which a dev server or a daemon may leave, is a reparse
+    point that Node cannot read. The kit asks Windows for its attributes: without the folder bit
+    it is a file, and goes with the worktree.
   - **Long paths.** Git for Windows stops at 260 characters: past that it leaves a file out of its
     listings and cannot delete it. So every git call that judges or removes a worktree runs with
-    `core.longpaths=true`. A deep dependency folder goes with the rest, and a deep file no commit
+    `core.longpaths=true`, the session-start note's too. A deep dependency folder goes with the rest, and a deep file no commit
     holds keeps the worktree.
   - **OneDrive.** Its folders are read as ordinary folders, from how Node reads them. This is not
     tested on a real OneDrive folder.
   - **Locks.** Claude Code writes no start time in its lock there, so the time of the lock file
-    stands in: a process that started more than 2 seconds after it only got the same number. A
+    stands in: a process that started more than 2 seconds after it only got the same number. So
+    a removal that fails puts the lock back with the time it had. A
     lock with a start time that is no Windows one was written by another system (WSL, a
     container): it cannot be judged here, so the worktree stays.
   - **Docker.** With its engine off, the worktrees stay: a container may mount their files, and

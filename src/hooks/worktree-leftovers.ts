@@ -61,6 +61,7 @@ import {
   isInside,
   type ListedWorktree,
   listWorktrees,
+  longPathsEnv,
   reflogEntryTime,
   runGit,
   worktreeAdminDir,
@@ -179,9 +180,11 @@ export function judgeWorktree(
   // cherry-pick or revert is unfinished. One git call, from the one list (`in-progress.ts`).
   if (inProgressWhy(listed.path, env) !== null) return "kept";
   if (idleMinutes(listed.path, now) < IDLE_MINUTES) return "kept";
-  if (hasChanges(listed.path, env)) return "kept";
+  // Past 260 characters a plain git leaves a file out, and the folder would read as clean.
+  const seeing = longPathsEnv(env);
+  if (hasChanges(listed.path, seeing)) return "kept";
   // An ignored file that cannot come back (an edited `.env.local`): removing it loses work.
-  return localFiles(listed.path, repo, env, patterns)?.length === 0 ? "finished" : "kept";
+  return localFiles(listed.path, repo, seeing, patterns)?.length === 0 ? "finished" : "kept";
 }
 
 export function leftoversNote(

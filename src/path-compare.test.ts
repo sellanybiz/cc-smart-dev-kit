@@ -8,6 +8,7 @@ import {
   namesFolder,
   sameFolderOnDisk,
   samePath,
+  withSlashes,
 } from "./path-compare";
 import { tempDir } from "./testing/temp";
 
@@ -108,4 +109,9 @@ describe("a command line that names a folder", () => {
     expect(namesFolder(`node ${folder}-old\\bin\\x.mjs`, folder)).toBe(false);
     expect(namesFolder("node /work/app-wt-xyz/server.ts", "/work/app-wt-x")).toBe(false);
   });
+});
+
+test("withSlashes turns `\\` into `/` on Windows only: elsewhere it is part of a name", () => {
+  expect(withSlashes("C:\\Users\\me\\app", "win32")).toBe("C:/Users/me/app");
+  expect(withSlashes("/home/user/a\\b", "linux")).toBe("/home/user/a\\b");
 });

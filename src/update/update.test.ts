@@ -31,7 +31,7 @@ import { lockIsHeld, withLock } from "../setup/lock";
 import { applyManagedJson } from "../setup/managed-json";
 import { systemPath, writeFakeProgram } from "../testing/fake-program";
 import { subprocessGuard } from "../testing/port-guard";
-import { git, tempDir } from "../testing/temp";
+import { git, slashPath, tempDir } from "../testing/temp";
 import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import {
   capturingRunner,
@@ -518,7 +518,7 @@ describe("the SessionStart hook and the background check, end to end", () => {
     // The hook runs in this repo's folder (the test's own), like a session in a project.
     await m.hook();
     expect((await m.settled()).result).toBe("updated");
-    const home = process.platform === "win32" ? m.home.replaceAll("\\", "/") : m.home;
+    const home = slashPath(m.home);
     const clean = `cwd=${home} GIT_DIR=unset GIT_WORK_TREE=unset GIT_INDEX_FILE=unset\n`;
     expect(m.read("claude-env.log")).toBe(clean + clean);
   }, 30_000);
