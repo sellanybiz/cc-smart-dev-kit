@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { setFileMode } from "./file-mode";
+import { keepsModes, setFileMode } from "./file-mode";
 
 /**
  * Backups live in the state folder, never beside the file: a settings file linked from a
@@ -546,7 +546,7 @@ export function writeManagedFile(
   // An early check too: no backup and no temp file when the file changed already.
   if (!options.dryRun) checkUnchanged(current);
   const wantedMode = options.mode ?? currentMode ?? options.newFileMode ?? 0o600;
-  if (current === content && currentMode === wantedMode) {
+  if (current === content && (currentMode === wantedMode || !keepsModes())) {
     return { outcome: "unchanged", backup: null };
   }
   const outcome: WriteOutcome = currentMode === null ? "created" : "updated";

@@ -25,8 +25,11 @@
 import { chmodSync, fchmodSync } from "node:fs";
 import { hostPlatform } from "../machine/host";
 
-/** Thrown to the caller on Linux and macOS; on Windows the file's ACL is the protection. */
-function failureIsFatal(platform: NodeJS.Platform): boolean {
+/**
+ * True where the system keeps a file's mode bits: everywhere but Windows, which makes them up and
+ * protects a file by the profile's ACL. Ask it before a mode is compared or a mode call fails a run.
+ */
+export function keepsModes(platform: NodeJS.Platform = hostPlatform()): boolean {
   return platform !== "win32";
 }
 
@@ -44,7 +47,7 @@ export function setFileMode(
     if (typeof fileOrFd === "number") fchmodSync(fileOrFd, mode);
     else chmodSync(fileOrFd, mode);
   } catch (error) {
-    if (failureIsFatal(platform)) throw error;
+    if (keepsModes(platform)) throw error;
   }
 }
 
