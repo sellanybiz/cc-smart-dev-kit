@@ -113,7 +113,7 @@ import {
 } from "./check";
 import { checkGitBash, checkGitForWindows } from "./git-bash";
 import { installedClaudeVersion, type LiveDeps, readLiveRecord, runLiveCheck } from "./live-check";
-import { type CliPaths, tildify } from "./paths";
+import { type CliPaths, tildify, tildifyFolder } from "./paths";
 import {
   oldWorkflowNamesCheck,
   PROJECT_MEMORY_FILES,
@@ -823,7 +823,7 @@ async function checkOldPlugin(
  */
 function checkInstructions(paths: CliPaths, source: string): Check {
   const where = instructionsPaths(paths, source);
-  const copy = `${tildify(where.target, paths.home)}/`;
+  const copy = tildifyFolder(where.target, paths.home);
   const claudeMd = tildify(where.claudeMd, paths.home);
   if (instructionsOptedOut(paths.stateDir)) {
     return {

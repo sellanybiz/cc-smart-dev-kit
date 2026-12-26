@@ -39,7 +39,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { COMMAND, VERSION } from "../build-info";
-import { type CliPaths, tildify } from "../cli/paths";
+import { type CliPaths, tildify, tildifyFolder } from "../cli/paths";
 import { atomicWrite, backupDir, backupFile } from "../setup/write";
 import { dropFallbackRecord, planSlotChange } from "./commands";
 import { slotName } from "./commands-chains";
@@ -325,8 +325,8 @@ export function applyClaudeDefaultsStep(
       backup === null ? backupDir(paths.stateDir, paths.gatewayConfigFile) : dirname(backup);
     lines.push(
       dryRun
-        ? `  the config would be kept in ${tildify(where, paths.home)}/ before it changes`
-        : `  the config as it was before is in ${tildify(where, paths.home)}/`,
+        ? `  the config would be kept in ${tildifyFolder(where, paths.home)} before it changes`
+        : `  the config as it was before is in ${tildifyFolder(where, paths.home)}`,
     );
   }
   return lines;

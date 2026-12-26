@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
-import { basename, delimiter, dirname, join, relative } from "node:path";
+import { basename, delimiter, dirname, join, relative, sep } from "node:path";
 import { browserSetupReport, realBrowserSetupDeps } from "../browser/setup";
 import {
   COMMAND,
@@ -104,7 +104,7 @@ import { STATUSLINE_KEY, statuslineSetting } from "../setup/statusline";
 import { applyTaskPermissions } from "../setup/task-tools";
 import { readUserJson } from "../setup/user-json";
 import { retireNotifications } from "../setup/user-notify-hook";
-import { atomicWrite, realTarget } from "../setup/write";
+import { atomicWrite, BACKUPS_DIR, realTarget } from "../setup/write";
 import {
   applySigninStep,
   planSigninStep,
@@ -116,7 +116,7 @@ import { writeAnswer } from "../signin/state";
 import { TASK_TOOLS_ALLOW_RULE, TODO_TOOLS_KEY } from "../tasks/words";
 import { retiredRepoLines } from "../update/retired-repos";
 import { groupTitle } from "./check";
-import { type CliPaths, tildify } from "./paths";
+import { type CliPaths, tildify, tildifyFolder } from "./paths";
 import {
   createOut,
   dryRunEnding,
@@ -833,7 +833,8 @@ export function pathStep(
         : "~/.profile";
   return {
     text: `${why}: add this line to ${file}, then open a new terminal:`,
-    command: `export PATH="${underHome ? `$HOME/${inHome}` : paths.binDir}:$PATH"`,
+    // A line for a POSIX shell, so `/` whatever host built it.
+    command: `export PATH="${underHome ? `$HOME/${inHome.split(sep).join("/")}` : paths.binDir}:$PATH"`,
   };
 }
 
@@ -1251,7 +1252,7 @@ export async function runSetup(paths: CliPaths, options: SetupOptions): Promise<
   const verdict = setupVerdict(counts, {
     dryRun: false,
     ok,
-    backups: filesWritten ? `${short(paths.stateDir)}/backups/` : null,
+    backups: filesWritten ? tildifyFolder(join(paths.stateDir, BACKUPS_DIR), paths.home) : null,
   });
   out.verdict(verdict.mark, verdict.text);
 
