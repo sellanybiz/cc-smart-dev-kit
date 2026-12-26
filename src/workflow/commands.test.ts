@@ -12,7 +12,7 @@ import { createTask } from "../tasks/work/store";
 import { writeFakeProgram } from "../testing/fake-program";
 import { hookEnv, makeClone, makeRepo, writeClaudeFile } from "../testing/hooks";
 import { subprocessGuard } from "../testing/port-guard";
-import { git, pathWithGit, tempDir } from "../testing/temp";
+import { git, pathWithGit, slashPath, tempDir } from "../testing/temp";
 import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import { runWorkflow, WORKFLOW_USAGE, type WorkflowContext } from "./commands";
 import { personalWorkflowFile } from "./resolve";
@@ -545,7 +545,10 @@ describe("workflow set and unset", () => {
     const settings = JSON.parse(readFileSync(paths.settingsFile, "utf8")) as {
       statusLine?: { command?: string; type?: string };
     };
-    expect(settings.statusLine?.command).toBe(`${paths.binDir}/cc-smart-dev-kit statusline`);
+    // Forward slashes on Windows too, where the drive's colon then gets the word quoted.
+    const launcher = `${slashPath(paths.binDir)}/cc-smart-dev-kit`;
+    const word = process.platform === "win32" ? `'${launcher}'` : launcher;
+    expect(settings.statusLine?.command).toBe(`${word} statusline`);
     expect(settings.statusLine?.type).toBe("command");
     const off = context(tempDir("not-git"), env);
     expect(await runWorkflow(["unset", "switches.statusLine"], off.context)).toBe(0);
