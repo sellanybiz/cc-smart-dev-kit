@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { messageOf } from "../error-message";
+import { CAN_LINK_FILES } from "../testing/links";
 import { takenOverRecord, takenSecretRecord, writeOwnedRecords } from "../testing/owned-records";
 import { tempDir } from "../testing/temp";
 import {
@@ -139,21 +140,26 @@ describe("applyManagedJson", () => {
     });
   });
 
-  test("keeps the file mode", () => {
+  // Windows makes a mode up (src/setup/file-mode.ts).
+  test.skipIf(process.platform === "win32")("keeps the file mode", () => {
     const { file, stateDir } = setup();
     chmodSync(file, 0o640);
     applyManagedJson({ file, stateDir, set: [[AUTO_UPDATE, true]] });
     expect(statSync(file).mode & 0o777).toBe(0o640);
   });
 
-  test("a symlinked settings file stays a link; its target gets the change", () => {
-    const { dir, file, stateDir } = setup();
-    const link = join(dir, "linked-settings.json");
-    symlinkSync(file, link);
-    applyManagedJson({ file: link, stateDir, set: [[AUTO_UPDATE, true]] });
-    expect(read(file).extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate).toBe(true);
-    expect(lstatSync(link).isSymbolicLink()).toBe(true);
-  });
+  // Skipped where this run may not link a file (src/testing/links.ts).
+  test.skipIf(!CAN_LINK_FILES)(
+    "a symlinked settings file stays a link; its target gets the change",
+    () => {
+      const { dir, file, stateDir } = setup();
+      const link = join(dir, "linked-settings.json");
+      symlinkSync(file, link);
+      applyManagedJson({ file: link, stateDir, set: [[AUTO_UPDATE, true]] });
+      expect(read(file).extraKnownMarketplaces["cc-smart-dev-kit"].autoUpdate).toBe(true);
+      expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    },
+  );
 
   test("refuses to overwrite a key it does not own, and writes nothing", () => {
     const { file, stateDir } = setup({
@@ -460,7 +466,8 @@ describe("applyManagedJson: an owned key remembers the value cc-smart-dev-kit wr
     const secret = (path: readonly string[]) => path.at(-1) === "API_KEY";
     const key = "sk-planted-SECRET-0123456789abcdef";
     applyManagedJson({ file, stateDir, set: [[["API_KEY"], key]], secret });
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    // Windows makes a mode up, so there is none to set or check there (src/setup/file-mode.ts).
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
     const ownedText = readFileSync(join(stateDir, "owned.json"), "utf8");
     expect(ownedText).not.toContain("sk-planted");
     expect(JSON.parse(ownedText)[file]).toEqual([
@@ -841,7 +848,8 @@ describe("a take-over an older setup recorded, and a key given back", () => {
     chmodSync(file, 0o644);
     applyManagedJson({ file, stateDir, release: [[["key"], "sk-planted-0001"]], secret });
     expect(read(file).key).toBe("sk-planted-0001");
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    // Windows makes a mode up, so there is none to set or check there (src/setup/file-mode.ts).
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
   test("removal: a taken-over secret is left as it is, and its claim goes", () => {

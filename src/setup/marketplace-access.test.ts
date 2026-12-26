@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
+import { writeFakeProgram } from "../testing/fake-program";
 import { tempDir } from "../testing/temp";
 import {
   BATCH_SSH_COMMAND,
@@ -62,10 +63,10 @@ describe("redactUrl", () => {
 function fakeGit(options: { sshCommand?: string; stderr?: string } = {}) {
   const dir = tempDir("fake-git");
   const log = join(dir, "calls.log");
-  writeFileSync(
-    join(dir, "git"),
+  writeFakeProgram(
+    dir,
+    "git",
     [
-      "#!/bin/sh",
       `echo "$* | prompt=$GIT_TERMINAL_PROMPT | ssh=$GIT_SSH_COMMAND" >> ${JSON.stringify(log)}`,
       'if [ "$1" = config ]; then',
       options.sshCommand ? `  echo ${JSON.stringify(options.sshCommand)}; exit 0` : "  exit 1",
@@ -76,11 +77,9 @@ function fakeGit(options: { sshCommand?: string; stderr?: string } = {}) {
             .map((line) => JSON.stringify(line))
             .join(" ")} >&2; exit 128`
         : "exit 0",
-      "",
     ].join("\n"),
   );
-  chmodSync(join(dir, "git"), 0o755);
-  const env = { PATH: `${dir}:${process.env.PATH ?? ""}` };
+  const env = { PATH: `${dir}${delimiter}${process.env.PATH ?? ""}` };
   const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
   return { env, calls };
 }

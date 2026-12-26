@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { CAN_LINK_FILES } from "../testing/links";
 import { tempDir } from "../testing/temp";
 import { applyManagedJson, ownedRecords } from "./managed-json";
 import {
@@ -181,7 +182,8 @@ describe("max subagents", () => {
     expect(readFileSync(w.settingsFile, "utf8")).toBe(before);
   });
 
-  test("follows symlink ownership", () => {
+  // Skipped where this run may not link a file (src/testing/links.ts).
+  test.skipIf(!CAN_LINK_FILES)("follows symlink ownership", () => {
     const w = world({});
     const link = join(w.dir, "linked.json");
     symlinkSync(w.settingsFile, link);

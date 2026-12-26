@@ -17,8 +17,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { findGitBash } from "../cli/git-bash";
+import { shellQuote } from "../shell/quote";
 
 /** How the launcher hands the script its arguments: quoted words for `set --`. */
 export const FAKE_ARGS_VARIABLE = "KIT_FAKE_ARGS";
@@ -136,4 +137,16 @@ export function writeFakeProgram(dir: string, name: string, body: string): strin
   const exe = join(dir, `${stem}.exe`);
   if (!existsSync(exe)) linkSync(launcherExe(), exe);
   return exe;
+}
+
+/**
+ * The program a test starts to run the `#!/bin/sh` script at `file`: the file itself, and on
+ * Windows, which runs no such file, a fake program in `dir` that hands it to Git Bash's `sh`
+ * with every argument as given. The script rewrites paths for the programs it starts, as in a
+ * Git Bash of the person's own.
+ */
+export function runnableScript(dir: string, file: string): string {
+  if (process.platform !== "win32") return file;
+  const body = `unset MSYS_NO_PATHCONV\nexec ${shellQuote(file)} "$@"`;
+  return writeFakeProgram(dir, `run-${basename(file)}`, body);
 }

@@ -135,6 +135,9 @@ describe("a managed folder", () => {
   });
 });
 
+/** Windows makes a mode up, so there is none to set or check there (src/setup/file-mode.ts). */
+const NO_POSIX_MODES = process.platform === "win32";
+
 describe("a managed folder's file mode", () => {
   /** The mode bits of `file`, as a plain number. */
   const modeOf = (file: string) => statSync(file).mode & 0o777;
@@ -144,38 +147,48 @@ describe("a managed folder's file mode", () => {
     const from = source();
     const target = join(tempDir("managed-folder-target"), "portal-ui");
     writeManagedFolder(target, from, { stateDir });
-    expect(modeOf(join(target, "a.html"))).toBe(0o644);
+    if (!NO_POSIX_MODES) expect(modeOf(join(target, "a.html"))).toBe(0o644);
     chmodSync(join(target, "a.html"), 0o600);
     expect(writeManagedFolder(target, from, { stateDir }).outcome).toBe("unchanged");
   });
 
-  test("with fileMode every file but the mark has it, and a file with another mode is rewritten", () => {
-    const stateDir = tempDir("managed-folder-state");
-    const from = source();
-    const target = join(tempDir("managed-folder-target"), "hooks");
-    expect(writeManagedFolder(target, from, { stateDir, fileMode: 0o755 }).outcome).toBe("created");
-    expect(modeOf(join(target, "a.html"))).toBe(0o755);
-    expect(modeOf(join(target, "_next", "static", "x.js"))).toBe(0o755);
-    expect(modeOf(join(target, OWNED_FOLDER_MARK))).toBe(0o644);
-    expect(writeManagedFolder(target, from, { stateDir, fileMode: 0o755 }).outcome).toBe(
-      "unchanged",
-    );
-    chmodSync(join(target, "a.html"), 0o644);
-    expect(writeManagedFolder(target, from, { stateDir, fileMode: 0o755 }).outcome).toBe("updated");
-    expect(modeOf(join(target, "a.html"))).toBe(0o755);
-  });
+  test.skipIf(NO_POSIX_MODES)(
+    "with fileMode every file but the mark has it, and a file with another mode is rewritten",
+    () => {
+      const stateDir = tempDir("managed-folder-state");
+      const from = source();
+      const target = join(tempDir("managed-folder-target"), "hooks");
+      expect(writeManagedFolder(target, from, { stateDir, fileMode: 0o755 }).outcome).toBe(
+        "created",
+      );
+      expect(modeOf(join(target, "a.html"))).toBe(0o755);
+      expect(modeOf(join(target, "_next", "static", "x.js"))).toBe(0o755);
+      expect(modeOf(join(target, OWNED_FOLDER_MARK))).toBe(0o644);
+      expect(writeManagedFolder(target, from, { stateDir, fileMode: 0o755 }).outcome).toBe(
+        "unchanged",
+      );
+      chmodSync(join(target, "a.html"), 0o644);
+      expect(writeManagedFolder(target, from, { stateDir, fileMode: 0o755 }).outcome).toBe(
+        "updated",
+      );
+      expect(modeOf(join(target, "a.html"))).toBe(0o755);
+    },
+  );
 
-  test("a dry run with a wrong mode says updated and changes nothing", () => {
-    const stateDir = tempDir("managed-folder-state");
-    const from = source();
-    const target = join(tempDir("managed-folder-target"), "hooks");
-    writeManagedFolder(target, from, { stateDir, fileMode: 0o755 });
-    chmodSync(join(target, "a.html"), 0o644);
-    expect(
-      writeManagedFolder(target, from, { stateDir, fileMode: 0o755, dryRun: true }).outcome,
-    ).toBe("updated");
-    expect(modeOf(join(target, "a.html"))).toBe(0o644);
-  });
+  test.skipIf(NO_POSIX_MODES)(
+    "a dry run with a wrong mode says updated and changes nothing",
+    () => {
+      const stateDir = tempDir("managed-folder-state");
+      const from = source();
+      const target = join(tempDir("managed-folder-target"), "hooks");
+      writeManagedFolder(target, from, { stateDir, fileMode: 0o755 });
+      chmodSync(join(target, "a.html"), 0o644);
+      expect(
+        writeManagedFolder(target, from, { stateDir, fileMode: 0o755, dryRun: true }).outcome,
+      ).toBe("updated");
+      expect(modeOf(join(target, "a.html"))).toBe(0o644);
+    },
+  );
 });
 
 describe("a managed folder written from memory", () => {
@@ -194,7 +207,7 @@ describe("a managed folder written from memory", () => {
       outcome: "created",
     });
     expect(readFileSync(join(target, "a"), "utf8")).toBe("one\n");
-    expect(statSync(join(target, "a")).mode & 0o777).toBe(0o755);
+    if (!NO_POSIX_MODES) expect(statSync(join(target, "a")).mode & 0o777).toBe(0o755);
     expect(readOwnedFolders(stateDir)).toEqual([target]);
     expect(writeManagedFiles(target, files("one"), options(stateDir)).outcome).toBe("unchanged");
     // A changed text, a missing file and a file that does not belong.
@@ -232,9 +245,11 @@ describe("a managed folder written from memory", () => {
     const more = new Map([...files("two"), ["c", "two\n"]]);
     expect(writeManagedFiles(target, more, { stateDir }).outcome).toBe("updated");
     expect(readFileSync(join(target, "b"), "utf8")).toBe("two\n");
-    expect(statSync(join(target, "a")).mode & 0o777).toBe(0o755);
-    expect(statSync(join(target, "b")).mode & 0o777).toBe(0o700);
-    expect(statSync(join(target, "c")).mode & 0o777).toBe(0o644);
+    if (!NO_POSIX_MODES) {
+      expect(statSync(join(target, "a")).mode & 0o777).toBe(0o755);
+      expect(statSync(join(target, "b")).mode & 0o777).toBe(0o700);
+      expect(statSync(join(target, "c")).mode & 0o777).toBe(0o644);
+    }
     // Without a mode asked for, a drifted mode is no difference.
     chmodSync(join(target, "a"), 0o600);
     expect(writeManagedFiles(target, more, { stateDir }).outcome).toBe("unchanged");
