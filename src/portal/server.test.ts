@@ -214,6 +214,8 @@ async function open(options: {
   noGit?: boolean;
   /** True where the test's machine has systemd (the router restart needs it). */
   systemd?: boolean;
+  /** What a Windows machine's fake PowerShell prints for one script (`platform: "win32"`). */
+  powershell?: (script: string) => string;
   /** True: the portal finds git on its PATH (the real one), and nothing else. */
   gitOnPath?: boolean;
   /** More environment for the portal (a fake `claude` and its PATH, a config folder). */
@@ -453,8 +455,13 @@ async function open(options: {
     systemFolders: [],
     systemd: options.systemd === true,
     // No program on PATH, unless the test needs git itself (the auto-mode rules are read
-    // from the project's checkout).
-    which: (name) => (options.gitOnPath === true && name === "git" ? Bun.which("git") : null),
+    // from the project's checkout), or the machine's service program: `systemctl`, or the
+    // PowerShell of a Windows machine.
+    which: (name) => {
+      if (options.systemd === true && name === "systemctl") return "/usr/bin/systemctl";
+      if (options.platform === "win32" && name === "powershell") return "powershell";
+      return options.gitOnPath === true && name === "git" ? Bun.which("git") : null;
+    },
   };
 
   /** The machine's commands: a fake `systemctl` and `journalctl`, and nothing else. */
@@ -467,6 +474,9 @@ async function open(options: {
         exitCode: 0,
         output: `4242 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=${profile}\n`,
       };
+    }
+    if (cmd[0] === "powershell" && options.powershell !== undefined) {
+      return { exitCode: 0, output: options.powershell(cmd.at(-1) ?? "") };
     }
     if (options.systemd !== true) return { exitCode: 1, output: `no ${cmd[0]} here` };
     if (cmd[0] === "systemctl") return { exitCode: 0, output: "" };
@@ -1974,6 +1984,41 @@ describe("the actions", () => {
       // `gateway setup` copied that folder's bundle: the file it installs is the proof that
       // the path was resolved, not made at startup.
       expect(readFileSync(world.paths.routerCopy, "utf8")).toBe("// the resolved router bundle\n");
+    } finally {
+      world.portal.stop();
+      backend.stop();
+    }
+  });
+
+  test("a router restart on Windows runs gateway setup under a Scheduled Task", async () => {
+    const backend = fakeBackend(["glm-5.3-flash"]);
+    const plugin = tempDir("portal-plugin");
+    mkdirSync(join(plugin, "dist"), { recursive: true });
+    writeFileSync(join(plugin, "dist", "router.js"), "// the resolved router bundle\n");
+    const scripts: string[] = [];
+    let registered = false;
+    const world = await open({
+      backendPort: backend.port,
+      platform: "win32",
+      pluginFolder: () => ({ folder: plugin }),
+      powershell: (script) => {
+        scripts.push(script);
+        if (script.startsWith("Register-ScheduledTask")) registered = true;
+        if (script.includes("WindowsIdentity")) return "PC\\user";
+        if (!script.includes("Get-ScheduledTaskInfo")) return "";
+        return registered ? "registered=true\nstate=Running" : "registered=false";
+      },
+    });
+    try {
+      await world.call("/");
+      const csrf = await world.csrfOf();
+      const restarted = await world.post("router.restart", {}, csrf);
+      expect(JSON.parse(restarted.body).ok).toBe(true);
+      expect(scripts.filter((script) => script.startsWith("Register-ScheduledTask"))).toHaveLength(
+        1,
+      );
+      expect(readFileSync(world.paths.routerTaskFile, "utf8")).toContain("conhost.exe");
+      expect(existsSync(world.paths.routerUnitFile)).toBe(false);
     } finally {
       world.portal.stop();
       backend.stop();

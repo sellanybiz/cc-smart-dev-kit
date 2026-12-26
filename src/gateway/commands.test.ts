@@ -1995,8 +1995,9 @@ describe("the router as a Windows Scheduled Task", () => {
    * A Windows machine, driven from Linux: a fake `powershell` answers the task queries from
    * `state`, logs each call's short name in `actions`, and reads the task's definition file
    * back on `register` — so what the driver sees is what setup wrote there. No real Task
-   * Scheduler, no PowerShell, no network: the probe answers while the task runs, and nothing
-   * listens while it does not.
+   * Scheduler, no PowerShell, no network. A start runs the router. A stop ends `conhost` only,
+   * as measured on Windows, so the router (`state.router`, its command line) runs on until it
+   * is ended by its pid. The probe answers while it runs, and nothing listens while it does not.
    */
   function taskMachine(home = tempDir("gateway-task")) {
     const bundle = join(home, "plugin", "dist", "router.js");
@@ -2011,10 +2012,16 @@ describe("the router as a Windows Scheduled Task", () => {
       action: null | { arguments: string; execute: string; workingDirectory: string };
       lastResult: null | number;
       registered: boolean;
+      router: null | string;
       taskState: string;
-    } = { action: null, lastResult: 267011, registered: false, taskState: "Ready" };
-    /** Something that is not this router answers on the port (`gateway serve` by hand). */
-    const port = { other: false };
+    } = { action: null, lastResult: 267011, registered: false, router: null, taskState: "Ready" };
+    /**
+     * `other`: something that is not this router answers on the port (`gateway serve` by hand).
+     * `holder`: what Windows says listens there.
+     */
+    const port = { holder: "", other: false };
+    /** The kernel's start time of the router's process, which the listing gives to the digit. */
+    const kernel = { ticks: "133000000000000000" as null | string };
     const actions: string[] = [];
     const scripts: string[] = [];
     const probed: string[] = [];
@@ -2056,8 +2063,35 @@ describe("the router as a Windows Scheduled Task", () => {
       }
       if (script.startsWith("Start-ScheduledTask")) {
         actions.push("start");
+        if (state.taskState === "Disabled") return { exitCode: 1, output: "the task is disabled" };
         state.taskState = "Running";
+        state.router = state.action?.arguments.replace(/^--headless /, "") ?? "";
         return { exitCode: 0, output: "" };
+      }
+      if (script.startsWith("Disable-ScheduledTask")) {
+        actions.push("disable");
+        state.taskState = "Disabled";
+        return { exitCode: 0, output: "" };
+      }
+      if (script.startsWith("Enable-ScheduledTask")) {
+        actions.push("enable");
+        state.taskState = "Ready";
+        return { exitCode: 0, output: "" };
+      }
+      if (script.includes("Win32_Process")) {
+        actions.push("list");
+        const line = state.router === null ? "" : `4321|133000000000000000|${state.router}`;
+        return { exitCode: 0, output: line };
+      }
+      if (script.startsWith("$p=Get-Process -Id 4321 ")) {
+        actions.push("end");
+        if (!script.includes("-eq 133000000000000000)")) return { exitCode: 0, output: "left" };
+        state.router = null;
+        return { exitCode: 0, output: "ended" };
+      }
+      if (script.startsWith("Get-NetTCPConnection")) {
+        actions.push("holder");
+        return { exitCode: 0, output: port.holder };
       }
       if (script.startsWith("Stop-ScheduledTask")) {
         actions.push("stop");
@@ -2077,7 +2111,7 @@ describe("the router as a Windows Scheduled Task", () => {
       fetch: async (url) => {
         probed.push(url);
         if (port.other) return new Response("not found", { status: 404 });
-        if (state.taskState === "Running") return Response.json({ ok: true, port: FAKE_PORT });
+        if (state.router !== null) return Response.json({ ok: true, port: FAKE_PORT });
         throw connectionRefused();
       },
       now: () => clock.now,
@@ -2086,7 +2120,14 @@ describe("the router as a Windows Scheduled Task", () => {
       },
     };
     const account = "MACHINE\\user";
-    const service = () => scheduledTaskService({ account, runner, taskPath });
+    const service = () =>
+      scheduledTaskService({
+        account,
+        runner,
+        say: (line) => events.push(line),
+        startTicks: () => kernel.ticks,
+        taskPath,
+      });
     const install = (options: {
       confirm?: ((question: string) => boolean) | null;
       dryRun?: boolean;
@@ -2116,6 +2157,7 @@ describe("the router as a Windows Scheduled Task", () => {
       events,
       home,
       install,
+      kernel,
       marker,
       port,
       probe,
@@ -2136,7 +2178,8 @@ describe("the router as a Windows Scheduled Task", () => {
   it("first install: the copy, the definition, the task registered from it, then started", async () => {
     const m = taskMachine();
     expect(await m.install({})).toBe("installed");
-    expect(m.actions).toEqual(["query", "query", "register", "start"]);
+    // `list` looks for a router that a task removed by hand left behind.
+    expect(m.actions).toEqual(["query", "query", "register", "list", "start"]);
     expect(m.events).toEqual([
       "+ ~/.local/share/cc-smart-dev-kit/router.js: router copy created",
       "+ ~/.local/share/cc-smart-dev-kit/router-task.xml: task created",
@@ -2147,11 +2190,11 @@ describe("the router as a Windows Scheduled Task", () => {
     expect(m.scripts[2]).toBe(
       `Register-ScheduledTask -TaskName 'cc-smart-dev-kit-router' -Xml (Get-Content -Raw -Encoding UTF8 -LiteralPath '${m.taskPath}') -Force | Out-Null`,
     );
-    expect(m.scripts[3]).toBe(`Start-ScheduledTask -TaskName 'cc-smart-dev-kit-router'`);
+    expect(m.scripts[4]).toBe(`Start-ScheduledTask -TaskName 'cc-smart-dev-kit-router'`);
     // What the fake read back out of that file: what Windows holds is what setup wrote.
     expect(m.state.action).toEqual({
-      arguments: `--no-env-file "${m.copyPath}"`,
-      execute: "/opt/bun/bin/bun",
+      arguments: `--headless "/opt/bun/bin/bun" --no-env-file "${m.copyPath}"`,
+      execute: expect.stringMatching(/\\System32\\conhost\.exe$/),
       workingDirectory: m.home,
     });
     expect(m.state.taskState).toBe("Running");
@@ -2189,13 +2232,61 @@ describe("the router as a Windows Scheduled Task", () => {
     // The task's state, whether it runs what setup writes, and its state again: nothing else.
     expect(m.actions).toEqual(["query", "query", "query"]);
     expect(m.events).toEqual([UP_TO_DATE]);
-    // Nothing runs: the task is registered again (Windows holds no entry for it) and started.
+    // Nothing runs: the task is registered again and started.
     m.state.taskState = "Ready";
+    m.state.router = null;
     m.actions.length = 0;
     m.events.length = 0;
     expect(await m.install({})).toBe("installed");
-    expect(m.actions).toEqual(["query", "query", "query", "register", "start"]);
+    expect(m.actions).toEqual([
+      ...["query", "list", "query", "query", "list"],
+      ...["register", "list", "start"],
+    ]);
     expect(m.events).toEqual([STARTED]);
+  });
+
+  it("a task stopped by hand leaves the router running: it is asked about, then ended", async () => {
+    const m = taskMachine();
+    await m.install({});
+    writeFileSync(m.copyPath, "// router v2\n");
+    m.state.taskState = "Ready";
+    m.events.length = 0;
+    expect(await m.install({})).toBe("declined");
+    expect(m.events[0]).toBe(TASK_RESTART_WARNING);
+    m.actions.length = 0;
+    expect(await m.install({ yes: true })).toBe("installed");
+    expect(m.actions).toEqual([
+      ...["query", "list", "query", "list", "register"],
+      ...["disable", "stop", "list", "end", "enable", "start"],
+    ]);
+  });
+
+  it("a task the person switched off stays off while its router runs and nothing changed", async () => {
+    const m = taskMachine();
+    await m.install({});
+    m.state.taskState = "Disabled";
+    m.actions.length = 0;
+    expect(await m.install({})).toBe("up-to-date");
+    expect(m.actions).toEqual(["query", "list", "query", "query", "list"]);
+    expect(m.state.taskState).toBe("Disabled");
+  });
+
+  it("a process that cannot be proved is left running and named", async () => {
+    const m = taskMachine();
+    await m.install({});
+    writeFileSync(m.copyPath, "// router v2\n");
+    m.kernel.ticks = null;
+    m.port.holder = "4321|bun";
+    m.events.length = 0;
+    await expect(m.install({ yes: true })).rejects.toThrow(
+      "still answers after 5 s (held by bun (pid 4321)), so the new router cannot bind it",
+    );
+    expect(m.events).toContain(
+      "! process 4321 could not be proved to be the router, or could not be ended, and was left running",
+    );
+    expect(m.state.router).not.toBeNull();
+    // The task is switched on again all the same: it must start the router at the next logon.
+    expect(m.state.taskState).toBe("Ready");
   });
 
   it("the task Windows holds runs another program: setup registers the one it writes", async () => {
@@ -2210,8 +2301,11 @@ describe("the router as a Windows Scheduled Task", () => {
     m.actions.length = 0;
     m.events.length = 0;
     expect(await m.install({ yes: true })).toBe("installed");
-    expect(m.actions).toEqual(["query", "query", "query", "register", "stop", "start"]);
-    expect(m.state.action?.execute).toBe("/opt/bun/bin/bun");
+    expect(m.actions).toEqual([
+      ...["query", "query", "query", "register"],
+      ...["disable", "stop", "list", "end", "enable", "start"],
+    ]);
+    expect(m.state.action?.arguments).toStartWith('--headless "/opt/bun/bin/bun" ');
   });
 
   it("a changed copy with a running router: the warning, no restart without a yes, then the restart", async () => {
@@ -2233,8 +2327,11 @@ describe("the router as a Windows Scheduled Task", () => {
     m.actions.length = 0;
     m.events.length = 0;
     expect(await m.install({ yes: true })).toBe("installed");
-    // Registered again, the running router stopped, its port waited for, then started.
-    expect(m.actions).toEqual(["query", "query", "register", "stop", "start"]);
+    // Registered again; the task off while the running router is ended; then on and started.
+    expect(m.actions).toEqual([
+      ...["query", "query", "register"],
+      ...["disable", "stop", "list", "end", "enable", "start"],
+    ]);
     expect(m.events).toEqual([
       TASK_RESTART_WARNING,
       "~ ~/.local/share/cc-smart-dev-kit/router.js: router copy updated",
@@ -2259,7 +2356,10 @@ describe("the router as a Windows Scheduled Task", () => {
     await expect(m.install({ yes: true })).rejects.toThrow(
       `the task cc-smart-dev-kit-router was stopped, but 127.0.0.1:${FAKE_PORT} still answers after 5 s, so the new router cannot bind it. Nothing was started. Stop what holds that port, then run: cc-smart-dev-kit gateway setup`,
     );
-    expect(m.actions).toEqual(["query", "query", "register", "stop"]);
+    expect(m.actions).toEqual([
+      ...["query", "query", "register"],
+      ...["disable", "stop", "list", "end", "holder", "enable"],
+    ]);
     // The marker stays: `doctor` says a setup did not finish, and the next one restarts.
     expect(existsSync(m.marker)).toBe(true);
   });
@@ -2271,7 +2371,7 @@ describe("the router as a Windows Scheduled Task", () => {
     // The task starts, but another program answers on the port, never this router.
     m.port.other = true;
     await expect(m.install({ yes: true })).rejects.toThrow(
-      `the router did not answer on 127.0.0.1:${FAKE_PORT} within 5 s of the task's start (the task cc-smart-dev-kit-router is Running, last run result 267011). See why: stop the task cc-smart-dev-kit-router (\`Stop-ScheduledTask -TaskName cc-smart-dev-kit-router\`) and run \`cc-smart-dev-kit gateway serve\` in a terminal: a task has no console, so the router's log goes nowhere else. Then run: cc-smart-dev-kit gateway setup again.`,
+      `the router did not answer on 127.0.0.1:${FAKE_PORT} within 5 s of the task's start (the task cc-smart-dev-kit-router is Running). See why: switch off the task cc-smart-dev-kit-router (\`Disable-ScheduledTask -TaskName cc-smart-dev-kit-router\`) and run \`cc-smart-dev-kit gateway serve\` in a terminal: a task has no console, so the router's log goes nowhere else (\`gateway setup\` switches the task on again). Then run: cc-smart-dev-kit gateway setup again.`,
     );
   });
 
@@ -2280,22 +2380,33 @@ describe("the router as a Windows Scheduled Task", () => {
     await m.install({});
     m.actions.length = 0;
     expect(await m.service().stop(m.runner, FAKE_PORT, m.probe)).toEqual({ kind: "closed" });
-    expect(m.actions).toEqual(["query", "stop", "unregister"]);
+    expect(m.actions).toEqual(["query", "stop", "unregister", "list", "end"]);
     expect(m.state.registered).toBe(false);
-    expect(m.state.taskState).toBe("Ready");
+    expect(m.state.router).toBeNull();
   });
 
   it("a task that is not running, and a machine with no task at all", async () => {
     const m = taskMachine();
     await m.install({});
     m.state.taskState = "Ready";
+    m.state.router = null;
     m.actions.length = 0;
     // A task that is not running is removed all the same: it must not start at logon again.
     expect(await m.service().stop(m.runner, FAKE_PORT, m.probe)).toEqual({
       kind: "not-running",
       state: "Ready",
     });
-    expect(m.actions).toEqual(["query", "unregister"]);
+    expect(m.actions).toEqual(["query", "unregister", "list"]);
+
+    // A task stopped by hand left its router: `restore` ends it too.
+    const left = taskMachine();
+    await left.install({});
+    left.state.taskState = "Ready";
+    left.actions.length = 0;
+    expect(await left.service().stop(left.runner, FAKE_PORT, left.probe)).toEqual({
+      kind: "closed",
+    });
+    expect(left.actions).toEqual(["query", "unregister", "list", "end"]);
 
     const none = taskMachine();
     expect(await none.service().stop(none.runner, FAKE_PORT, none.probe)).toEqual({
@@ -2374,6 +2485,7 @@ describe("the router as a Windows Scheduled Task", () => {
         copyPath: "C:\\Users\\me\\.local\\share\\cc-smart-dev-kit\\router.js",
         home: "C:\\Users\\me",
         port: 20100,
+        systemRoot: "C:\\Windows",
       }),
     ).toBe(`<?xml version="1.0"?>
 <!-- cc-smart-dev-kit-router: the local CC gateway for Claude Code (127.0.0.1 only).
@@ -2388,6 +2500,14 @@ describe("the router as a Windows Scheduled Task", () => {
       <Enabled>true</Enabled>
       <UserId>MACHINE\\me</UserId>
     </LogonTrigger>
+    <TimeTrigger>
+      <Repetition>
+        <Interval>PT1M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+      <StartBoundary>2000-01-01T00:00:00</StartBoundary>
+      <Enabled>true</Enabled>
+    </TimeTrigger>
   </Triggers>
   <Principals>
     <Principal id="Author">
@@ -2414,15 +2534,11 @@ describe("the router as a Windows Scheduled Task", () => {
     <WakeToRun>false</WakeToRun>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <Priority>7</Priority>
-    <RestartOnFailure>
-      <Interval>PT1M</Interval>
-      <Count>3</Count>
-    </RestartOnFailure>
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>C:\\bun\\bun.exe</Command>
-      <Arguments>--no-env-file "C:\\Users\\me\\.local\\share\\cc-smart-dev-kit\\router.js"</Arguments>
+      <Command>C:\\Windows\\System32\\conhost.exe</Command>
+      <Arguments>--headless "C:\\bun\\bun.exe" --no-env-file "C:\\Users\\me\\.local\\share\\cc-smart-dev-kit\\router.js"</Arguments>
       <WorkingDirectory>C:\\Users\\me</WorkingDirectory>
     </Exec>
   </Actions>
@@ -2437,7 +2553,7 @@ describe("the router as a Windows Scheduled Task", () => {
         home: "C:\\Users\\me",
         port: 20100,
       }),
-    ).toContain("<Command>C:\\b&amp;b\\bun.exe</Command>");
+    ).toContain('<Arguments>--headless "C:\\b&amp;b\\bun.exe" --no-env-file');
     // A quote would end the argument that carries the copy's path, and a control character
     // no quoting can carry: refused, as a unit file refuses both.
     expect(() =>

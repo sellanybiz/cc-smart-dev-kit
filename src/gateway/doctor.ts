@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { COMMAND } from "../build-info";
 import type { Check } from "../cli/check";
 import { type CliPaths, tildify } from "../cli/paths";
+import { headlessProgram, portHolderFrom, portHolderQuery } from "../machine/windows-task";
 import { getKey, isObject, ownedRecords, ownership, readJsonObject } from "../setup/managed-json";
 import { realTarget } from "../setup/write";
 import type { CommandRunner } from "../update/apply";
@@ -305,11 +306,19 @@ export async function gatewayChecks(options: {
   checks.push(holder.check);
 
   const health = await routerHealth(config.port, options.fetch);
-  checks.push(
-    "error" in health
-      ? { ok: false, ...notAnswering(options, service, config.port, health.error, holder.state) }
-      : { ok: true, text: `the router answers on 127.0.0.1:${config.port}` },
-  );
+  if ("error" in health) {
+    // Windows has no socket of the router's own: whatever listens there is named.
+    const heldBy =
+      options.service === "scheduled-task"
+        ? portHolderFrom(await read(portHolderQuery(config.port)))
+        : null;
+    checks.push({
+      ok: false,
+      ...notAnswering(options, service, config.port, health.error, holder.state, heldBy),
+    });
+  } else {
+    checks.push({ ok: true, text: `the router answers on 127.0.0.1:${config.port}` });
+  }
   if (!("error" in health) && !healthHasFeature(health.body, "message-paths")) {
     checks.push({ ok: true, warn: true, text: routerLacksMessagePaths(config.port), fix: SETUP });
   }
@@ -639,16 +648,21 @@ function notAnswering(
   port: number,
   error: string,
   holder: SocketState,
+  /** Windows: the program that listens on the port, in words. */
+  heldBy: null | string,
 ): { text: string; fix: string } {
   const fix = `see why: ${service.logHint}. Then: ${SETUP}`;
   if (options.service === "scheduled-task") {
-    return {
-      text:
-        holder === "open"
-          ? `${TASK_LABEL} runs, but the router does not answer on 127.0.0.1:${port} (${error}): every request is refused`
-          : `the router does not answer on 127.0.0.1:${port} (${error})`,
-      fix,
-    };
+    const text =
+      holder === "open"
+        ? `${TASK_LABEL} runs, but the router does not answer on 127.0.0.1:${port} (${error}): every request is refused`
+        : `the router does not answer on 127.0.0.1:${port} (${error})`;
+    return heldBy === null
+      ? { text, fix }
+      : {
+          text: `${text}; the port is held by ${heldBy}`,
+          fix: `end that program if it is not the router, or name another "port" in gateway.json; then: ${SETUP}`,
+        };
   }
   switch (holder) {
     case "open":
@@ -722,10 +736,18 @@ async function taskDefinitionCheck(options: { paths: CliPaths; runner: CommandRu
       state: "other",
     };
   }
-  return {
-    check: { ok: true, text: `the task definition ${where} is up to date` },
-    state: facts.state === "Running" ? "open" : "other",
-  };
+  const state = facts.state === "Running" ? "open" : "other";
+  if (facts.action !== null && headlessProgram(facts.action) === null) {
+    return {
+      check: {
+        ok: false,
+        text: `${TASK_LABEL} shows a window, and closing it stops the router`,
+        fix: SETUP,
+      },
+      state,
+    };
+  }
+  return { check: { ok: true, text: `the task definition ${where} is up to date` }, state };
 }
 
 /**

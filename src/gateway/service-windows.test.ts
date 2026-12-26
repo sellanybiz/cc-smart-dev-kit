@@ -13,6 +13,7 @@ const INPUT: TaskDefinitionInput = {
   copyPath: "C:\\Users\\me\\.local\\share\\cc-smart-dev-kit\\router.js",
   home: "C:\\Users\\me",
   port: 20100,
+  systemRoot: "C:\\Windows",
 };
 
 describe("the task's XML declaration", () => {
@@ -43,8 +44,11 @@ describe.skipIf(process.platform !== "win32")("Task Scheduler's own parser", () 
     expect(output).not.toContain("ERROR");
     expect(run.exitCode).toBe(0);
     const lines = output.split(/\r?\n/);
-    expect(lines).toContain(`path=${INPUT.bunPath}`);
-    expect(lines).toContain(`arguments=--no-env-file "${INPUT.copyPath}"`);
+    // With no window: the router is what `conhost` runs.
+    expect(lines).toContain("path=C:\\Windows\\System32\\conhost.exe");
+    expect(lines).toContain(
+      `arguments=--headless "${INPUT.bunPath}" --no-env-file "${INPUT.copyPath}"`,
+    );
     expect(lines).toContain(`working=${INPUT.home}`);
   });
 });

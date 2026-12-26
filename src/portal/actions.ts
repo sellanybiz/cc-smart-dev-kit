@@ -30,6 +30,8 @@ import {
   slotMode,
 } from "../gateway/config";
 import { testJudgeTarget } from "../gateway/judge-test";
+import { routerServiceKind } from "../gateway/service";
+import { windowsAccount } from "../gateway/service-windows";
 import {
   BACKEND_EFFORT_LEVELS,
   isProfileName,
@@ -211,10 +213,9 @@ function gatewayContext(
       probe: portal.probe,
       readStdin: () => Promise.resolve(""),
       runner: portal.runner,
-      // The portal's own service kind: systemd's units, or a Windows Scheduled Task.
-      service: portal.systemd ? "systemd" : "none",
-      account: null,
-      platform: process.platform,
+      service: routerServiceKind(portal.machine.platform, portal.which),
+      account: windowsAccount(portal.env),
+      platform: portal.machine.platform,
     },
   };
 }
