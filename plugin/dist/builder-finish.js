@@ -271,15 +271,21 @@ function writeTemp(file, content, mode) {
   }
   return temp;
 }
+function renameWaits(platform = process.platform) {
+  return platform === "win32" ? RENAME_RETRY_MS : [];
+}
+function targetHeld(error) {
+  return RENAME_HELD.has(error.code ?? "");
+}
 function renameOver(from, to, facts) {
   const rename = facts.rename ?? renameSync;
-  const waits = (facts.platform ?? process.platform) === "win32" ? RENAME_RETRY_MS : [];
+  const waits = facts.retry === false ? [] : renameWaits(facts.platform);
   for (const wait of waits) {
     try {
       rename(from, to);
       return;
     } catch (error) {
-      if (!RENAME_HELD.has(error.code ?? ""))
+      if (!targetHeld(error))
         throw error;
       Bun.sleepSync(wait);
     }
@@ -576,7 +582,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "efd75613c77fbe7ebf2d6d056d9bb9cafb0a201e49592dc9388920c5dce57242";
+var PARSER_FINGERPRINT = "31ff1cc4799120996fca3d515b5d29345d05d07e063702f5822cabbc329ade13";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -8950,6 +8956,9 @@ function openWorkDb(file, options) {
     throw error;
   }
 }
+
+// src/hooks/sessions.ts
+var CLAUDE_PROGRAMS = new Set(["claude", "node", "bun"]);
 
 // src/worktrees/machine-facts.ts
 var OUR_TOOLS = new Set(["git", "docker", "ps", "powershell", "pgrep"]);

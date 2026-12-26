@@ -29,10 +29,12 @@ child sessions through Herdr. Linux and macOS get the better `sessions --open`.
   Windows, `--open` also offers the sessions whose windows closed together. Before, the kit guessed from file times. Sessions that started
   before this version are still guessed.
 - **Who holds what, on Windows.** Task claims and the kit's locks now check a process's start time
-  there, as on Linux. A number that Windows gave to another program no longer counts as your old
-  session.
+  there, as on Linux. A number that Windows gave to another program, a system one included, no
+  longer counts as your old session, and a task or a note is no longer credited to a newer session
+  that took a dead one's number.
 - **"Access is denied" while saving a file.** On Windows a virus scanner can hold a file for a moment.
   The kit now tries such a save again for up to 0.6 seconds, and fails with the real error after that.
+  The router and the portal's project list wait without stopping their other work.
 - **No text typed into an empty PowerShell.** When Claude was killed in a Herdr terminal, `herdr send`
   and `herdr report` could type into the PowerShell prompt left there. They now see that Claude is gone.
 - **The `cc-smart-dev-kit` command works from a home folder with letters outside English** (such as é or
@@ -43,6 +45,7 @@ child sessions through Herdr. Linux and macOS get the better `sessions --open`.
   about sign-in. Then restart Claude Code, in Herdr terminals too, so each session gets its record. On a
   machine that uses the gateway, `cc-smart-dev-kit gateway setup`: the router's code changed (how it
   saves its files), so it asks before it restarts the router. Elsewhere, nothing.
+
 ## 7.3.1
 
 - **No more empty windows during heavy jobs on Windows.** While a heavy command ran through the kit's

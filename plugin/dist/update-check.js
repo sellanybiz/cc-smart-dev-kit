@@ -355,15 +355,21 @@ function writeTemp(file, content, mode) {
   }
   return temp;
 }
+function renameWaits(platform = process.platform) {
+  return platform === "win32" ? RENAME_RETRY_MS : [];
+}
+function targetHeld(error) {
+  return RENAME_HELD.has(error.code ?? "");
+}
 function renameOver(from, to, facts) {
   const rename = facts.rename ?? renameSync;
-  const waits = (facts.platform ?? process.platform) === "win32" ? RENAME_RETRY_MS : [];
+  const waits = facts.retry === false ? [] : renameWaits(facts.platform);
   for (const wait of waits) {
     try {
       rename(from, to);
       return;
     } catch (error) {
-      if (!RENAME_HELD.has(error.code ?? ""))
+      if (!targetHeld(error))
         throw error;
       Bun.sleepSync(wait);
     }
