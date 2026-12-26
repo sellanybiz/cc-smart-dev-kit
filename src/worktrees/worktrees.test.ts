@@ -2699,6 +2699,40 @@ describe("Windows worktree locks", () => {
     expect(existsSync(worktree)).toBe(!given.released);
   });
 
+  // Claude Code records no start time on Windows. A start that is no Windows creation time
+  // comes from Claude Code in WSL or a container, whose processes Windows does not see.
+  test.each([
+    { start: "4567890", gone: true },
+    { start: "4567890", gone: false },
+    { start: "Mon Dec  7 10:00:00 2026", gone: true },
+  ])("a lock from another system stays: start $start, pid gone=$gone", ({ start, gone }) => {
+    const reason = `claude session wsl (pid 424242 start ${start})`;
+    const { main, worktree, options } = locked(reason);
+    const judged = options(
+      {
+        processIsGone: () => gone,
+        processStartTime: () => "win:134426892523052508",
+        parentOf: (pid) => (pid === process.pid ? 424242 : null),
+      },
+      true,
+    );
+    const found = linked(main, judged);
+    expect(found.state).toMatchObject({
+      finished: false,
+      why: `locked: ${reason} (written by another system, such as WSL or a container: its locker cannot be judged here)`,
+    });
+    expect(removeWorktree(main, found.listed, judged).status).toBe("kept");
+    expect(existsSync(worktree)).toBe(true);
+  });
+
+  test("a lock with a Windows start time is judged by it", () => {
+    const { main, options } = locked("claude session lead (pid 424242 start 134426892523052508)");
+    const judged = (actual: string) =>
+      options({ processIsGone: () => false, processStartTime: () => actual, parentOf: () => null });
+    expect(linked(main, judged("win:134426892523052508")).state).toMatchObject({ finished: false });
+    expect(linked(main, judged("win:134426892999999999")).state).toMatchObject({ finished: true });
+  });
+
   test("a builder's lock whose pid is gone still needs the finished proof", () => {
     const { main, options } = locked("claude agent agent-x (pid 424242)");
     const judged = (finished: boolean) =>

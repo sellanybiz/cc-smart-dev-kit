@@ -41,6 +41,7 @@ import {
   lockWrittenAt,
   ownsClaudeLock,
   parseClaudeLock,
+  writtenElsewhere,
 } from "./agent-lock";
 import { removeEmptyFolders, takeOutLinks } from "./folder-links";
 import { branchInProgressWhy, inProgressWhy } from "./in-progress";
@@ -526,13 +527,14 @@ function staleClaudeLock(listed: ListedWorktree, look: MachineLook): boolean {
 }
 
 /**
- * The lock's process is proved gone: its pid does not run, or another process has it. On Linux
+ * The lock's process is proved gone: its pid does not run, or another process has it. A lock
+ * another system wrote proves neither (`writtenElsewhere`). On Linux
  * a session's lock also needs its numeric start; agents also allow a dead pid alone. Windows
  * locks record no start, so a session's there is proved like an agent's (`lockerIs`).
  */
 function lockerGone(listed: ListedWorktree, look: MachineLook): boolean {
   const lock = parseClaudeLock(listed.lockReason ?? "");
-  if (lock === null || !lockPlatform(look)) return false;
+  if (lock === null || !lockPlatform(look) || writtenElsewhere(lock, look.platform)) return false;
   const numeric = lock.start !== null && /^\d+$/.test(lock.start);
   if (look.platform !== "win32" && lock.kind === "session" && !numeric) return false;
   if (look.processIsGone(lock.pid)) return true;
@@ -820,6 +822,8 @@ function lockLine(listed: ListedWorktree, look: MachineLook, onBase = false): st
   if (reason === undefined) return "locked with `git worktree lock` (locker cannot be proved gone)";
   const lock = parseClaudeLock(reason);
   if (lock === null) return `locked: ${reason} (locker cannot be proved gone)`;
+  if (writtenElsewhere(lock, look.platform))
+    return `locked: ${reason} (written by another system, such as WSL or a container: its locker cannot be judged here)`;
   if (lock.kind === "agent") {
     const gone = lockerGone(listed, look);
     if (gone)

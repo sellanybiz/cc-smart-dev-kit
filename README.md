@@ -2790,9 +2790,10 @@ main checkout only; `--remove` runs from any checkout except the one that holds 
 `git worktree prune` forgets it.
 
 **A lock is judged too.** A worktree a live Claude session has locked stays, and so does a lock
-whose owner cannot be read. A proved stale Claude lock (its process is gone; on Windows also when
-that process number now belongs to a program that started after the lock was written) is released
-on Linux and Windows, only after the normal safety checks, and a removal that fails puts the lock back. A subagent's
+whose owner cannot be read, and, on Windows, a lock written by another system (WSL, a
+container: it records a start time that is no Windows one). A proved stale Claude lock (its
+process is gone; on Windows also when that process number now belongs to a program that started
+after the lock was written) is released on Linux and Windows, only after the normal safety checks, and a removal that fails puts the lock back. A subagent's
 lock is stale only when Claude Code also marked that agent finished. `--remove` run by the
 session that owns the lock (its `claude` is a parent of the command) may release it, and then
 the session's own MCP servers do not keep the folder. Work merged into a branch another

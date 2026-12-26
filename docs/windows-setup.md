@@ -223,7 +223,9 @@ The gateway and the heavy-job queue have Windows answers of their own (`windows-
   - **OneDrive.** Its folders are read as ordinary folders, from how Node reads them. This is not
     tested on a real OneDrive folder.
   - **Locks.** Claude Code writes no start time in its lock there, so the time of the lock file
-    stands in: a process that started more than 2 seconds after it only got the same number.
+    stands in: a process that started more than 2 seconds after it only got the same number. A
+    lock with a start time that is no Windows one was written by another system (WSL, a
+    container): it cannot be judged here, so the worktree stays.
   - **Docker.** With its engine off, the worktrees stay: a container may mount their files, and
     only a running engine can say. `docker` may be a `.cmd` file, so the kit passes it no quote.
 - **Ctrl+C**: Windows has no POSIX signals. Pressing Ctrl+C in a console is a console event,

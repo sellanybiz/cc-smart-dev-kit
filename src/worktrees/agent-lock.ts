@@ -70,12 +70,23 @@ export function lockWrittenAt(worktree: string): number | null {
   }
 }
 
+/** A Windows creation time (FILETIME) has 18 digits; `/proc` counts ticks since the boot. */
+const WINDOWS_CREATION_TIME = /^\d{18,}$/;
+
+/**
+ * Was the lock written by another system than the Windows that reads it: Claude Code in WSL or
+ * a container, on a repo both see? Its pid and its start say nothing about a process here.
+ */
+export function writtenElsewhere(lock: ClaudeLock, platform: NodeJS.Platform): boolean {
+  return platform === "win32" && lock.start !== null && !WINDOWS_CREATION_TIME.test(lock.start);
+}
+
 /** A file's time and a process's start come from one clock, read at slightly different grain. */
 const CLOCK_SLACK_MS = 2_000;
 
 /**
  * Is the process running at the lock's pid the one that wrote the lock? Null when it cannot
- * be told. A lock that records its start is compared with it (`/proc` ticks, or a Windows
+ * be told, as for a lock another system wrote. A lock that records its start is compared with it (`/proc` ticks, or a Windows
  * creation time). Claude Code records none on Windows: there a process that started after the
  * lock file was written only took the pid.
  */
@@ -85,6 +96,7 @@ export function lockerIs(
   writtenAt: () => number | null,
   platform: NodeJS.Platform,
 ): boolean | null {
+  if (writtenElsewhere(lock, platform)) return null;
   const prefix = platform === "win32" ? WINDOWS_START_PREFIX : "proc:";
   if (lock.start !== null && /^\d+$/.test(lock.start)) {
     const actual = startTime(lock.pid, `${prefix}${lock.start}`);
