@@ -2097,10 +2097,9 @@ each project file — and stage 1 waits while any of them still holds one.
 
 `restore --now` does both at once, after the warning that every running Claude session
 fails until it restarts (asked, or `--yes`). It writes nothing first: every key of ours is
-removed plainly. On Windows stage 2 stops the Scheduled Task
-(`Stop-ScheduledTask`), waits for the port the same way, then unregisters the task — an entry
-left behind would start the router at every logon (`docs/windows-gateway.md` § Commands).
-Restore leaves `gateway.json`, which holds
+removed plainly. On Windows stage 2 stops the Scheduled Task and
+unregisters it — an entry left behind would start the router again — then ends the router's own
+process and waits for the port the same way (`docs/windows-gateway.md` § Commands). Restore leaves `gateway.json`, which holds
 the person's key; `doctor` then says, as information, "gateway.json kept; the gateway is
 not installed".
 
