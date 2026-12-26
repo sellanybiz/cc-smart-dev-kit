@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { Runner } from "../gateway/service";
-import { spawnableArgv } from "./claude";
+import { spawnable } from "./claude";
 import { hostPlatform, TEST_HOST_VAR } from "./host";
 
 export { TEST_HOST_VAR };
@@ -163,9 +163,8 @@ export function realMachine(
           )
         : env;
       try {
-        const command = spawnableArgv(cmd, (name) => Bun.which(name, { PATH }));
-        const result = Bun.spawnSync(command.argv, {
-          windowsVerbatimArguments: command.verbatim,
+        const result = Bun.spawnSync({
+          ...spawnable(cmd, (name) => Bun.which(name, { PATH })),
           env: childEnv,
           stdin: "ignore",
           stdout: "pipe",

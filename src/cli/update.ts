@@ -20,7 +20,7 @@ import {
   PLUGIN_INSTALL_COMMAND,
 } from "../build-info";
 import { isOlder } from "../build-info/semver";
-import { spawnableArgv } from "../machine/claude";
+import { spawnable } from "../machine/claude";
 import { withLock } from "../setup/lock";
 import { redactUrl } from "../setup/marketplace-access";
 import {
@@ -70,9 +70,8 @@ const terminalRunner = (env: Env, home: string): CommandRunner => {
   const context = commandContext(env, home);
   return (argv) => {
     try {
-      const command = spawnableArgv(argv);
-      const result = Bun.spawnSync(command.argv, {
-        windowsVerbatimArguments: command.verbatim,
+      const result = Bun.spawnSync({
+        ...spawnable(argv),
         ...context,
         stdin: "ignore",
         stdout: "inherit",

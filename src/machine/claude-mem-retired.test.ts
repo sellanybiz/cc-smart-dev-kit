@@ -13,7 +13,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { cliPaths } from "../cli/paths";
 import { hashOf, type OwnedRecord } from "../setup/managed-json";
 import { restore } from "../setup/restore";
@@ -62,8 +62,8 @@ function machine() {
   const owned = () => JSON.parse(readFileSync(join(paths.stateDir, "owned.json"), "utf8"));
   /** A path the way setup prints it. */
   const short = (path: string) => path.replace(home, "~");
-  // The folder in the system's own form; setup ends it with a `/`.
-  const backups = `${join(short(paths.stateDir), "backups", encodeURIComponent(file))}/`;
+  // The folder in the system's own form, its last separator too.
+  const backups = `${join(short(paths.stateDir), "backups", encodeURIComponent(file))}${sep}`;
   /** The newest backup of `target`, the way setup prints it: the copy a real run just made. */
   const newestBackup = (target = file) => {
     const newest = listBackups(paths.stateDir, target).at(-1)?.path;

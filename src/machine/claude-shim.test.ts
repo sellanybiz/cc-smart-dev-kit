@@ -4,11 +4,11 @@
  * shim is written as npm's own `cmd-shim` writes it for a binary.
  */
 import { describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { systemPath, writeFakeProgram } from "../testing/fake-program";
 import { tempDir } from "../testing/temp";
-import { claudeArgv, hostedClaudeArgv, spawnableArgv } from "./claude";
+import { claudeArgv, hostedClaudeArgv, spawnable } from "./claude";
 import { realMachine } from "./machine";
 
 const PACKAGE_BIN = ["node_modules", "@anthropic-ai", "claude-code", "bin"];
@@ -58,23 +58,26 @@ describe("npm's claude.cmd", () => {
   test("a runner's bare `claude` is that program too; every other command stays", () => {
     const { program, shim } = npmInstall();
     const which = (command: string) => (command === "claude" ? shim : null);
-    expect(spawnableArgv(["claude", "--version"], which, "win32")).toEqual({
-      argv: [program, "--version"],
-      verbatim: false,
+    expect(spawnable(["claude", "--version"], which, "win32")).toEqual({
+      cmd: [program, "--version"],
+      windowsVerbatimArguments: false,
     });
-    expect(spawnableArgv([shim, "plugin"], which, "win32").argv).toEqual([program, "plugin"]);
+    expect(spawnable([shim, "plugin"], which, "win32").cmd).toEqual([program, "plugin"]);
     for (const argv of [["git", "status"], ["C:\\bin\\other.cmd"]]) {
-      expect(spawnableArgv(argv, which, "win32")).toEqual({ argv, verbatim: false });
+      expect(spawnable(argv, which, "win32")).toEqual({
+        cmd: argv,
+        windowsVerbatimArguments: false,
+      });
     }
-    expect(spawnableArgv(["claude", "x"], which, "linux").argv).toEqual(["claude", "x"]);
+    expect(spawnable(["claude", "x"], which, "linux").cmd).toEqual(["claude", "x"]);
   });
 
   test("a batch file that is no shim goes through cmd, which refuses what it cannot carry", () => {
     const dir = tempDir("claude-batch");
     const batch = join(dir, "claude.cmd");
     writeFileSync(batch, "@echo off\r\necho hi %*\r\n");
-    expect(spawnableArgv([batch, "agents"], () => null, "win32").argv[0]).toBe("cmd");
-    expect(() => spawnableArgv([batch, '{"a":1}'], () => null, "win32")).toThrow(
+    expect(spawnable([batch, "agents"], () => null, "win32").cmd[0]).toBe("cmd");
+    expect(() => spawnable([batch, '{"a":1}'], () => null, "win32")).toThrow(
       "cmd.exe cannot carry",
     );
   });
@@ -94,4 +97,19 @@ describe("npm's claude.cmd", () => {
     },
     60_000,
   );
+});
+
+describe("every start of claude goes through claude.ts", () => {
+  const SRC = join(import.meta.dir, "..");
+  /** `Bun.spawn(["claude", …`, `spawnSync("claude", …` or `{ cmd: ["claude", …`. */
+  const DIRECT = /spawn(?:Sync)?\(\s*(?:\{\s*cmd:\s*)?\[?\s*["'`]claude["'`]/;
+
+  test("no file spawns the bare name", () => {
+    expect(DIRECT.test('Bun.spawnSync(["claude", "--version"], {')).toBe(true);
+    expect(DIRECT.test('Bun.spawn({\n  cmd: ["claude", "agents"],')).toBe(true);
+    const direct = readdirSync(SRC, { recursive: true, encoding: "utf8" })
+      .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
+      .filter((file) => DIRECT.test(readFileSync(join(SRC, file), "utf8")));
+    expect(direct).toEqual([]);
+  });
 });

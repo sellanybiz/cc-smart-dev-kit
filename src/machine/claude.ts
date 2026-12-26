@@ -9,7 +9,8 @@
  * package, so that program is run itself (`programOf`): an argument then arrives as it is, JSON
  * included. Any other batch file runs through `cmd.exe` with one quoted line (`windowsRun`, the
  * hooks' own quoting), where a `"` has no escape. Every place that starts `claude` goes through
- * `claudeArgv`, a runner of bare commands through `spawnableArgv`.
+ * `claudeArgv`, a runner of bare commands through
+ * `spawnable`.
  */
 import { readFileSync, statSync } from "node:fs";
 import { dirname, join, win32 } from "node:path";
@@ -166,13 +167,14 @@ export function claudeArgv(
 /**
  * What a runner of bare commands spawns for `argv`: a `claude` command (by that name, or npm's
  * `claude.cmd`) as `claudeArgv` gives it, every other command as it is. It throws what `cmd.exe`
- * cannot carry, so call it where the runner already catches a program that does not start.
+ * cannot carry, so call it where the runner already catches a program that does not start. Spread it
+ * into `Bun.spawn`'s one options object: the command and how Windows takes it stay together.
  */
-export function spawnableArgv(
+export function spawnable(
   argv: string[],
   which: (command: string) => null | string = (command) => Bun.which(command),
   platform: NodeJS.Platform = process.platform,
-): { argv: string[]; verbatim: boolean } {
+): { cmd: string[]; windowsVerbatimArguments: boolean } {
   const [program = "", ...args] = argv;
   const binary = program === "claude" ? which(program) : program;
   const shimmed =
@@ -180,10 +182,10 @@ export function spawnableArgv(
     binary !== null &&
     isBatchFile(binary) &&
     /^claude\./i.test(win32.basename(binary));
-  if (!shimmed) return { argv, verbatim: false };
+  if (!shimmed) return { cmd: argv, windowsVerbatimArguments: false };
   const command = claudeArgv(binary, args, platform);
   if ("why" in command) throw new Error(command.why);
-  return command;
+  return { cmd: command.argv, windowsVerbatimArguments: command.verbatim };
 }
 
 /** One `claude` command's outcome: what it printed, or why it did not run. */

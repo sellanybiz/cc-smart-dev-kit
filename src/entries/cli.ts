@@ -48,7 +48,7 @@ import { RETIRED_ENGINE_HOOKS } from "../hooks/settings-hooks";
 import { runIssue } from "../issues/command";
 import { runJobCommand } from "../jobs/commands";
 import { realLimitFacts } from "../jobs/limits";
-import { spawnableArgv } from "../machine/claude";
+import { spawnable } from "../machine/claude";
 import { NO_HERDR_FLAG } from "../machine/herdr";
 import { realMachine } from "../machine/machine";
 import { realMcpDoctorDeps } from "../mcp/doctor";
@@ -98,9 +98,8 @@ function pluginDir(): string {
 
 const liveRunner: LiveRunner = (argv, { cwd, env, timeoutMs }) => {
   try {
-    const command = spawnableArgv(argv, (name) => Bun.which(name, { PATH: env.PATH ?? "" }));
-    const result = Bun.spawnSync(command.argv, {
-      windowsVerbatimArguments: command.verbatim,
+    const result = Bun.spawnSync({
+      ...spawnable(argv),
       cwd,
       env,
       stdin: "ignore",
@@ -121,9 +120,8 @@ const liveRunner: LiveRunner = (argv, { cwd, env, timeoutMs }) => {
 // drained its answers in flight (the unit's TimeoutStopSec, 120 s). A shorter timeout
 // would kill systemctl mid-wait and report a restart that is still going on as failed.
 const runner: InstallRunner = (cmd, timeoutMs = 180_000) => {
-  const command = spawnableArgv(cmd);
-  const result = Bun.spawnSync(command.argv, {
-    windowsVerbatimArguments: command.verbatim,
+  const result = Bun.spawnSync({
+    ...spawnable(cmd),
     stdout: "pipe",
     stderr: "pipe",
     timeout: timeoutMs,
@@ -536,9 +534,8 @@ async function main(argv: string[]): Promise<number> {
         // What stage 1 names when it removed the launcher: the bundle a person runs then.
         cliBundle: distBundle("cli.js"),
         claude: (argv) => {
-          const command = spawnableArgv(argv);
-          const result = Bun.spawnSync(command.argv, {
-            windowsVerbatimArguments: command.verbatim,
+          const result = Bun.spawnSync({
+            ...spawnable(argv),
             stdout: "pipe",
             stderr: "pipe",
           });

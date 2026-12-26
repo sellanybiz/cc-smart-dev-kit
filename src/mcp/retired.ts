@@ -36,7 +36,7 @@ import {
   rmSync,
   statSync,
 } from "node:fs";
-import { join, sep } from "node:path";
+import { join } from "node:path";
 import { COMMAND, PLUGIN } from "../build-info";
 import { type CliPaths, tildify, tildifyFolder } from "../cli/paths";
 import { parseUserJson } from "../setup/user-json";
@@ -330,12 +330,14 @@ export function applySerenaCleanup(
   }
   if (plan.folder !== null) {
     if (!dryRun) removeEmptyFolders(plan.folder);
-    changes.push(`- ${short(plan.folder)}${sep}: removed (Serena's folder, empty now)`);
+    changes.push(
+      `- ${tildifyFolder(plan.folder, paths.home)}: removed (Serena's folder, empty now)`,
+    );
   }
   if (plan.recordDir !== null) {
     if (!dryRun) rmSync(plan.recordDir, { force: true, recursive: true });
     changes.push(
-      `- ${short(plan.recordDir)}${sep}: removed (the serena-root hook's records; ${retired})`,
+      `- ${tildifyFolder(plan.recordDir, paths.home)}: removed (the serena-root hook's records; ${retired})`,
     );
   }
   if (plan.kept !== null) {

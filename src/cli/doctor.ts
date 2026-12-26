@@ -33,7 +33,7 @@ import type { HcRunner } from "../herdr/hc";
 import { CHECKED_DIR, checkedCacheProblem } from "../hooks/checked-config";
 import { heavyJobChecks } from "../jobs/doctor";
 import type { LimitFacts } from "../jobs/limits";
-import { spawnableArgv } from "../machine/claude";
+import { spawnable } from "../machine/claude";
 import { claudeMemLeftoverCheck } from "../machine/claude-mem-retired";
 import { companionChecks, pluginEnabled } from "../machine/companions";
 import type { Machine } from "../machine/machine";
@@ -173,9 +173,8 @@ function readSettings(file: string): Record<string, unknown> | null {
  */
 const syncRead: CommandRunner = (argv) => {
   try {
-    const command = spawnableArgv(argv);
-    const result = Bun.spawnSync(command.argv, {
-      windowsVerbatimArguments: command.verbatim,
+    const result = Bun.spawnSync({
+      ...spawnable(argv),
       stdout: "pipe",
       stderr: "pipe",
       timeout: 20_000,
