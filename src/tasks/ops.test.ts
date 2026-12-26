@@ -1,13 +1,17 @@
 import { Database } from "bun:sqlite";
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { hookEnv, makeRepo } from "../testing/hooks";
 import { git, tempDir } from "../testing/temp";
+import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import { folderProject } from "./context";
 import { scanDeployTasks } from "./deploy/files";
 import { createTaskOps } from "./ops";
 import { openWorkDb, workDbFile } from "./work/db";
 import { openPhasesOf } from "./work/phases";
+
+// Git runs in real repositories, and is slow to start on Windows.
+setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
 
 function legacyParent(stateDir: string, number: number, parent: number) {
   const raw = new Database(workDbFile({ stateDir }));
