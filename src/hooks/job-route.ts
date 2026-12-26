@@ -1,9 +1,9 @@
 /**
- * The `job-route` hook: PreToolUse on Bash, PowerShell and Monitor, the heavy-job queue's door and the
- * kit's one guard. It keeps its public name (`ownHooks` values, project files and `hooks.json`
- * stay valid) and does one job: sends a heavy command through the machine's queue, or refuses
- * a heavy run mixed with other commands. It never asks the person anything, and it judges
- * nothing else: a launch, a push, a merge and a deploy are Claude's own to run.
+ * The `job-route` hook: PreToolUse on Bash, PowerShell and Monitor, the heavy-job queue's door
+ * and the kit's one guard. It keeps its public name (`ownHooks` values, project files and
+ * `hooks.json` stay valid) and does one job: sends a heavy command through the machine's queue,
+ * or refuses a heavy run mixed with other commands. It never asks the person anything, and it
+ * judges nothing else: a launch, a push, a merge and a deploy are Claude's own to run.
  *
  * It is **machine-wide** (`HookSpec.alwaysOn`): `ownHooks` cannot switch it off. Outside git, and
  * with a broken or too new `cc-smart-dev-kit.json`, there is no project to route for, so it
@@ -56,9 +56,10 @@
  *   - **rewrite** (`updatedInput`, proved live on 2.1.301): the call runs
  *     `cc-smart-dev-kit job run --kind <kind> -- <command>` instead, byte for byte the same command.
  *   - **deny**: the same command line, named in the reason, for the session to run. It is the
- *     answer to a Monitor call, and in **auto mode** (`permission_mode: "auto"`) whatever this Claude Code supports:
- *     auto mode's server-side check gives no verdict for a call a hook changed, and voids the
- *     review of every other call in that response (`isAutoMode`). Every other mode keeps the rewrite.
+ *     answer to a Monitor call, and in **auto mode** (`permission_mode: "auto"`) whatever this
+ *     Claude Code supports: auto mode's server-side check gives no verdict for a call a hook
+ *     changed, and voids the review of every other call in that response (`isAutoMode`). Every
+ *     other mode keeps the rewrite.
  *
  * The command is passed through as argv words when it is one plain command
  * (`bun run test:run x.ts`), and through a shell otherwise (`a && b`, a pipe, an expansion):
@@ -712,9 +713,10 @@ function wrappedQueuedLine(
  * string); a rule that spells out the script's argument words does not, since the queue's words
  * come first. A line over several lines is named as one; when the script's first argument cannot
  * be placed in it, the reason asks for one line and names none. Given a `timeoutMs`, it also asks
- * for that timeout (`routeDenial` does the same, and `monitor` means the same there). The caller asks this only when the route gave no
- * queue command for the line, and before the mix refusal, which names a command the person can
- * split off, and a wrapper cannot be split from the work it runs.
+ * for that timeout (`routeDenial` does the same, and `monitor` means the same there). The
+ * caller asks this only when the route gave no queue command for the line, and before the mix
+ * refusal, which names a command the person can split off, and a wrapper cannot be split from
+ * the work it runs.
  */
 export function wrappedLineDenial(
   command: string,
@@ -839,9 +841,9 @@ export function jobRoute(
   // when the one before it gave nothing: the refusal before the hooks prefix, which would
   // otherwise leave a raw heavy run beside the git command.
   const timeoutMs = REWRITE_TIMEOUT_SUPPORTED ? routedTimeoutMs(context.env) : null;
+  const ask = timeoutGiven(fields, timeoutMs);
   let routed = routeHeavyCommand(command, kinds, routedShell(context.env), source);
   if (routed === null) {
-    const ask = timeoutGiven(fields, timeoutMs);
     const refused =
       wrappedLineDenial(command, kinds, context.env, source, ask, monitor) ??
       mixedLineDenial(command, kinds, source);
@@ -853,7 +855,7 @@ export function jobRoute(
   // Code ignores a rewrite of a Monitor call, and in auto mode a deny changes no input, so the
   // other calls of the response keep their review.
   if (!REWRITE_SUPPORTED || monitor || isAutoMode(context.input)) {
-    return routeDenial(routed, timeoutGiven(fields, timeoutMs), monitor);
+    return routeDenial(routed, ask, monitor);
   }
   return rewriteAnswer(fields, routed.command, timeoutMs);
 }

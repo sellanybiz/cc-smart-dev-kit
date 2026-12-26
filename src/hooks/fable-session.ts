@@ -47,9 +47,10 @@
  * model is judged once a session: the judgment leaves a mark named after the model (`.judged-…`,
  * `judgedMark`), and a later event for the same model stops there — before the gateway config,
  * Claude Code's settings and the workflow file are read. So an Opus session pays one
- * `existsSync` per Stop (an older Claude Code: one transcript tail too). The judgment is not taken again when a slot or the switch
- * changes mid-session for a model already judged: the hint is a once-a-session note. A session
- * nobody watches (`claude -p`) is told nothing and keeps no mark.
+ * `existsSync` per Stop (an older Claude Code: one transcript tail too). The judgment is not
+ * taken again when a slot or the switch changes mid-session for a model already judged: the
+ * hint is a once-a-session note. A session nobody watches (`claude -p`) is told nothing and
+ * keeps no mark.
  *
  * **The marks** are `<TMPDIR>/cc-smart-dev-kit-session-names/<session id>.<kind>`, beside the
  * session's own name files (`namesDir`, one home), so the OS clears them. A line's mark is made

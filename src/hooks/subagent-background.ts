@@ -23,8 +23,8 @@
  * the agent's text (its brief quotes the task it waits on, a file it read names it), and an
  * id in prose is not work the agent started. So a line is parsed as JSON, a `tool_use` is
  * remembered by its id and tool name, and a `tool_result` is matched only against the phrase
- * its own tool writes: a shell command sent to the background, or an Agent launch's child. A line that is
- * not JSON is skipped; an unreadable transcript is no block at all.
+ * its own tool writes: a shell command sent to the background, or an Agent launch's child. A
+ * line that is not JSON is skipped; an unreadable transcript is no block at all.
  *
  * **One block per background task, never two**: the stop a block caused carries
  * `stop_hook_active: true`, and the hook is silent there. A re-woken agent (its task reported)

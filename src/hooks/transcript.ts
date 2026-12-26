@@ -417,9 +417,8 @@ function recordOwnCalls(entry: Record<string, unknown>, calls: Map<string, strin
  * message another agent sends names its own kind) and its text, after the preamble when the
  * entry has one, is `COMMAND_NOTICE` for a shell (`Bash` or `PowerShell`) call of the agent, or
  * `MONITOR_NOTICE` for a `Monitor` or shell call of the agent (its `<tool-use-id>`, looked up in
- * `ownCalls`). Such a
- * notice gives the agent no task, so it is no prompt: a review that ran its own tests, or waited
- * on its own Monitor, is still a review. Trailing whitespace is allowed.
+ * `ownCalls`). Such a notice gives the agent no task, so it is no prompt: a review that ran its
+ * own tests, or waited on its own Monitor, is still a review. Trailing whitespace is allowed.
  */
 function isOwnTaskNotice(origin: unknown, text: unknown, ownCalls: OwnCalls): boolean {
   if (

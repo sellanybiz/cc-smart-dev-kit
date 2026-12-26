@@ -3,8 +3,9 @@ import { jobRouteAnswer, routeFacts } from "../job-route";
 import type { HookSpec } from "../run";
 
 /**
- * The job queue's door, the kit's one guard: PreToolUse on Bash, PowerShell and Monitor, **machine-wide**,
- * and `alwaysOn` (`ownHooks` cannot switch it off). The route is the `switches.jobRoute` switch
+ * The job queue's door, the kit's one guard: PreToolUse on Bash, PowerShell and Monitor,
+ * **machine-wide**, and `alwaysOn` (`ownHooks` cannot switch it off). The route is the
+ * `switches.jobRoute` switch
  * (the project's `"jobs": { "route": true }` over the person's machine-wide default, one
  * resolver, off until one says on): a heavy command is rewritten to run through
  * `cc-smart-dev-kit job run` (or refused with that command line), a heavy run mixed with other
