@@ -4,7 +4,7 @@
  * the clock, hc, the router, the processes and the program starter are fakes.
  */
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPaths } from "../cli/paths";
 import { emptyConfig, saveConfig } from "../gateway/config";
@@ -264,6 +264,20 @@ describe("the sessions signin opens", () => {
     await w.open({ finished: true, turn: false });
     await w.run();
     expect(w.started[0]?.argv).not.toContain("--settings");
+  });
+
+  test("drops the settings file of a session that has no record any more", async () => {
+    const w = world();
+    const { settings } = signinFiles(w.paths.stateDir);
+    mkdirSync(settings, { recursive: true });
+    writeFileSync(join(settings, `${ID}.json`), "{}");
+    writeFileSync(join(settings, `${OTHER}.json`), "{}");
+    await w.open({ pid: 999 });
+    w.alive.add(999);
+    await w.run(true);
+    expect(readdirSync(settings)).toHaveLength(2);
+    await w.run();
+    expect(readdirSync(settings)).toEqual([`${ID}.json`]);
   });
 
   test("a session with background work takes one turn on the note, its semicolon escaped", async () => {

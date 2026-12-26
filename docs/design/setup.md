@@ -126,6 +126,16 @@ keeps its main folder for the person lands there, and the `plan-task` skill copi
 or a Windows path with a backslash may fall back to the config folder's `plans` directory, and
 is [still to prove](../claude-code-contract.md#relied-on-not-proved-yet).
 
+## The sign-in task
+
+On Windows, setup asks once whether sessions come back at sign-in (`src/signin/setup-step.ts`). Yes is
+the default, and `--yes` takes it: the one offered setting with that default, by the owner's decision.
+The answer is a file, `<stateDir>/signin/answer`, so setup never asks again. With no terminal nothing is
+asked or changed, and the report names `signin on`. After a yes, a later setup registers the task again
+only when this version writes another definition; a task deleted by hand is not made again, and
+`doctor` says so. `restore` removes the task in its first stage and forgets the answer. What the task
+does: [Sessions and worktrees](sessions.md) § Everything back at sign-in (Windows).
+
 ## The task system (D75)
 
 Setup registers `cc-smart-dev-kit-tasks` at user scope through the stable launcher, with

@@ -54,7 +54,7 @@ parts, then the part you are changing.
 | [GitHub Issues](design/issues.md) | The switch (`workflow.issues`, on by default since 5.0.0), `cc-smart-dev-kit issue file`, the hidden marker that keeps one finding to one issue, what is refused before anything is sent, raw issue writes, the fixed-unreleased mark and the release list. |
 | [The portal](design/portal.md) | What it is and is not, how it starts (D10), the door, the live stream and the JSON API, the pages' facts and actions, what it runs from, and what a page cannot know. |
 | [Herdr orchestration](design/herdr.md) | Linked children and independent sessions, identity, private briefs, remote rules, blocked children (the person's), handing out plans (`start --plan`, `herdr plans`, resume), follow-up children (`start --followup`), event cursors and live proofs still owed. |
-| [Sessions and worktrees](design/sessions.md) | Saved sessions, targeted finished-session removal, safe worktree cleanup and the flow report. |
+| [Sessions and worktrees](design/sessions.md) | Saved sessions, what comes back at sign-in on Windows, targeted finished-session removal, safe worktree cleanup and the flow report. |
 | [Moving a machine from the old names](design/migrate.md) | What 0.2.x left, what `migrate` moves, and the order it moves it in. |
 
 ## The rest

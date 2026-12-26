@@ -125,6 +125,50 @@ How the session ended decides what a restart does with it:
   new window gets none of the variables of a Claude session the command runs in
   (`withoutSessionVariables`).
 
+### Everything back at sign-in (Windows)
+
+`cc-smart-dev-kit signin on` registers a per-user Scheduled Task, `cc-smart-dev-kit-signin`: at this
+person's logon, with their own rights, no window and normal priority (5; the sessions it opens inherit
+it). It has no restart rule. It runs the launcher, so a plugin update never leaves it at an old
+version's folder. `setup` asks for it once, with yes as the default (`docs/design/setup.md` § The
+sign-in task). The code is `src/signin/`; the driver it shares with the router's task is
+`src/machine/windows-task.ts`.
+
+`signin run` is what the task does, in this order. It asks nothing and every wait has an end:
+
+1. **The router**, for at most 60 seconds, only when a session to bring back uses it.
+2. **Herdr's core**: `hc server start`, then up to 60 seconds until it answers and none of its
+   terminals is still coming back. The core brings its own sessions back.
+3. **The plain sessions of every project** whose open record says "comes back" (the table above), in
+   one Windows Terminal window with a tab each. They open one second apart, with a longer pause after
+   every four. With no Windows Terminal each one gets a console window.
+
+- **Never two copies.** Right before each tab it asks which sessions run now. A session Herdr holds is
+  left to Herdr, and one opened a moment ago is left alone. Two runs never work at once (a lock).
+- **A cut-off turn goes on by itself, once.** The tab starts with the two resume variables. A turn that
+  was continued and still never finished comes back idle the next time, with one line that says why, so a
+  turn that takes the PC down cannot do it at every sign-in.
+- **The settings of a tab travel in a file**, `<stateDir>/signin/settings/<session id>.json`, never as
+  JSON on the line: Windows Terminal drops a double quote. The file holds the resume variables and the
+  session's model path. It goes when the session's record goes.
+- **It types nothing into a Herdr terminal.** A terminal that ran a Claude session and holds only a
+  shell now may be one whose saved command Herdr dropped, or one the person left with `/exit`: nothing
+  tells them apart. The run names it with the command that brings it back.
+- **What it starts gets no session's variables** (`signinEnv`): a core started from inside a Claude
+  session would hand that session's `CLAUDE_PID` to every terminal.
+- **What stays closed is named**: a folder that is gone, a conversation that is not saved, an address
+  that cannot be set again. `signin status` shows the last run's lines, and `<stateDir>/signin/signin.log`
+  keeps them all.
+- `signin skip` passes over the next run. `signin off` and `restore` remove the task. `doctor` has a
+  Sign-in line in its Herdr group. The portal's Machine page has none: that page leaves the whole group
+  out, and the task's state is a PowerShell read.
+
+Proved on Windows 11 with Claude Code 2.1.358 (2026-12-26), from a task with this definition that was
+started by hand: an idle session, a session cut inside a command, and a Herdr session whose core was
+stopped each came back once; the cut-off one went on; the core stayed up after the task ended.
+**Not proved yet:** the real logon after a restart, a power cut or a shutdown overnight
+(`docs/windows-setup.md` § The owner's checklist, step 6), and the console-window form.
+
 ### Finished background sessions
 
 `sessions --finished` uses `src/sessions/finished.ts` for both the command and the Work API. It

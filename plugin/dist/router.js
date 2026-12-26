@@ -88,6 +88,8 @@ function isOwnerOnly(mode, platform = hostPlatform()) {
 }
 
 // src/setup/write.ts
+var RENAME_RETRY_MS = [10, 20, 40, 80, 160, 320];
+var RENAME_HELD = new Set(["EPERM", "EACCES", "EBUSY"]);
 function writeTemp(file, content, mode) {
   const dir = dirname(file);
   mkdirSync(dir, { recursive: true });
@@ -108,11 +110,26 @@ function writeTemp(file, content, mode) {
   }
   return temp;
 }
-function atomicWrite(file, content, mode, beforeRename) {
+function renameOver(from, to, facts) {
+  const rename = facts.rename ?? renameSync;
+  const waits = (facts.platform ?? process.platform) === "win32" ? RENAME_RETRY_MS : [];
+  for (const wait of waits) {
+    try {
+      rename(from, to);
+      return;
+    } catch (error) {
+      if (!RENAME_HELD.has(error.code ?? ""))
+        throw error;
+      Bun.sleepSync(wait);
+    }
+  }
+  rename(from, to);
+}
+function atomicWrite(file, content, mode, beforeRename, facts = {}) {
   const temp = writeTemp(file, content, mode);
   try {
     beforeRename?.();
-    renameSync(temp, file);
+    renameOver(temp, file, facts);
   } catch (error) {
     if (existsSync(temp))
       unlinkSync(temp);

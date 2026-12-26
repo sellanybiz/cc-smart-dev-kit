@@ -1,4 +1,6 @@
 // @bun
+var __require = import.meta.require;
+
 // src/hooks/run.ts
 import { appendFileSync as appendFileSync2 } from "fs";
 
@@ -174,6 +176,41 @@ import { createHash } from "crypto";
 // src/machine/proc.ts
 var START_TIME_INDEX = 22 - 3;
 
+// src/machine/windows-process.ts
+function kernel32Source(platform, bind) {
+  let loaded;
+  return () => {
+    if (loaded === undefined) {
+      try {
+        loaded = platform === "win32" ? bind() : null;
+      } catch {
+        loaded = null;
+      }
+    }
+    return loaded;
+  };
+}
+function bindKernel32() {
+  const { dlopen } = __require("bun:ffi");
+  return dlopen("kernel32.dll", {
+    OpenProcess: { args: ["u32", "i32", "u32"], returns: "i64" },
+    GetExitCodeProcess: { args: ["i64", "ptr"], returns: "i32" },
+    GetProcessTimes: { args: ["i64", "ptr", "ptr", "ptr", "ptr"], returns: "i32" },
+    CloseHandle: { args: ["i64"], returns: "i32" },
+    CreateToolhelp32Snapshot: { args: ["u32", "u32"], returns: "i64" },
+    Process32FirstW: { args: ["i64", "ptr"], returns: "i32" },
+    Process32NextW: { args: ["i64", "ptr"], returns: "i32" },
+    FreeConsole: { args: [], returns: "i32" },
+    AttachConsole: { args: ["u32"], returns: "i32" },
+    CreateFileW: { args: ["ptr", "u32", "u32", "ptr", "u32", "u32", "i64"], returns: "i64" },
+    GetConsoleMode: { args: ["i64", "ptr"], returns: "i32" },
+    SetConsoleMode: { args: ["i64", "u32"], returns: "i32" },
+    WriteConsoleW: { args: ["i64", "ptr", "u32", "ptr", "ptr"], returns: "i32" }
+  }).symbols;
+}
+var realKernel32 = kernel32Source(process.platform, bindKernel32);
+var INVALID_HANDLE = -1n;
+
 // src/setup/file-mode.ts
 import { chmodSync, fchmodSync } from "fs";
 function failureIsFatal(platform) {
@@ -212,6 +249,8 @@ import {
   writeFileSync
 } from "fs";
 import { basename, dirname, join as join3, resolve } from "path";
+var RENAME_RETRY_MS = [10, 20, 40, 80, 160, 320];
+var RENAME_HELD = new Set(["EPERM", "EACCES", "EBUSY"]);
 function writeTemp(file, content, mode) {
   const dir = dirname(file);
   mkdirSync(dir, { recursive: true });
@@ -232,11 +271,26 @@ function writeTemp(file, content, mode) {
   }
   return temp;
 }
-function atomicWrite(file, content, mode, beforeRename) {
+function renameOver(from, to, facts) {
+  const rename = facts.rename ?? renameSync;
+  const waits = (facts.platform ?? process.platform) === "win32" ? RENAME_RETRY_MS : [];
+  for (const wait of waits) {
+    try {
+      rename(from, to);
+      return;
+    } catch (error) {
+      if (!RENAME_HELD.has(error.code ?? ""))
+        throw error;
+      Bun.sleepSync(wait);
+    }
+  }
+  rename(from, to);
+}
+function atomicWrite(file, content, mode, beforeRename, facts = {}) {
   const temp = writeTemp(file, content, mode);
   try {
     beforeRename?.();
-    renameSync(temp, file);
+    renameOver(temp, file, facts);
   } catch (error) {
     if (existsSync(temp))
       unlinkSync(temp);
@@ -505,7 +559,7 @@ import { dirname as dirname3, join as join6 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.3.0",
+  version: "7.4.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -522,7 +576,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "525d35fe7c030994192137b01a836d9eac279e698048db9652510b2f4a77907f";
+var PARSER_FINGERPRINT = "30efc882109eecdd57b51bb22354de7741b84e3f7b3974f6e031b7d261b03225";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;

@@ -18,6 +18,7 @@ Windows yet.
 | The hooks | Need Git Bash (`doctor` checks it). The hook launch path itself is the hook work in `claude-code-contract.md`. |
 | The portal | Opens the person's browser with `cmd.exe /c start "" <url>`. |
 | `sessions` | Lists sessions. `--open` brings sessions back in a **Windows Terminal** window each (`wt.exe`), else it says what to do by hand. Old saved tabs are left alone. |
+| Everything back at sign-in | `signin on` registers the Scheduled Task `cc-smart-dev-kit-signin`: Herdr's sessions and the plain Claude sessions come back by themselves after a restart. `setup` asks once. See [Sessions and worktrees](design/sessions.md) § Everything back at sign-in (Windows). |
 | `worktrees` | The scan and the removal are already Windows-aware (a PowerShell process scan, `hostPath`, move-before-delete). |
 | The gateway service | A per-user **Scheduled Task**, `cc-smart-dev-kit-router`, instead of the systemd units: `gateway setup` writes its definition and registers it, `doctor` reads its state, `restore` stops and removes it. No socket activation and no journal (`windows-gateway.md`). |
 | The heavy-job queue | As many heavy runs at once as `job set max` allows (default 1). A named-file run bypasses the queue; no CPU or memory limits, no priority settings. See [Windows jobs](windows-jobs.md). |
@@ -219,7 +220,7 @@ The gateway and the heavy-job queue have Windows answers of their own (`windows-
 
 ## The owner's checklist: run these on a real Windows PC
 
-Native Windows (not WSL), Windows 10 or 11, with **Git for Windows** installed. Run the six in
+Native Windows (not WSL), Windows 10 or 11, with **Git for Windows** installed. Run them in
 order, in PowerShell 5.1 (the one Windows ships) or `pwsh`; the exact commands are there so
 nothing has to be worked out on the machine. Each says what it must show. `<owner>` is the
 repository's publisher, as in `README.md` § Install.
@@ -280,6 +281,29 @@ task; Task Scheduler no longer lists it.
 Shows: the default browser opens the portal at `http://127.0.0.1:<port>`; the pages load with no
 console errors; Ctrl+C in the console ends it, and `echo $LASTEXITCODE` (PowerShell) or
 `echo %ERRORLEVEL%` (cmd) right after is **130**.
+
+**6. Everything back after a restart.** Save your other work first: this step switches the PC off.
+
+```powershell
+$kit = "$env:USERPROFILE\.local\bin\cc-smart-dev-kit.cmd"
+& $kit signin on
+& $kit signin status
+```
+
+Shows: `Signin is on: task cc-smart-dev-kit-signin`. Now open three sessions and give each one short
+prompt: one in a Herdr terminal and two in plain terminals. In one plain session ask for a command that
+takes long, such as `sleep 600`, and leave it running. `& $kit signin run --dry-run` must name the two
+plain ones. Then do these one at a time, and sign in after each:
+
+1. **Restart** from the Start menu.
+2. **Hold the power button** until the PC is off, and start it again.
+3. **Shut down**, and start the PC hours later.
+
+Shows, within about two minutes of each sign-in and with nothing typed: Herdr's session is back in its
+terminal; one Windows Terminal window holds the two plain sessions, a tab each; the cut-off one went on
+by itself the first time, and waits for you the next time when it never finished; no session runs twice;
+no other window flashes. `& $kit signin status` lists what came back and names anything that did not.
+Then close one plain session with `/exit` and restart: it must stay closed. `& $kit signin off` ends it.
 
 **The other live checks, one line each** — their detail is in the page named, and none of them
 blocks 1.0.0 on Windows: Chrome through the Playwright extension (`browser setup`, `browser

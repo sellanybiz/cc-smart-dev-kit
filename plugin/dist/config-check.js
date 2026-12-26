@@ -1,4 +1,6 @@
 // @bun
+var __require = import.meta.require;
+
 // src/project/config.ts
 import { posix, win32 } from "path";
 
@@ -5745,7 +5747,7 @@ var COMMAND = "cc-smart-dev-kit";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.3.0",
+  version: "7.4.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -5800,6 +5802,9 @@ function withoutBom(text) {
 function parseUserJson(text) {
   return JSON.parse(withoutBom(text));
 }
+
+// src/setup/write.ts
+var RENAME_HELD = new Set(["EPERM", "EACCES", "EBUSY"]);
 
 // src/setup/managed-json.ts
 function isObject2(value) {
@@ -7853,6 +7858,41 @@ var IGNORE_CASE = process.platform === "win32";
 // src/machine/proc.ts
 var START_TIME_INDEX = 22 - 3;
 
+// src/machine/windows-process.ts
+function kernel32Source(platform, bind) {
+  let loaded;
+  return () => {
+    if (loaded === undefined) {
+      try {
+        loaded = platform === "win32" ? bind() : null;
+      } catch {
+        loaded = null;
+      }
+    }
+    return loaded;
+  };
+}
+function bindKernel32() {
+  const { dlopen } = __require("bun:ffi");
+  return dlopen("kernel32.dll", {
+    OpenProcess: { args: ["u32", "i32", "u32"], returns: "i64" },
+    GetExitCodeProcess: { args: ["i64", "ptr"], returns: "i32" },
+    GetProcessTimes: { args: ["i64", "ptr", "ptr", "ptr", "ptr"], returns: "i32" },
+    CloseHandle: { args: ["i64"], returns: "i32" },
+    CreateToolhelp32Snapshot: { args: ["u32", "u32"], returns: "i64" },
+    Process32FirstW: { args: ["i64", "ptr"], returns: "i32" },
+    Process32NextW: { args: ["i64", "ptr"], returns: "i32" },
+    FreeConsole: { args: [], returns: "i32" },
+    AttachConsole: { args: ["u32"], returns: "i32" },
+    CreateFileW: { args: ["ptr", "u32", "u32", "ptr", "u32", "u32", "i64"], returns: "i64" },
+    GetConsoleMode: { args: ["i64", "ptr"], returns: "i32" },
+    SetConsoleMode: { args: ["i64", "u32"], returns: "i32" },
+    WriteConsoleW: { args: ["i64", "ptr", "u32", "ptr", "ptr"], returns: "i32" }
+  }).symbols;
+}
+var realKernel32 = kernel32Source(process.platform, bindKernel32);
+var INVALID_HANDLE = -1n;
+
 // src/setup/lock.ts
 var FALLBACK_STALE_MS = 10 * 60 * 1000;
 
@@ -7906,7 +7946,7 @@ function parseWorkflowText(text, file) {
 }
 
 // src/entries/config-check.ts
-var FINGERPRINT = "525d35fe7c030994192137b01a836d9eac279e698048db9652510b2f4a77907f";
+var FINGERPRINT = "30efc882109eecdd57b51bb22354de7741b84e3f7b3974f6e031b7d261b03225";
 function answerOf(parse, isConfigError) {
   try {
     return { ok: true, value: parse(), fingerprint: FINGERPRINT };

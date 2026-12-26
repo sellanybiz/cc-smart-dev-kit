@@ -1,4 +1,6 @@
 // @bun
+var __require = import.meta.require;
+
 // src/hooks/run.ts
 import { appendFileSync as appendFileSync2 } from "fs";
 
@@ -206,6 +208,68 @@ function startTimeFromStat(stat) {
   return field !== undefined && /^\d+$/.test(field) ? field : null;
 }
 
+// src/machine/windows-process.ts
+function kernel32Source(platform, bind) {
+  let loaded;
+  return () => {
+    if (loaded === undefined) {
+      try {
+        loaded = platform === "win32" ? bind() : null;
+      } catch {
+        loaded = null;
+      }
+    }
+    return loaded;
+  };
+}
+function bindKernel32() {
+  const { dlopen } = __require("bun:ffi");
+  return dlopen("kernel32.dll", {
+    OpenProcess: { args: ["u32", "i32", "u32"], returns: "i64" },
+    GetExitCodeProcess: { args: ["i64", "ptr"], returns: "i32" },
+    GetProcessTimes: { args: ["i64", "ptr", "ptr", "ptr", "ptr"], returns: "i32" },
+    CloseHandle: { args: ["i64"], returns: "i32" },
+    CreateToolhelp32Snapshot: { args: ["u32", "u32"], returns: "i64" },
+    Process32FirstW: { args: ["i64", "ptr"], returns: "i32" },
+    Process32NextW: { args: ["i64", "ptr"], returns: "i32" },
+    FreeConsole: { args: [], returns: "i32" },
+    AttachConsole: { args: ["u32"], returns: "i32" },
+    CreateFileW: { args: ["ptr", "u32", "u32", "ptr", "u32", "u32", "i64"], returns: "i64" },
+    GetConsoleMode: { args: ["i64", "ptr"], returns: "i32" },
+    SetConsoleMode: { args: ["i64", "u32"], returns: "i32" },
+    WriteConsoleW: { args: ["i64", "ptr", "u32", "ptr", "ptr"], returns: "i32" }
+  }).symbols;
+}
+var realKernel32 = kernel32Source(process.platform, bindKernel32);
+var NO_HANDLE = 0n;
+var INVALID_HANDLE = -1n;
+var PROCESS_QUERY_LIMITED_INFORMATION = 4096;
+var STILL_ACTIVE = 259;
+function startTicks(pid, load = realKernel32) {
+  const kernel = load();
+  if (kernel === null)
+    return null;
+  try {
+    const handle = kernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if (handle === NO_HANDLE)
+      return null;
+    try {
+      const code = new Uint32Array(1);
+      if (!kernel.GetExitCodeProcess(handle, code) || code[0] !== STILL_ACTIVE)
+        return null;
+      const created = new BigUint64Array(1);
+      const unread = new BigUint64Array(1);
+      if (!kernel.GetProcessTimes(handle, created, unread, unread, unread))
+        return null;
+      return String(created[0]);
+    } finally {
+      kernel.CloseHandle(handle);
+    }
+  } catch {
+    return null;
+  }
+}
+
 // src/setup/file-mode.ts
 import { chmodSync, fchmodSync } from "fs";
 function failureIsFatal(platform) {
@@ -227,6 +291,7 @@ function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
 var FALLBACK_STALE_MS = 10 * 60 * 1000;
 var LOCK_FILE = "lock";
 var TAKEOVER_SUFFIX = ".takeover";
+var WINDOWS_START_PREFIX = "win:";
 
 class LockBusyError extends Error {
   name = "LockBusyError";
@@ -251,7 +316,12 @@ function psStartTime(pid) {
     return null;
   }
 }
-function processStartTime(pid, like) {
+function processStartTime(pid, like, ticksOf = startTicks) {
+  if (like === undefined || like.startsWith(WINDOWS_START_PREFIX)) {
+    const ticks = ticksOf(pid);
+    if (ticks !== null)
+      return `${WINDOWS_START_PREFIX}${ticks}`;
+  }
   if (like === undefined || like.startsWith("proc:")) {
     const proc = procStartTime(pid);
     if (proc !== null)
@@ -455,6 +525,8 @@ import {
   writeFileSync
 } from "fs";
 import { basename, dirname, join as join4, resolve } from "path";
+var RENAME_RETRY_MS = [10, 20, 40, 80, 160, 320];
+var RENAME_HELD = new Set(["EPERM", "EACCES", "EBUSY"]);
 function writeTemp(file, content, mode) {
   const dir = dirname(file);
   mkdirSync2(dir, { recursive: true });
@@ -475,11 +547,26 @@ function writeTemp(file, content, mode) {
   }
   return temp;
 }
-function atomicWrite(file, content, mode, beforeRename) {
+function renameOver(from, to, facts) {
+  const rename = facts.rename ?? renameSync;
+  const waits = (facts.platform ?? process.platform) === "win32" ? RENAME_RETRY_MS : [];
+  for (const wait of waits) {
+    try {
+      rename(from, to);
+      return;
+    } catch (error) {
+      if (!RENAME_HELD.has(error.code ?? ""))
+        throw error;
+      Bun.sleepSync(wait);
+    }
+  }
+  rename(from, to);
+}
+function atomicWrite(file, content, mode, beforeRename, facts = {}) {
   const temp = writeTemp(file, content, mode);
   try {
     beforeRename?.();
-    renameSync(temp, file);
+    renameOver(temp, file, facts);
   } catch (error) {
     if (existsSync(temp))
       unlinkSync2(temp);
@@ -748,7 +835,7 @@ import { dirname as dirname3, join as join7 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.3.0",
+  version: "7.4.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -765,7 +852,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "525d35fe7c030994192137b01a836d9eac279e698048db9652510b2f4a77907f";
+var PARSER_FINGERPRINT = "30efc882109eecdd57b51bb22354de7741b84e3f7b3974f6e031b7d261b03225";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -7115,7 +7202,10 @@ function parseSessionRecord(json) {
   };
 }
 function processStart(pid, facts) {
-  if ((facts.platform ?? process.platform) !== "linux")
+  const platform = facts.platform ?? process.platform;
+  if (platform === "win32")
+    return (facts.startTicks ?? startTicks)(pid) ?? undefined;
+  if (platform !== "linux")
     return;
   const stat = facts.readStat === undefined ? readProcFile(pid, "stat") : facts.readStat(pid);
   return (stat === null ? null : startTimeFromStat(stat)) ?? undefined;
@@ -7148,7 +7238,7 @@ function sessionRecordOf(claudeConfigDir, pid, facts = {}) {
   if (record === null) {
     throw new Error(`the record of running session ${pid} in ${dir} cannot be read, so it is unknown where it works`);
   }
-  if ((facts.platform ?? process.platform) === "linux" && record.procStart !== undefined) {
+  if (record.procStart !== undefined) {
     const start = processStart(pid, facts);
     if (start !== undefined && record.procStart !== start)
       return null;

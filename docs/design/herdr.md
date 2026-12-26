@@ -962,6 +962,10 @@ which starts nothing.) A session with no record (a machine with no Herdr) is off
   a record only for a session used in the last 48 hours and asks a core only when its socket file is
   there.
 
+**Who starts the core after a restart.** Herdr's core starts when something asks for it: the app, or an
+`hc` command. On Windows the sign-in task starts it (`docs/design/sessions.md` § Everything back at
+sign-in (Windows)). On Linux and macOS the kit starts nothing.
+
 **Who a session is on Windows.** A command finds its Claude session and its Herdr terminal by walking
 up its parent processes (`processAncestors` in `src/jobs/ancestry.ts`). Git Bash can cut that chain: a
 script started from Claude's Bash tool, the kit's own launcher among them, has a parent that has

@@ -116,6 +116,9 @@ removes the plain record of that session. The record also keeps the launch route
   time, with one line that says why. `signin skip` passes over one sign-in.
 - A core once started as administrator drops hc's saved commands: `run` compares the kit's own resume
   records with terminals that came back as a shell, and brings those back with `herdr resume`.
+  **Changed while building (2026-12-26, the person was away):** `run` types nothing into a Herdr
+  terminal. Nothing tells a dropped saved command from a person who left Claude with `/exit`, so it
+  names each such terminal, with the command that brings the session back.
 - The task runs at normal priority (5). The router's template says 7, below normal, and its children
   would inherit that. It writes one log file and never asks.
 - `setup` asks once on Windows (default yes), keeps the answer, and never asks again. `restore`

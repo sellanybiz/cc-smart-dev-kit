@@ -3,6 +3,38 @@
 What each release changed, newest first. A release's **What to run** steps are the ones to do
 in your own terminal after the update; the user guide is [README.md](README.md).
 
+## 7.4.0
+
+On Windows, your sessions now come back by themselves after a restart, and Claude sessions can start
+child sessions through Herdr. Linux and macOS get the better `sessions --open`.
+
+- **Everything back at sign-in (Windows).** After a restart or a power cut, you sign in and your work is
+  there: Herdr's sessions in their terminals, and your plain Claude sessions of every project in one
+  Windows Terminal window, a tab each. A turn that was cut off goes on by itself, once. `setup` asks if
+  you want it, and Enter means yes. Turn it off with `cc-smart-dev-kit signin off`, pass over one
+  sign-in with `signin skip`, and see what came back with `signin status`.
+- **Herdr sessions work on native Windows.** `cc-smart-dev-kit herdr start` starts child sessions there,
+  their reports reach the lead, and a session that the PC or Herdr's core stopped comes back in its
+  own terminal and goes on. The kit needs hc 0.1.23 or newer for this, a PowerShell terminal, and a
+  core that does not run as administrator; `doctor` says when one is missing. A remote Windows machine
+  (`--on`) is still refused.
+- **`sessions --open` knows which sessions were open.** The kit now keeps a small private record of each
+  session in a plain terminal and how it ended. One you left with `/exit`, or whose window you closed
+  with the X on Windows, stays closed; one that a shutdown, a power cut or a crash ended comes back, with
+  its permission mode and its model path. Before, the kit guessed from file times. Sessions that started
+  before this version are still guessed.
+- **Who holds what, on Windows.** Task claims, locks and worktree locks now check a process's start time
+  there, as on Linux. A number that Windows gave to another program no longer counts as your old
+  session.
+- **"Access is denied" while saving a file.** On Windows a virus scanner can hold a file for a moment.
+  The kit now tries such a save again for up to 0.6 seconds, and fails with the real error after that.
+- **Not proved yet:** a real restart, a held power button and a shutdown overnight. The steps to try them
+  are in `docs/windows-setup.md` § The owner's checklist, step 6.
+- **What to run:** on Windows, `cc-smart-dev-kit setup` in your own terminal, and answer its question
+  about sign-in. Then restart Claude Code, in Herdr terminals too, so each session gets its record. On a
+  machine that uses the gateway, `cc-smart-dev-kit gateway setup`: the router's code changed (how it
+  saves its files), so it asks before it restarts the router. Elsewhere, nothing.
+
 ## 7.3.0
 
 Claude now spends fewer CI runs by design. These are instructions, not a hook: nothing blocks a push.

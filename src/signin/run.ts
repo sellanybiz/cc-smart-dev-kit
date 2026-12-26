@@ -4,7 +4,7 @@
  * each in its own tab. It asks nothing and types into no terminal. Every step is bounded, and
  * every session it leaves is named with why.
  */
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, rmSync } from "node:fs";
 import { join, win32 } from "node:path";
 import { COMMAND } from "../build-info/names";
 import type { CliPaths } from "../cli/paths";
@@ -366,6 +366,17 @@ function owedOf(
   return "why" in route ? { record, why: route.why } : { record, ...place, route };
 }
 
+/** Removes the settings file of every session that has no open record any more. */
+function dropOldSettings(stateDir: string): void {
+  const folder = signinFiles(stateDir).settings;
+  if (!existsSync(folder)) return;
+  for (const name of readdirSync(folder)) {
+    if (readOpenRecord(stateDir, name.replace(/\.json$/, "")) === null) {
+      rmSync(join(folder, name), { force: true });
+    }
+  }
+}
+
 /** The words of one tab's `claude`, with its settings written to a file of the session's own. */
 function claudeWords(
   paths: CliPaths,
@@ -532,6 +543,7 @@ async function openPlainSessions(
 async function run(paths: CliPaths, deps: RunDeps, options: RunOptions): Promise<boolean> {
   const { say, dryRun } = options;
   const env = signinEnv(deps.env);
+  if (!dryRun) dropOldSettings(paths.stateDir);
   const facts = { ...deps.processes, platform: deps.platform };
   const { records, damaged } = listOpenRecords(paths.stateDir);
   for (const file of damaged) {
