@@ -72,7 +72,11 @@ export function lockWrittenAt(worktree: string): number | null {
 /** A file's time and a process's start come from one clock, read at slightly different grain. */
 const CLOCK_SLACK_MS = 2_000;
 
-/** `ms` since 1970 as a FILETIME, the form of a Windows start time: 100 ns since 1601. */
+/**
+ * `ms` since 1970 as a FILETIME, the form of a Windows start time: 100 ns since 1601. Similar to
+ * `src/sessions/open-records.ts:filetimeMs`, the other direction; not shared yet: that one is
+ * private to the saved sessions (code-structure § 5).
+ */
 function fileTime(ms: number): bigint {
   return (BigInt(Math.round(ms)) + 11_644_473_600_000n) * 10_000n;
 }

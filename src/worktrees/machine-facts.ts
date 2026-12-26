@@ -468,7 +468,11 @@ export function dockerMounts(call: DockerCall = docker): "unknown" | ContainerMo
  */
 const LIST_PROGRAMS = listScript("ExecutablePath");
 
-/** The same lines with each program's whole command line in place of its file. */
+/**
+ * The same lines with each program's whole command line in place of its file. Similar to
+ * `src/browser/legacy.ts:WINDOWS_LIST`; not shared yet: that one prints no parent pid
+ * (code-structure § 5).
+ */
 const LIST_COMMAND_LINES = listScript("CommandLine");
 
 function listScript(property: "CommandLine" | "ExecutablePath"): string {
