@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "../testing/temp";
-import { atomicWrite } from "./write";
+import { atomicWrite, retryByTimer } from "./write";
 
 /** A rename that is refused with `code` for its first `times` calls, then works. */
 function refusing(times: number, code: string) {
@@ -83,5 +83,56 @@ describe("atomicWrite's rename on Windows", () => {
     ).toThrow("EPERM");
     expect(refused.calls()).toBe(1);
     expect(readdirSync(dir)).toEqual(["record"]);
+  });
+});
+
+describe("a write for a process that serves requests", () => {
+  test("with no retry, a held target fails at the first try", () => {
+    const { file } = folder();
+    const held = refusing(1, "EPERM");
+    expect(() =>
+      atomicWrite(file, "new", 0o600, undefined, {
+        platform: "win32",
+        rename: held.rename,
+        retry: false,
+      }),
+    ).toThrow("EPERM");
+    expect(held.calls()).toBe(1);
+  });
+
+  /** A write that is refused with `code` for its first `times` calls. */
+  function writing(times: number, code: string) {
+    let calls = 0;
+    const write = () => {
+      calls += 1;
+      if (calls <= times) throw Object.assign(new Error(`${code}: held`), { code });
+    };
+    return { write, calls: () => calls };
+  }
+  const settled = (write: () => void, platform: NodeJS.Platform) =>
+    new Promise<{ error: unknown } | undefined>((done) => retryByTimer(write, done, platform));
+
+  test("tries again by a timer, so other work runs between the tries", async () => {
+    const held = writing(2, "EBUSY");
+    let between = 0;
+    setTimeout(() => {
+      between = held.calls();
+    }, 0);
+    const done = settled(held.write, "win32");
+    // The first try is made at once, and nothing sleeps after it.
+    expect(held.calls()).toBe(1);
+    expect(await done).toBeUndefined();
+    expect(held.calls()).toBe(3);
+    expect(between).toBe(1);
+  });
+
+  test.each([
+    ["a target that stays held", "EPERM", "win32", 7],
+    ["another error", "ENOSPC", "win32", 1],
+    ["a system that holds no file open against a rename", "EPERM", "linux", 1],
+  ] as const)("gives the error: %s", async (_name, code, platform, tries) => {
+    const held = writing(Number.POSITIVE_INFINITY, code);
+    expect(String((await settled(held.write, platform))?.error)).toContain(code);
+    expect(held.calls()).toBe(tries);
   });
 });

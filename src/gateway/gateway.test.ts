@@ -56,6 +56,7 @@ import {
   sseScanner,
   toolSearchForBackend,
   type UpstreamInit,
+  writeStateFile,
 } from "./router";
 import type { CheckDay } from "./safety-checks";
 import {
@@ -271,6 +272,9 @@ function router(
     states?: string[];
     /** The safety-check file's texts, in the order the router wrote them. */
     checks?: string[];
+    /** Tests only: the state file's writer itself, and the system it writes on. */
+    saveState?: (text: string) => void;
+    platform?: NodeJS.Platform;
   } = {},
 ) {
   const upstream = fakeFetch(replies);
@@ -298,9 +302,12 @@ function router(
     saveSafetyChecks: (text) => {
       options.checks?.push(text);
     },
-    saveState: (text) => {
-      options.states?.push(text);
-    },
+    saveState:
+      options.saveState ??
+      ((text) => {
+        options.states?.push(text);
+      }),
+    ...(options.platform === undefined ? {} : { platform: options.platform }),
     ...(options.shutdown === undefined ? {} : { shutdown: options.shutdown }),
     ...(options.sleep === undefined ? {} : { sleep: options.sleep }),
   });
@@ -8385,5 +8392,61 @@ describe("profiles: the /p/<profile> path (D29)", () => {
         "change it: cc-smart-dev-kit gateway profile shared slot worker <targets> (a chain of its own for this profile), or cc-smart-dev-kit gateway slot worker <targets> (the machine's chain, which this profile uses)",
       ),
     ).toBe(true);
+  });
+});
+
+describe("a state file Windows holds open", () => {
+  const ok = () => new Response("{}", { status: 200 });
+  const refused = () => Object.assign(new Error("EPERM: rename"), { code: "EPERM" });
+  const request = () =>
+    clientRequest({ body: JSON.stringify(message("claude-sonnet-5-5")) });
+
+  it("is written again by a timer, with no failure line", async () => {
+    let tries = 0;
+    const states: string[] = [];
+    const { handle, logs } = router([ok], {
+      platform: "win32",
+      saveState: (text) => {
+        tries += 1;
+        if (tries <= 2) throw refused();
+        states.push(text);
+      },
+    });
+    await handle(request());
+    expect(tries).toBe(3);
+    expect(states).toHaveLength(1);
+    expect(logs.join("\n")).not.toContain("cannot write");
+  });
+
+  it("is given up after its tries, with one line in the log", async () => {
+    let tries = 0;
+    const { handle, logs } = router([ok], {
+      platform: "win32",
+      saveState: () => {
+        tries += 1;
+        throw refused();
+      },
+    });
+    await handle(request());
+    expect(tries).toBe(7);
+    expect(logs.filter((line) => line.includes("cannot write"))).toEqual([
+      "ERROR cannot write the seen Claude ids: EPERM: rename",
+    ]);
+  });
+
+  // The served router relays every session on one thread: its own write never sleeps there.
+  it("the served router's write tries once and hands the error to its writer", () => {
+    let calls = 0;
+    const file = join(tempDir("router-state"), "state.json");
+    expect(() =>
+      writeStateFile(file, "{}", {
+        platform: "win32",
+        rename: () => {
+          calls += 1;
+          throw refused();
+        },
+      }),
+    ).toThrow("EPERM");
+    expect(calls).toBe(1);
   });
 });

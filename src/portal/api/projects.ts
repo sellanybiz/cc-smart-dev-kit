@@ -9,7 +9,7 @@ import { type CcSmartDevKitConfig, loadCcSmartDevKitConfig } from "../../project
 import { CONFIG_PATH, locateCheckoutAsync } from "../../project/resolve";
 import { sessionWorkFolderTimes } from "../../sessions/command";
 import { withLock } from "../../setup/lock";
-import { atomicWrite } from "../../setup/write";
+import { atomicWrite, type RenameFacts, retryByTimer } from "../../setup/write";
 import { checkoutOfAsync } from "../../update/retired-repos";
 import {
   type MergeVerdict as CheckVerdict,
@@ -141,12 +141,22 @@ export function readAddedProjects(paths: CliPaths): string[] {
   return roots.filter((one): one is string => typeof one === "string" && one.trim() !== "");
 }
 
-/** Writes the added roots whole, atomically, under the state folder's own rules (0600). */
-function writeAddedProjects(paths: CliPaths, roots: string[]): void {
+/**
+ * Writes the added roots whole, atomically, under the state folder's own rules (0600). The
+ * portal's server makes this write on its one thread, so a held file is tried again by a timer.
+ */
+function writeAddedProjects(paths: CliPaths, roots: string[], facts?: RenameFacts): Promise<void> {
   const file = paths.portalProjectsFile;
   mkdirSync(dirname(file), { mode: 0o700, recursive: true });
   const value: AddedProjects = { roots, version: ADDED_VERSION };
-  atomicWrite(file, `${JSON.stringify(value, null, 2)}\n`, 0o600);
+  const text = `${JSON.stringify(value, null, 2)}\n`;
+  return new Promise((resolve, reject) => {
+    retryByTimer(
+      () => atomicWrite(file, text, 0o600, undefined, { ...facts, retry: false }),
+      (failed) => (failed === undefined ? resolve() : reject(failed.error)),
+      facts?.platform,
+    );
+  });
 }
 
 /**
@@ -156,14 +166,15 @@ function writeAddedProjects(paths: CliPaths, roots: string[]): void {
 export async function addProjectRoot(
   paths: CliPaths,
   root: string,
+  facts?: RenameFacts,
 ): Promise<{ added: boolean; roots: string[] }> {
   const result = await withLock(
     paths.stateDir,
-    () => {
+    async () => {
       const roots = readAddedProjects(paths);
       if (roots.includes(root)) return { added: false, roots };
       const next = [...roots, root];
-      writeAddedProjects(paths, next);
+      await writeAddedProjects(paths, next, facts);
       return { added: true, roots: next };
     },
     { waitMs: 10_000 },

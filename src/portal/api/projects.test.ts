@@ -14,6 +14,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -384,6 +385,28 @@ describe("the projects list (B8)", () => {
       },
     ]);
   });
+});
+
+test("adding a project the list file is held open for tries again by a timer", async () => {
+  const paths = cliPaths({ HOME: tempDir("projects-held") });
+  let calls = 0;
+  let between = 0;
+  setTimeout(() => {
+    between = calls;
+  }, 0);
+  const added = await addProjectRoot(paths, "/work/my-app", {
+    platform: "win32",
+    rename: (from, to) => {
+      calls += 1;
+      if (calls <= 2) throw Object.assign(new Error("EBUSY: rename"), { code: "EBUSY" });
+      renameSync(from, to);
+    },
+  });
+  expect(added).toEqual({ added: true, roots: ["/work/my-app"] });
+  expect(readAddedProjects(paths)).toEqual(["/work/my-app"]);
+  expect(calls).toBe(3);
+  // The server went on with other work before the second try.
+  expect(between).toBe(1);
 });
 
 describe("the projects list is kept briefly (B8)", () => {
