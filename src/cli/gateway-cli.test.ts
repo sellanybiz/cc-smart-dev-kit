@@ -229,6 +229,11 @@ function machine(
       task.state = "Ready";
       return { exitCode: 0, output: "" };
     }
+    // Which processes run a task's program: none is left once the task has stopped.
+    if (script.includes("Get-CimInstance Win32_Process")) {
+      taskCalls.push("processes");
+      return { exitCode: 0, output: "" };
+    }
     taskCalls.push(`unknown: ${script}`);
     return { exitCode: 0, output: "" };
   };
@@ -3343,13 +3348,15 @@ describe("cc-smart-dev-kit gateway on Windows: the router as a Scheduled Task", 
       ].join("\n"),
     );
     expect(readFileSync(m.paths.copy).equals(readFileSync(BUILT_ROUTER))).toBe(true);
-    // The definition runs the copy, at logon, as this person, without elevation.
+    // The definition runs the copy with no window, at logon, as this person, without elevation.
     const definition = readFileSync(m.taskPath, "utf8");
     expect(definition).toContain("<UserId>MACHINE\\user</UserId>");
     expect(definition).toContain("<LogonType>InteractiveToken</LogonType>");
     expect(definition).toContain("<RunLevel>LeastPrivilege</RunLevel>");
-    expect(definition).toContain(`<Arguments>--no-env-file "${m.paths.copy}"</Arguments>`);
-    expect(definition).toContain(`<Command>${process.execPath}</Command>`);
+    expect(definition).toContain(
+      `<Arguments>--headless "${process.execPath}" --no-env-file "${m.paths.copy}"</Arguments>`,
+    );
+    expect(definition).toMatch(/<Command>[^<]*\\System32\\conhost\.exe<\/Command>/);
     // The read-only pass asks the task twice, the writing pass twice, then registers and starts.
     expect(m.taskCalls).toEqual(["query", "query", "query", "query", "register", "start"]);
     expect(m.task.registered).toBe(true);
@@ -3392,7 +3399,8 @@ describe("cc-smart-dev-kit gateway on Windows: the router as a Scheduled Task", 
     expect(existsSync(m.paths.copy)).toBe(false);
     expect(existsSync(m.paths.config)).toBe(true);
     expect(m.task.registered).toBe(false);
-    expect(m.taskCalls.slice(-3)).toEqual(["query", "stop", "unregister"]);
+    // The router's task, then a program it left; last, whether OmniRoute has a task (it has none).
+    expect(m.taskCalls.slice(-5)).toEqual(["query", "stop", "unregister", "processes", "query"]);
   });
 
   test("doctor: the task's state, its definition, and the router's answer", async () => {
