@@ -61,12 +61,10 @@ import {
   routerLacksMessagePaths,
 } from "../gateway/health";
 import { scopeOfStateKey } from "../gateway/limit-state";
-import { urlMeaning } from "../gateway/project-state";
-import { routerBaseUrl } from "../gateway/settings";
 import { tierNote } from "../models/tier-view";
 import { addContext, type HookInput, type HookResult, SILENT, stringField } from "./io";
 import type { Env } from "./run";
-import { sessionGatewayOf } from "./session-facts";
+import { type SessionGateway, sessionGatewayOf } from "./session-facts";
 import { isSessionId, namesDir } from "./session-name";
 
 /** How long a start waits for the router's health page: a start must stay quick. */
@@ -89,8 +87,7 @@ export function tierViewMark(env: Env, sessionId: string): string {
  * The note for this session's own gateway view. A session on a gateway address whose
  * `gateway.json` exists but cannot be used has a view nobody can prove: the plain note says so.
  */
-export function currentNote(paths: CliPaths, env: Env): string {
-  const gateway = sessionGatewayOf(paths, env);
+export function currentNote(paths: CliPaths, gateway: SessionGateway, env: Env): string {
   if (gateway.gatewayOn && gateway.config === null && existsSync(paths.gatewayConfigFile)) {
     return tierNoteUnknown();
   }
@@ -101,8 +98,7 @@ export function currentNote(paths: CliPaths, env: Env): string {
  * The line for this session's gateway scope while auto mode's safety checks fail, or null: no
  * record, a session off the gateway, or a record that went stale (`currentChecksDown`).
  */
-export function checksNote(paths: CliPaths, env: Env, nowMs: number): null | string {
-  const gateway = sessionGatewayOf(paths, env);
+export function checksNote(paths: CliPaths, gateway: SessionGateway, nowMs: number): null | string {
   if (!gateway.gatewayOn) return null;
   const found = checksDownNow(paths.gatewayStateFile, nowMs).find(
     ([key]) => scopeOfStateKey(key).profile === gateway.profile,
@@ -115,14 +111,10 @@ export function checksNote(paths: CliPaths, env: Env, nowMs: number): null | str
  * paths, or null. A router that does not answer says nothing here: `doctor` does.
  */
 async function olderRouterNote(
-  paths: CliPaths,
-  env: Env,
+  port: null | number,
   fetchImpl: HealthFetch,
 ): Promise<null | string> {
-  const port = sessionGatewayOf(paths, env).config?.port;
-  if (port === undefined) return null;
-  const meaning = urlMeaning(env.ANTHROPIC_BASE_URL ?? null, routerBaseUrl(port));
-  if (meaning.state !== "on") return null;
+  if (port === null) return null;
   const known = await routerFeature(port, "message-paths", fetchImpl);
   return "has" in known && !known.has
     ? `${routerLacksMessagePaths(port)}. Tell the person once: run \`${COMMAND} gateway setup\`.`
@@ -163,13 +155,14 @@ export async function tierView(
   if (event !== "SessionStart" && event !== "UserPromptSubmit") return SILENT;
   const sessionId = input.session_id;
   const mark = isSessionId(sessionId) ? tierViewMark(env, sessionId) : null;
-  const checks = checksNote(paths, env, nowMs);
-  const note =
-    checks === null ? currentNote(paths, env) : [currentNote(paths, env), checks].join("\n\n");
+  const gateway = sessionGatewayOf(paths, env);
+  const checks = checksNote(paths, gateway, nowMs);
+  const tiers = currentNote(paths, gateway, env);
+  const note = checks === null ? tiers : `${tiers}\n\n${checks}`;
   if (event === "SessionStart") {
     // A new context every time: said whatever the mark holds, and kept for the prompts after it.
     if (mark !== null) keep(mark, note);
-    const older = await olderRouterNote(paths, env, fetchImpl);
+    const older = await olderRouterNote(gateway.ownRouterPort, fetchImpl);
     return addContext(event, older === null ? note : `${note}\n\n${older}`);
   }
   if (mark === null || !isSessionId(sessionId)) return SILENT;
