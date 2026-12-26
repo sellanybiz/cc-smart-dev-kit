@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { findGitBash } from "../cli/git-bash";
+import { testGitBash } from "../testing/fake-program";
 import { slashPath, tempDir } from "../testing/temp";
 import {
   cmdBakedBunPath,
@@ -382,11 +382,7 @@ describe.skipIf(process.platform !== "win32")("the .cmd that runs restore", () =
     [
       "Git Bash",
       (path, _root, word) => {
-        const bash = findGitBash(process.env, {
-          exists: existsSync,
-          which: (command) => Bun.which(command),
-        }).path;
-        return [bash ?? "bash.exe", "-c", `'${slashPath(path)}' ${word}`];
+        return [testGitBash(), "-c", `'${slashPath(path)}' ${word}`];
       },
     ],
   ];

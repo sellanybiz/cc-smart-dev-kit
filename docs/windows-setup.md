@@ -121,6 +121,8 @@ Every test whether one path is inside another goes through one function, `isInsi
 on Windows only. A `${folder}/` prefix test never matches a Windows path, which is what kept the
 instructions' copy "not installed" there (doctor failed, and a restore left the copy's empty
 folders). The tests give it `path.win32` paths, so a Linux run checks the Windows case too.
+`withSlashes` in the same file writes a path with `/` for text a person or a shell reads: on Windows
+only, since elsewhere `\` is a letter of a name.
 
 **A path Claude Code reads is written with `/`.** The `@` import in `~/.claude/CLAUDE.md` is
 `@~/.claude/cc-smart-dev-kit/instructions/core.md` on Windows too (`claudeImportPath`): Claude

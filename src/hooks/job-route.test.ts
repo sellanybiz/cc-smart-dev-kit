@@ -5,22 +5,15 @@
  * ever ignores that, a denial naming the command.
  */
 import { describe, expect, it, setDefaultTimeout } from "bun:test";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { findGitBash, GIT_BASH_INSTALLS } from "../cli/git-bash";
+import { GIT_BASH_INSTALLS } from "../cli/git-bash";
 import { cliPaths } from "../cli/paths";
 import { classifyHeavyCommand, runWeight, type WeightSource } from "../jobs/classify";
 import { HOOK_NAMES } from "../jobs/git-hooks";
 import { mergeKinds } from "../jobs/kinds";
 import { OWNED_FOLDER_MARK } from "../setup/managed-folder";
+import { testGitBash } from "../testing/fake-program";
 import {
   type GitHookWorld,
   gitHookWorld,
@@ -389,10 +382,7 @@ describe("a heavy command piped into read-only filters", () => {
   // gives that pipeline: the last filter's, or the heavy command's under `pipefail`. Run for
   // real: a fake launcher that runs what follows `--`, and a fake `tsc` that fails with 2.
   it("the exit code: the same as the line as written, with and without pipefail", () => {
-    const bash =
-      process.platform === "win32"
-        ? findGitBash(process.env, { exists: existsSync, which: (name) => Bun.which(name) }).path
-        : Bun.which("bash");
+    const bash = process.platform === "win32" ? testGitBash() : Bun.which("bash");
     expect(bash).not.toBeNull();
     const home = tempDir("route-exit");
     const bin = join(home, ".local", "bin");
@@ -779,10 +769,7 @@ describe("a routed call gets the Bash tool's longest timeout", () => {
 // ---------------------------------------------------------------------------------------
 
 /** Git Bash on Windows, where a bare `bash` can be another one; else the PATH's. */
-const BASH =
-  process.platform === "win32"
-    ? (findGitBash(process.env, { exists: existsSync, which: Bun.which }).path ?? "bash")
-    : "bash";
+const BASH = process.platform === "win32" ? testGitBash() : "bash";
 
 /** A hook that runs the tests: heavy. */
 const HEAVY_HOOK = "#!/bin/sh\nbun test\n";

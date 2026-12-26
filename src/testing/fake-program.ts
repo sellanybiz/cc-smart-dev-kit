@@ -18,7 +18,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { findGitBash } from "../cli/git-bash";
+import { gitBash } from "../cli/git-bash";
 import { shellQuote } from "../shell/quote";
 
 /** How the launcher hands the script its arguments: quoted words for `set --`. */
@@ -37,18 +37,22 @@ const LAUNCHER_SOURCES = [
   ),
 ];
 
+const NEEDS_GIT_FOR_WINDOWS = "the tests need Git for Windows: its sh runs the fake programs";
+
+/** This Windows' Git Bash, for a test that starts it: it throws where there is none. */
+export function testGitBash(): string {
+  const path = gitBash();
+  if (path === null) throw new Error(NEEDS_GIT_FOR_WINDOWS);
+  return path;
+}
+
 /** Git for Windows' `usr\bin`: its `sh`, and the basics a script calls (`cat`, `cp`, `sleep`). */
 function gitUsrBin(): string {
-  const { path } = findGitBash(process.env, {
-    exists: existsSync,
-    which: (command) => Bun.which(command),
-  });
-  if (path !== null) {
-    for (const folder of [join(dirname(path), "..", "usr", "bin"), dirname(path)]) {
-      if (existsSync(join(folder, "sh.exe"))) return folder;
-    }
+  const path = testGitBash();
+  for (const folder of [join(dirname(path), "..", "usr", "bin"), dirname(path)]) {
+    if (existsSync(join(folder, "sh.exe"))) return folder;
   }
-  throw new Error("the tests need Git for Windows: its sh runs the fake programs");
+  throw new Error(NEEDS_GIT_FOR_WINDOWS);
 }
 
 /**

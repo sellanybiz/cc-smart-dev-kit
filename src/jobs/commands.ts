@@ -3,6 +3,7 @@ import { readdirSync } from "node:fs";
 import { hostname } from "node:os";
 import type { ZodNumber } from "zod";
 import { COMMAND } from "../build-info";
+import { gitBash } from "../cli/git-bash";
 import type { CliPaths } from "../cli/paths";
 import { messageOf } from "../error-message";
 import { resolveProject } from "../project/resolve";
@@ -33,7 +34,7 @@ import { type JobDeps, nestingOf, runJob } from "./run";
 import { type JobContext, openStores, readJobs, statusLines } from "./status";
 import { stdoutMayBePiped } from "./stdout-pipe";
 import { diskWeightSource } from "./weight-source";
-import { gitBash, isInsideWindowsJob } from "./windows";
+import { isInsideWindowsJob } from "./windows";
 
 export type { JobContext } from "./status";
 

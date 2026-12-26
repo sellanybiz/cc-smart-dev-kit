@@ -12,10 +12,10 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { refusedProgram, startTicks } from "../machine/windows-process";
 import { holderIsGone, processStartTime, WINDOWS_START_PREFIX } from "../setup/lock";
+import { testGitBash } from "../testing/fake-program";
 import { slashPath, tempDir } from "../testing/temp";
 import {
   endJobTree,
-  gitBash,
   isInsideWindowsJob,
   leaseHolder,
   processIsGone,
@@ -410,7 +410,7 @@ console.log(\`\${await ask({})} \${await ask({ msysList: () => null })}\`);
     );
     const launcher = `${folder}/launcher`;
     writeFileSync(launcher, `#!/bin/sh\nexec '${slashPath(process.execPath)}' '${leaf}'\n`);
-    return printed([gitBash() ?? "bash", "-c", `'${launcher}'; true`]);
+    return printed([testGitBash(), "-c", `'${launcher}'; true`]);
   }
 
   test("a job inside this one is found through a forked shell, which Windows alone loses", async () => {
