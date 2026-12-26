@@ -120,6 +120,18 @@ describe("the commands on a task", () => {
     expect(scripts()[0]).toStartWith("$n='example-task';$t=Get-ScheduledTask -TaskName $n ");
   });
 
+  test("facts hold when the task last ran; a task that never ran has none", () => {
+    const ranAt = (ran: string) =>
+      windowsTaskFacts(powershell(`registered=true\nstate=Ready\nran=${ran}\n`).runner, "t")
+        .lastRunAt;
+    expect(ranAt("2026-12-26T09:00:00.0000000Z")).toBe(Date.UTC(2026, 11, 26, 9));
+    // Task Scheduler's date for a task that never ran, in two time zones, and the zero date.
+    expect(ranAt("1999-11-29T19:00:00.0000000Z")).toBeUndefined();
+    expect(ranAt("1999-11-30T08:00:00.0000000Z")).toBeUndefined();
+    expect(ranAt("0001-01-01T00:00:00.0000000")).toBeUndefined();
+    expect(ranAt("")).toBeUndefined();
+  });
+
   test("Windows says who this is; no answer is an error", () => {
     expect(currentAccount(powershell("MACHINE\\me\r\n").runner)).toBe("MACHINE\\me");
     for (const { runner } of [powershell("", 0), powershell("denied", 1)]) {

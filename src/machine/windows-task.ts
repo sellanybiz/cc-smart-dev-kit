@@ -44,8 +44,13 @@ export interface TaskFacts {
   state: string;
   /** The last run's result code (0: it ran and exited 0), or null when there is none. */
   lastResult: null | number;
+  /** When Task Scheduler last started the task, in milliseconds; left out when it never did. */
+  lastRunAt?: number;
   action: null | TaskAction;
 }
+
+/** Task Scheduler gives a task that never ran a date in 1999, or the zero date. */
+const NEVER_RAN_BEFORE = Date.UTC(2000, 0, 1);
 
 /** When Task Scheduler starts the task by itself: at the person's logon. */
 export type TaskTrigger = { kind: "logon" };
@@ -172,9 +177,11 @@ function queryScript(name: string): string {
   return [
     `$n=${powershellLiteral(name)}`,
     "$t=Get-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue",
-    `if($null -eq $t){'registered=false'}else{$a=@($t.Actions)[0];'registered=true'`,
+    `if($null -eq $t){'registered=false'}else{$a=@($t.Actions)[0];$i=Get-ScheduledTaskInfo -TaskName $n;'registered=true'`,
     `'state='+$t.State`,
-    `'last='+(Get-ScheduledTaskInfo -TaskName $n).LastTaskResult`,
+    `'last='+$i.LastTaskResult`,
+    // UTC in the round-trip form, the same in every language of Windows.
+    `'ran='+$(if($i.LastRunTime){$i.LastRunTime.ToUniversalTime().ToString('o')})`,
     `'execute='+$a.Execute`,
     `'arguments='+$a.Arguments`,
     `'working='+$a.WorkingDirectory}`,
@@ -198,6 +205,7 @@ export function parseTaskFacts(output: string): TaskFacts {
   const last = fieldOf(lines, "last");
   const lastResult = last !== null && /^-?\d+$/.test(last) ? Number(last) : null;
   const execute = fieldOf(lines, "execute");
+  const ran = Date.parse(fieldOf(lines, "ran") ?? "");
   return {
     action:
       execute === null
@@ -208,6 +216,7 @@ export function parseTaskFacts(output: string): TaskFacts {
             workingDirectory: fieldOf(lines, "working") ?? "",
           },
     lastResult,
+    ...(ran >= NEVER_RAN_BEFORE ? { lastRunAt: ran } : {}),
     registered: true,
     state,
   };

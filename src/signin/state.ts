@@ -85,6 +85,10 @@ export function readLastRun(stateDir: string): LastRun | "damaged" | null {
   return { at, lines };
 }
 
+/** What `status` and `doctor` say when there is no record of a run, or it does not read. */
+export const NO_RUN_YET = "No sign-in run yet.";
+export const DAMAGED_RUN = "The record of the last run is damaged.";
+
 /** When a run was, as `status` and `doctor` print it. */
 export function lastRunDate(at: number): string {
   return new Date(at).toLocaleString("en-GB");

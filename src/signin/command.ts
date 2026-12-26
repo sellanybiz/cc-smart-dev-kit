@@ -13,7 +13,14 @@ import type { Runner } from "../gateway/service";
 import { hcRunnerWith } from "../herdr/hc";
 import { startDetached } from "../hooks/detached";
 import { type RunDeps, signinRun } from "./run";
-import { askToSkip, lastRunDate, readLastRun, skipAsked } from "./state";
+import {
+  askToSkip,
+  DAMAGED_RUN,
+  lastRunDate,
+  NO_RUN_YET,
+  readLastRun,
+  skipAsked,
+} from "./state";
 import {
   registerSigninTask,
   removeSigninTask,
@@ -66,15 +73,14 @@ function status(paths: CliPaths, deps: SigninDeps, out: Out): number {
   let code = 0;
   try {
     const facts = signinTaskFacts(deps.runner);
-    if (!facts.registered) {
-      out.line("info", `Signin is off. Turn it on with: ${COMMAND} signin on`);
+    const problem = taskProblem(paths, deps.env, facts);
+    if (problem !== null) {
+      const head = facts.registered ? "Signin is on, but" : "Signin is off:";
+      out.line("warn", `${head} ${problem.text}.`, { fix: problem.fix });
+    } else if (facts.registered) {
+      out.line("ok", `Signin is on: task ${SIGNIN_TASK_NAME}, ${facts.state}.`);
     } else {
-      const problem = taskProblem(paths, deps.env, facts);
-      if (problem === null) {
-        out.line("ok", `Signin is on: task ${SIGNIN_TASK_NAME}, ${facts.state}.`);
-      } else {
-        out.line("warn", `Signin is on, but ${problem.text}.`, { fix: problem.fix });
-      }
+      out.line("info", `Signin is off. Turn it on with: ${COMMAND} signin on`);
     }
   } catch (error) {
     out.line("fail", messageOf(error), { fix: `${COMMAND} signin status` });
@@ -82,8 +88,8 @@ function status(paths: CliPaths, deps: SigninDeps, out: Out): number {
   }
   if (skipAsked(paths.stateDir)) out.line("info", "The next run is passed over.");
   const last = readLastRun(paths.stateDir);
-  if (last === null) out.line("info", "No sign-in run yet.");
-  else if (last === "damaged") out.line("warn", "The record of the last run is damaged.");
+  if (last === null) out.line("info", NO_RUN_YET);
+  else if (last === "damaged") out.line("warn", DAMAGED_RUN);
   else {
     out.blank();
     out.say(`Last run, ${lastRunDate(last.at)}:`);

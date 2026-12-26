@@ -6,7 +6,7 @@ import { COMMAND } from "../build-info/names";
 import { type Check, notChecked } from "../cli/check";
 import type { CliPaths } from "../cli/paths";
 import type { Runner } from "../gateway/service";
-import { lastRunDate, readAnswer, readLastRun } from "./state";
+import { DAMAGED_RUN, lastRunDate, NO_RUN_YET, readLastRun } from "./state";
 import { signinTaskFacts, taskProblem } from "./task";
 
 export interface SigninDoctorDeps {
@@ -22,27 +22,21 @@ export function signinChecks(
 ): Check[] {
   if (deps.platform !== "win32") return [];
   try {
-    const on = `${COMMAND} signin on`;
     const facts = signinTaskFacts(deps.runner);
-    if (!facts.registered) {
-      const off = "Sign-in: off, so your sessions do not come back by themselves.";
-      return readAnswer(paths.stateDir) === "yes"
-        ? [{ ok: true, warn: true, text: `${off} It was on, and its task is gone.`, fix: on }]
-        : [{ ok: true, info: true, text: off, fix: on }];
-    }
     const problem = taskProblem(paths, env, facts);
+    const off = "Sign-in: off, so your sessions do not come back by themselves";
     if (problem !== null) {
-      return [
-        { ok: true, warn: true, text: `Sign-in: on, but ${problem.text}.`, fix: problem.fix },
-      ];
+      const head = facts.registered ? "Sign-in: on, but" : `${off}:`;
+      return [{ ok: true, warn: true, text: `${head} ${problem.text}.`, fix: problem.fix }];
+    }
+    if (!facts.registered) {
+      return [{ ok: true, info: true, text: `${off}.`, fix: `${COMMAND} signin on` }];
     }
     const last = readLastRun(paths.stateDir);
-    if (last === null) return [{ ok: true, text: "Sign-in: on. It has not run yet." }];
+    if (last === null) return [{ ok: true, text: `Sign-in: on. ${NO_RUN_YET}` }];
     const see = `${COMMAND} signin status`;
     if (last === "damaged") {
-      return [
-        { ok: true, warn: true, text: "Sign-in: on. The last run's record is damaged.", fix: see },
-      ];
+      return [{ ok: true, warn: true, text: `Sign-in: on. ${DAMAGED_RUN}`, fix: see }];
     }
     const date = lastRunDate(last.at);
     const warnings = last.lines.filter((line) => line.mark === "warn").length;

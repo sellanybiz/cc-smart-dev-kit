@@ -7,7 +7,7 @@
  * inherits it. No restart rule: Task Scheduler never restarts a program that exits with an error,
  * and a second run would open sessions again.
  */
-import { existsSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { win32 } from "node:path";
 import { COMMAND } from "../build-info/names";
 import { type CliPaths, tildify } from "../cli/paths";
@@ -27,7 +27,7 @@ import {
 } from "../machine/windows-task";
 import { LAUNCHER_CMD_NAME } from "../setup/launcher-cmd";
 import { atomicWrite } from "../setup/write";
-import { signinFiles, writeAnswer } from "./state";
+import { lastRunDate, readAnswer, signinFiles, writeAnswer } from "./state";
 
 export const SIGNIN_TASK_NAME = `${COMMAND}-signin`;
 
@@ -124,9 +124,25 @@ export function signinTaskFacts(runner: Runner): TaskFacts {
 /** The results that are no failure: it ended well, it is running, it has not run yet. */
 const NO_FAILURE: readonly number[] = [0, 0x41301, 0x41303];
 
+/** How long a run the task started gets to write its first line, before it counts as lost. */
+const RUN_RECORD_WAIT_MS = 5 * 60_000;
+
 /**
- * What is wrong with a registered task and the command that puts it right, or null. `status` and
- * `doctor` both ask it.
+ * Whether the task's last start left no line. `conhost` ends with 0 whatever the run did, so a
+ * run that never got going shows in no result. The log holds every run's lines, also of one that
+ * only found another at work.
+ */
+function runLeftNothing(paths: CliPaths, startedAt: number): boolean {
+  const written = statSync(signinFiles(paths.stateDir).log, { throwIfNoEntry: false })?.mtimeMs;
+  return (
+    Date.now() - startedAt > RUN_RECORD_WAIT_MS &&
+    (written === undefined || startedAt - written > RUN_RECORD_WAIT_MS)
+  );
+}
+
+/**
+ * What is wrong with the task and the command that puts it right, or null. `status` and `doctor`
+ * both ask it. With no task, the one problem is a yes that was kept.
  */
 export function taskProblem(
   paths: CliPaths,
@@ -134,6 +150,11 @@ export function taskProblem(
   facts: TaskFacts,
 ): { text: string; fix: string } | null {
   const on = `${COMMAND} signin on`;
+  if (!facts.registered) {
+    return readAnswer(paths.stateDir) === "yes"
+      ? { text: "its task is gone, though it was on", fix: on }
+      : null;
+  }
   if (facts.state === "Disabled") return { text: "its task is disabled", fix: on };
   const wanted = signinTaskAction({
     binDir: paths.binDir,
@@ -143,11 +164,18 @@ export function taskProblem(
   if (!actionMatches(facts, wanted)) {
     return { text: "its task does not run what this version writes", fix: on };
   }
-  const { lastResult } = facts;
-  if (lastResult === null || NO_FAILURE.includes(lastResult)) return null;
+  // `setup` writes the launcher again.
+  const setup = `${COMMAND} setup`;
+  const { lastResult, lastRunAt, state } = facts;
+  if (lastResult !== null && !NO_FAILURE.includes(lastResult)) {
+    return { text: `its last run failed (result 0x${(lastResult >>> 0).toString(16)})`, fix: setup };
+  }
+  if (lastRunAt === undefined || state === "Running" || !runLeftNothing(paths, lastRunAt)) {
+    return null;
+  }
   return {
-    text: `its last run failed (result 0x${(lastResult >>> 0).toString(16)})`,
-    fix: `${COMMAND} setup`,
+    text: `Windows started it at ${lastRunDate(lastRunAt)} and the run left no record`,
+    fix: setup,
   };
 }
 
