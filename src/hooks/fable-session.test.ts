@@ -162,6 +162,21 @@ describe("a session on the fable tier", () => {
     expect(told(await runHook(fableSessionHook, stop(null), env))).toBe(THE_LINE);
   });
 
+  it("a Stop that names its model (2.1.345) is judged by it, not by the transcript", async () => {
+    const env = hookEnv();
+    const input = { ...stop("claude-opus-5-5"), model: "claude-fable-5-1" };
+    expect(told(await runHook(fableSessionHook, input, env))).toBe(THE_LINE);
+  });
+
+  it("a Stop naming the Fable id the person put behind `opus` is the opus tier", async () => {
+    // Stop names the id, never the alias: `/model opus` must not get the Fable line at its stop.
+    const env = { ...hookEnv(), ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-fable-5-2" };
+    const input = { ...stop(null), model: "claude-fable-5-2[1m]" };
+    expect(await runHook(fableSessionHook, input, env)).toEqual({});
+    expect(existsSync(judgedMark(env, SESSION, "opus"))).toBe(true);
+    expect(existsSync(fableSessionMark(env, SESSION))).toBe(false);
+  });
+
   it("a session nobody watches (`claude -p`) is told nothing, and keeps no mark", async () => {
     const env = { ...hookEnv(), CLAUDE_CODE_SESSION_ATTENDED: "0" };
     expect(await runHook(fableSessionHook, start("claude-fable-5-1"), env)).toEqual({});

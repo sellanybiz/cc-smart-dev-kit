@@ -1747,6 +1747,60 @@ describe("auto mode: a heavy line is denied with the exact queue line, never rew
   });
 });
 
+describe("a Monitor call: heavy work is refused, never rewritten", () => {
+  /** A Monitor call's input as 2.1.358 sends it, in the default mode. */
+  const monitor = (repo: string, command: string) =>
+    jobRoute(
+      contextFor(repo, command, "Monitor", {
+        fields: { description: "watch it", timeout_ms: 300_000 },
+        mode: "default",
+      }),
+      {},
+    );
+  const decision = (answer: HookResult) => JSON.parse(answer.stdout ?? "{}").hookSpecificOutput;
+  const SEND_WITH_BASH =
+    "Send it with the Bash tool, not Monitor, with a timeout of 600000 ms (the Bash tool's longest): a Monitor ends at its deadline, and the job may wait for a free slot.";
+
+  it("a heavy command is denied with the queued line and the Bash tool; light work is not", () => {
+    const repo = repoWith({});
+    for (const command of [
+      "tail -f build.log | grep --line-buffered ERROR",
+      "bunx tsc --noEmit --watch",
+      `${LAUNCHER} job run --kind tsc -- bunx tsc --noEmit`,
+    ]) {
+      expect([command, monitor(repo, command)]).toEqual([command, {}]);
+    }
+    const socket = contextFor(repo, "", "Monitor");
+    socket.input.tool_input = { description: "a feed", ws: { url: "wss://example.com/feed" } };
+    expect(jobRoute(socket, {})).toEqual({});
+    const answer = decision(monitor(repo, "bunx tsc --noEmit"));
+    expect(answer.updatedInput).toBeUndefined();
+    expect(answer.permissionDecision).toBe("deny");
+    expect((answer.permissionDecisionReason as string).split("\n").slice(1)).toEqual([
+      "Run it through the queue instead:",
+      `${LAUNCHER} job run --kind tsc -- bunx tsc --noEmit`,
+      SEND_WITH_BASH,
+    ]);
+  });
+
+  it("a heavy run handed to a script file is told the same", () => {
+    const repo = repoWith({ "wrap.sh": 'exec "$@"\n' });
+    const answer = decision(monitor(repo, "bash wrap.sh bunx tsc --noEmit"));
+    expect(answer.permissionDecision).toBe("deny");
+    expect(answer.permissionDecisionReason).toEndWith(`\n${SEND_WITH_BASH}`);
+  });
+
+  it.skipIf(NATIVE_WINDOWS)("a git command with a heavy hook is denied with the prefix", () => {
+    const world = worldWithHooks({ "pre-push": HEAVY_HOOK });
+    const context = contextFor(world.repo, "git push origin x", "Monitor", {
+      env: { HOME: world.home },
+    });
+    const answer = decision(jobRoute(context, {}, () => true));
+    expect(answer.permissionDecision).toBe("deny");
+    expect(answer.permissionDecisionReason).toContain(`\n${prefixOf(world)} git push origin x\n`);
+  });
+});
+
 // ---------------------------------------------------------------------------------------
 // A heavy run handed to a script file (`bash scripts/ci/peak.sh bun run lint:typed`). The
 // classifier reads the words a script file is given as the command they form when the script
