@@ -14,7 +14,8 @@
  * own background shell. So the hook keeps only the tasks the ending agent itself started: the
  * ids its own transcript (`agent_transcript_path`) names in a **tool result of its own tool
  * call**: a Bash or PowerShell result says the command went to the background, in one of the
- * wordings `BACKGROUND_ID` holds, and an Agent call's result says `agentId: <id>`. The ending
+ * wordings `BACKGROUND_ID` holds, a Monitor's result says `Monitor started (task <id>`, and an
+ * Agent call's result says `agentId: <id>`. The ending
  * agent's own id is dropped first: every line of its transcript carries it as `agentId`, so a
  * background subagent would otherwise match itself.
  *
@@ -64,6 +65,9 @@ export const HAND_BACK_REASON =
  */
 const BACKGROUND_ID =
   /^(?:Command running in background with ID: |Command was manually backgrounded by user with ID: |Command was moved to the background \(ID: |Command did not complete within its [^\n]* timeout and was moved to the background \(ID: )([A-Za-z0-9_-]+)/gm;
+
+/** The id a Monitor call's result names: its command runs on ("Monitor started (task <id>, …"). */
+const MONITOR_ID = /^Monitor started \(task ([A-Za-z0-9_-]+)/;
 
 /** The id an Agent call's background result names ("… agentId: <id> (internal ID …)"). */
 const AGENT_ID = /agentId: ([A-Za-z0-9_-]+)/;
@@ -122,9 +126,17 @@ function resultText(content: unknown): string {
     .join("\n");
 }
 
+/** The id of the background work one tool result says it started, in that tool's own wording. */
+function startedBy(tool: string | undefined, text: string): string | undefined {
+  if (tool === undefined) return undefined;
+  if (dialectOfTool(tool) !== undefined) return [...text.matchAll(BACKGROUND_ID)].at(-1)?.[1];
+  if (tool === "Monitor") return MONITOR_ID.exec(text)?.[1];
+  return (AGENT_TOOLS as readonly string[]).includes(tool) ? AGENT_ID.exec(text)?.[1] : undefined;
+}
+
 /**
  * The ones of `ids` the agent itself started: an id is counted only in a `tool_result` of the
- * agent's own shell call (Bash or PowerShell, `BACKGROUND_ID`) or Agent call (a launched
+ * agent's own shell call (Bash or PowerShell, `BACKGROUND_ID`), Monitor call or Agent call (a launched
  * child's `agentId: <id>`). Nothing else in the transcript counts — not the brief, not a file it
  * read, and not its own `agentId` on every line.
  */
@@ -152,13 +164,8 @@ function startedByAgent(text: string, ids: readonly string[]): string[] {
   }
   const started = new Set<string>();
   for (const result of results) {
-    const found =
-      dialectOfTool(result.tool) !== undefined
-        ? [...result.text.matchAll(BACKGROUND_ID)].at(-1)?.[1]
-        : result.tool !== undefined &&
-          (AGENT_TOOLS as readonly string[]).includes(result.tool) &&
-          AGENT_ID.exec(result.text)?.[1];
-    if (typeof found === "string" && wanted.has(found)) started.add(found);
+    const found = startedBy(result.tool, result.text);
+    if (found !== undefined && wanted.has(found)) started.add(found);
   }
   return [...started];
 }

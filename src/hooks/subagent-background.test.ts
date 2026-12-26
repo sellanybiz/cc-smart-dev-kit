@@ -48,7 +48,7 @@ function repoWithConfig(): string {
  */
 interface ToolResult {
   text: string;
-  tool?: "Agent" | "Bash" | "PowerShell" | "Read";
+  tool?: "Agent" | "Bash" | "Monitor" | "PowerShell" | "Read";
   /** True to write the result's `content` as text blocks (the shape a real Agent result has). */
   blocks?: boolean;
 }
@@ -178,6 +178,17 @@ describe("the hook", () => {
       );
       expect(result).toEqual({ stdout: BLOCK });
     });
+  });
+
+  test("a Monitor it started and left running is its background work", async () => {
+    const repo = repoWithConfig();
+    const text =
+      "Monitor started (task shell1234, expires in 1m unless the source ends first; you get one notice at expiry). You will be notified on each event.";
+    const input = stop(repo, {
+      agent_transcript_path: transcript({ text, tool: "Monitor" }),
+      background_tasks: [{ ...SHELL_TASK, type: "monitor" }],
+    });
+    expect(await runHook(subagentBackgroundHook, input, hookEnv())).toEqual({ stdout: BLOCK });
   });
 
   test("the last wording of a result is Claude Code's: an id the command's output printed is not the agent's", async () => {
