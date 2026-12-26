@@ -2,17 +2,23 @@
  * The status line's context segment (SL1): how much of the session's context window is used,
  * measured against the point that matters, and the reasoning effort beside it.
  *
- *   `ctx 312k · 78% of 400k · xhigh`
+ *   `ctx 312k · 62% of 500k · xhigh`
  *
  * **The use** is `context_window.total_input_tokens` (the tokens of the last answer's input,
- * cache included), or, when Claude Code sends only `used_percentage`, that share of
- * `context_window_size`. Claude Code shows its own gauge only near auto-compact and has no
- * setting to show it always (`docs/claude-code-contract.md`).
+ * cache included). Claude Code shows its own gauge only near auto-compact and has no setting to
+ * show it always (`docs/claude-code-contract.md`).
  *
- * **The window** is `context_window_size` (the model's full window), held down to the
- * auto-compact window the person set (the `CLAUDE_CODE_AUTO_COMPACT_WINDOW` variable, else the
- * `autoCompactWindow` keys: `compactWindowsOf` in `src/machine/claude-settings.ts`, which the
- * caller reads). `"auto"` and no key mean the model's own window.
+ * **The share** is Claude Code's own `context_window.used_percentage` from 2.1.336, the input's
+ * `version`: from there it counts against the auto-compact window, a default only Claude Code
+ * knows. A window is named beside it only when one is known: the auto-compact window the person
+ * set (the `CLAUDE_CODE_AUTO_COMPACT_WINDOW` variable, else the `autoCompactWindow` keys), or
+ * the model's full window with auto-compact off (`compactWindowsOf` in
+ * `src/machine/claude-settings.ts`, which the caller reads). It is never worked out from the
+ * share, which is rounded.
+ *
+ * **Before 2.1.336**, with no share, or with 0 beside tokens above 0 (as right after a
+ * compaction), the share is worked out here: the tokens against `context_window_size` (the
+ * model's full window), held down to the window the person set.
  *
  * **The warning** is the one the 5h and 7d segments use: from `alerts.usagePercent` the segment
  * starts with `⚠`.
@@ -23,6 +29,7 @@
  * backend target with a pinned effort (D64, `gateway effort`), the pinned one is shown: the one
  * that really answers.
  */
+import { isOlder } from "../build-info/semver";
 import { effortPin, fallbackOn, type GatewayConfig } from "../gateway/config";
 import { currentFallbacks, type LimitState, scopeOfStateKey } from "../gateway/limit-state";
 import {
@@ -33,12 +40,17 @@ import {
   withoutContextSuffix,
 } from "../gateway/targets";
 
+/** From this Claude Code, `used_percentage` counts against the auto-compact window. */
+const WINDOW_SHARE_SINCE = "2.1.336";
+
 function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** The tokens used and the model's window; `size` is null when the input names none. */
 export interface ContextUse {
+  /** Claude Code's own share of the auto-compact window; null when it is worked out here. */
+  percent: null | number;
   size: null | number;
   tokens: number;
 }
@@ -55,28 +67,31 @@ export function formatTokens(tokens: number): string {
 export function contextUseOf(input: unknown): ContextUse | null {
   if (!isJsonObject(input) || !isJsonObject(input.context_window)) return null;
   const { context_window_size, total_input_tokens, used_percentage } = input.context_window;
+  if (
+    typeof total_input_tokens !== "number" ||
+    !Number.isFinite(total_input_tokens) ||
+    total_input_tokens < 0
+  ) {
+    return null;
+  }
+  const tokens = Math.round(total_input_tokens);
   const size =
     typeof context_window_size === "number" &&
     Number.isInteger(context_window_size) &&
     context_window_size > 0
       ? context_window_size
       : null;
-  if (
-    typeof total_input_tokens === "number" &&
-    Number.isFinite(total_input_tokens) &&
-    total_input_tokens >= 0
-  ) {
-    return { size, tokens: Math.round(total_input_tokens) };
-  }
-  if (
-    size !== null &&
+  const percent =
+    typeof input.version === "string" &&
+    !isOlder(input.version, WINDOW_SHARE_SINCE) &&
     typeof used_percentage === "number" &&
     Number.isFinite(used_percentage) &&
-    used_percentage >= 0
-  ) {
-    return { size, tokens: Math.round((used_percentage / 100) * size) };
-  }
-  return null;
+    used_percentage >= 0 &&
+    // 0 beside tokens above 0 is no share yet, as right after a compaction.
+    !(used_percentage === 0 && tokens > 0)
+      ? used_percentage
+      : null;
+  return { percent, size, tokens };
 }
 
 /** The session's own reasoning effort, as the input reports it; null when it reports none. */
@@ -87,10 +102,11 @@ export function effortOf(input: unknown): null | string {
 }
 
 /**
- * The segment: the use against the window, the effort beside it. `compactWindow` is the
- * auto-compact window the variable or the keys give (null for none); the smaller of it and the
- * model's window measures the use. Without context data there is no segment, the effort
- * included.
+ * The segment: the use, its share and the window, the effort beside them. `compactWindow` is the
+ * window known from outside the input (null for none): the one the variable or the keys give, or
+ * the model's full one with auto-compact off; it is held to the model's window. With Claude
+ * Code's own share, only that window is named; without it, the share is measured against that
+ * window, else the model's. Without context data there is no segment, the effort included.
  */
 export function contextSegment(
   use: ContextUse | null,
@@ -99,18 +115,16 @@ export function contextSegment(
   warnPercent: number,
 ): null | string {
   if (use === null) return null;
-  const window =
-    use.size === null
-      ? compactWindow
-      : compactWindow === null
-        ? use.size
-        : Math.min(use.size, compactWindow);
+  const known =
+    compactWindow === null || use.size === null ? compactWindow : Math.min(use.size, compactWindow);
+  const window = use.percent === null ? (known ?? use.size) : known;
+  const share = use.percent ?? (window === null ? null : (use.tokens / window) * 100);
   const parts = [`ctx ${formatTokens(use.tokens)}`];
   let warn = false;
-  if (window !== null) {
-    const percent = Math.round((use.tokens / window) * 100);
+  if (share !== null) {
+    const percent = Math.round(share);
     warn = percent >= warnPercent;
-    parts.push(`${percent}% of ${formatTokens(window)}`);
+    parts.push(window === null ? `${percent}%` : `${percent}% of ${formatTokens(window)}`);
   }
   if (effort !== null) parts.push(effort);
   return `${warn ? "⚠ " : ""}${parts.join(" · ")}`;
