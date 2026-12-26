@@ -332,7 +332,7 @@ differs:
 | Every path | The same layout as Linux and macOS, under `%USERPROFILE%` (`%USERPROFILE%\.claude`, `…\.local\share\cc-smart-dev-kit`, `…\.config\cc-smart-dev-kit`). |
 | The gateway | A per-user **Scheduled Task** instead of the systemd units. A restart refuses requests for a moment (Claude Code retries them), and a stop cuts the answers in flight. |
 | The heavy-job queue | Works: each job runs as a plain child process, and the machine limit keeps full runs within your chosen concurrency (default 1). Nothing caps a job's CPU or memory on Windows: the [caps](#heavy-jobs-one-queue-for-the-machine) need Linux with a systemd user manager. |
-| The guard | Works through Git Bash. `job-route`, the heavy-job queue's door, is wired on **Bash and PowerShell** and reads each in its own dialect; its queue rewrite stays Bash-only, so with the job route on a heavy PowerShell line is refused with the Bash line to run instead (only where Git Bash is found). |
+| The guard | Works through Git Bash. `job-route`, the heavy-job queue's door, is wired on **Bash, PowerShell and Monitor** and reads each in its own dialect (Monitor runs Bash); its queue rewrite stays Bash-only, so with the job route on a heavy PowerShell line is refused with the Bash line to run instead (only where Git Bash is found), and a heavy Monitor call is refused with the line to send. |
 | The background clean | Works: the detached clean goes through `cmd /c start` so it outlives the hook, with no console window. |
 | Notifications | No custom kit notifications; Claude Code and other plugins keep their own behaviour. |
 | `sessions --open` | A terminal window per session: XFCE Terminal on Linux or Windows Terminal on Windows. |
