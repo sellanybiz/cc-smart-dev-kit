@@ -25,11 +25,14 @@ import { DEFAULT_ANTHROPIC_BASE_URL } from "../gateway/config";
 import { gatewayChecks } from "../gateway/doctor";
 import type { HealthFetch, HealthProbe } from "../gateway/health";
 import { createHistoryWriter } from "../gateway/history";
+import { keepsModes } from "../setup/file-mode";
 import { applyManagedJson } from "../setup/managed-json";
 import { listBackups } from "../setup/write";
 import { shellQuote } from "../shell/quote";
+import { writeFakeProgram } from "../testing/fake-program";
+import { nativeHomePaths, nativePath } from "../testing/native-path";
 import { subprocessGuard } from "../testing/port-guard";
-import { git, tempDir } from "../testing/temp";
+import { git, linkProgram, tempDir } from "../testing/temp";
 import { childEnv } from "../testing/test-home";
 import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import { checkLine } from "./doctor";
@@ -41,6 +44,13 @@ import { createPrompts, INTERRUPTED_EXIT, type Prompts } from "./ui/prompt";
 setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
 
 const CLI = join(import.meta.dir, "..", "entries", "cli.ts");
+
+/**
+ * Skipped on Windows: the case is about the systemd units, or it starts the CLI as a process of
+ * its own to set the gateway up. Such a process takes the host's own service, and no test may
+ * reach Windows' real Task Scheduler. The Scheduled Task has its own cases below.
+ */
+const onSystemd = test.skipIf(process.platform === "win32");
 const BUILT_ROUTER = join(import.meta.dir, "..", "..", "plugin", "dist", "router.js");
 /** This repo's own CLI bundle: what stage 1 names as the second restore. */
 const BUILT_CLI = join(import.meta.dir, "..", "..", "plugin", "dist", "cli.js");
@@ -156,6 +166,9 @@ function machine(
     features?: string[];
   } = {},
 ) {
+  // The machine's service is the host's own unless a test names one: on Windows the in-process
+  // runs drive the fake Task Scheduler, since no systemd unit file can hold a Windows path.
+  const windows = options.windows ?? process.platform === "win32";
   const home = tempDir("gateway-cli");
   const configDir = join(home, ".claude");
   mkdirSync(configDir, { recursive: true });
@@ -237,13 +250,15 @@ function machine(
     taskCalls.push(`unknown: ${script}`);
     return { exitCode: 0, output: "" };
   };
-  if (options.systemctl !== false && options.windows !== true) {
+  // The file that runs the fake: on Windows the program writeFakeProgram puts beside the script.
+  let systemctl = join(fakeBin, "systemctl");
+  if (options.systemctl !== false && !windows) {
     // Shell builtins only: PATH holds nothing else. The service and its socket each keep
     // their own state; a command acts on the units it names.
-    writeFileSync(
-      join(fakeBin, "systemctl"),
+    systemctl = writeFakeProgram(
+      fakeBin,
+      "systemctl",
       [
-        "#!/bin/sh",
         `echo "$*" >> '${log}'`,
         "s=inactive",
         `[ -e '${state}' ] && read s < '${state}'`,
@@ -261,12 +276,12 @@ function machine(
         '  *" start "*|*--now*) set_to active "$*" ;;',
         "esac",
         "exit 0",
-        "",
       ].join("\n"),
     );
-    chmodSync(join(fakeBin, "systemctl"), 0o755);
   }
-  const env = { HOME: home, CLAUDE_CONFIG_DIR: configDir, PATH: fakeBin };
+  // USERPROFILE is what Windows reads the home folder from: without it the CLI would find
+  // the real one.
+  const env = { HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: configDir, PATH: fakeBin };
   // The live-router guard runs in the CLI too: no test may reach port 20100.
   const guard = subprocessGuard();
   const run = async (args: string[], input?: string, cli = CLI) => {
@@ -380,14 +395,13 @@ function machine(
       probed.push(url);
       if (port.other) return new Response("not found", { status: 404 });
       // A Windows machine has no unit: its task holds the port while its router runs.
-      const unit =
-        options.windows === true
-          ? task.state === "Running"
-            ? "active"
-            : "inactive"
-          : existsSync(state)
-            ? readFileSync(state, "utf8").trim()
-            : "inactive";
+      const unit = windows
+        ? task.state === "Running"
+          ? "active"
+          : "inactive"
+        : existsSync(state)
+          ? readFileSync(state, "utf8").trim()
+          : "inactive";
       if (unit === "active" || port.held) {
         return Response.json({
           features: options.features ?? FEATURES,
@@ -409,7 +423,7 @@ function machine(
   };
   /** The fake systemctl, called the way the CLI's own runner calls the real one. */
   const runner = (cmd: string[]) => {
-    const result = Bun.spawnSync([join(fakeBin, "systemctl"), ...cmd.slice(1)], {
+    const result = Bun.spawnSync([systemctl, ...cmd.slice(1)], {
       env: childEnv({ PATH: fakeBin }),
       stdout: "pipe",
       stderr: "pipe",
@@ -455,13 +469,12 @@ function machine(
               yes: args.includes("--yes"),
               now: args.includes("--now"),
               cliBundle: BUILT_CLI,
-              runner: options.windows === true ? windowsRunner : runner,
-              service:
-                options.windows === true
-                  ? "scheduled-task"
-                  : options.systemctl === false
-                    ? "none"
-                    : "systemd",
+              runner: windows ? windowsRunner : runner,
+              service: windows
+                ? "scheduled-task"
+                : options.systemctl === false
+                  ? "none"
+                  : "systemd",
               confirm: null,
               probe,
             })
@@ -471,7 +484,7 @@ function machine(
               // The Bun running the tests: the preload stops an older one.
               bunVersion: Bun.version,
               bundle: BUILT_ROUTER,
-              runner: options.windows === true ? windowsRunner : runner,
+              runner: windows ? windowsRunner : runner,
               readStdin: () => Promise.resolve(input ?? ""),
               // A terminal that can hide what is typed, when a test says so: the real entry
               // builds this with `gatewayContext` (`src/gateway/context.ts`), whose own test
@@ -479,14 +492,13 @@ function machine(
               ...(how.readSecret === undefined ? {} : { readSecret: how.readSecret }),
               ...(how.prompts === undefined ? {} : { prompts: how.prompts }),
               confirm: null,
-              service:
-                options.windows === true
-                  ? "scheduled-task"
-                  : options.systemctl === false
-                    ? "none"
-                    : "systemd",
-              account: options.windows === true ? "MACHINE\\user" : null,
-              platform: options.windows === true ? "win32" : "linux",
+              service: windows
+                ? "scheduled-task"
+                : options.systemctl === false
+                  ? "none"
+                  : "systemd",
+              account: windows ? "MACHINE\\user" : null,
+              platform: windows ? "win32" : "linux",
               probe,
               // Every extra network call a gateway command makes (the key check, OmniRoute's
               // dashboard, the liveness probe) goes through this fake: no test reaches a real
@@ -614,197 +626,217 @@ describe("cc-smart-dev-kit gateway setup on a machine an older version set up", 
     expect(done.stdout).not.toContain("~ modelPicker:");
   });
 
-  test("drops 0.4.x's hidden Claude step from a default chain, takes out 0.4.3's model keys, says to restart", async () => {
-    const m = machine();
-    const server = fakeServer();
-    const oldDefault = [
-      "omniroute:ollama-cloud/deepseek-v4.1-flash",
-      "omniroute:ollama-cloud/glm-5.3-flash",
-      "claude-sonnet-5-5",
-    ];
-    // Scout as 0.4.x wrote it; worker as the person changed it (Claude Sonnet stays theirs).
-    m.writeConfig(server.port, {
-      "cc-smart-dev-kit-scout": oldDefault,
-      "cc-smart-dev-kit-worker": ["omniroute:m1", "claude-sonnet-5-5"],
-    });
-    const paths = cliPaths({ HOME: m.home, CLAUDE_CONFIG_DIR: m.configDir });
-    writeFileSync(m.paths.settings, '{\n  "model": "opus"\n}\n');
-    // As 0.4.3's `gateway on` left the settings: its model keys, owned.
-    applyManagedJson({
-      file: m.paths.settings,
-      set: [
-        [["env", "ANTHROPIC_DEFAULT_HAIKU_MODEL"], "cc-smart-dev-kit-scout[1m]"],
-        [["env", "ANTHROPIC_DEFAULT_SONNET_MODEL"], "cc-smart-dev-kit-worker[1m]"],
-      ],
-      stateDir: paths.stateDir,
-    });
-    const done = await m.run(["gateway", "setup"]);
-    expect(done.stderr).toBe("");
-    expect(done.exitCode).toBe(0);
-    expect(done.stdout).toContain(
-      "~ cc-smart-dev-kit-scout: took out claude-sonnet-5-5, the Claude model 0.4.x put at the end of its default chain; no Claude model answers there unless you put one in (cc-smart-dev-kit gateway slot scout <targets>)\n",
-    );
-    expect(done.stdout).not.toContain("~ cc-smart-dev-kit-worker:");
-    expect(done.stdout).toContain(
-      [
-        '~ ~/.claude/settings.json: env.ANTHROPIC_DEFAULT_HAIKU_MODEL: "cc-smart-dev-kit-scout[1m]" -> (none)',
-        '~ ~/.claude/settings.json: env.ANTHROPIC_DEFAULT_SONNET_MODEL: "cc-smart-dev-kit-worker[1m]" -> (none)',
-        // The `env` those keys made goes with them: the person had none.
-        "~ ~/.claude/settings.json: env: {} -> (none)",
-        "Restart every open Claude session now: until it restarts, a session may still send haiku / sonnet work by the slot's old name.",
-        "",
-      ].join("\n"),
-    );
-    const config = JSON.parse(readFileSync(m.paths.config, "utf8")) as {
-      slots: Record<string, string[]>;
-    };
-    expect(config.slots).toEqual({
-      "cc-smart-dev-kit-scout": oldDefault.slice(0, 2),
-      "cc-smart-dev-kit-worker": ["omniroute:m1", "claude-sonnet-5-5"],
-    });
-    expect(JSON.parse(readFileSync(m.paths.settings, "utf8"))).toEqual({ model: "opus" });
-    // A second run has nothing left to change, and says nothing about it.
-    const again = await m.run(["gateway", "setup"]);
-    expect(again.stdout).not.toContain("took out");
-    expect(again.stdout).not.toContain("Restart every open Claude session now");
-  });
+  onSystemd(
+    "drops 0.4.x's hidden Claude step from a default chain, takes out 0.4.3's model keys, says to restart",
+    async () => {
+      const m = machine();
+      const server = fakeServer();
+      const oldDefault = [
+        "omniroute:ollama-cloud/deepseek-v4.1-flash",
+        "omniroute:ollama-cloud/glm-5.3-flash",
+        "claude-sonnet-5-5",
+      ];
+      // Scout as 0.4.x wrote it; worker as the person changed it (Claude Sonnet stays theirs).
+      m.writeConfig(server.port, {
+        "cc-smart-dev-kit-scout": oldDefault,
+        "cc-smart-dev-kit-worker": ["omniroute:m1", "claude-sonnet-5-5"],
+      });
+      const paths = cliPaths({ HOME: m.home, CLAUDE_CONFIG_DIR: m.configDir });
+      writeFileSync(m.paths.settings, '{\n  "model": "opus"\n}\n');
+      // As 0.4.3's `gateway on` left the settings: its model keys, owned.
+      applyManagedJson({
+        file: m.paths.settings,
+        set: [
+          [["env", "ANTHROPIC_DEFAULT_HAIKU_MODEL"], "cc-smart-dev-kit-scout[1m]"],
+          [["env", "ANTHROPIC_DEFAULT_SONNET_MODEL"], "cc-smart-dev-kit-worker[1m]"],
+        ],
+        stateDir: paths.stateDir,
+      });
+      const done = await m.run(["gateway", "setup"]);
+      expect(done.stderr).toBe("");
+      expect(done.exitCode).toBe(0);
+      expect(done.stdout).toContain(
+        "~ cc-smart-dev-kit-scout: took out claude-sonnet-5-5, the Claude model 0.4.x put at the end of its default chain; no Claude model answers there unless you put one in (cc-smart-dev-kit gateway slot scout <targets>)\n",
+      );
+      expect(done.stdout).not.toContain("~ cc-smart-dev-kit-worker:");
+      expect(done.stdout).toContain(
+        [
+          nativeHomePaths(
+            '~ ~/.claude/settings.json: env.ANTHROPIC_DEFAULT_HAIKU_MODEL: "cc-smart-dev-kit-scout[1m]" -> (none)',
+          ),
+          nativeHomePaths(
+            '~ ~/.claude/settings.json: env.ANTHROPIC_DEFAULT_SONNET_MODEL: "cc-smart-dev-kit-worker[1m]" -> (none)',
+          ),
+          // The `env` those keys made goes with them: the person had none.
+          nativeHomePaths("~ ~/.claude/settings.json: env: {} -> (none)"),
+          "Restart every open Claude session now: until it restarts, a session may still send haiku / sonnet work by the slot's old name.",
+          "",
+        ].join("\n"),
+      );
+      const config = JSON.parse(readFileSync(m.paths.config, "utf8")) as {
+        slots: Record<string, string[]>;
+      };
+      expect(config.slots).toEqual({
+        "cc-smart-dev-kit-scout": oldDefault.slice(0, 2),
+        "cc-smart-dev-kit-worker": ["omniroute:m1", "claude-sonnet-5-5"],
+      });
+      expect(JSON.parse(readFileSync(m.paths.settings, "utf8"))).toEqual({ model: "opus" });
+      // A second run has nothing left to change, and says nothing about it.
+      const again = await m.run(["gateway", "setup"]);
+      expect(again.stdout).not.toContain("took out");
+      expect(again.stdout).not.toContain("Restart every open Claude session now");
+    },
+  );
 
-  test("a 1.0.x portal.json is no longer read: setup leaves it byte for byte and moves nothing", async () => {
-    const m = machine();
-    const server = fakeServer();
-    m.writeConfig(server.port, { "cc-smart-dev-kit-worker": ["omniroute:m1"] });
-    const paths = cliPaths({ HOME: m.home, CLAUDE_CONFIG_DIR: m.configDir });
-    // As a 1.0.x portal left it: the opus chain and a switch, in a layout of its own.
-    const portalFile = join(paths.stateDir, "portal.json");
-    const portalText = `${JSON.stringify(
-      {
-        fallback: { "cc-smart-dev-kit-opus": ["omniroute:m2"] },
-        futureField: "kept",
-        judge: ["omniroute:m3"],
-        switches: { "cc-smart-dev-kit-opus": true },
-        version: 1,
-      },
-      null,
-      4,
-    )}\n`;
-    mkdirSync(paths.stateDir, { recursive: true });
-    writeFileSync(portalFile, portalText);
-    const before = readFileSync(m.paths.config, "utf8");
-    const done = await m.run(["gateway", "setup"]);
-    expect(done.stderr).toBe("");
-    expect(done.exitCode).toBe(0);
-    expect(done.stdout).not.toContain("the portal remembered");
-    expect(readFileSync(portalFile, "utf8")).toBe(portalText);
-    // Nothing moved into the config: no `kept`, no opus chain.
-    expect(readFileSync(m.paths.config, "utf8")).toBe(before);
-    // And no backup of the portal's file, since nothing touched it.
-    expect(listBackups(paths.stateDir, portalFile)).toEqual([]);
-  });
+  onSystemd(
+    "a 1.0.x portal.json is no longer read: setup leaves it byte for byte and moves nothing",
+    async () => {
+      const m = machine();
+      const server = fakeServer();
+      m.writeConfig(server.port, { "cc-smart-dev-kit-worker": ["omniroute:m1"] });
+      const paths = cliPaths({ HOME: m.home, CLAUDE_CONFIG_DIR: m.configDir });
+      // As a 1.0.x portal left it: the opus chain and a switch, in a layout of its own.
+      const portalFile = join(paths.stateDir, "portal.json");
+      const portalText = `${JSON.stringify(
+        {
+          fallback: { "cc-smart-dev-kit-opus": ["omniroute:m2"] },
+          futureField: "kept",
+          judge: ["omniroute:m3"],
+          switches: { "cc-smart-dev-kit-opus": true },
+          version: 1,
+        },
+        null,
+        4,
+      )}\n`;
+      mkdirSync(paths.stateDir, { recursive: true });
+      writeFileSync(portalFile, portalText);
+      const before = readFileSync(m.paths.config, "utf8");
+      const done = await m.run(["gateway", "setup"]);
+      expect(done.stderr).toBe("");
+      expect(done.exitCode).toBe(0);
+      expect(done.stdout).not.toContain("the portal remembered");
+      expect(readFileSync(portalFile, "utf8")).toBe(portalText);
+      // Nothing moved into the config: no `kept`, no opus chain.
+      expect(readFileSync(m.paths.config, "utf8")).toBe(before);
+      // And no backup of the portal's file, since nothing touched it.
+      expect(listBackups(paths.stateDir, portalFile)).toEqual([]);
+    },
+  );
 });
 
 describe("cc-smart-dev-kit gateway setup", () => {
   // Reworked: runs in this process (`runHere`). With no config the router listens on the
   // default port, and setup now asks that port first: a subprocess would reach a router
   // that may run on this machine. Every assertion is kept; the port asked is new.
-  test("installs the copy and the unit, starts it, and changes nothing the second time", async () => {
-    const m = machine();
-    const first = await m.runHere(["gateway", "setup", "--no-backend-key"]);
-    expect(first.stderr).toBe("");
-    expect(first.exitCode).toBe(0);
-    expect(first.stdout).toBe(
-      [
-        `no config at ~/.config/cc-smart-dev-kit/gateway.json yet: every slot is off, so every Claude model goes to Anthropic as Claude Code sent it, on your own login, until the OmniRoute key is added (setup --backend-key-stdin omniroute)`,
-        "+ ~/.local/share/cc-smart-dev-kit/router.js: router copy created",
-        "+ ~/.config/systemd/user/cc-smart-dev-kit-router.service: unit created",
-        "+ ~/.config/systemd/user/cc-smart-dev-kit-router.socket: socket unit created",
-        "enabled and (re)started cc-smart-dev-kit-router.service and cc-smart-dev-kit-router.socket",
-        "The gateway is off: Claude Code sends its requests to Anthropic itself. cc-smart-dev-kit gateway on routes them through the router.",
-        "",
-      ].join("\n"),
-    );
-    expect(readFileSync(m.paths.copy).equals(readFileSync(BUILT_ROUTER))).toBe(true);
-    expect(readFileSync(m.paths.unit, "utf8")).toContain(
-      `\nExecStart="${process.execPath}" --no-env-file "${m.paths.copy}"\n`,
-    );
-    expect(readFileSync(m.paths.socket, "utf8")).toContain("\nListenStream=127.0.0.1:20100\n");
-    expect(existsSync(m.paths.config)).toBe(false);
-    expect(m.calls()).toBe(
-      [
-        // The read-only pass, then the writing pass, each asks the socket and the unit.
-        "--user is-active --quiet cc-smart-dev-kit-router.socket",
-        "--user is-active --quiet cc-smart-dev-kit-router.service",
-        "--user is-active --quiet cc-smart-dev-kit-router.socket",
-        "--user is-active --quiet cc-smart-dev-kit-router.service",
-        "--user daemon-reload",
-        "--user enable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-        // A unit that is not active is asked its state, to say when an old router
-        // still drains; nothing runs, so nothing is stopped. Changed on purpose: the
-        // socket opens the port first, then the router starts on it.
-        "--user is-active cc-smart-dev-kit-router.service",
-        "--user reset-failed cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-        "--user start cc-smart-dev-kit-router.socket",
-        "--user start cc-smart-dev-kit-router.service",
-        "",
-      ].join("\n"),
-    );
-    // No config: the default port. Asked of the fake, before each pass and after the restart.
-    expect(m.probed).toEqual([
-      "http://127.0.0.1:20100/__cc-smart-dev-kit/health",
-      "http://127.0.0.1:20100/__cc-smart-dev-kit/health",
-      "http://127.0.0.1:20100/__cc-smart-dev-kit/health",
-    ]);
+  onSystemd(
+    "installs the copy and the unit, starts it, and changes nothing the second time",
+    async () => {
+      const m = machine();
+      const first = await m.runHere(["gateway", "setup", "--no-backend-key"]);
+      expect(first.stderr).toBe("");
+      expect(first.exitCode).toBe(0);
+      expect(first.stdout).toBe(
+        [
+          nativeHomePaths(
+            `no config at ~/.config/cc-smart-dev-kit/gateway.json yet: every slot is off, so every Claude model goes to Anthropic as Claude Code sent it, on your own login, until the OmniRoute key is added (setup --backend-key-stdin omniroute)`,
+          ),
+          nativeHomePaths("+ ~/.local/share/cc-smart-dev-kit/router.js: router copy created"),
+          nativeHomePaths("+ ~/.config/systemd/user/cc-smart-dev-kit-router.service: unit created"),
+          nativeHomePaths(
+            "+ ~/.config/systemd/user/cc-smart-dev-kit-router.socket: socket unit created",
+          ),
+          "enabled and (re)started cc-smart-dev-kit-router.service and cc-smart-dev-kit-router.socket",
+          "The gateway is off: Claude Code sends its requests to Anthropic itself. cc-smart-dev-kit gateway on routes them through the router.",
+          "",
+        ].join("\n"),
+      );
+      expect(readFileSync(m.paths.copy).equals(readFileSync(BUILT_ROUTER))).toBe(true);
+      expect(readFileSync(m.paths.unit, "utf8")).toContain(
+        `\nExecStart="${process.execPath}" --no-env-file "${m.paths.copy}"\n`,
+      );
+      expect(readFileSync(m.paths.socket, "utf8")).toContain("\nListenStream=127.0.0.1:20100\n");
+      expect(existsSync(m.paths.config)).toBe(false);
+      expect(m.calls()).toBe(
+        [
+          // The read-only pass, then the writing pass, each asks the socket and the unit.
+          "--user is-active --quiet cc-smart-dev-kit-router.socket",
+          "--user is-active --quiet cc-smart-dev-kit-router.service",
+          "--user is-active --quiet cc-smart-dev-kit-router.socket",
+          "--user is-active --quiet cc-smart-dev-kit-router.service",
+          "--user daemon-reload",
+          "--user enable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+          // A unit that is not active is asked its state, to say when an old router
+          // still drains; nothing runs, so nothing is stopped. Changed on purpose: the
+          // socket opens the port first, then the router starts on it.
+          "--user is-active cc-smart-dev-kit-router.service",
+          "--user reset-failed cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+          "--user start cc-smart-dev-kit-router.socket",
+          "--user start cc-smart-dev-kit-router.service",
+          "",
+        ].join("\n"),
+      );
+      // No config: the default port. Asked of the fake, before each pass and after the restart.
+      expect(m.probed).toEqual([
+        "http://127.0.0.1:20100/__cc-smart-dev-kit/health",
+        "http://127.0.0.1:20100/__cc-smart-dev-kit/health",
+        "http://127.0.0.1:20100/__cc-smart-dev-kit/health",
+      ]);
 
-    const again = await m.runHere(["gateway", "setup", "--no-backend-key"]);
-    expect(again.exitCode).toBe(0);
-    expect(again.stdout).toContain("router already up to date (no restart)\n");
-    expect(
-      m
-        .calls()
-        .endsWith(
-          "--user enable --now cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service\n",
-        ),
-    ).toBe(true);
-  });
+      const again = await m.runHere(["gateway", "setup", "--no-backend-key"]);
+      expect(again.exitCode).toBe(0);
+      expect(again.stdout).toContain("router already up to date (no restart)\n");
+      expect(
+        m
+          .calls()
+          .endsWith(
+            "--user enable --now cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service\n",
+          ),
+      ).toBe(true);
+    },
+  );
 
   // Reworked: a config on the fake server's port first, so setup asks that port, never
   // the default one. Every assertion is kept.
-  test("a running router with a changed copy: no restart without --yes; with --yes, the restart", async () => {
-    const m = machine();
-    const server = fakeServer();
-    m.writeConfig(server.port);
-    expect((await m.run(["gateway", "setup"])).exitCode).toBe(0);
-    writeFileSync(m.paths.copy, "// an older router\n");
-    const before = m.calls();
-    const refused = await m.run(["gateway", "setup"]);
-    expect(refused.exitCode).toBe(1);
-    expect(refused.stdout).toBe(
-      [
-        "cc-smart-dev-kit-router is running. A restart lets its answers in flight finish first (up to 120 s; a longer one is cut, and Claude Code retries it). New requests wait in its socket meanwhile; none fails.",
-        "Nothing was changed. Run again with --yes to restart: cc-smart-dev-kit gateway setup --yes",
-        "",
-      ].join("\n"),
-    );
-    expect(readFileSync(m.paths.copy, "utf8")).toBe("// an older router\n");
-    expect(m.calls().slice(before.length)).toBe(
-      "--user is-active --quiet cc-smart-dev-kit-router.socket\n--user is-active --quiet cc-smart-dev-kit-router.service\n",
-    );
+  onSystemd(
+    "a running router with a changed copy: no restart without --yes; with --yes, the restart",
+    async () => {
+      const m = machine();
+      const server = fakeServer();
+      m.writeConfig(server.port);
+      expect((await m.run(["gateway", "setup"])).exitCode).toBe(0);
+      writeFileSync(m.paths.copy, "// an older router\n");
+      const before = m.calls();
+      const refused = await m.run(["gateway", "setup"]);
+      expect(refused.exitCode).toBe(1);
+      expect(refused.stdout).toBe(
+        [
+          "cc-smart-dev-kit-router is running. A restart lets its answers in flight finish first (up to 120 s; a longer one is cut, and Claude Code retries it). New requests wait in its socket meanwhile; none fails.",
+          "Nothing was changed. Run again with --yes to restart: cc-smart-dev-kit gateway setup --yes",
+          "",
+        ].join("\n"),
+      );
+      expect(readFileSync(m.paths.copy, "utf8")).toBe("// an older router\n");
+      expect(m.calls().slice(before.length)).toBe(
+        "--user is-active --quiet cc-smart-dev-kit-router.socket\n--user is-active --quiet cc-smart-dev-kit-router.service\n",
+      );
 
-    const yes = await m.run(["gateway", "setup", "--yes"]);
-    expect(yes.exitCode).toBe(0);
-    expect(yes.stdout).toContain(
-      "cc-smart-dev-kit-router is running. A restart lets its answers in flight finish first (up to 120 s; a longer one is cut, and Claude Code retries it). New requests wait in its socket meanwhile; none fails.\n",
-    );
-    expect(yes.stdout).toContain(
-      "~ ~/.local/share/cc-smart-dev-kit/router.js: router copy updated\n",
-    );
-    expect(yes.stdout).toContain(
-      "restarting cc-smart-dev-kit-router (new requests wait in its socket)\n",
-    );
-    expect(m.calls().endsWith("--user restart cc-smart-dev-kit-router.service\n")).toBe(true);
-    expect(readFileSync(m.paths.copy).equals(readFileSync(BUILT_ROUTER))).toBe(true);
-  });
+      const yes = await m.run(["gateway", "setup", "--yes"]);
+      expect(yes.exitCode).toBe(0);
+      expect(yes.stdout).toContain(
+        "cc-smart-dev-kit-router is running. A restart lets its answers in flight finish first (up to 120 s; a longer one is cut, and Claude Code retries it). New requests wait in its socket meanwhile; none fails.\n",
+      );
+      expect(yes.stdout).toContain(
+        nativeHomePaths("~ ~/.local/share/cc-smart-dev-kit/router.js: router copy updated\n"),
+      );
+      expect(yes.stdout).toContain(
+        "restarting cc-smart-dev-kit-router (new requests wait in its socket)\n",
+      );
+      expect(m.calls().endsWith("--user restart cc-smart-dev-kit-router.service\n")).toBe(true);
+      expect(readFileSync(m.paths.copy).equals(readFileSync(BUILT_ROUTER))).toBe(true);
+    },
+  );
 
-  test("no systemd: a clear message, and nothing is written", async () => {
+  onSystemd("no systemd: a clear message, and nothing is written", async () => {
     const m = machine({ systemctl: false });
     const result = await m.run(["gateway", "setup", "--no-backend-key"]);
     expect(result.exitCode).toBe(1);
@@ -823,9 +855,10 @@ describe("cc-smart-dev-kit gateway setup", () => {
     );
     expect(result.exitCode).toBe(0);
     expect(result.stdout.split("\n")[0]).toBe(
-      "created ~/.config/cc-smart-dev-kit/gateway.json (mode 600)",
+      nativeHomePaths("created ~/.config/cc-smart-dev-kit/gateway.json (mode 600)"),
     );
-    expect(statSync(m.paths.config).mode & 0o777).toBe(0o600);
+    // Windows keeps no POSIX modes (file-mode.ts): there is no 600 to read back.
+    if (keepsModes()) expect(statSync(m.paths.config).mode & 0o777).toBe(0o600);
     expect(JSON.parse(readFileSync(m.paths.config, "utf8")).backends.omniroute.apiKey).toBe(
       PLANTED_KEY,
     );
@@ -884,7 +917,7 @@ describe("cc-smart-dev-kit gateway setup on a terminal: the questions", () => {
     expect(result.stdout).toStartWith(
       [
         "Enter keeps the answer in [brackets].",
-        "created ~/.config/cc-smart-dev-kit/gateway.json (mode 600)",
+        nativeHomePaths("created ~/.config/cc-smart-dev-kit/gateway.json (mode 600)"),
         "Every slot is Claude, so every Claude model stays plain Claude, on your own login.",
       ].join("\n"),
     );
@@ -956,7 +989,9 @@ describe("cc-smart-dev-kit gateway setup on a terminal: the questions", () => {
     expect(asked.left()).toBe(0);
     // The saved key at the saved address: nothing to check or save, and nothing to rewrite.
     expect(readFileSync(m.paths.config, "utf8")).toBe(before);
-    expect(result.stdout).toContain("kept ~/.config/cc-smart-dev-kit/gateway.json");
+    expect(result.stdout).toContain(
+      nativeHomePaths("kept ~/.config/cc-smart-dev-kit/gateway.json"),
+    );
   });
 
   test("D66: setup never turns the gateway on: Claude Code's settings are not touched, and it says so", async () => {
@@ -1043,7 +1078,9 @@ describe("cc-smart-dev-kit gateway setup on a terminal: the questions", () => {
       baseUrl: "http://127.0.0.1:20999",
     });
     expect(result.stdout).toContain(
-      " and its address to http://127.0.0.1:20999 in ~/.config/cc-smart-dev-kit/gateway.json",
+      nativeHomePaths(
+        " and its address to http://127.0.0.1:20999 in ~/.config/cc-smart-dev-kit/gateway.json",
+      ),
     );
     expect(listBackups(m.paths.stateDir, m.paths.config)).toHaveLength(1);
     expect(result.stdout).toContain(
@@ -1406,7 +1443,9 @@ describe("cc-smart-dev-kit gateway check: the installer's one question", () => {
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe(
       [
-        "✗ the gateway has no config yet (no ~/.config/cc-smart-dev-kit/gateway.json), and OmniRoute answers at http://127.0.0.1:20128",
+        nativeHomePaths(
+          "✗ the gateway has no config yet (no ~/.config/cc-smart-dev-kit/gateway.json), and OmniRoute answers at http://127.0.0.1:20128",
+        ),
         "  Fix: let setup make the router's key with OmniRoute's dashboard password",
         "  cc-smart-dev-kit gateway setup --omniroute-password",
         "",
@@ -1440,7 +1479,9 @@ describe("cc-smart-dev-kit gateway check: the installer's one question", () => {
     expect(result.exitCode).toBe(4);
     expect(result.stdout).toBe(
       [
-        "✗ OmniRoute refused the key in ~/.config/cc-smart-dev-kit/gateway.json (HTTP 401): it is not an OmniRoute API key",
+        nativeHomePaths(
+          "✗ OmniRoute refused the key in ~/.config/cc-smart-dev-kit/gateway.json (HTTP 401): it is not an OmniRoute API key",
+        ),
         "  Fix: give a new one, or let setup make one with OmniRoute's dashboard password",
         "  cc-smart-dev-kit gateway setup --backend-key-stdin omniroute < key-file",
         "  cc-smart-dev-kit gateway setup --omniroute-password",
@@ -1482,51 +1523,63 @@ describe("cc-smart-dev-kit gateway check: the installer's one question", () => {
 });
 
 describe("cc-smart-dev-kit gateway setup: the port", () => {
-  test("a port another program uses: setup refuses before any question, and writes nothing", async () => {
-    const m = machine();
-    const other = otherProgram();
-    m.writeConfig(other.port);
-    const result = await m.run(["gateway", "setup", "--yes"]);
-    expect(result.exitCode).toBe(1);
-    expect(result.stdout).toBe("");
-    expect(result.stderr).toBe(
-      `cc-smart-dev-kit: port ${other.port} is used by another program (an older router? stop it first)\n`,
-    );
-    expect(existsSync(m.paths.copy)).toBe(false);
-    expect(existsSync(m.paths.unit)).toBe(false);
-    expect(existsSync(join(m.home, ".claude", "cc-smart-dev-kit"))).toBe(false);
-    // Changed on purpose: the socket is asked first, since an open socket of ours holds
-    // the port without an answer while its router restarts. It is not open: refused.
-    expect(m.calls()).toBe("--user is-active --quiet cc-smart-dev-kit-router.socket\n");
-  });
+  onSystemd(
+    "a port another program uses: setup refuses before any question, and writes nothing",
+    async () => {
+      const m = machine();
+      const other = otherProgram();
+      m.writeConfig(other.port);
+      const result = await m.run(["gateway", "setup", "--yes"]);
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toBe(
+        `cc-smart-dev-kit: port ${other.port} is used by another program (an older router? stop it first)\n`,
+      );
+      expect(existsSync(m.paths.copy)).toBe(false);
+      expect(existsSync(m.paths.unit)).toBe(false);
+      expect(existsSync(join(m.home, ".claude", "cc-smart-dev-kit"))).toBe(false);
+      // Changed on purpose: the socket is asked first, since an open socket of ours holds
+      // the port without an answer while its router restarts. It is not open: refused.
+      expect(m.calls()).toBe("--user is-active --quiet cc-smart-dev-kit-router.socket\n");
+    },
+  );
 });
 
 describe("cc-smart-dev-kit restore: the gateway in two stages", () => {
-  const STAGE_1_KEYS = `~ ~/.claude/settings.json: set env.ANTHROPIC_BASE_URL to ${DEFAULT_ANTHROPIC_BASE_URL}, removed env.ENABLE_TOOL_SEARCH, modelPicker; everything else kept`;
+  const STAGE_1_KEYS = nativeHomePaths(
+    `~ ~/.claude/settings.json: set env.ANTHROPIC_BASE_URL to ${DEFAULT_ANTHROPIC_BASE_URL}, removed env.ENABLE_TOOL_SEARCH, modelPicker; everything else kept`,
+  );
 
   /**
    * `--now` takes both stages in one run, so nothing is written first: every key of ours is
    * removed plainly (`env` goes with its last one, which the kit created).
    */
-  const NOW_KEYS =
-    "~ ~/.claude/settings.json: removed env.ENABLE_TOOL_SEARCH, env.ANTHROPIC_BASE_URL, env, modelPicker; everything else kept";
+  const NOW_KEYS = nativeHomePaths(
+    "~ ~/.claude/settings.json: removed env.ENABLE_TOOL_SEARCH, env.ANTHROPIC_BASE_URL, env, modelPicker; everything else kept",
+  );
 
   /**
    * What stage 1 says on a machine with no launcher (these runs never made one):
    * `cc-smart-dev-kit` is off the PATH, so it names the `bun --no-env-file …` form the README's
    * install step uses.
    */
-  const STAGE_1_AGAIN = `Every running Claude session switches to Anthropic by itself, within about a second — a request one made just before it switched would be cut off by a stop in the same run. Then run restore again — there is no launcher at ~/.local/bin/cc-smart-dev-kit, so \`cc-smart-dev-kit\` is not on your PATH: ${shellQuote(process.execPath)} '--no-env-file' '--config=${join(dirname(dirname(BUILT_CLI)), "bunfig.toml")}' '${BUILT_CLI}' restore`;
+  const STAGE_1_AGAIN = nativeHomePaths(
+    `Every running Claude session switches to Anthropic by itself, within about a second — a request one made just before it switched would be cut off by a stop in the same run. Then run restore again — there is no launcher at ~/.local/bin/cc-smart-dev-kit, so \`cc-smart-dev-kit\` is not on your PATH: ${shellQuote(process.execPath)} '--no-env-file' '--config=${join(dirname(dirname(BUILT_CLI)), "bunfig.toml")}' '${BUILT_CLI}' restore`,
+  );
 
   /** The same run when nothing was written: the address is the person's, so sessions keep the router. */
-  const STAGE_1_UNWRITTEN = `No settings file had an address of ours to switch (an address you set, changed or removed is yours, and restore leaves it), so nothing was written and running Claude sessions may still use the router. Restart them, and change any address of yours that still names the router, before the second run: when the router stops, a session that still uses it fails. Then run restore again — there is no launcher at ~/.local/bin/cc-smart-dev-kit, so \`cc-smart-dev-kit\` is not on your PATH: ${shellQuote(process.execPath)} '--no-env-file' '--config=${join(dirname(dirname(BUILT_CLI)), "bunfig.toml")}' '${BUILT_CLI}' restore`;
+  const STAGE_1_UNWRITTEN = nativeHomePaths(
+    `No settings file had an address of ours to switch (an address you set, changed or removed is yours, and restore leaves it), so nothing was written and running Claude sessions may still use the router. Restart them, and change any address of yours that still names the router, before the second run: when the router stops, a session that still uses it fails. Then run restore again — there is no launcher at ~/.local/bin/cc-smart-dev-kit, so \`cc-smart-dev-kit\` is not on your PATH: ${shellQuote(process.execPath)} '--no-env-file' '--config=${join(dirname(dirname(BUILT_CLI)), "bunfig.toml")}' '${BUILT_CLI}' restore`,
+  );
 
   test("stageOneDone: the command that works, with the launcher gone and with it still there", () => {
     const home = tempDir("stage-one");
     const paths = cliPaths({ HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude") });
     // No launcher (setup created it, and the first restore removed it): the bun line.
     expect(stageOneDone(paths, "/plugin/dist/cli.js", true)).toBe(
-      `Every running Claude session switches to Anthropic by itself, within about a second — a request one made just before it switched would be cut off by a stop in the same run. Then run restore again — this one removed the launcher (~/.local/bin/cc-smart-dev-kit), so \`cc-smart-dev-kit\` is not on your PATH any more: ${shellQuote(process.execPath)} '--no-env-file' '--config=/plugin/bunfig.toml' '/plugin/dist/cli.js' restore`,
+      nativeHomePaths(
+        `Every running Claude session switches to Anthropic by itself, within about a second — a request one made just before it switched would be cut off by a stop in the same run. Then run restore again — this one removed the launcher (~/.local/bin/cc-smart-dev-kit), so \`cc-smart-dev-kit\` is not on your PATH any more: ${shellQuote(process.execPath)} '--no-env-file' '--config=${nativePath("/plugin/bunfig.toml")}' '/plugin/dist/cli.js' restore`,
+      ),
     );
     // A launcher of the person's own, put back by the restore: the plain command works.
     mkdirSync(paths.binDir, { recursive: true });
@@ -1544,328 +1597,355 @@ describe("cc-smart-dev-kit restore: the gateway in two stages", () => {
   // Rewritten on purpose (it was "restore stops the router (after a yes), then removes the
   // copy, the unit and the env keys"): stopping the router while sessions still point at it
   // made every one of them fail. Now the first restore leaves the router running.
-  test("stage 1 takes the env keys out and leaves the router for the running sessions; stage 2 stops and removes it", async () => {
-    const m = machine();
-    const server = fakeServer();
-    m.writeConfig(server.port);
-    writeFileSync(m.paths.settings, '{ "model": "opus" }\n');
-    expect((await m.run(["gateway", "setup"])).exitCode).toBe(0);
-    expect((await m.run(["gateway", "on"])).exitCode).toBe(0);
+  onSystemd(
+    "stage 1 takes the env keys out and leaves the router for the running sessions; stage 2 stops and removes it",
+    async () => {
+      const m = machine();
+      const server = fakeServer();
+      m.writeConfig(server.port);
+      writeFileSync(m.paths.settings, '{ "model": "opus" }\n');
+      expect((await m.run(["gateway", "setup"])).exitCode).toBe(0);
+      expect((await m.run(["gateway", "on"])).exitCode).toBe(0);
 
-    const before = m.calls();
-    const first = await m.run(["restore"]);
-    expect(first.stderr).toBe("");
-    expect(first.exitCode).toBe(0);
-    const lines = first.stdout.split("\n");
-    expect(lines).toHaveLength(4);
-    expect(lines[0]).toBe(STAGE_1_KEYS);
-    expect(lines[1]).toStartWith(
-      "  (its state before this restore: ~/.claude/cc-smart-dev-kit/backups/",
-    );
-    expect(lines[2]).toBe(STAGE_1_AGAIN);
-    expect(lines[3]).toBe("");
-    // The router keeps running: nothing was stopped, nothing asked of systemd.
-    expect(m.calls().slice(before.length)).toBe("");
-    expect(existsSync(m.paths.copy)).toBe(true);
-    expect(existsSync(m.paths.unit)).toBe(true);
-    // The address was set, not removed (GP5): a running session follows a changed value
-    // within about a second, where a removed key reaches it only if another file sets the key. The key stays
-    // owned, so the second run takes it back.
-    expect(JSON.parse(readFileSync(m.paths.settings, "utf8"))).toEqual({
-      env: { ANTHROPIC_BASE_URL: DEFAULT_ANTHROPIC_BASE_URL },
-      model: "opus",
-    });
+      const before = m.calls();
+      const first = await m.run(["restore"]);
+      expect(first.stderr).toBe("");
+      expect(first.exitCode).toBe(0);
+      const lines = first.stdout.split("\n");
+      expect(lines).toHaveLength(4);
+      expect(lines[0]).toBe(STAGE_1_KEYS);
+      expect(lines[1]).toStartWith(
+        nativeHomePaths("  (its state before this restore: ~/.claude/cc-smart-dev-kit/backups/"),
+      );
+      expect(lines[2]).toBe(STAGE_1_AGAIN);
+      expect(lines[3]).toBe("");
+      // The router keeps running: nothing was stopped, nothing asked of systemd.
+      expect(m.calls().slice(before.length)).toBe("");
+      expect(existsSync(m.paths.copy)).toBe(true);
+      expect(existsSync(m.paths.unit)).toBe(true);
+      // The address was set, not removed (GP5): a running session follows a changed value
+      // within about a second, where a removed key reaches it only if another file sets the key. The key stays
+      // owned, so the second run takes it back.
+      expect(JSON.parse(readFileSync(m.paths.settings, "utf8"))).toEqual({
+        env: { ANTHROPIC_BASE_URL: DEFAULT_ANTHROPIC_BASE_URL },
+        model: "opus",
+      });
 
-    // Stage 2: no gateway key left. Stopping a running router still asks first.
-    const refused = await m.run(["restore"]);
-    expect(refused.exitCode).toBe(1);
-    expect(refused.stdout).toBe(
-      [
-        "cc-smart-dev-kit-router is running. Stopping it cuts the answers in flight in running Claude sessions on this machine.",
-        "Nothing was changed. Run again with --yes to stop it: cc-smart-dev-kit restore --yes",
-        "",
-      ].join("\n"),
-    );
-    expect(existsSync(m.paths.copy)).toBe(true);
+      // Stage 2: no gateway key left. Stopping a running router still asks first.
+      const refused = await m.run(["restore"]);
+      expect(refused.exitCode).toBe(1);
+      expect(refused.stdout).toBe(
+        [
+          "cc-smart-dev-kit-router is running. Stopping it cuts the answers in flight in running Claude sessions on this machine.",
+          "Nothing was changed. Run again with --yes to stop it: cc-smart-dev-kit restore --yes",
+          "",
+        ].join("\n"),
+      );
+      expect(existsSync(m.paths.copy)).toBe(true);
 
-    // A setup that did not finish has nothing left to finish once the router is gone.
-    const marker = join(m.configDir, "cc-smart-dev-kit", "restart-pending");
-    writeFileSync(marker, "pending\n");
-    // Nor does the router's limit state: stage 2 removes it.
-    const limitState = join(m.home, ".local", "state", "cc-smart-dev-kit", "gateway-state.json");
-    mkdirSync(dirname(limitState), { recursive: true });
-    writeFileSync(limitState, '{"fallbacks":{},"limits":{},"version":1}\n');
-    // Reworked: in this process (`runHere`), because the stop now asks the router's port
-    // until it closes, and the fake server of this test cannot close for a subprocess.
-    // It was `disable --now`, which waits for the router's whole drain (up to 120 s).
-    const middle = m.calls();
-    const done = await m.runHere(["restore", "--yes"]);
-    expect(done.stderr).toBe("");
-    expect(done.exitCode).toBe(0);
-    expect(existsSync(marker)).toBe(false);
-    expect(existsSync(limitState)).toBe(false);
-    expect(done.stdout).toContain(
-      "- ~/.local/state/cc-smart-dev-kit/gateway-state.json: removed (the router's limit state)\n",
-    );
-    expect(m.calls().slice(middle.length)).toBe(
-      [
-        "--user is-active --quiet cc-smart-dev-kit-router.service",
-        // Changed on purpose: the stop asks the unit's state, to wait only for its own port.
-        "--user is-active cc-smart-dev-kit-router.service",
-        "--user disable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-        "--user stop --no-block cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-        "--user daemon-reload",
-        "",
-      ].join("\n"),
-    );
-    // The config's port was asked once the stop was sent, and it was closed.
-    expect(m.probed).toEqual([`http://127.0.0.1:${server.port}/__cc-smart-dev-kit/health`]);
-    expect(done.stdout).toContain(
-      `- cc-smart-dev-kit-router.service and cc-smart-dev-kit-router.socket: disabled and stopped (port ${server.port} closed; answers in flight finish in the background)\n`,
-    );
-    expect(done.stdout).toContain(
-      "- ~/.local/share/cc-smart-dev-kit/router.js: removed (cc-smart-dev-kit had created it)\n",
-    );
-    expect(existsSync(m.paths.copy)).toBe(false);
-    expect(existsSync(m.paths.unit)).toBe(false);
-    expect(existsSync(m.paths.socket)).toBe(false);
-    // The config holds the person's key: restore leaves it.
-    expect(existsSync(m.paths.config)).toBe(true);
-    // A third restore has nothing left to do.
-    expect((await m.run(["restore"])).stdout).toBe(
-      "Nothing to restore: cc-smart-dev-kit has nothing in any file.\n",
-    );
-  });
+      // A setup that did not finish has nothing left to finish once the router is gone.
+      const marker = join(m.configDir, "cc-smart-dev-kit", "restart-pending");
+      writeFileSync(marker, "pending\n");
+      // Nor does the router's limit state: stage 2 removes it.
+      const limitState = join(m.home, ".local", "state", "cc-smart-dev-kit", "gateway-state.json");
+      mkdirSync(dirname(limitState), { recursive: true });
+      writeFileSync(limitState, '{"fallbacks":{},"limits":{},"version":1}\n');
+      // Reworked: in this process (`runHere`), because the stop now asks the router's port
+      // until it closes, and the fake server of this test cannot close for a subprocess.
+      // It was `disable --now`, which waits for the router's whole drain (up to 120 s).
+      const middle = m.calls();
+      const done = await m.runHere(["restore", "--yes"]);
+      expect(done.stderr).toBe("");
+      expect(done.exitCode).toBe(0);
+      expect(existsSync(marker)).toBe(false);
+      expect(existsSync(limitState)).toBe(false);
+      expect(done.stdout).toContain(
+        nativeHomePaths(
+          "- ~/.local/state/cc-smart-dev-kit/gateway-state.json: removed (the router's limit state)\n",
+        ),
+      );
+      expect(m.calls().slice(middle.length)).toBe(
+        [
+          "--user is-active --quiet cc-smart-dev-kit-router.service",
+          // Changed on purpose: the stop asks the unit's state, to wait only for its own port.
+          "--user is-active cc-smart-dev-kit-router.service",
+          "--user disable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+          "--user stop --no-block cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+          "--user daemon-reload",
+          "",
+        ].join("\n"),
+      );
+      // The config's port was asked once the stop was sent, and it was closed.
+      expect(m.probed).toEqual([`http://127.0.0.1:${server.port}/__cc-smart-dev-kit/health`]);
+      expect(done.stdout).toContain(
+        `- cc-smart-dev-kit-router.service and cc-smart-dev-kit-router.socket: disabled and stopped (port ${server.port} closed; answers in flight finish in the background)\n`,
+      );
+      expect(done.stdout).toContain(
+        nativeHomePaths(
+          "- ~/.local/share/cc-smart-dev-kit/router.js: removed (cc-smart-dev-kit had created it)\n",
+        ),
+      );
+      expect(existsSync(m.paths.copy)).toBe(false);
+      expect(existsSync(m.paths.unit)).toBe(false);
+      expect(existsSync(m.paths.socket)).toBe(false);
+      // The config holds the person's key: restore leaves it.
+      expect(existsSync(m.paths.config)).toBe(true);
+      // A third restore has nothing left to do.
+      expect((await m.run(["restore"])).stdout).toBe(
+        "Nothing to restore: cc-smart-dev-kit has nothing in any file.\n",
+      );
+    },
+  );
 
-  test("a key the person changed after setup is theirs: restore leaves it, and the two stages still finish", async () => {
-    const m = machine();
-    const server = fakeServer();
-    m.writeConfig(server.port);
-    writeFileSync(m.paths.settings, '{ "model": "opus" }\n');
-    expect((await m.run(["gateway", "setup"])).exitCode).toBe(0);
-    expect((await m.run(["gateway", "on"])).exitCode).toBe(0);
+  onSystemd(
+    "a key the person changed after setup is theirs: restore leaves it, and the two stages still finish",
+    async () => {
+      const m = machine();
+      const server = fakeServer();
+      m.writeConfig(server.port);
+      writeFileSync(m.paths.settings, '{ "model": "opus" }\n');
+      expect((await m.run(["gateway", "setup"])).exitCode).toBe(0);
+      expect((await m.run(["gateway", "on"])).exitCode).toBe(0);
 
-    // The person points Claude Code at their own gateway by hand. That key is theirs from
-    // now on; `ownedGatewayEnvKeys` drops it from the keys that still hold our value.
-    const settings = JSON.parse(readFileSync(m.paths.settings, "utf8")) as {
-      env: Record<string, string>;
-      model: string;
-    };
-    settings.env.ANTHROPIC_BASE_URL = "http://127.0.0.1:19999";
-    writeFileSync(m.paths.settings, `${JSON.stringify(settings, null, 2)}\n`);
+      // The person points Claude Code at their own gateway by hand. That key is theirs from
+      // now on; `ownedGatewayEnvKeys` drops it from the keys that still hold our value.
+      const settings = JSON.parse(readFileSync(m.paths.settings, "utf8")) as {
+        env: Record<string, string>;
+        model: string;
+      };
+      settings.env.ANTHROPIC_BASE_URL = "http://127.0.0.1:19999";
+      writeFileSync(m.paths.settings, `${JSON.stringify(settings, null, 2)}\n`);
 
-    // Stage 1: our keys go, the person's one stays, and running sessions still get their
-    // warning to restart.
-    const first = await m.run(["restore"]);
-    expect(first.stderr).toBe("");
-    expect(first.exitCode).toBe(0);
-    expect(first.stdout).toContain(
-      "~ ~/.claude/settings.json: removed env.ENABLE_TOOL_SEARCH, modelPicker; everything else kept\n",
-    );
-    expect(first.stdout).toContain(`${STAGE_1_UNWRITTEN}\n`);
-    expect(JSON.parse(readFileSync(m.paths.settings, "utf8"))).toEqual({
-      env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:19999" },
-      model: "opus",
-    });
+      // Stage 1: our keys go, the person's one stays, and running sessions still get their
+      // warning to restart.
+      const first = await m.run(["restore"]);
+      expect(first.stderr).toBe("");
+      expect(first.exitCode).toBe(0);
+      expect(first.stdout).toContain(
+        nativeHomePaths(
+          "~ ~/.claude/settings.json: removed env.ENABLE_TOOL_SEARCH, modelPicker; everything else kept\n",
+        ),
+      );
+      expect(first.stdout).toContain(`${STAGE_1_UNWRITTEN}\n`);
+      expect(JSON.parse(readFileSync(m.paths.settings, "utf8"))).toEqual({
+        env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:19999" },
+        model: "opus",
+      });
 
-    // Stage 2: no key that still holds our value is left, so the router goes; the person's
-    // key stays, because it was never cc-smart-dev-kit's to remove. (The router keeps running until
-    // the sessions restart: the first `restore` above said so.)
-    const done = await m.runHere(["restore", "--yes"]);
-    expect(done.stderr).toBe("");
-    expect(done.exitCode).toBe(0);
-    expect(existsSync(m.paths.copy)).toBe(false);
-    expect(existsSync(m.paths.unit)).toBe(false);
-    expect(JSON.parse(readFileSync(m.paths.settings, "utf8"))).toEqual({
-      env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:19999" },
-      model: "opus",
-    });
-  });
+      // Stage 2: no key that still holds our value is left, so the router goes; the person's
+      // key stays, because it was never cc-smart-dev-kit's to remove. (The router keeps running until
+      // the sessions restart: the first `restore` above said so.)
+      const done = await m.runHere(["restore", "--yes"]);
+      expect(done.stderr).toBe("");
+      expect(done.exitCode).toBe(0);
+      expect(existsSync(m.paths.copy)).toBe(false);
+      expect(existsSync(m.paths.unit)).toBe(false);
+      expect(JSON.parse(readFileSync(m.paths.settings, "utf8"))).toEqual({
+        env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:19999" },
+        model: "opus",
+      });
+    },
+  );
 
-  test("--now does both at once, after the warning that every running session fails", async () => {
-    const m = machine();
-    const server = fakeServer();
-    m.writeConfig(server.port);
-    writeFileSync(m.paths.settings, '{ "model": "opus" }\n');
-    expect((await m.run(["gateway", "setup"])).exitCode).toBe(0);
-    expect((await m.run(["gateway", "on"])).exitCode).toBe(0);
-    const settings = readFileSync(m.paths.settings, "utf8");
+  onSystemd(
+    "--now does both at once, after the warning that every running session fails",
+    async () => {
+      const m = machine();
+      const server = fakeServer();
+      m.writeConfig(server.port);
+      writeFileSync(m.paths.settings, '{ "model": "opus" }\n');
+      expect((await m.run(["gateway", "setup"])).exitCode).toBe(0);
+      expect((await m.run(["gateway", "on"])).exitCode).toBe(0);
+      const settings = readFileSync(m.paths.settings, "utf8");
 
-    const refused = await m.run(["restore", "--now"]);
-    expect(refused.exitCode).toBe(1);
-    expect(refused.stdout).toBe(
-      [
-        "restore --now stops cc-smart-dev-kit-router while Claude sessions still use it: every running Claude session fails until it restarts.",
-        "Nothing was changed. Run again with --yes to do it now: cc-smart-dev-kit restore --now --yes",
-        "",
-      ].join("\n"),
-    );
-    expect(readFileSync(m.paths.settings, "utf8")).toBe(settings);
+      const refused = await m.run(["restore", "--now"]);
+      expect(refused.exitCode).toBe(1);
+      expect(refused.stdout).toBe(
+        [
+          "restore --now stops cc-smart-dev-kit-router while Claude sessions still use it: every running Claude session fails until it restarts.",
+          "Nothing was changed. Run again with --yes to do it now: cc-smart-dev-kit restore --now --yes",
+          "",
+        ].join("\n"),
+      );
+      expect(readFileSync(m.paths.settings, "utf8")).toBe(settings);
 
-    // Reworked: in this process (`runHere`), for the port wait (see the test above). The
-    // stop was `disable --now`, which blocked while the router drained.
-    const before = m.calls();
-    const done = await m.runHere(["restore", "--now", "--yes"]);
-    expect(done.stderr).toBe("");
-    expect(done.exitCode).toBe(0);
-    expect(done.stdout).toStartWith(
-      `restore --now stops cc-smart-dev-kit-router while Claude sessions still use it: every running Claude session fails until it restarts.\n- cc-smart-dev-kit-router.service and cc-smart-dev-kit-router.socket: disabled and stopped (port ${server.port} closed; answers in flight finish in the background)\n`,
-    );
-    expect(done.stdout).toContain(`${NOW_KEYS}\n`);
-    // The warning above is the question: no `is-active --quiet` first. Changed on purpose:
-    // the stop asks the unit's state (no --quiet), to wait only for its own port.
-    expect(m.calls().slice(before.length)).toBe(
-      [
-        "--user is-active cc-smart-dev-kit-router.service",
-        "--user disable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-        "--user stop --no-block cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-        "--user daemon-reload",
-        "",
-      ].join("\n"),
-    );
-    expect(m.probed).toEqual([`http://127.0.0.1:${server.port}/__cc-smart-dev-kit/health`]);
-    expect(existsSync(m.paths.copy)).toBe(false);
-    expect(existsSync(m.paths.unit)).toBe(false);
-    // `env` went with its last key: the settings file as it was before the gateway wrote there.
-    expect(JSON.parse(readFileSync(m.paths.settings, "utf8"))).toEqual({ model: "opus" });
-  });
+      // Reworked: in this process (`runHere`), for the port wait (see the test above). The
+      // stop was `disable --now`, which blocked while the router drained.
+      const before = m.calls();
+      const done = await m.runHere(["restore", "--now", "--yes"]);
+      expect(done.stderr).toBe("");
+      expect(done.exitCode).toBe(0);
+      expect(done.stdout).toStartWith(
+        `restore --now stops cc-smart-dev-kit-router while Claude sessions still use it: every running Claude session fails until it restarts.\n- cc-smart-dev-kit-router.service and cc-smart-dev-kit-router.socket: disabled and stopped (port ${server.port} closed; answers in flight finish in the background)\n`,
+      );
+      expect(done.stdout).toContain(`${NOW_KEYS}\n`);
+      // The warning above is the question: no `is-active --quiet` first. Changed on purpose:
+      // the stop asks the unit's state (no --quiet), to wait only for its own port.
+      expect(m.calls().slice(before.length)).toBe(
+        [
+          "--user is-active cc-smart-dev-kit-router.service",
+          "--user disable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+          "--user stop --no-block cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+          "--user daemon-reload",
+          "",
+        ].join("\n"),
+      );
+      expect(m.probed).toEqual([`http://127.0.0.1:${server.port}/__cc-smart-dev-kit/health`]);
+      expect(existsSync(m.paths.copy)).toBe(false);
+      expect(existsSync(m.paths.unit)).toBe(false);
+      // `env` went with its last key: the settings file as it was before the gateway wrote there.
+      expect(JSON.parse(readFileSync(m.paths.settings, "utf8"))).toEqual({ model: "opus" });
+    },
+  );
 
-  test("a port still held 15 s after the stop: restore fails clearly and restores nothing else", async () => {
-    const m = machine();
-    const server = fakeServer();
-    m.writeConfig(server.port);
-    writeFileSync(m.paths.settings, '{ "model": "opus" }\n');
-    expect((await m.run(["gateway", "setup"])).exitCode).toBe(0);
-    expect((await m.run(["gateway", "on"])).exitCode).toBe(0);
-    const settings = readFileSync(m.paths.settings, "utf8");
+  onSystemd(
+    "a port still held 15 s after the stop: restore fails clearly and restores nothing else",
+    async () => {
+      const m = machine();
+      const server = fakeServer();
+      m.writeConfig(server.port);
+      writeFileSync(m.paths.settings, '{ "model": "opus" }\n');
+      expect((await m.run(["gateway", "setup"])).exitCode).toBe(0);
+      expect((await m.run(["gateway", "on"])).exitCode).toBe(0);
+      const settings = readFileSync(m.paths.settings, "utf8");
 
-    m.port.held = true;
-    const started = m.clock.now;
-    const failed = await m.runHere(["restore", "--now", "--yes"]);
-    expect(failed.exitCode).toBe(1);
-    expect(failed.stderr).toBe(
-      `cc-smart-dev-kit: cc-smart-dev-kit-router.service is disabled and was told to stop, but 127.0.0.1:${server.port} still takes connections after 15 s. Nothing else was restored. See why: systemctl --user status cc-smart-dev-kit-router (and ss -ltnp for another program on the port). Then run cc-smart-dev-kit restore again.\n`,
-    );
-    expect(m.clock.now - started).toBe(15_000);
-    // Nothing else was restored: the env keys, the copy and the unit are all still there.
-    expect(readFileSync(m.paths.settings, "utf8")).toBe(settings);
-    expect(existsSync(m.paths.copy)).toBe(true);
-    expect(existsSync(m.paths.unit)).toBe(true);
+      m.port.held = true;
+      const started = m.clock.now;
+      const failed = await m.runHere(["restore", "--now", "--yes"]);
+      expect(failed.exitCode).toBe(1);
+      expect(failed.stderr).toBe(
+        `cc-smart-dev-kit: cc-smart-dev-kit-router.service is disabled and was told to stop, but 127.0.0.1:${server.port} still takes connections after 15 s. Nothing else was restored. See why: systemctl --user status cc-smart-dev-kit-router (and ss -ltnp for another program on the port). Then run cc-smart-dev-kit restore again.\n`,
+      );
+      expect(m.clock.now - started).toBe(15_000);
+      // Nothing else was restored: the env keys, the copy and the unit are all still there.
+      expect(readFileSync(m.paths.settings, "utf8")).toBe(settings);
+      expect(existsSync(m.paths.copy)).toBe(true);
+      expect(existsSync(m.paths.unit)).toBe(true);
 
-    // Once the port is free, restore finishes.
-    m.port.held = false;
-    const done = await m.runHere(["restore", "--now", "--yes"]);
-    expect(done.exitCode).toBe(0);
-    expect(existsSync(m.paths.copy)).toBe(false);
-  });
+      // Once the port is free, restore finishes.
+      m.port.held = false;
+      const done = await m.runHere(["restore", "--now", "--yes"]);
+      expect(done.exitCode).toBe(0);
+      expect(existsSync(m.paths.copy)).toBe(false);
+    },
+  );
 
   const NOW_WARNING =
     "restore --now stops cc-smart-dev-kit-router while Claude sessions still use it: every running Claude session fails until it restarts.";
 
-  test("another program answers on the port (a 404, not a health answer): restore says so and finishes", async () => {
-    const m = machine();
-    const server = fakeServer();
-    m.writeConfig(server.port);
-    writeFileSync(m.paths.settings, '{ "model": "opus" }\n');
-    expect((await m.run(["gateway", "setup"])).exitCode).toBe(0);
-    expect((await m.run(["gateway", "on"])).exitCode).toBe(0);
+  onSystemd(
+    "another program answers on the port (a 404, not a health answer): restore says so and finishes",
+    async () => {
+      const m = machine();
+      const server = fakeServer();
+      m.writeConfig(server.port);
+      writeFileSync(m.paths.settings, '{ "model": "opus" }\n');
+      expect((await m.run(["gateway", "setup"])).exitCode).toBe(0);
+      expect((await m.run(["gateway", "on"])).exitCode).toBe(0);
 
-    m.port.other = true;
-    const started = m.clock.now;
-    const done = await m.runHere(["restore", "--now", "--yes"]);
-    expect(done.stderr).toBe("");
-    expect(done.exitCode).toBe(0);
-    expect(done.stdout).toStartWith(
-      [
-        NOW_WARNING,
-        `  port ${server.port} answers, but not as this router (HTTP 404); not waiting for it`,
-        "- cc-smart-dev-kit-router.service and cc-smart-dev-kit-router.socket: disabled and stopping",
-        "",
-      ].join("\n"),
-    );
-    expect(m.clock.now - started).toBe(0);
-    expect(existsSync(m.paths.copy)).toBe(false);
-    expect(existsSync(m.paths.unit)).toBe(false);
-  });
+      m.port.other = true;
+      const started = m.clock.now;
+      const done = await m.runHere(["restore", "--now", "--yes"]);
+      expect(done.stderr).toBe("");
+      expect(done.exitCode).toBe(0);
+      expect(done.stdout).toStartWith(
+        [
+          NOW_WARNING,
+          `  port ${server.port} answers, but not as this router (HTTP 404); not waiting for it`,
+          "- cc-smart-dev-kit-router.service and cc-smart-dev-kit-router.socket: disabled and stopping",
+          "",
+        ].join("\n"),
+      );
+      expect(m.clock.now - started).toBe(0);
+      expect(existsSync(m.paths.copy)).toBe(false);
+      expect(existsSync(m.paths.unit)).toBe(false);
+    },
+  );
 
-  test("a unit that was not running while the port is taken (a router started by hand): restore says so and finishes", async () => {
-    const m = machine();
-    const server = fakeServer();
-    m.writeConfig(server.port);
-    writeFileSync(m.paths.settings, '{ "model": "opus" }\n');
-    expect((await m.run(["gateway", "setup"])).exitCode).toBe(0);
-    expect((await m.run(["gateway", "on"])).exitCode).toBe(0);
+  onSystemd(
+    "a unit that was not running while the port is taken (a router started by hand): restore says so and finishes",
+    async () => {
+      const m = machine();
+      const server = fakeServer();
+      m.writeConfig(server.port);
+      writeFileSync(m.paths.settings, '{ "model": "opus" }\n');
+      expect((await m.run(["gateway", "setup"])).exitCode).toBe(0);
+      expect((await m.run(["gateway", "on"])).exitCode).toBe(0);
 
-    // The unit crash-loops (it cannot bind), and a `gateway serve` in a terminal answers.
-    writeFileSync(m.state, "activating\n");
-    m.port.held = true;
-    const started = m.clock.now;
-    const before = m.calls();
-    m.probed.length = 0;
-    const done = await m.runHere(["restore", "--now", "--yes"]);
-    expect(done.stderr).toBe("");
-    expect(done.exitCode).toBe(0);
-    expect(done.stdout).toStartWith(
-      [
-        NOW_WARNING,
-        `  cc-smart-dev-kit-router.service was not running (systemctl --user is-active: activating); not waiting for port ${server.port}`,
-        "- cc-smart-dev-kit-router.service and cc-smart-dev-kit-router.socket: disabled and stopped",
-        "",
-      ].join("\n"),
-    );
-    expect(m.clock.now - started).toBe(0);
-    // The unit's state decided it: the port was not even asked.
-    expect(m.probed).toEqual([]);
-    expect(m.calls().slice(before.length)).toBe(
-      [
-        "--user is-active cc-smart-dev-kit-router.service",
-        "--user disable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-        "--user stop --no-block cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-        "--user daemon-reload",
-        "",
-      ].join("\n"),
-    );
-    expect(existsSync(m.paths.copy)).toBe(false);
-  });
+      // The unit crash-loops (it cannot bind), and a `gateway serve` in a terminal answers.
+      writeFileSync(m.state, "activating\n");
+      m.port.held = true;
+      const started = m.clock.now;
+      const before = m.calls();
+      m.probed.length = 0;
+      const done = await m.runHere(["restore", "--now", "--yes"]);
+      expect(done.stderr).toBe("");
+      expect(done.exitCode).toBe(0);
+      expect(done.stdout).toStartWith(
+        [
+          NOW_WARNING,
+          `  cc-smart-dev-kit-router.service was not running (systemctl --user is-active: activating); not waiting for port ${server.port}`,
+          "- cc-smart-dev-kit-router.service and cc-smart-dev-kit-router.socket: disabled and stopped",
+          "",
+        ].join("\n"),
+      );
+      expect(m.clock.now - started).toBe(0);
+      // The unit's state decided it: the port was not even asked.
+      expect(m.probed).toEqual([]);
+      expect(m.calls().slice(before.length)).toBe(
+        [
+          "--user is-active cc-smart-dev-kit-router.service",
+          "--user disable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+          "--user stop --no-block cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+          "--user daemon-reload",
+          "",
+        ].join("\n"),
+      );
+      expect(existsSync(m.paths.copy)).toBe(false);
+    },
+  );
 
-  test("an unreadable gateway.json: restore says the port is unknown, sends the stop, and waits for nothing", async () => {
-    const m = machine();
-    const server = fakeServer();
-    m.writeConfig(server.port);
-    writeFileSync(m.paths.settings, '{ "model": "opus" }\n');
-    expect((await m.run(["gateway", "setup"])).exitCode).toBe(0);
-    expect((await m.run(["gateway", "on"])).exitCode).toBe(0);
+  onSystemd(
+    "an unreadable gateway.json: restore says the port is unknown, sends the stop, and waits for nothing",
+    async () => {
+      const m = machine();
+      const server = fakeServer();
+      m.writeConfig(server.port);
+      writeFileSync(m.paths.settings, '{ "model": "opus" }\n');
+      expect((await m.run(["gateway", "setup"])).exitCode).toBe(0);
+      expect((await m.run(["gateway", "on"])).exitCode).toBe(0);
 
-    writeFileSync(m.paths.config, `{ "backends": { "omniroute": { "apiKey": "${PLANTED_KEY}"`, {
-      mode: 0o600,
-    });
-    m.probed.length = 0;
-    const before = m.calls();
-    const done = await m.runHere(["restore", "--now", "--yes"]);
-    expect(done.stderr).toBe("");
-    expect(done.exitCode).toBe(0);
-    expect(done.stdout).toStartWith(
-      [
-        NOW_WARNING,
-        `  cannot read the router's port (${m.paths.config} is not valid JSON. Fix it by hand.); not waiting for it`,
-        "- cc-smart-dev-kit-router.service and cc-smart-dev-kit-router.socket: disabled and stopping",
-        "",
-      ].join("\n"),
-    );
-    expect(done.stdout).not.toContain(PLANTED_KEY);
-    expect(m.probed).toEqual([]);
-    expect(m.calls().slice(before.length)).toBe(
-      [
-        "--user disable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-        "--user stop --no-block cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-        "--user daemon-reload",
-        "",
-      ].join("\n"),
-    );
-    expect(existsSync(m.paths.copy)).toBe(false);
-    // The config holds the person's key: restore leaves it, even broken.
-    expect(existsSync(m.paths.config)).toBe(true);
-  });
+      writeFileSync(m.paths.config, `{ "backends": { "omniroute": { "apiKey": "${PLANTED_KEY}"`, {
+        mode: 0o600,
+      });
+      m.probed.length = 0;
+      const before = m.calls();
+      const done = await m.runHere(["restore", "--now", "--yes"]);
+      expect(done.stderr).toBe("");
+      expect(done.exitCode).toBe(0);
+      expect(done.stdout).toStartWith(
+        [
+          NOW_WARNING,
+          `  cannot read the router's port (${m.paths.config} is not valid JSON. Fix it by hand.); not waiting for it`,
+          "- cc-smart-dev-kit-router.service and cc-smart-dev-kit-router.socket: disabled and stopping",
+          "",
+        ].join("\n"),
+      );
+      expect(done.stdout).not.toContain(PLANTED_KEY);
+      expect(m.probed).toEqual([]);
+      expect(m.calls().slice(before.length)).toBe(
+        [
+          "--user disable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+          "--user stop --no-block cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+          "--user daemon-reload",
+          "",
+        ].join("\n"),
+      );
+      expect(existsSync(m.paths.copy)).toBe(false);
+      // The config holds the person's key: restore leaves it, even broken.
+      expect(existsSync(m.paths.config)).toBe(true);
+    },
+  );
 });
 
 const PICKER_JSON = JSON.stringify({
@@ -1892,10 +1972,14 @@ describe("cc-smart-dev-kit gateway on / off", () => {
     expect(on.stderr).toBe("");
     expect(on.stdout).toBe(
       [
-        '~ ~/.claude/settings.json: env.ENABLE_TOOL_SEARCH: (none) -> "true"',
-        `~ ~/.claude/settings.json: env.ANTHROPIC_BASE_URL: (none) -> "http://127.0.0.1:${server.port}"`,
-        `~ ~/.claude/settings.json: modelPicker: (none) -> ${PICKER_JSON}`,
-        "✓ Done. The changed file has a backup in ~/.claude/cc-smart-dev-kit/backups/.",
+        nativeHomePaths('~ ~/.claude/settings.json: env.ENABLE_TOOL_SEARCH: (none) -> "true"'),
+        nativeHomePaths(
+          `~ ~/.claude/settings.json: env.ANTHROPIC_BASE_URL: (none) -> "http://127.0.0.1:${server.port}"`,
+        ),
+        nativeHomePaths(`~ ~/.claude/settings.json: modelPicker: (none) -> ${PICKER_JSON}`),
+        nativeHomePaths(
+          "✓ Done. The changed file has a backup in ~/.claude/cc-smart-dev-kit/backups/.",
+        ),
         "Every Claude Code session on this machine, in every folder, uses the gateway from now on: each Claude model's work (background titles and summaries too) goes to the slot of its family when that slot has a chain, and to Anthropic unchanged when it has none.",
         REMOTE_CONTROL_LINE,
         "",
@@ -1907,9 +1991,11 @@ describe("cc-smart-dev-kit gateway on / off", () => {
     const off = await m.run(["gateway", "off"]);
     expect(off.stdout).toBe(
       [
-        `~ ~/.claude/settings.json: env.ANTHROPIC_BASE_URL: "http://127.0.0.1:${server.port}" -> "${DEFAULT_ANTHROPIC_BASE_URL}"`,
-        '~ ~/.claude/settings.json: env.ENABLE_TOOL_SEARCH: "true" -> (none)',
-        `~ ~/.claude/settings.json: modelPicker: ${PICKER_JSON} -> (none)`,
+        nativeHomePaths(
+          `~ ~/.claude/settings.json: env.ANTHROPIC_BASE_URL: "http://127.0.0.1:${server.port}" -> "${DEFAULT_ANTHROPIC_BASE_URL}"`,
+        ),
+        nativeHomePaths('~ ~/.claude/settings.json: env.ENABLE_TOOL_SEARCH: "true" -> (none)'),
+        nativeHomePaths(`~ ~/.claude/settings.json: modelPicker: ${PICKER_JSON} -> (none)`),
         "✓ Done. The gateway is off.",
         "Every running Claude session switches to Anthropic by itself, within about a second: the address is changed, not removed. A session started from now on uses your own Claude login.",
         "Next steps:",
@@ -1932,10 +2018,14 @@ describe("cc-smart-dev-kit gateway on / off", () => {
     expect(again.exitCode).toBe(0);
     expect(again.stdout).toBe(
       [
-        '~ ~/.claude/settings.json: env.ENABLE_TOOL_SEARCH: (none) -> "true"',
-        `~ ~/.claude/settings.json: env.ANTHROPIC_BASE_URL: "${DEFAULT_ANTHROPIC_BASE_URL}" -> "http://127.0.0.1:${server.port}"`,
-        `~ ~/.claude/settings.json: modelPicker: (none) -> ${PICKER_JSON}`,
-        "✓ Done. The changed file has a backup in ~/.claude/cc-smart-dev-kit/backups/.",
+        nativeHomePaths('~ ~/.claude/settings.json: env.ENABLE_TOOL_SEARCH: (none) -> "true"'),
+        nativeHomePaths(
+          `~ ~/.claude/settings.json: env.ANTHROPIC_BASE_URL: "${DEFAULT_ANTHROPIC_BASE_URL}" -> "http://127.0.0.1:${server.port}"`,
+        ),
+        nativeHomePaths(`~ ~/.claude/settings.json: modelPicker: (none) -> ${PICKER_JSON}`),
+        nativeHomePaths(
+          "✓ Done. The changed file has a backup in ~/.claude/cc-smart-dev-kit/backups/.",
+        ),
         "Every Claude Code session on this machine, in every folder, uses the gateway from now on: each Claude model's work (background titles and summaries too) goes to the slot of its family when that slot has a chain, and to Anthropic unchanged when it has none.",
         REMOTE_CONTROL_LINE,
         "",
@@ -1943,7 +2033,9 @@ describe("cc-smart-dev-kit gateway on / off", () => {
     );
     // And out again: the third state is the second.
     expect((await m.run(["gateway", "off"])).stdout).toContain(
-      `~ ~/.claude/settings.json: env.ANTHROPIC_BASE_URL: "http://127.0.0.1:${server.port}" -> "${DEFAULT_ANTHROPIC_BASE_URL}"\n`,
+      nativeHomePaths(
+        `~ ~/.claude/settings.json: env.ANTHROPIC_BASE_URL: "http://127.0.0.1:${server.port}" -> "${DEFAULT_ANTHROPIC_BASE_URL}"\n`,
+      ),
     );
     expect(JSON.parse(readFileSync(m.paths.settings, "utf8"))).toEqual({
       env: { ANTHROPIC_BASE_URL: DEFAULT_ANTHROPIC_BASE_URL },
@@ -1998,7 +2090,9 @@ describe("cc-smart-dev-kit gateway on / off", () => {
     expect(off.stdout).toBe(
       [
         "· env.ENABLE_TOOL_SEARCH stays: cc-smart-dev-kit did not set it, and it routes nothing",
-        "✓ Nothing to change: cc-smart-dev-kit set no gateway key in ~/.claude/settings.json.",
+        nativeHomePaths(
+          "✓ Nothing to change: cc-smart-dev-kit set no gateway key in ~/.claude/settings.json.",
+        ),
         "",
       ].join("\n"),
     );
@@ -2034,46 +2128,56 @@ describe("cc-smart-dev-kit gateway on / off", () => {
 });
 
 describe("cc-smart-dev-kit doctor: the gateway", () => {
-  test("set up and running: the unit, the copy, the health page, the backend, each slot's first target", async () => {
-    const m = machine();
-    const server = fakeServer();
-    m.writeConfig(server.port, { "cc-smart-dev-kit-worker": ["claude-sonnet-5-5"] });
-    // The doctor below can only see a set-up gateway when this succeeded: when it did not, say so
-    // here, with what the command printed, not as a doctor that sees no gateway.
-    const setup = await m.run(["gateway", "setup"]);
-    expect({ exitCode: setup.exitCode, stderr: setup.stderr }).toEqual({ exitCode: 0, stderr: "" });
-    const doctor = await m.run(["doctor", "--verbose"]);
-    // The gateway's group is the report's last: its lines, then the verdict after a blank line.
-    expect(doctor.stdout).toContain(
-      [
-        "✓ the router service (cc-smart-dev-kit-router.service) is active",
-        "✓ the router copy ~/.local/share/cc-smart-dev-kit/router.js is up to date",
-        `✓ the router's socket (cc-smart-dev-kit-router.socket) holds 127.0.0.1:${server.port}`,
-        `✓ the router answers on 127.0.0.1:${server.port}`,
-        "· history: no requests logged yet, keeping 90 days in ~/.local/state/cc-smart-dev-kit/history.db",
-        `✓ backend omniroute (http://127.0.0.1:${server.port}) answers`,
-        "· slot cc-smart-dev-kit-scout: Custom, first target omniroute:m1 (fallback off: 1 more kept, not used)",
-        "· slot cc-smart-dev-kit-worker: Custom, first target claude-sonnet-5-5 (fallback off)",
-        "· slot cc-smart-dev-kit-fable: Claude (fable goes to Anthropic as Claude Code sent it)",
-        "· slot cc-smart-dev-kit-opus: Claude (opus goes to Anthropic as Claude Code sent it)",
-        "· slot cc-smart-dev-kit-judge: Claude judges every check, alone (the worker chain has no affordable target to stand in)",
-      ]
-        .map((line) => `  ${line}`)
-        .join("\n"),
-    );
-    // The process reads the real clock, so the words of the date itself are `checks-end.test.ts`'s.
-    expect(doctor.stdout).toMatch(
-      /\n {2}· auto mode: Claude Code's own safety check for auto mode end/,
-    );
-    expect(doctor.stdout).toMatch(
-      /\n {2}! Claude Code's own safety check .* On a backend: scout\n/,
-    );
-    expect(doctor.stdout).toContain(
-      "\n· Herdr sessions     1 note\n  · Herdr: hc is not installed; session orchestration is optional.\n\n",
-    );
-  });
+  onSystemd(
+    "set up and running: the unit, the copy, the health page, the backend, each slot's first target",
+    async () => {
+      const m = machine();
+      const server = fakeServer();
+      m.writeConfig(server.port, { "cc-smart-dev-kit-worker": ["claude-sonnet-5-5"] });
+      // The doctor below can only see a set-up gateway when this succeeded: when it did not, say so
+      // here, with what the command printed, not as a doctor that sees no gateway.
+      const setup = await m.run(["gateway", "setup"]);
+      expect({ exitCode: setup.exitCode, stderr: setup.stderr }).toEqual({
+        exitCode: 0,
+        stderr: "",
+      });
+      const doctor = await m.run(["doctor", "--verbose"]);
+      // The gateway's group is the report's last: its lines, then the verdict after a blank line.
+      expect(doctor.stdout).toContain(
+        [
+          "✓ the router service (cc-smart-dev-kit-router.service) is active",
+          nativeHomePaths(
+            "✓ the router copy ~/.local/share/cc-smart-dev-kit/router.js is up to date",
+          ),
+          `✓ the router's socket (cc-smart-dev-kit-router.socket) holds 127.0.0.1:${server.port}`,
+          `✓ the router answers on 127.0.0.1:${server.port}`,
+          nativeHomePaths(
+            "· history: no requests logged yet, keeping 90 days in ~/.local/state/cc-smart-dev-kit/history.db",
+          ),
+          `✓ backend omniroute (http://127.0.0.1:${server.port}) answers`,
+          "· slot cc-smart-dev-kit-scout: Custom, first target omniroute:m1 (fallback off: 1 more kept, not used)",
+          "· slot cc-smart-dev-kit-worker: Custom, first target claude-sonnet-5-5 (fallback off)",
+          "· slot cc-smart-dev-kit-fable: Claude (fable goes to Anthropic as Claude Code sent it)",
+          "· slot cc-smart-dev-kit-opus: Claude (opus goes to Anthropic as Claude Code sent it)",
+          "· slot cc-smart-dev-kit-judge: Claude judges every check, alone (the worker chain has no affordable target to stand in)",
+        ]
+          .map((line) => `  ${line}`)
+          .join("\n"),
+      );
+      // The process reads the real clock, so the words of the date itself are `checks-end.test.ts`'s.
+      expect(doctor.stdout).toMatch(
+        /\n {2}· auto mode: Claude Code's own safety check for auto mode end/,
+      );
+      expect(doctor.stdout).toMatch(
+        /\n {2}! Claude Code's own safety check .* On a backend: scout\n/,
+      );
+      expect(doctor.stdout).toContain(
+        "\n· Herdr sessions     1 note\n  · Herdr: hc is not installed; session orchestration is optional.\n\n",
+      );
+    },
+  );
 
-  test("stopped, an old copy, a refused key: one ✗ for each, saying what to run", async () => {
+  onSystemd("stopped, an old copy, a refused key: one ✗ for each, saying what to run", async () => {
     const m = machine();
     const server = fakeServer({ modelsStatus: 401 });
     m.writeConfig(server.port);
@@ -2086,7 +2190,9 @@ describe("cc-smart-dev-kit doctor: the gateway", () => {
       "✗ the router service (cc-smart-dev-kit-router.service) is inactive\n    Fix: cc-smart-dev-kit gateway setup\n",
     );
     expect(doctor.stdout).toContain(
-      "✗ the router copy ~/.local/share/cc-smart-dev-kit/router.js is not this plugin version's router\n    Fix: cc-smart-dev-kit gateway setup\n",
+      nativeHomePaths(
+        "✗ the router copy ~/.local/share/cc-smart-dev-kit/router.js is not this plugin version's router\n    Fix: cc-smart-dev-kit gateway setup\n",
+      ),
     );
     expect(doctor.stdout).toContain(
       `✗ backend omniroute (http://127.0.0.1:${server.port}) answered HTTP 401\n    Fix: check its key: cc-smart-dev-kit gateway setup --backend-key-stdin\n`,
@@ -2096,7 +2202,7 @@ describe("cc-smart-dev-kit doctor: the gateway", () => {
   // Reworked: doctor counts the gateway as installed only when the router copy or its
   // unit is there (a gateway.json alone is information), so setup runs first. The
   // assertion is kept.
-  test("a config others can read: ✗ naming chmod 600", async () => {
+  onSystemd("a config others can read: ✗ naming chmod 600", async () => {
     const m = machine();
     const server = fakeServer();
     m.writeConfig(server.port);
@@ -2116,7 +2222,9 @@ describe("cc-smart-dev-kit doctor: a gateway that is not installed, or half", ()
     m.writeConfig(server.port);
     const doctor = await m.run(["doctor", "--verbose"]);
     expect(doctor.stdout).toContain(
-      "· gateway.json kept (~/.config/cc-smart-dev-kit/gateway.json); the gateway is not installed. To use it: cc-smart-dev-kit gateway setup\n",
+      nativeHomePaths(
+        "· gateway.json kept (~/.config/cc-smart-dev-kit/gateway.json); the gateway is not installed. To use it: cc-smart-dev-kit gateway setup\n",
+      ),
     );
     expect(doctor.stdout).not.toContain("router");
     expect(m.calls()).toBe("");
@@ -2133,36 +2241,45 @@ describe("cc-smart-dev-kit doctor: a gateway that is not installed, or half", ()
     );
   });
 
-  test("set up with no gateway.json: the router's default port, every slot off, as information", async () => {
-    const m = machine();
-    expect((await m.runHere(["gateway", "setup", "--no-backend-key"])).exitCode).toBe(0);
-    m.probed.length = 0;
-    const checks = await gatewayChecks({
-      paths: cliPaths({ HOME: m.home, CLAUDE_CONFIG_DIR: m.configDir }),
-      bundle: BUILT_ROUTER,
-      runner: () => ({ exitCode: 0, output: "active\n" }),
-      service: "systemd",
-      fetch: m.probe.fetch,
-      nowMs: Date.UTC(2026, 11, 26),
-    });
-    expect(
-      checks.map((check) => `${check.info ? "·" : check.ok ? "✓" : "✗"} ${check.text}`),
-    ).toEqual([
-      "✓ the router service (cc-smart-dev-kit-router.service) is active",
-      "✓ the router copy ~/.local/share/cc-smart-dev-kit/router.js is up to date",
-      "· no ~/.config/cc-smart-dev-kit/gateway.json yet: every slot is off, so every Claude model goes to Anthropic as Claude Code sent it, on your own login. To add a backend: cc-smart-dev-kit gateway setup --backend-key-stdin omniroute < key-file",
-      "✓ the router's socket (cc-smart-dev-kit-router.socket) holds 127.0.0.1:20100",
-      "✓ the router answers on 127.0.0.1:20100",
-      "· history: no requests logged yet, keeping 90 days in ~/.local/state/cc-smart-dev-kit/history.db",
-      "· slot cc-smart-dev-kit-scout: Claude (haiku goes to Anthropic as Claude Code sent it)",
-      "· slot cc-smart-dev-kit-worker: Claude (sonnet goes to Anthropic as Claude Code sent it)",
-      "· slot cc-smart-dev-kit-fable: Claude (fable goes to Anthropic as Claude Code sent it)",
-      "· slot cc-smart-dev-kit-opus: Claude (opus goes to Anthropic as Claude Code sent it)",
-      "· slot cc-smart-dev-kit-judge: Claude judges every check, alone (the worker chain has no affordable target to stand in)",
-    ]);
-    // Asked of the fake, never the network.
-    expect(m.probed).toEqual(["http://127.0.0.1:20100/__cc-smart-dev-kit/health"]);
-  });
+  onSystemd(
+    "set up with no gateway.json: the router's default port, every slot off, as information",
+    async () => {
+      const m = machine();
+      expect((await m.runHere(["gateway", "setup", "--no-backend-key"])).exitCode).toBe(0);
+      m.probed.length = 0;
+      const checks = await gatewayChecks({
+        paths: cliPaths({ HOME: m.home, CLAUDE_CONFIG_DIR: m.configDir }),
+        bundle: BUILT_ROUTER,
+        runner: () => ({ exitCode: 0, output: "active\n" }),
+        service: "systemd",
+        fetch: m.probe.fetch,
+        nowMs: Date.UTC(2026, 11, 26),
+      });
+      expect(
+        checks.map((check) => `${check.info ? "·" : check.ok ? "✓" : "✗"} ${check.text}`),
+      ).toEqual([
+        "✓ the router service (cc-smart-dev-kit-router.service) is active",
+        nativeHomePaths(
+          "✓ the router copy ~/.local/share/cc-smart-dev-kit/router.js is up to date",
+        ),
+        nativeHomePaths(
+          "· no ~/.config/cc-smart-dev-kit/gateway.json yet: every slot is off, so every Claude model goes to Anthropic as Claude Code sent it, on your own login. To add a backend: cc-smart-dev-kit gateway setup --backend-key-stdin omniroute < key-file",
+        ),
+        "✓ the router's socket (cc-smart-dev-kit-router.socket) holds 127.0.0.1:20100",
+        "✓ the router answers on 127.0.0.1:20100",
+        nativeHomePaths(
+          "· history: no requests logged yet, keeping 90 days in ~/.local/state/cc-smart-dev-kit/history.db",
+        ),
+        "· slot cc-smart-dev-kit-scout: Claude (haiku goes to Anthropic as Claude Code sent it)",
+        "· slot cc-smart-dev-kit-worker: Claude (sonnet goes to Anthropic as Claude Code sent it)",
+        "· slot cc-smart-dev-kit-fable: Claude (fable goes to Anthropic as Claude Code sent it)",
+        "· slot cc-smart-dev-kit-opus: Claude (opus goes to Anthropic as Claude Code sent it)",
+        "· slot cc-smart-dev-kit-judge: Claude judges every check, alone (the worker chain has no affordable target to stand in)",
+      ]);
+      // Asked of the fake, never the network.
+      expect(m.probed).toEqual(["http://127.0.0.1:20100/__cc-smart-dev-kit/health"]);
+    },
+  );
 
   test("the pass reads the service through the runner it is handed: an async one, the same words", async () => {
     // The portal hands the pass its asynchronous runner (`RunRead`, `Bun.spawn`): one Machine
@@ -2221,30 +2338,36 @@ describe("cc-smart-dev-kit doctor: a gateway that is not installed, or half", ()
     return { asked, lines };
   }
 
-  test("the socket open and its router not answering (a crash loop): ✗ says requests wait, names the router's log", async () => {
-    const { lines } = await notAnswering({
-      result: "success",
-      service: "activating",
-      socket: "active",
-    });
-    expect(lines.slice(3, 5)).toEqual([
-      "✓ the router's socket (cc-smart-dev-kit-router.socket) holds 127.0.0.1:20100",
-      "✗ the socket holds 127.0.0.1:20100, but the router does not answer (The operation timed out.): every request waits in the socket and gets no answer Fix: see why: journalctl --user -u cc-smart-dev-kit-router -n 30. Then: cc-smart-dev-kit gateway setup",
-    ]);
-  });
+  onSystemd(
+    "the socket open and its router not answering (a crash loop): ✗ says requests wait, names the router's log",
+    async () => {
+      const { lines } = await notAnswering({
+        result: "success",
+        service: "activating",
+        socket: "active",
+      });
+      expect(lines.slice(3, 5)).toEqual([
+        "✓ the router's socket (cc-smart-dev-kit-router.socket) holds 127.0.0.1:20100",
+        "✗ the socket holds 127.0.0.1:20100, but the router does not answer (The operation timed out.): every request waits in the socket and gets no answer Fix: see why: journalctl --user -u cc-smart-dev-kit-router -n 30. Then: cc-smart-dev-kit gateway setup",
+      ]);
+    },
+  );
 
-  test("the socket closed by systemd after the router's start limit: ✗ says every request is refused, names the router's log", async () => {
-    const { asked, lines } = await notAnswering({
-      result: "service-start-limit-hit",
-      service: "failed",
-      socket: "failed",
-    });
-    expect(asked).toContain("show -p Result --value cc-smart-dev-kit-router.socket");
-    expect(lines.slice(3, 5)).toEqual([
-      "✗ the router's socket (cc-smart-dev-kit-router.socket) is failed Fix: cc-smart-dev-kit gateway setup",
-      "✗ the router failed to start again and again, so systemd closed its socket: every request to 127.0.0.1:20100 is refused (The operation timed out.) Fix: see why: journalctl --user -u cc-smart-dev-kit-router -n 30. Then: cc-smart-dev-kit gateway setup",
-    ]);
-  });
+  onSystemd(
+    "the socket closed by systemd after the router's start limit: ✗ says every request is refused, names the router's log",
+    async () => {
+      const { asked, lines } = await notAnswering({
+        result: "service-start-limit-hit",
+        service: "failed",
+        socket: "failed",
+      });
+      expect(asked).toContain("show -p Result --value cc-smart-dev-kit-router.socket");
+      expect(lines.slice(3, 5)).toEqual([
+        "✗ the router's socket (cc-smart-dev-kit-router.socket) is failed Fix: cc-smart-dev-kit gateway setup",
+        "✗ the router failed to start again and again, so systemd closed its socket: every request to 127.0.0.1:20100 is refused (The operation timed out.) Fix: see why: journalctl --user -u cc-smart-dev-kit-router -n 30. Then: cc-smart-dev-kit gateway setup",
+      ]);
+    },
+  );
 
   test("a socket stopped for another reason: the plain line", async () => {
     const { lines } = await notAnswering({
@@ -2329,9 +2452,15 @@ describe("cc-smart-dev-kit doctor: every known project's gateway state (GP4a)", 
     const lines = await checksFor(m, [on, off, bare]);
     expect(lines.map((line) => line.check)).toEqual([
       "· gateway: not set up (optional). To use it: cc-smart-dev-kit gateway setup",
-      "· ~/Code/app (here): on → http://127.0.0.1:20100  · from the personal file ~/Code/app/.claude/settings.local.json (never committed)",
-      "· ~/Code/site: off → https://api.anthropic.com  · from the team file ~/Code/site/.claude/settings.json (committed with the project)",
-      "· ~/Code/bare: default: no file of this project sets a gateway address, so the machine's settings decide",
+      nativeHomePaths(
+        "· ~/Code/app (here): on → http://127.0.0.1:20100  · from the personal file ~/Code/app/.claude/settings.local.json (never committed)",
+      ),
+      nativeHomePaths(
+        "· ~/Code/site: off → https://api.anthropic.com  · from the team file ~/Code/site/.claude/settings.json (committed with the project)",
+      ),
+      nativeHomePaths(
+        "· ~/Code/bare: default: no file of this project sets a gateway address, so the machine's settings decide",
+      ),
     ]);
     expect(lines.every((line) => !line.warn)).toBe(true);
   });
@@ -2355,8 +2484,12 @@ describe("cc-smart-dev-kit doctor: every known project's gateway state (GP4a)", 
     });
     const lines = await checksFor(m, [root]);
     expect(lines.filter((line) => line.warn).map((line) => line.check)).toEqual([
-      '! ~/Code/warny/.claude/settings.local.json sets model to "cc-smart-dev-kit-worker": it is Claude Code\'s own model key. cc-smart-dev-kit never writes these keys. It names a slot, so it bypasses the slots: Claude Code sends that name instead of a Claude model, and a slot with no chain answers it with an error instead of plain Claude. Remove it by hand to let the slots decide. Fix: remove it by hand from ~/Code/warny/.claude/settings.local.json (cc-smart-dev-kit leaves your model choice alone)',
-      '! ~/Code/warny/.claude/settings.local.json sets env.ANTHROPIC_DEFAULT_HAIKU_MODEL to "omniroute:glm-5.3-flash": it is Claude Code\'s own model key. cc-smart-dev-kit never writes these keys. It names a backend target, so it bypasses the slots: the request goes to that backend alone, with no fallback. Remove it by hand to let the slots decide. Fix: remove it by hand from ~/Code/warny/.claude/settings.local.json (cc-smart-dev-kit leaves your model choice alone)',
+      nativeHomePaths(
+        '! ~/Code/warny/.claude/settings.local.json sets model to "cc-smart-dev-kit-worker": it is Claude Code\'s own model key. cc-smart-dev-kit never writes these keys. It names a slot, so it bypasses the slots: Claude Code sends that name instead of a Claude model, and a slot with no chain answers it with an error instead of plain Claude. Remove it by hand to let the slots decide. Fix: remove it by hand from ~/Code/warny/.claude/settings.local.json (cc-smart-dev-kit leaves your model choice alone)',
+      ),
+      nativeHomePaths(
+        '! ~/Code/warny/.claude/settings.local.json sets env.ANTHROPIC_DEFAULT_HAIKU_MODEL to "omniroute:glm-5.3-flash": it is Claude Code\'s own model key. cc-smart-dev-kit never writes these keys. It names a backend target, so it bypasses the slots: the request goes to that backend alone, with no fallback. Remove it by hand to let the slots decide. Fix: remove it by hand from ~/Code/warny/.claude/settings.local.json (cc-smart-dev-kit leaves your model choice alone)',
+      ),
     ]);
   });
 
@@ -2367,7 +2500,9 @@ describe("cc-smart-dev-kit doctor: every known project's gateway state (GP4a)", 
     writeFileSync(join(root, ".claude", "settings.local.json"), "{not json\n");
     const lines = await checksFor(m, [root]);
     expect(lines[1]?.check).toBe(
-      "✗ ~/Code/broken (here): unknown: a settings file in the way cannot be read (~/Code/broken/.claude/settings.local.json: is not valid JSON. Fix it by hand, then run again.) Fix: fix that settings file by hand, or move it aside; nothing in this project is guessed past it",
+      nativeHomePaths(
+        "✗ ~/Code/broken (here): unknown: a settings file in the way cannot be read (~/Code/broken/.claude/settings.local.json: is not valid JSON. Fix it by hand, then run again.) Fix: fix that settings file by hand, or move it aside; nothing in this project is guessed past it",
+      ),
     );
   });
 
@@ -2383,8 +2518,12 @@ describe("cc-smart-dev-kit doctor: every known project's gateway state (GP4a)", 
     });
     const lines = await checksFor(m, [root]);
     expect(lines.filter((line) => line.warn).map((line) => line.check)).toEqual([
-      "! ~/Code/agents/.claude/settings.local.json sets env.CLAUDE_CODE_SUBAGENT_MODEL: it is Claude Code's own key, and cc-smart-dev-kit never writes it. An agent launched without a model runs on whatever it names, so a review could leave Claude. Remove it by hand. Fix: remove it by hand from ~/Code/agents/.claude/settings.local.json (cc-smart-dev-kit leaves your model choice alone)",
-      "! ~/Code/agents/.claude/settings.local.json sets env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE: it is Claude Code's own key, and cc-smart-dev-kit never writes it. It overrides the model of every Agent call, so a review cannot stay on Claude. Remove it by hand. Fix: remove it by hand from ~/Code/agents/.claude/settings.local.json (cc-smart-dev-kit leaves your model choice alone)",
+      nativeHomePaths(
+        "! ~/Code/agents/.claude/settings.local.json sets env.CLAUDE_CODE_SUBAGENT_MODEL: it is Claude Code's own key, and cc-smart-dev-kit never writes it. An agent launched without a model runs on whatever it names, so a review could leave Claude. Remove it by hand. Fix: remove it by hand from ~/Code/agents/.claude/settings.local.json (cc-smart-dev-kit leaves your model choice alone)",
+      ),
+      nativeHomePaths(
+        "! ~/Code/agents/.claude/settings.local.json sets env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE: it is Claude Code's own key, and cc-smart-dev-kit never writes it. It overrides the model of every Agent call, so a review cannot stay on Claude. Remove it by hand. Fix: remove it by hand from ~/Code/agents/.claude/settings.local.json (cc-smart-dev-kit leaves your model choice alone)",
+      ),
     ]);
   });
 });
@@ -2434,7 +2573,8 @@ describe("cc-smart-dev-kit gateway slot: the file", () => {
       timeouts: { firstByteMs: 5000, idleMs: 9000 },
       version: 1,
     });
-    expect(statSync(m.paths.config).mode & 0o777).toBe(0o600);
+    // Windows keeps no POSIX modes (file-mode.ts): there is no 600 to read back.
+    if (keepsModes()) expect(statSync(m.paths.config).mode & 0o777).toBe(0o600);
     // It saved under the lock (which made the state folder), and let it go.
     expect(existsSync(join(m.configDir, "cc-smart-dev-kit"))).toBe(true);
     expect(existsSync(join(m.configDir, "cc-smart-dev-kit", "lock"))).toBe(false);
@@ -2833,7 +2973,9 @@ describe("cc-smart-dev-kit gateway history", () => {
     expect(history.stderr).toBe("");
     expect(history.exitCode).toBe(0);
     expect(history.stdout).toBe(
-      "No request logged yet: ~/.local/state/cc-smart-dev-kit/history.db is made by the router's first row.\n",
+      nativeHomePaths(
+        "No request logged yet: ~/.local/state/cc-smart-dev-kit/history.db is made by the router's first row.\n",
+      ),
     );
   });
 
@@ -2844,12 +2986,16 @@ describe("cc-smart-dev-kit gateway history", () => {
     const history = await m.run(["gateway", "history"]);
     expect(history.exitCode).toBe(0);
     expect(history.stdout).toBe(
-      "The request history is off (history.retentionDays: 0 in ~/.config/cc-smart-dev-kit/gateway.json): nothing is logged.\n",
+      nativeHomePaths(
+        "The request history is off (history.retentionDays: 0 in ~/.config/cc-smart-dev-kit/gateway.json): nothing is logged.\n",
+      ),
     );
     // `gateway status` says the same, and never a failure.
     const status = await m.run(["gateway", "status"]);
     expect(status.stdout).toContain(
-      "history: off (history.retentionDays: 0) in ~/.local/state/cc-smart-dev-kit/history.db\n",
+      nativeHomePaths(
+        "history: off (history.retentionDays: 0) in ~/.local/state/cc-smart-dev-kit/history.db\n",
+      ),
     );
   });
 
@@ -2900,8 +3046,11 @@ describe("cc-smart-dev-kit gateway history", () => {
     expect(errors.stdout).toMatch(/claude-sonnet-5-5 {2,}1 +1 +0 +0 +0 +0 +\$0 +0 +300 ms/);
     // `gateway status` shows the database's size and the retention (D51).
     const status = await m.run(["gateway", "status"]);
-    expect(status.stdout).toMatch(
-      /history: [\d.]+ (?:B|KB|MB), keeping 90 days in ~\/\.local\/state\/cc-smart-dev-kit\/history\.db/,
+    // The size is the database's own: replaced by a word, the rest of the line is exact.
+    expect(status.stdout.replace(/history: [\d.]+ (?:B|KB|MB),/, "history: SIZE,")).toContain(
+      nativeHomePaths(
+        "history: SIZE, keeping 90 days in ~/.local/state/cc-smart-dev-kit/history.db",
+      ),
     );
   });
 
@@ -2963,7 +3112,8 @@ describe("cc-smart-dev-kit gateway breaker", () => {
       expect(saved.futureField).toEqual({ level: 3 });
       expect(saved.timeouts).toEqual({ breakerHoldMs: 90_000, firstByteMs: 5000, idleMs: 9000 });
       expect(saved.slots["cc-smart-dev-kit-worker"]).toEqual(["omniroute:m1", "omniroute:m2"]);
-      expect(statSync(m.paths.config).mode & 0o777).toBe(0o600);
+      // Windows keeps no POSIX modes (file-mode.ts): there is no 600 to read back.
+      if (keepsModes()) expect(statSync(m.paths.config).mode & 0o777).toBe(0o600);
       // It saved under the lock and let it go.
       expect(existsSync(join(m.configDir, "cc-smart-dev-kit", "lock"))).toBe(false);
 
@@ -3110,6 +3260,7 @@ describe("cc-smart-dev-kit gateway on: no gateway.json", () => {
     );
     // A router that does not answer still stops it, also on the default port.
     writeFileSync(m.state, "inactive\n");
+    m.task.state = "Ready"; // The same router, as a Windows machine's task holds it.
     const off = await m.runHere(["gateway", "off"]);
     expect(off.exitCode).toBe(0);
     const refused = await m.runHere(["gateway", "on"]);
@@ -3240,11 +3391,7 @@ describe("secrets", () => {
     // it for real: the row is there, and the planted key is not. The list resolves each
     // folder's checkout with git, which the fake PATH does not carry; the real one is linked in.
     const realGit = Bun.which("git");
-    if (realGit !== null) {
-      writeFileSync(join(m.env.PATH, "git"), `#!/bin/sh\nexec '${realGit}' "$@"\n`, {
-        mode: 0o755,
-      });
-    }
+    if (realGit !== null) linkProgram(m.env.PATH, "git", realGit);
     mkdirSync(m.paths.stateDir, { recursive: true });
     writeFileSync(
       join(m.paths.stateDir, "portal-projects.json"),
@@ -3294,41 +3441,45 @@ describe("secrets", () => {
 });
 
 describe("the router copy runs on its own", () => {
-  test("bun runs the copy with no plugin folder: it serves its health page on the config's port", async () => {
-    const m = machine();
-    const server = fakeServer();
-    const port = server.port;
-    m.writeConfig(port);
-    // Reworked: the fake server stays up during setup, which asks the port before and
-    // after the restart. Then it stops, and only lends its free port to the router.
-    expect((await m.run(["gateway", "setup"])).exitCode).toBe(0);
-    for (const s of servers.splice(0)) s.stop(true);
-    const guard = subprocessGuard();
-    const proc = Bun.spawn([process.execPath, ...guard.args, "--no-env-file", m.paths.copy], {
-      env: { ...m.env, ...guard.env },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    try {
-      // Ready once it says so: its first line.
-      const reader = proc.stdout.getReader();
-      let said = "";
-      while (!said.includes("\n")) {
-        const step = await reader.read();
-        if (step.done) break;
-        said += new TextDecoder().decode(step.value);
+  onSystemd(
+    "bun runs the copy with no plugin folder: it serves its health page on the config's port",
+    async () => {
+      const m = machine();
+      const server = fakeServer();
+      const port = server.port;
+      m.writeConfig(port);
+      // Reworked: the fake server stays up during setup, which asks the port before and
+      // after the restart. Then it stops, and only lends its free port to the router.
+      expect((await m.run(["gateway", "setup"])).exitCode).toBe(0);
+      for (const s of servers.splice(0)) s.stop(true);
+      const guard = subprocessGuard();
+      const proc = Bun.spawn([process.execPath, ...guard.args, "--no-env-file", m.paths.copy], {
+        env: { ...m.env, ...guard.env },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      try {
+        // Ready once it says so: its first line.
+        const reader = proc.stdout.getReader();
+        let said = "";
+        while (!said.includes("\n")) {
+          const step = await reader.read();
+          if (step.done) break;
+          said += new TextDecoder().decode(step.value);
+        }
+        reader.releaseLock();
+        expect(said).toBe(
+          `cc-smart-dev-kit-router listening on http://127.0.0.1:${port} (config ${m.paths.config})\n`,
+        );
+        const response = await fetch(`http://127.0.0.1:${port}/__cc-smart-dev-kit/health`);
+        expect(await response.json()).toMatchObject({ ok: true, port, requests: 0 });
+      } finally {
+        proc.kill();
+        await proc.exited;
       }
-      reader.releaseLock();
-      expect(said).toBe(
-        `cc-smart-dev-kit-router listening on http://127.0.0.1:${port} (config ${m.paths.config})\n`,
-      );
-      const response = await fetch(`http://127.0.0.1:${port}/__cc-smart-dev-kit/health`);
-      expect(await response.json()).toMatchObject({ ok: true, port, requests: 0 });
-    } finally {
-      proc.kill();
-      await proc.exited;
-    }
-  }, 20_000);
+    },
+    20_000,
+  );
 });
 
 describe("cc-smart-dev-kit gateway on Windows: the router as a Scheduled Task", () => {
@@ -3339,9 +3490,11 @@ describe("cc-smart-dev-kit gateway on Windows: the router as a Scheduled Task", 
     expect(done.exitCode).toBe(0);
     expect(done.stdout).toBe(
       [
-        "no config at ~/.config/cc-smart-dev-kit/gateway.json yet: every slot is off, so every Claude model goes to Anthropic as Claude Code sent it, on your own login, until the OmniRoute key is added (setup --backend-key-stdin omniroute)",
-        "+ ~/.local/share/cc-smart-dev-kit/router.js: router copy created",
-        "+ ~/.local/share/cc-smart-dev-kit/router-task.xml: task created",
+        nativeHomePaths(
+          "no config at ~/.config/cc-smart-dev-kit/gateway.json yet: every slot is off, so every Claude model goes to Anthropic as Claude Code sent it, on your own login, until the OmniRoute key is added (setup --backend-key-stdin omniroute)",
+        ),
+        nativeHomePaths("+ ~/.local/share/cc-smart-dev-kit/router.js: router copy created"),
+        nativeHomePaths("+ ~/.local/share/cc-smart-dev-kit/router-task.xml: task created"),
         "registered and (re)started the task cc-smart-dev-kit-router",
         "The gateway is off: Claude Code sends its requests to Anthropic itself. cc-smart-dev-kit gateway on routes them through the router.",
         "",
@@ -3402,7 +3555,9 @@ describe("cc-smart-dev-kit gateway on Windows: the router as a Scheduled Task", 
     );
     // The definition and the copy go with it; the config holds the person's key and stays.
     expect(done.stdout).toContain(
-      "- ~/.local/share/cc-smart-dev-kit/router-task.xml: removed (cc-smart-dev-kit had created it)\n",
+      nativeHomePaths(
+        "- ~/.local/share/cc-smart-dev-kit/router-task.xml: removed (cc-smart-dev-kit had created it)\n",
+      ),
     );
     expect(existsSync(m.taskPath)).toBe(false);
     expect(existsSync(m.paths.copy)).toBe(false);
@@ -3431,8 +3586,10 @@ describe("cc-smart-dev-kit gateway on Windows: the router as a Scheduled Task", 
       });
     expect((await checks()).map(checkLine).slice(0, 4)).toEqual([
       "✓ the router service (the task cc-smart-dev-kit-router) is active",
-      "✓ the router copy ~/.local/share/cc-smart-dev-kit/router.js is up to date",
-      "✓ the task definition ~/.local/share/cc-smart-dev-kit/router-task.xml is up to date",
+      nativeHomePaths("✓ the router copy ~/.local/share/cc-smart-dev-kit/router.js is up to date"),
+      nativeHomePaths(
+        "✓ the task definition ~/.local/share/cc-smart-dev-kit/router-task.xml is up to date",
+      ),
       `✓ the router answers on 127.0.0.1:${server.port}`,
     ]);
 
@@ -3440,8 +3597,10 @@ describe("cc-smart-dev-kit gateway on Windows: the router as a Scheduled Task", 
     m.task.registered = false;
     expect((await checks()).map(checkLine).slice(0, 3)).toEqual([
       "✗ the router service (the task cc-smart-dev-kit-router) is not registered Fix: cc-smart-dev-kit gateway setup",
-      "✓ the router copy ~/.local/share/cc-smart-dev-kit/router.js is up to date",
-      "✗ the task definition ~/.local/share/cc-smart-dev-kit/router-task.xml is not registered as the task cc-smart-dev-kit-router Fix: cc-smart-dev-kit gateway setup",
+      nativeHomePaths("✓ the router copy ~/.local/share/cc-smart-dev-kit/router.js is up to date"),
+      nativeHomePaths(
+        "✗ the task definition ~/.local/share/cc-smart-dev-kit/router-task.xml is not registered as the task cc-smart-dev-kit-router Fix: cc-smart-dev-kit gateway setup",
+      ),
     ]);
 
     // A task re-pointed at another program: the definition is right, the task is not.
@@ -3453,8 +3612,10 @@ describe("cc-smart-dev-kit gateway on Windows: the router as a Scheduled Task", 
     };
     expect((await checks()).map(checkLine).slice(0, 3)).toEqual([
       "✓ the router service (the task cc-smart-dev-kit-router) is active",
-      "✓ the router copy ~/.local/share/cc-smart-dev-kit/router.js is up to date",
-      "✗ the task cc-smart-dev-kit-router does not run ~/.local/share/cc-smart-dev-kit/router.js Fix: cc-smart-dev-kit gateway setup",
+      nativeHomePaths("✓ the router copy ~/.local/share/cc-smart-dev-kit/router.js is up to date"),
+      nativeHomePaths(
+        "✗ the task cc-smart-dev-kit-router does not run ~/.local/share/cc-smart-dev-kit/router.js Fix: cc-smart-dev-kit gateway setup",
+      ),
     ]);
   });
 
@@ -3591,7 +3752,7 @@ describe("cc-smart-dev-kit gateway: the worker's targets and the judge test (D44
     SPAWNING_TEST_MS,
   );
 
-  test(
+  onSystemd(
     "gateway setup tests the worker targets that have no proof, and says each result",
     async () => {
       const m = machine();
@@ -3619,7 +3780,7 @@ describe("cc-smart-dev-kit gateway: the worker's targets and the judge test (D44
     SPAWNING_TEST_MS,
   );
 
-  test(
+  onSystemd(
     "status shows the one judge line, and doctor shows it without a failure for an untested target",
     async () => {
       const m = machine();
@@ -3760,7 +3921,9 @@ describe("the gateway commands' output, as plain text", () => {
       `✓ backend omniroute: http://127.0.0.1:${server.port} key ••••cdef → HTTP 200`,
     );
     expect(lines).toContain(
-      "· Claude Code (~/.claude/settings.json): gateway OFF (no ANTHROPIC_BASE_URL)",
+      nativeHomePaths(
+        "· Claude Code (~/.claude/settings.json): gateway OFF (no ANTHROPIC_BASE_URL)",
+      ),
     );
     expect(lines.slice(-2)).toEqual([
       "· The gateway is off: the router answers, and Claude Code does not use it. cc-smart-dev-kit gateway on points every Claude Code session on this machine at it.",
@@ -3790,7 +3953,9 @@ describe("the gateway commands' output, as plain text", () => {
     expect((await m.run(["gateway", "on"])).exitCode).toBe(0);
     const status = await m.run(["gateway", "status"]);
     expect(status.stdout).toContain(
-      `· Claude Code (~/.claude/settings.json): gateway ON → http://127.0.0.1:${server.port}\n`,
+      nativeHomePaths(
+        `· Claude Code (~/.claude/settings.json): gateway ON → http://127.0.0.1:${server.port}\n`,
+      ),
     );
     expect(status.stdout).toEndWith("✓ The gateway is on, and its router and backends answer.\n");
   });
@@ -3805,7 +3970,9 @@ describe("the gateway commands' output, as plain text", () => {
     );
     const lines = (await m.run(["gateway", "status"])).stdout.split("\n");
     const at = lines.indexOf(
-      "· Claude Code (~/.claude/settings.json): gateway ON → http://127.0.0.1:19999",
+      nativeHomePaths(
+        "· Claude Code (~/.claude/settings.json): gateway ON → http://127.0.0.1:19999",
+      ),
     );
     expect(at).toBeGreaterThan(0);
     expect(lines.slice(at + 1, at + 4)).toEqual([
@@ -3845,7 +4012,9 @@ describe("the gateway commands' output, as plain text", () => {
     const status = await m.runHere(["gateway", "status"]);
     expect(status.stderr).toBe("");
     const lines = status.stdout.split("\n");
-    expect(lines[0]).toBe("· config: none yet (no ~/.config/cc-smart-dev-kit/gateway.json)");
+    expect(lines[0]).toBe(
+      nativeHomePaths("· config: none yet (no ~/.config/cc-smart-dev-kit/gateway.json)"),
+    );
     // A router nobody installed is no failure, and setup is said once: the next step.
     expect(status.stdout).not.toContain("✗");
     expect(status.stdout).not.toContain("Fix:");

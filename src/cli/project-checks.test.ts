@@ -104,6 +104,12 @@ function wireOnly(repo: string, events: string[], extra: Record<string, unknown>
   });
 }
 
+/**
+ * Where no mode makes a file or folder unreadable, so a test of one proves nothing: root reads
+ * a mode-000 file all the same, and Windows keeps no POSIX modes.
+ */
+const CANNOT_LOCK = process.platform === "win32" || process.getuid?.() === 0;
+
 describe("shadcn lint restrictions", () => {
   const note =
     "· project: . uses shadcn/ui without a lint rule against raw HTML controls Fix: add a restriction using the lint recipe in /cc-smart-dev-kit:react-best-practices";
@@ -262,23 +268,20 @@ describe("shadcn lint restrictions", () => {
     ]);
   });
 
-  test.skipIf(process.getuid?.() === 0)(
-    "an unreadable linter config cannot fail doctor",
-    async () => {
-      const repo = makeRepo();
-      writeFileSync(join(repo, "components.json"), "{}");
-      const config = join(repo, "eslint.config.js");
-      writeFileSync(config, "export default [];");
-      chmodSync(config, 0o000);
-      try {
-        expect(await check(repo)).toEqual([
-          "· project: . uses shadcn/ui; could not check raw HTML control restrictions (eslint.config.js could not be read or parsed)",
-        ]);
-      } finally {
-        chmodSync(config, 0o600);
-      }
-    },
-  );
+  test.skipIf(CANNOT_LOCK)("an unreadable linter config cannot fail doctor", async () => {
+    const repo = makeRepo();
+    writeFileSync(join(repo, "components.json"), "{}");
+    const config = join(repo, "eslint.config.js");
+    writeFileSync(config, "export default [];");
+    chmodSync(config, 0o000);
+    try {
+      expect(await check(repo)).toEqual([
+        "· project: . uses shadcn/ui; could not check raw HTML control restrictions (eslint.config.js could not be read or parsed)",
+      ]);
+    } finally {
+      chmodSync(config, 0o600);
+    }
+  });
 
   test.each([
     ["off object", { level: "off", options: { elements: { button: "Use Button" } } }, true],
@@ -396,24 +399,22 @@ describe("shadcn lint restrictions", () => {
     expect(await check(repo)).toEqual([note]);
   });
 
-  test.skipIf(process.platform === "win32")(
-    "fix round: workspace directory symlinks are followed and deduplicated",
-    async () => {
-      const repo = makeRepo();
-      writeFileSync(join(repo, "package.json"), '{"workspaces":["apps/*","real/web"]}');
-      mkdirSync(join(repo, "real", "web"), { recursive: true });
-      writeFileSync(join(repo, "real", "web", "components.json"), "{}");
-      mkdirSync(join(repo, "apps"));
-      symlinkSync(join(repo, "real", "web"), join(repo, "apps", "web"));
-      const outside = tempDir();
-      writeFileSync(join(outside, "components.json"), "{}");
-      symlinkSync(outside, join(repo, "apps", "outside"));
-      symlinkSync(join(repo, "missing"), join(repo, "apps", "broken"));
-      expect(await check(repo)).toEqual([
-        "· project: apps/web uses shadcn/ui without a lint rule against raw HTML controls Fix: add a restriction using the lint recipe in /cc-smart-dev-kit:react-best-practices",
-      ]);
-    },
-  );
+  test("fix round: workspace directory symlinks are followed and deduplicated", async () => {
+    const repo = makeRepo();
+    writeFileSync(join(repo, "package.json"), '{"workspaces":["apps/*","real/web"]}');
+    mkdirSync(join(repo, "real", "web"), { recursive: true });
+    writeFileSync(join(repo, "real", "web", "components.json"), "{}");
+    mkdirSync(join(repo, "apps"));
+    // "junction" links a folder on Windows with no special right; elsewhere it is ignored.
+    symlinkSync(join(repo, "real", "web"), join(repo, "apps", "web"), "junction");
+    const outside = tempDir();
+    writeFileSync(join(outside, "components.json"), "{}");
+    symlinkSync(outside, join(repo, "apps", "outside"), "junction");
+    symlinkSync(join(repo, "missing"), join(repo, "apps", "broken"), "junction");
+    expect(await check(repo)).toEqual([
+      "· project: apps/web uses shadcn/ui without a lint rule against raw HTML controls Fix: add a restriction using the lint recipe in /cc-smart-dev-kit:react-best-practices",
+    ]);
+  });
 
   test.each(["biome.json", "eslint.config.js", "package.json"])(
     "fix round: oversized %s is not read",
@@ -434,6 +435,7 @@ describe("shadcn lint restrictions", () => {
     },
   );
 
+  // Windows has no FIFO (`mkfifo`), so no file there can block a reader this way.
   test
     .skipIf(process.platform === "win32")
     .each(["biome.json", "eslint.config.js", "package.json"])(
@@ -548,17 +550,16 @@ describe("shadcn lint restrictions", () => {
     },
   );
 
-  test.skipIf(process.platform === "win32").each(["replace", "grow"])(
-    "fix round 2: config %s race is bounded",
-    (race) => {
-      const repo = makeRepo();
-      writeFileSync(join(repo, "components.json"), "{}");
-      const file = join(repo, "biome.json");
-      writeFileSync(file, "{}");
-      const guard = subprocessGuard();
-      const env = hookEnv();
-      // Run mocks in their own process: never replace filesystem methods used by other tests.
-      const script = `
+  /** A config file that changes under doctor, as `race` says: it is still read in bounds. */
+  function raceIsBounded(race: "grow" | "replace"): void {
+    const repo = makeRepo();
+    writeFileSync(join(repo, "components.json"), "{}");
+    const file = join(repo, "biome.json");
+    writeFileSync(file, "{}");
+    const guard = subprocessGuard();
+    const env = hookEnv();
+    // Run mocks in their own process: never replace filesystem methods used by other tests.
+    const script = `
       import * as fs from 'node:fs';
       import {mock} from 'bun:test';
       import {spawnSync} from 'node:child_process';
@@ -599,20 +600,28 @@ describe("shadcn lint restrictions", () => {
       const lines = await projectChecks(${JSON.stringify(repo)}, process.env, cliPaths(process.env), ${JSON.stringify(PLUGIN_HOOKS)});
       console.log(JSON.stringify({changed, lines}));
     `;
-      const run = spawnSync(process.execPath, [...guard.args, "--eval", script], {
-        timeout: 3000,
-        env: { ...env, ...guard.env },
-        encoding: "utf8",
-      });
-      expect(run.error?.message).toBeUndefined();
-      expect(run.status).toBe(0);
-      const result = JSON.parse(run.stdout);
-      expect(result.changed).toBe(true);
-      expect(result.lines.map(checkLine)).toEqual([
-        "· project: . uses shadcn/ui; could not check raw HTML control restrictions (biome.json could not be read or parsed)",
-      ]);
-    },
-  );
+    const run = spawnSync(process.execPath, [...guard.args, "--eval", script], {
+      timeout: 3000,
+      env: { ...env, ...guard.env },
+      encoding: "utf8",
+    });
+    expect(run.error?.message).toBeUndefined();
+    expect(run.status).toBe(0);
+    const result = JSON.parse(run.stdout);
+    expect(result.changed).toBe(true);
+    expect(result.lines.map(checkLine)).toEqual([
+      "· project: . uses shadcn/ui; could not check raw HTML control restrictions (biome.json could not be read or parsed)",
+    ]);
+  }
+
+  // Windows has no FIFO (`mkfifo`), which the replaced file of this race is.
+  test.skipIf(process.platform === "win32")("fix round 2: config replace race is bounded", () => {
+    raceIsBounded("replace");
+  });
+
+  test("fix round 2: config grow race is bounded", () => {
+    raceIsBounded("grow");
+  });
 
   test("plain workspace entries are deduplicated and root lint rules cover them", async () => {
     const repo = makeRepo();
@@ -660,25 +669,21 @@ describe("the old workflow setting names in the project's file", () => {
 });
 
 describe("the retired review agent", () => {
-  // Root reads a mode-000 file or folder all the same, so these two prove nothing as root.
-  test.skipIf(process.getuid?.() === 0)(
-    "skips unreadable Markdown and non-Markdown files",
-    async () => {
-      const repo = makeRepo();
-      const folder = join(repo, ".claude", "skills");
-      mkdirSync(folder, { recursive: true });
-      const unreadable = join(folder, "private.md");
-      writeFileSync(unreadable, "cc-smart-dev-kit:reviewer");
-      writeFileSync(join(folder, "data.bin"), "cc-smart-dev-kit:reviewer");
-      chmodSync(unreadable, 0o000);
-      try {
-        expect(await check(repo)).toEqual([]);
-      } finally {
-        chmodSync(unreadable, 0o600);
-      }
-    },
-  );
-  test.skipIf(process.getuid?.() === 0)(
+  test.skipIf(CANNOT_LOCK)("skips unreadable Markdown and non-Markdown files", async () => {
+    const repo = makeRepo();
+    const folder = join(repo, ".claude", "skills");
+    mkdirSync(folder, { recursive: true });
+    const unreadable = join(folder, "private.md");
+    writeFileSync(unreadable, "cc-smart-dev-kit:reviewer");
+    writeFileSync(join(folder, "data.bin"), "cc-smart-dev-kit:reviewer");
+    chmodSync(unreadable, 0o000);
+    try {
+      expect(await check(repo)).toEqual([]);
+    } finally {
+      chmodSync(unreadable, 0o600);
+    }
+  });
+  test.skipIf(CANNOT_LOCK)(
     "a folder it cannot read never crashes doctor, and the other folders are still searched",
     async () => {
       const repo = makeRepo();
@@ -1564,7 +1569,7 @@ describe("the deploy-skill block in doctor", () => {
     const repo = project();
     const outside = tempDir("skills-outside");
     mkdirSync(join(repo, ".claude"), { recursive: true });
-    symlinkSync(outside, join(repo, ".claude", "skills"));
+    symlinkSync(outside, join(repo, ".claude", "skills"), "junction");
     expect(await check(repo)).toEqual([]);
     mkdirSync(join(repo, ".claude", "tasks", "prod"), { recursive: true });
     expect(await check(repo)).toEqual([

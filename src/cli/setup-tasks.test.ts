@@ -6,6 +6,7 @@ import { restore } from "../setup/restore";
 import { openWorkDb, workDbFile } from "../tasks/work/db";
 import { capturePrinted, printed, world } from "../testing/fake-machine";
 import { hookEnv, makeRepo } from "../testing/hooks";
+import { nativeHomePaths } from "../testing/native-path";
 import { checkLine, taskStoreChecks, taskToolsCheck } from "./doctor";
 import { projectTaskChecks } from "./project-checks";
 
@@ -79,7 +80,9 @@ test("doctor warns for a newer store and reports damaged files", () => {
     {
       ok: false,
       text: "task work store cannot be read: file is not a database",
-      fix: "move ~/.claude/cc-smart-dev-kit/tasks/work.db aside, with its -wal and -shm files; the next task call starts an empty store (deploy task files are in git and stay)",
+      fix: nativeHomePaths(
+        "move ~/.claude/cc-smart-dev-kit/tasks/work.db aside, with its -wal and -shm files; the next task call starts an empty store (deploy task files are in git and stay)",
+      ),
     },
   ]);
 });

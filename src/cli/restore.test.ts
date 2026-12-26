@@ -18,6 +18,7 @@ import { shellQuote } from "../shell/quote";
 import { signinFiles, writeAnswer } from "../signin/state";
 import { TODO_TOOLS_KEY } from "../tasks/words";
 import { capturePrinted, printed } from "../testing/fake-machine";
+import { nativeHomePaths } from "../testing/native-path";
 import { takenOverRecord, takenSecretRecord, writeOwnedRecords } from "../testing/owned-records";
 import { git, tempDir } from "../testing/temp";
 import { type CliPaths, cliPaths } from "./paths";
@@ -64,7 +65,7 @@ describe("restore: the record of the MCP servers", () => {
     expect(readFileSync(file, "utf8")).toBe("{not json");
     expect(calls).toEqual([]);
     expect(printed.join("\n")).toContain(
-      "! cannot read ~/.claude/cc-smart-dev-kit/mcp-servers.json (",
+      nativeHomePaths("! cannot read ~/.claude/cc-smart-dev-kit/mcp-servers.json ("),
     );
     expect(printed.join("\n")).not.toContain("removed (the record of the MCP servers)");
   });
@@ -106,7 +107,7 @@ describe("restore takes back what an older setup left in claude-mem's settings",
   const MEMORY = "CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED";
   const API_KEY = "CLAUDE_MEM_OPENAI_COMPAT_API_KEY";
   const BASE_URL = "CLAUDE_MEM_OPENAI_COMPAT_BASE_URL";
-  const SHORT = "~/.claude-mem/settings.json";
+  const SHORT = nativeHomePaths("~/.claude-mem/settings.json");
   const OWN = "sk-own-PLANTED-0002";
   const KIT = "sk-kit-PLANTED-0003";
   const SEEDED = {
@@ -123,13 +124,17 @@ describe("restore takes back what an older setup left in claude-mem's settings",
   const rerunNoLauncher = (home: string) =>
     rerunLong(
       home,
-      "there is no launcher at ~/.local/bin/cc-smart-dev-kit, so `cc-smart-dev-kit` is not on your PATH",
+      nativeHomePaths(
+        "there is no launcher at ~/.local/bin/cc-smart-dev-kit, so `cc-smart-dev-kit` is not on your PATH",
+      ),
     );
   /** After a run that removed the launcher setup had created. */
   const rerunLauncherRemoved = (home: string) =>
     rerunLong(
       home,
-      "this one removed the launcher (~/.local/bin/cc-smart-dev-kit), so `cc-smart-dev-kit` is not on your PATH any more",
+      nativeHomePaths(
+        "this one removed the launcher (~/.local/bin/cc-smart-dev-kit), so `cc-smart-dev-kit` is not on your PATH any more",
+      ),
     );
 
   /** The file as 6.x setup left it, written by hand: the two switches "false", owned, not tracked. */
@@ -286,7 +291,7 @@ describe("restore takes back what an older setup left in claude-mem's settings",
     expect(await runRestore(paths, options(true))).toBe(0);
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ a: "theirs", b: "keep" });
     expect(printed.join("\n")).toContain(
-      "~ ~/other.json: put back a (yours again), removed c; everything else kept",
+      nativeHomePaths("~ ~/other.json: put back a (yours again), removed c; everything else kept"),
     );
     expect(printed.join("\n")).not.toContain("set a to");
     printed.length = 0;
@@ -294,7 +299,8 @@ describe("restore takes back what an older setup left in claude-mem's settings",
     expect(printed.join("\n")).not.toContain("other.json");
   });
 
-  // Root writes anywhere, so a folder without write permission is no problem for it.
+  // Root writes anywhere, so a folder without write permission is no problem for it. Windows
+  // has no POSIX modes: chmod cannot make a folder that refuses a write there.
   test.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
     "RV6: a put-back that fails leaves the file as it is, exits 1, and the next run finishes it",
     async () => {
@@ -367,8 +373,9 @@ describe("restore takes back what an older setup left in claude-mem's settings",
   });
 
   describe("the rerun line names the command that works after the pass", () => {
-    const LAUNCHER_LINE =
-      "- ~/.local/bin/cc-smart-dev-kit: removed (cc-smart-dev-kit had created it)";
+    const LAUNCHER_LINE = nativeHomePaths(
+      "- ~/.local/bin/cc-smart-dev-kit: removed (cc-smart-dev-kit had created it)",
+    );
 
     /** An incomplete take-back: the file does not read, so it is held back. */
     function incomplete(paths: CliPaths) {
@@ -426,7 +433,9 @@ describe("restore takes back what an older setup left in claude-mem's settings",
     writeFileSync(join(paths.stateDir, "owned.json"), `{"a": ${token}}`);
     expect(await runRestore(paths, options(true))).toBe(1);
     expect(printed).toEqual([
-      "! ~/.claude/cc-smart-dev-kit/owned.json: cannot be read (~/.claude/cc-smart-dev-kit/owned.json is not valid JSON (JSON Parse error: Unexpected identifier …)), so what an older cc-smart-dev-kit left in claude-mem's settings stays; repair ~/.claude/cc-smart-dev-kit/owned.json by hand (it lists the keys cc-smart-dev-kit owns; cc-smart-dev-kit restore needs it).",
+      nativeHomePaths(
+        "! ~/.claude/cc-smart-dev-kit/owned.json: cannot be read (~/.claude/cc-smart-dev-kit/owned.json is not valid JSON (JSON Parse error: Unexpected identifier …)), so what an older cc-smart-dev-kit left in claude-mem's settings stays; repair ~/.claude/cc-smart-dev-kit/owned.json by hand (it lists the keys cc-smart-dev-kit owns; cc-smart-dev-kit restore needs it).",
+      ),
       "! what an older cc-smart-dev-kit left in claude-mem's settings was not all taken back.",
       rerunNoLauncher(home),
     ]);
@@ -455,7 +464,9 @@ describe("restore takes back what an older setup left in claude-mem's settings",
     expect(await runRestore(paths, options(true))).toBe(0);
     expect(existsSync(choices)).toBe(false);
     expect(printed).toContain(
-      "- ~/.claude/cc-smart-dev-kit/claude-mem-choices.json: removed (the choices made in claude-mem's card of the portal; cc-smart-dev-kit no longer has it)",
+      nativeHomePaths(
+        "- ~/.claude/cc-smart-dev-kit/claude-mem-choices.json: removed (the choices made in claude-mem's card of the portal; cc-smart-dev-kit no longer has it)",
+      ),
     );
     expect(printed.join("\n")).not.toContain("Nothing to restore");
   });
@@ -469,7 +480,7 @@ describe("restore takes back what an older setup left in claude-mem's settings",
 });
 
 describe("restore: Claude Code's auto memory key", () => {
-  const SHORT = "~/.claude/settings.json";
+  const SHORT = nativeHomePaths("~/.claude/settings.json");
   const readSettings = (paths: CliPaths) => JSON.parse(readFileSync(paths.settingsFile, "utf8"));
 
   test("the kit's true is removed with its line, and the rest of the file stays", async () => {

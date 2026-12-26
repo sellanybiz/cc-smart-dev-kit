@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { readMcpRecords, recordMcpServer } from "../mcp/records";
 import { serenaLeftoverPaths } from "../mcp/retired";
 import { applyManagedJson } from "../setup/managed-json";
@@ -14,6 +14,8 @@ import { retryWatchdogDeclinedFile } from "../setup/retry-watchdog";
 import { listBackups, readChanged, writeManagedFile } from "../setup/write";
 import { readAnswer } from "../signin/state";
 import { capturePrinted, changeLines, printed, world } from "../testing/fake-machine";
+import { writeFakeProgram } from "../testing/fake-program";
+import { nativeHomePaths, nativePath } from "../testing/native-path";
 import { takenOverRecord, writeOwnedRecords } from "../testing/owned-records";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
 import { cliPaths } from "./paths";
@@ -39,7 +41,8 @@ describe("Herdr manual setup offer", () => {
     };
     const run = w.machine.run;
     w.machine.run = (argv, options) => {
-      if (argv[0]?.endsWith("/sh")) {
+      // By its name: Windows finds it as `sh.exe`, with its own separators.
+      if (basename(argv[0] ?? "", ".exe") === "sh") {
         installed = true;
         return { exitCode: 0, output: "fake" };
       }
@@ -114,7 +117,9 @@ describe("setup on a terminal: the auto-mode entries", () => {
     expect(await w.setup({ project: repo })).toBe(0);
     expect(w.questions).toEqual([QUESTION, "Allow the kit's task tools?"]);
     expect(printed).toContain(
-      `  ~ ~/.claude/settings.json: autoMode.environment: added ${JSON.stringify(RULE)}`,
+      nativeHomePaths(
+        `  ~ ~/.claude/settings.json: autoMode.environment: added ${JSON.stringify(RULE)}`,
+      ),
     );
     expect(readJson(w.paths.settingsFile).autoMode).toEqual({
       environment: ["$defaults", "Mine: github.com/example-org", RULE],
@@ -148,7 +153,9 @@ describe("setup on a terminal: the auto-mode entries", () => {
     const before = readFileSync(w.paths.settingsFile, "utf8");
     expect(await w.setup({ project: repo, dryRun: true })).toBe(0);
     expect(printed).toContain(
-      `  ~ ~/.claude/settings.json: autoMode.environment: added ${JSON.stringify(RULE)}`,
+      nativeHomePaths(
+        `  ~ ~/.claude/settings.json: autoMode.environment: added ${JSON.stringify(RULE)}`,
+      ),
     );
     // A terminal is there: the note a run without one prints stays out.
     expect(printed.join("\n")).not.toContain("left out");
@@ -201,8 +208,10 @@ describe("setup in a worktree: where the entries come from", () => {
     const w = world({ git: true });
     await w.setup({ project: worktree });
     expect(printed.slice(2, 6)).toEqual([
-      `Auto mode: trust rules from ${worktree}/.claude/cc-smart-dev-kit.json ("autoMode"), for autoMode.environment in ~/.claude/settings.json:`,
-      `  This worktree's file is not the same as the main checkout's (${repo}/.claude/cc-smart-dev-kit.json). The rules below come from this worktree's file.`,
+      nativeHomePaths(
+        `Auto mode: trust rules from ${join(worktree, ".claude", "cc-smart-dev-kit.json")} ("autoMode"), for autoMode.environment in ~/.claude/settings.json:`,
+      ),
+      `  This worktree's file is not the same as the main checkout's (${join(repo, ".claude", "cc-smart-dev-kit.json")}). The rules below come from this worktree's file.`,
       '  + "$defaults"',
       '  + "In my-app: a rule only this branch has."',
     ]);
@@ -215,7 +224,9 @@ describe("setup in a worktree: where the entries come from", () => {
     const w = world({ git: true });
     await w.setup({ project: worktree });
     expect(printed[2]).toBe(
-      `Auto mode: trust rules from ${repo}/.claude/cc-smart-dev-kit.json ("autoMode"), for autoMode.environment in ~/.claude/settings.json:`,
+      nativeHomePaths(
+        `Auto mode: trust rules from ${join(repo, ".claude", "cc-smart-dev-kit.json")} ("autoMode"), for autoMode.environment in ~/.claude/settings.json:`,
+      ),
     );
     expect(printed[3]).toBe('  + "$defaults"');
   });
@@ -337,7 +348,7 @@ describe("setup and the MCP servers' record", () => {
     const w = world();
     const seen = join(w.home, "seen.log");
     // The world's fake `claude` (it keeps its mode), now watching this world's state folder.
-    writeFileSync(join(w.bin, "claude"), `#!/bin/sh\n${watchingClaude(w.paths.stateDir, seen)}\n`);
+    writeFakeProgram(w.bin, "claude", watchingClaude(w.paths.stateDir, seen));
     expect(await w.setup()).toBe(0);
     expect(readFileSync(seen, "utf8")).toBe(
       [
@@ -359,14 +370,14 @@ describe("setup and the MCP servers' record", () => {
     const logFile = join(w.home, "calls.log");
     expect(existsSync(logFile) ? readFileSync(logFile, "utf8") : "").not.toContain("claude mcp ");
     expect(printed.join("\n")).toContain(
-      "! cannot read ~/.claude/cc-smart-dev-kit/mcp-servers.json (",
+      nativeHomePaths("! cannot read ~/.claude/cc-smart-dev-kit/mcp-servers.json ("),
     );
     expect(printed.join("\n")).not.toContain("registered again");
   });
 });
 
 describe("setup turns Claude Code's auto memory on", () => {
-  const SHORT = "~/.claude/settings.json";
+  const SHORT = nativeHomePaths("~/.claude/settings.json");
   const KEY_LINE = `  ~ ${SHORT}: autoMemoryEnabled: (none) -> true`;
   const autoMemoryLines = () =>
     printed.filter((line) => /autoMemoryEnabled|auto memory/.test(line));
@@ -446,7 +457,7 @@ describe("setup turns Claude Code's auto memory on", () => {
 describe("setup takes back what an older setup left in claude-mem's settings", () => {
   const WORK_STATE = "CLAUDE_MEM_WORK_STATE_ENABLED";
   const MEMORY = "CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED";
-  const SHORT = "~/.claude-mem/settings.json";
+  const SHORT = nativeHomePaths("~/.claude-mem/settings.json");
   /** claude-mem's settings.json as it seeds itself (the keys that matter), before any setup. */
   const SEEDED = {
     CLAUDE_MEM_MODEL: "claude-haiku-4-5-20251001",
@@ -484,7 +495,9 @@ describe("setup takes back what an older setup left in claude-mem's settings", (
   test("the keys it wrote go: the dry run says what the real run does, and a second run has nothing", async () => {
     const w = world();
     const file = olderSetup(w);
-    const backups = `~/.claude/cc-smart-dev-kit/backups/${encodeURIComponent(file)}/`;
+    const backups = nativeHomePaths(
+      `~/.claude/cc-smart-dev-kit/backups/${encodeURIComponent(file)}/`,
+    );
     const before = bytes(w, file);
 
     expect(await w.setup({ dryRun: true })).toBe(0);
@@ -564,7 +577,9 @@ describe("setup takes back what an older setup left in claude-mem's settings", (
     expect(printed.filter((line) => line.includes(INCOMPLETE))).toHaveLength(1);
     // The verdict is the one place of the rerun step: the ✗ line carries no fix of its own.
     expect(printed.filter((line) => line.includes("run cc-smart-dev-kit setup again"))).toEqual([
-      "✗ Setup is not finished: do what the ✗ and ! lines above say, then run cc-smart-dev-kit setup again. Each changed file has a backup in ~/.claude/cc-smart-dev-kit/backups/.",
+      nativeHomePaths(
+        "✗ Setup is not finished: do what the ✗ and ! lines above say, then run cc-smart-dev-kit setup again. Each changed file has a backup in ~/.claude/cc-smart-dev-kit/backups/.",
+      ),
     ]);
     expect(printed.some((line) => line.includes("Fix: fix what the ! lines"))).toBe(false);
     expect(existsSync(join(w.paths.binDir, "cc-smart-dev-kit"))).toBe(true);
@@ -597,7 +612,8 @@ describe("setup takes back what an older setup left in claude-mem's settings", (
     expect(out).not.toContain("Nothing to change. Setup is up to date.");
   });
 
-  // Root writes anywhere, so a folder without write permission is no problem for it.
+  // Root writes anywhere, so a folder without write permission is no problem for it. Windows
+  // has no POSIX modes: chmod cannot make a folder that refuses a write there.
   test.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
     "a write that fails: one line, the file whole and tracked, every other step done, exit 1",
     async () => {
@@ -626,7 +642,9 @@ describe("setup takes back what an older setup left in claude-mem's settings", (
     writeFileSync(choices, "{}\n");
     expect(await w.setup({ dryRun: true })).toBe(0);
     expect(existsSync(choices)).toBe(true);
-    const line = `  - ~/.claude/cc-smart-dev-kit/claude-mem-choices.json: removed (the choices made in claude-mem's card of the portal; cc-smart-dev-kit no longer has it)`;
+    const line = nativeHomePaths(
+      `  - ~/.claude/cc-smart-dev-kit/claude-mem-choices.json: removed (the choices made in claude-mem's card of the portal; cc-smart-dev-kit no longer has it)`,
+    );
     expect(printed).toContain(line);
     printed.length = 0;
     expect(await w.setup()).toBe(0);
@@ -652,7 +670,9 @@ describe("setup takes back what an older setup left in claude-mem's settings", (
     olderSetup(w);
     expect(await w.setup()).toBe(0);
     const out = printed.join("\n");
-    expect(out).toContain("Each changed file has a backup in ~/.claude/cc-smart-dev-kit/backups/");
+    expect(out).toContain(
+      nativeHomePaths("Each changed file has a backup in ~/.claude/cc-smart-dev-kit/backups/"),
+    );
     expect(out).toContain("claude-mem's start hook reads its new settings then too");
   });
 
@@ -699,14 +719,18 @@ describe("setup takes back what an older setup left for Serena", () => {
     return where;
   }
 
-  const CONTEXT_REMOVED =
-    "  - ~/.local/share/cc-smart-dev-kit/serena/contexts/worktree.yml: removed (Serena's context; Serena is retired in 0.6.0)";
-  const FOLDER_REMOVED =
-    "  - ~/.local/share/cc-smart-dev-kit/serena/: removed (Serena's folder, empty now)";
-  const RECORDS_REMOVED =
-    "  - ~/.claude/cc-smart-dev-kit/serena-root/: removed (the serena-root hook's records; Serena is retired in 0.6.0)";
-  const KEPT =
-    "  · ~/.local/share/cc-smart-dev-kit/serena/contexts/worktree.yml: left in place: serena still starts Serena with it";
+  const CONTEXT_REMOVED = nativeHomePaths(
+    "  - ~/.local/share/cc-smart-dev-kit/serena/contexts/worktree.yml: removed (Serena's context; Serena is retired in 0.6.0)",
+  );
+  const FOLDER_REMOVED = nativeHomePaths(
+    "  - ~/.local/share/cc-smart-dev-kit/serena/: removed (Serena's folder, empty now)",
+  );
+  const RECORDS_REMOVED = nativeHomePaths(
+    "  - ~/.claude/cc-smart-dev-kit/serena-root/: removed (the serena-root hook's records; Serena is retired in 0.6.0)",
+  );
+  const KEPT = nativeHomePaths(
+    "  · ~/.local/share/cc-smart-dev-kit/serena/contexts/worktree.yml: left in place: serena still starts Serena with it",
+  );
 
   test("its own registration through `claude mcp remove`, then the context file and the records", async () => {
     const w = world();
@@ -781,10 +805,16 @@ describe("D33: setup lists the repos that still carry a retired worktree piece",
     return { config, dir };
   }
 
+  /** The line one such repo gets: the file as this system writes it, and the folder quoted on Windows. */
+  function retiredLine(dir: string): string {
+    const folder = process.platform === "win32" ? `'${dir}'` : dir;
+    return `  ! ${dir} still has worktrees.prefix in ${nativePath(".claude/cc-smart-dev-kit.json")}, retired in 1.0.0: cd ${folder} && cc-smart-dev-kit project init`;
+  }
+
   test("D33: every run names each such repo once, with the fix; the repo itself is not changed", async () => {
     const w = world({ git: true });
     const { config, dir } = oldRepo(w);
-    const line = `  ! ${dir} still has worktrees.prefix in .claude/cc-smart-dev-kit.json, retired in 1.0.0: cd ${dir} && cc-smart-dev-kit project init`;
+    const line = retiredLine(dir);
     expect(await w.setup({ env: cleanGitEnv() })).toBe(0);
     expect(printed.filter((printedLine) => printedLine === line)).toHaveLength(1);
     printed.length = 0;
@@ -800,9 +830,7 @@ describe("D33: setup lists the repos that still carry a retired worktree piece",
     const w = world({ git: true });
     const { dir } = oldRepo(w);
     expect(await w.setup({ dryRun: true, env: cleanGitEnv() })).toBe(0);
-    expect(printed).toContain(
-      `  ! ${dir} still has worktrees.prefix in .claude/cc-smart-dev-kit.json, retired in 1.0.0: cd ${dir} && cc-smart-dev-kit project init`,
-    );
+    expect(printed).toContain(retiredLine(dir));
     expect(printed).toContain("Dry run: nothing was written or run.");
   });
 });

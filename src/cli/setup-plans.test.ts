@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { restore } from "../setup/restore";
 import { capturePrinted, changeLines, printed, world } from "../testing/fake-machine";
+import { nativeHomePaths } from "../testing/native-path";
 
 capturePrinted();
 const readJson = (file: string) => JSON.parse(readFileSync(file, "utf8"));
@@ -12,7 +13,7 @@ describe("setup: project plans", () => {
     expect(await w.setup()).toBe(0);
     expect(readJson(w.paths.settingsFile).plansDirectory).toBe(".claude/plans");
     expect(printed).toContain(
-      '  ~ ~/.claude/settings.json: plansDirectory: (none) -> ".claude/plans"',
+      nativeHomePaths('  ~ ~/.claude/settings.json: plansDirectory: (none) -> ".claude/plans"'),
     );
     printed.length = 0;
     expect(await w.setup()).toBe(0);
@@ -26,7 +27,7 @@ describe("setup: project plans", () => {
     const before = readFileSync(w.paths.settingsFile, "utf8");
     expect(await w.setup({ dryRun: true })).toBe(0);
     expect(printed).toContain(
-      '  ~ ~/.claude/settings.json: plansDirectory: (none) -> ".claude/plans"',
+      nativeHomePaths('  ~ ~/.claude/settings.json: plansDirectory: (none) -> ".claude/plans"'),
     );
     expect(readFileSync(w.paths.settingsFile, "utf8")).toBe(before);
   });

@@ -57,7 +57,7 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { COMMAND, PLUGIN_UPDATE_COMMAND } from "../build-info";
 import { PLUGIN } from "../build-info/names";
 import { messageOf } from "../error-message";
@@ -85,7 +85,12 @@ import {
   WORKFLOW_ALLOW_KEYS_SINCE,
   WORKTREE_ENGINE_RETIRED_IN,
 } from "../project/config";
-import { findDeploySkills, skillsFolderLink, staleBlocks } from "../project/deploy-skill";
+import {
+  findDeploySkills,
+  shownPath,
+  skillsFolderLink,
+  staleBlocks,
+} from "../project/deploy-skill";
 import { hasDeployTaskFolders, requiresFloor, requiresFor, requiresTooLow } from "../project/init";
 import {
   type Checkout,
@@ -126,9 +131,7 @@ const GIT_FIX = `check that git works in this folder (git status), then run: ${C
 
 /** A settings file as the person knows it: relative to the project folder, else with `~`. */
 function shown(file: string, projectDir: string, home: string): string {
-  return file.startsWith(`${projectDir}/`)
-    ? file.slice(projectDir.length + 1)
-    : tildify(file, home);
+  return isInside(file, projectDir) ? shownPath(projectDir, file) : tildify(file, home);
 }
 
 /** A retired review agent is still parsed, so doctor can explain how to migrate it. */
@@ -269,7 +272,7 @@ function retiredReviewMentions(projectDir: string): ProjectLine[] {
     .map((file) => ({
       ok: true,
       warn: true,
-      text: `project: ${file} mentions the retired ${OLD_REVIEW_AGENT}`,
+      text: `project: ${shownPath(projectDir, join(projectDir, file))} mentions the retired ${OLD_REVIEW_AGENT}`,
       fix: REPLACE_REVIEW_AGENT,
     }));
 }
@@ -315,7 +318,7 @@ function oldNameLines(projectDir: string, sources: string[], home: string): Proj
     lines.push({
       ok: true,
       warn: true,
-      text: `project: ${shown(addons, projectDir, home)}${sep} is the old name of .claude/cc-smart-dev-kit/, where a skill reads the project's own add-ons: rename the folder`,
+      text: `project: ${shown(addons, projectDir, home)}/ is the old name of .claude/cc-smart-dev-kit/, where a skill reads the project's own add-ons: rename the folder`,
     });
   }
   for (const file of sources) {

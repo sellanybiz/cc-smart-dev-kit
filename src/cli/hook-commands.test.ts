@@ -1,9 +1,11 @@
 /** The commands the hooks brought: `hook`, `session-name`, and `doctor`'s options. */
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { PLUGIN_ID, VERSION } from "../build-info";
+import { TEST_PORTAL_VAR } from "../portal/health";
 import { launcherScript } from "../setup/launcher";
+import { systemPath } from "../testing/fake-program";
 import { makeRepo, writeClaudeFile } from "../testing/hooks";
 import { subprocessGuard } from "../testing/port-guard";
 import { cleanGitEnv, tempDir } from "../testing/temp";
@@ -29,6 +31,12 @@ function cli(
       HOME: home,
       CLAUDE_CONFIG_DIR: join(home, ".claude"),
       TMPDIR: home,
+      // What Windows reads for the home folder and the temp folder.
+      USERPROFILE: home,
+      TEMP: home,
+      TMP: home,
+      // `doctor` asks no portal that runs on this machine.
+      [TEST_PORTAL_VAR]: "free",
       ...guard.env,
       ...(options.env ?? {}),
     },
@@ -145,17 +153,22 @@ describe("cc-smart-dev-kit hook", () => {
       launcherScript(process.execPath),
       { mode: 0o755 },
     );
-    // The line the old README had a project paste, written out by hand.
+    // The line the old README had a project paste, written out by hand. Windows runs it through
+    // Git Bash's `sh`, as Claude Code does there.
+    const path = systemPath().join(delimiter);
+    const sh = process.platform === "win32" ? Bun.which("sh", { PATH: path }) : "/bin/sh";
+    if (sh === null) throw new Error("this test needs Git for Windows' sh");
     const run = Bun.spawnSync(
-      ["/bin/sh", "-c", '"$HOME/.local/bin/cc-smart-dev-kit" hook worktree-create'],
+      [sh, "-c", '"$HOME/.local/bin/cc-smart-dev-kit" hook worktree-create'],
       {
         cwd: repo,
         env: {
           ...cleanGitEnv(),
           ...guard.env,
           HOME: home,
+          USERPROFILE: home,
           CLAUDE_CONFIG_DIR: configDir,
-          PATH: "/usr/bin:/bin",
+          PATH: path,
         },
         stdin: Buffer.from(
           JSON.stringify({ hook_event_name: "WorktreeCreate", cwd: repo, name: "fix/wired" }),
