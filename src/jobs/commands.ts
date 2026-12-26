@@ -6,7 +6,7 @@ import { COMMAND } from "../build-info";
 import type { CliPaths } from "../cli/paths";
 import { messageOf } from "../error-message";
 import { resolveProject } from "../project/resolve";
-import { shellQuote, shellWord } from "../shell/quote";
+import { gitBashQuote, shellWord } from "../shell/quote";
 import { isInsideHeavyJob, readProcStat } from "./ancestry";
 import { runWeight } from "./classify";
 import {
@@ -173,7 +173,7 @@ export function hookArgv(
   shell: () => string | null = gitBash,
 ): [string, ...string[]] {
   if (platform !== "win32") return [...command];
-  return [shell() ?? "sh", "-c", `exec ${command.map(shellQuote).join(" ")}`];
+  return [shell() ?? "sh", "-c", `exec ${command.map(gitBashQuote).join(" ")}`];
 }
 
 /** A hook the queue cannot take: one line on stderr, then the hook runs as git would run it. */

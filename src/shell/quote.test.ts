@@ -1,13 +1,25 @@
 /** Quoting a value as one word of a shell line (`quote.ts`): every expected text is written by hand. */
 import { describe, expect, test } from "bun:test";
 import { jobRunCommand } from "../hooks/job-route";
-import { shellQuote, shellWord } from "./quote";
+import { gitBashQuote, shellQuote, shellWord } from "./quote";
 
 describe("shellQuote", () => {
   test("single quotes, each quote inside written as '\\''", () => {
     expect(shellQuote("a b")).toBe("'a b'");
     expect(shellQuote("it's")).toBe("'it'\\''s'");
     expect(shellQuote("")).toBe("''");
+  });
+});
+
+describe("gitBashQuote", () => {
+  test("a word with no backslash is as shellQuote writes it", () => {
+    expect(gitBashQuote("a b")).toBe("'a b'");
+    expect(gitBashQuote("")).toBe("''");
+  });
+
+  test("each backslash is bash's own escape, so no two stand together", () => {
+    expect(gitBashQuote("C:\\a")).toBe("'C:'$'\\134''a'");
+    expect(gitBashQuote("\\\\host")).toBe("''$'\\134'''$'\\134''host'");
   });
 });
 
