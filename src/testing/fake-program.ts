@@ -19,6 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { findGitBash } from "../cli/git-bash";
+import { shellQuote } from "../shell/quote";
 
 /** How the launcher hands the script its arguments: quoted words for `set --`. */
 export const FAKE_ARGS_VARIABLE = "KIT_FAKE_ARGS";
@@ -136,4 +137,16 @@ export function writeFakeProgram(dir: string, name: string, body: string): strin
   const exe = join(dir, `${stem}.exe`);
   if (!existsSync(exe)) linkSync(launcherExe(), exe);
   return exe;
+}
+
+/**
+ * `writeFakeProgram` for a fake written in JavaScript: this test's own Bun runs `js`. A
+ * `#!<bun>` file would not start on Windows.
+ */
+export function writeFakeBunProgram(dir: string, name: string, js: string): string {
+  const script = join(dir, `${name}.js`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(script, js);
+  const body = `exec ${shellQuote(process.execPath)} ${shellQuote(script)} "$@"`;
+  return writeFakeProgram(dir, name, body);
 }

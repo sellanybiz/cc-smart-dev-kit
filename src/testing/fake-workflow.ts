@@ -9,6 +9,7 @@
  * preview *is* the plan, and that a write happens once.
  */
 
+import { join } from "node:path";
 import type {
   ProjectInitDefaults,
   ProjectInitInput,
@@ -115,8 +116,9 @@ export function fakeDefaults(): ProjectInitDefaults {
 
 /** One plan, made from the input alone, so a test can compare the two exactly. */
 function fakePlan(input: ProjectInitInput): ProjectInitPlan {
-  const file = `${input.root}/.claude/cc-smart-dev-kit.json`;
-  const settingsFile = `${input.root}/.claude/settings.json`;
+  // Built as the real module builds them, so a test can name a file with `join`.
+  const file = join(input.root, ".claude", "cc-smart-dev-kit.json");
+  const settingsFile = join(input.root, ".claude", "settings.json");
   const text = `${JSON.stringify(input.answers, null, 2)}\n`;
   // A base branch other than the repo's default gets Claude Code's `baseRef: "head"`.
   const hasHead = (input.existingSettings ?? "").includes('"baseRef": "head"');
@@ -134,7 +136,7 @@ function fakePlan(input: ProjectInitInput): ProjectInitPlan {
     localSettings: {
       adds: [],
       changed: false,
-      file: `${input.root}/.claude/settings.local.json`,
+      file: join(input.root, ".claude", "settings.local.json"),
       lines: [],
       removes: [],
       text: input.existingLocalSettings ?? "{}\n",

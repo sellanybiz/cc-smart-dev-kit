@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type CliPaths, cliPaths } from "../../cli/paths";
 import { localDay } from "../../gateway/safety-checks";
 import { projectFolderName } from "../../sessions/saved-sessions";
+import { writeFakeBunProgram } from "../../testing/fake-program";
 import { fakeDefaults, fakeWorkflow } from "../../testing/fake-workflow";
 import { makeRepo } from "../../testing/hooks";
 import { cleanGitEnv, git, tempDir } from "../../testing/temp";
@@ -101,7 +102,6 @@ describe("auto mode's safety checks beside the history (F6)", () => {
 
 function finishedAgent(w: ReturnType<typeof world>, state = "done") {
   const bin = tempDir("portal-agent");
-  const binary = join(bin, "claude");
   const rows = [
     {
       id: "abcd1234",
@@ -112,11 +112,11 @@ function finishedAgent(w: ReturnType<typeof world>, state = "done") {
       state,
     },
   ];
-  writeFileSync(
-    binary,
-    `#!${process.execPath}\nconsole.log(${JSON.stringify(JSON.stringify(rows))});\n`,
+  const binary = writeFakeBunProgram(
+    bin,
+    "claude",
+    `console.log(${JSON.stringify(JSON.stringify(rows))});\n`,
   );
-  chmodSync(binary, 0o755);
   w.deps.action.portal.which = (name) => (name === "claude" ? binary : null);
   const job = join(w.paths.claudeConfigDir, "jobs", "abcd1234");
   mkdirSync(job, { recursive: true });
@@ -136,13 +136,12 @@ describe("a page read starts one child inside the cache window (RX3)", () => {
   /** A `claude` that logs each start, then runs `body`; the count of starts comes back. */
   function countingClaude(w: ReturnType<typeof world>, body: string): () => number {
     const bin = tempDir("portal-count-agent");
-    const binary = join(bin, "claude");
     const log = join(bin, "starts");
-    writeFileSync(
-      binary,
-      `#!${process.execPath}\nrequire("node:fs").appendFileSync(${JSON.stringify(log)}, "x");\n${body}\n`,
+    const binary = writeFakeBunProgram(
+      bin,
+      "claude",
+      `require("node:fs").appendFileSync(${JSON.stringify(log)}, "x");\n${body}\n`,
     );
-    chmodSync(binary, 0o755);
     w.deps.action.portal.which = (name) => (name === "claude" ? binary : null);
     return () => (existsSync(log) ? readFileSync(log, "utf8").length : 0);
   }

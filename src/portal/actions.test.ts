@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPaths } from "../cli/paths";
+import { writeFakeBunProgram } from "../testing/fake-program";
 import { fakeDefaults, fakeWorkflow } from "../testing/fake-workflow";
 import { makeRepo } from "../testing/hooks";
+import { nativePath } from "../testing/native-path";
 import { cleanGitEnv, tempDir } from "../testing/temp";
 import { MADE_WITHOUT_HOOKS, type ProposedJson } from "../workflow/propose";
 import { type ActionContext, portalOmnirouteContext, runAction } from "./actions";
@@ -89,9 +91,7 @@ function world(options: { exit?: number; sleep?: boolean } = {}) {
     () => Date.now(),
     { pluginFolder: () => ({ folder: plugin.folder }) },
   );
-  const agentBinary = join(home, "fake-claude");
-  writeFileSync(agentBinary, `#!${process.execPath}\nconsole.log("[]");\n`);
-  chmodSync(agentBinary, 0o755);
+  const agentBinary = writeFakeBunProgram(home, "fake-claude", 'console.log("[]");\n');
   ctx.which = (name) => (name === "claude" ? agentBinary : null);
   const workflow = fakeWorkflow();
   const action: ActionContext = {
@@ -151,7 +151,9 @@ describe("workflow.set writes through the workflow module's own writer", () => {
       action,
     );
     expect(result).toEqual({
-      lines: ["+ ~/.config/cc-smart-dev-kit/workflow.json: switches.leadHint = false"],
+      lines: [
+        `+ ${nativePath("~/.config/cc-smart-dev-kit/workflow.json")}: switches.leadHint = false`,
+      ],
       ok: true,
     });
     expect(readFileSync(paths.workflowConfigFile, "utf8")).toBe(
@@ -344,7 +346,6 @@ describe("the Gateway card's actions run the CLI's own command in a child (GP4b)
 
 function sessionCandidate(w: ReturnType<typeof world>, state = "done", cwd = w.repoB) {
   const folder = tempDir("session-agent");
-  const binary = join(folder, "claude");
   const now = w.action.portal.now();
   w.action.portal.now = () => now;
   const rows = [
@@ -357,11 +358,11 @@ function sessionCandidate(w: ReturnType<typeof world>, state = "done", cwd = w.r
       state,
     },
   ];
-  writeFileSync(
-    binary,
-    `#!${process.execPath}\nconsole.log(${JSON.stringify(JSON.stringify(rows))});\n`,
+  const binary = writeFakeBunProgram(
+    folder,
+    "claude",
+    `console.log(${JSON.stringify(JSON.stringify(rows))});\n`,
   );
-  chmodSync(binary, 0o755);
   w.action.portal.which = (name) => (name === "claude" ? binary : null);
   const job = join(w.paths.claudeConfigDir, "jobs", "abcd1234");
   mkdirSync(job, { recursive: true });
