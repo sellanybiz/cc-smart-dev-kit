@@ -216,7 +216,8 @@ function gatewayContext(
       runner: portal.runner,
       service: routerServiceKind(portal.machine.platform, portal.which),
       account: windowsAccount(portal.env),
-      omniroute: { env: portal.env, systemFolders: portal.systemFolders, which: portal.which },
+      // No `omniroute`: the portal's "Restart the router" touches the router only, never
+      // OmniRoute's task, which only `gateway setup` on a terminal asks about.
       platform: portal.machine.platform,
     },
   };

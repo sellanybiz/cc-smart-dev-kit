@@ -979,6 +979,10 @@ ${action}
 </section>`;
 }
 
+/** What an OmniRoute restart costs: the app's page says the same (`portal/src/views/machine.tsx`). */
+const OMNIROUTE_RESTART =
+  "While it restarts, a request to an OmniRoute target fails: a slot with its fallback on moves to its next target, if it has one; any other slot answers with that error. A version that does not answer is put back. Installing can take some minutes.";
+
 export function machinePage(shell: Shell, data: MachineData): string {
   const omniroute = data.omniroute;
   const install = omniroute.install;
@@ -995,18 +999,18 @@ ${
     : `<div class="kv">
 <div class="item"><span class="label">Installed</span><span class="value mono">${escapeHtml(install.version)}</span></div>
 <div class="item"><span class="label">Newest, 3 days old</span><span class="value mono">${omniroute.newestVersion === null ? "(not read)" : `${escapeHtml(omniroute.newestVersion)}${omniroute.state === "ok" ? ' <span class="ok">✓</span>' : ""}`}</span></div>
-<div class="item"><span class="label">Unit</span><span class="value mono">${omniroute.unit === null ? "(none)" : escapeHtml(omniroute.unit)}</span></div>
+<div class="item"><span class="label">Service</span><span class="value mono">${omniroute.unit === null ? "none" : escapeHtml(omniroute.unit)}</span></div>
 <div class="item"><span class="label">Backend</span><span class="value mono small">${escapeHtml(backendLine)}</span></div>
 </div>
 ${omniroute.registryError === null ? "" : `<p class="notice">The npm registry could not be read: ${escapeHtml(omniroute.registryError)}</p>`}
 ${
   omniroute.unit === null
-    ? `<p class="notice">No user unit runs OmniRoute here, so an update installs the new version but cannot restart it or check it: restart OmniRoute the way this machine runs it, then run <code>${COMMAND} omniroute status</code>.</p>`
-    : `<p class="muted">The update restarts ${escapeHtml(omniroute.unit)}, so while it comes back a request to an OmniRoute target fails: a slot with its fallback on moves to its next target, if it has one; any other slot answers with that error. A version that does not answer is put back.</p>`
+    ? `<p class="notice">The kit found no service or task that runs OmniRoute here, so an update installs the new version but cannot restart it or check it: restart OmniRoute the way this machine runs it, then run <code>${COMMAND} omniroute status</code>.</p>`
+    : `<p class="muted">The update restarts ${escapeHtml(omniroute.unit)}. ${OMNIROUTE_RESTART}</p>`
 }
 <div class="row">
-<button type="button" class="btn primary" data-action="omniroute.update" data-confirm="Install the newest release and restart the model path? While it restarts, a request to an OmniRoute target fails: a slot with its fallback on moves to its next target, if it has one; any other slot answers with that error." data-reload>${omniroute.state === "behind" ? `Update to ${escapeHtml(omniroute.newestVersion ?? "")}` : "Update"}</button>
-<button type="button" class="btn" data-action="omniroute.rollback" data-confirm="Put the version the last update replaced back, and restart the model path?" data-reload>Roll back</button>
+<button type="button" class="btn primary" data-action="omniroute.update" data-confirm="It installs the newest release that is three days old or more, and restarts the model path. ${OMNIROUTE_RESTART}" data-reload>${omniroute.state === "behind" ? `Update to ${escapeHtml(omniroute.newestVersion ?? "")}` : "Update"}</button>
+<button type="button" class="btn" data-action="omniroute.rollback" data-confirm="It installs the version the last update replaced, and restarts the model path. ${OMNIROUTE_RESTART}" data-reload>Roll back</button>
 </div>
 <div data-out-for="omniroute.update" role="status"></div>
 <div data-out-for="omniroute.rollback" role="status"></div>
