@@ -5,11 +5,11 @@ import { join } from "node:path";
 import { cliPaths } from "../cli/paths";
 import * as gitTools from "../hooks/git";
 import { pathForm } from "../path-compare";
+import { withoutDocker } from "../testing/no-docker";
 import { NO_TASK_RECORDS } from "../testing/task-records";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
 import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import { runWorktrees } from "./command";
-import * as machineFacts from "./machine-facts";
 import * as scan from "./scan";
 import {
   branchOutcomeLine,
@@ -25,6 +25,7 @@ import {
 
 // Real git, many calls to a case: on Windows each new process takes long.
 setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
+withoutDocker();
 
 const env = cleanGitEnv();
 const quiet = { containers: [], programs: [], sessions: [] };
@@ -254,8 +255,6 @@ test("--clean finishes new strays in the same run and retains the before-list", 
   mkdirSync(before);
   // The folder THIS clean parks: `removeWorktree` names it, and the fake remove recreates it.
   const parked: string[] = [];
-  // The look at the leftovers asks the machine itself.
-  const docker = spyOn(machineFacts, "dockerMounts").mockReturnValue([]);
   const originalScan = scan.scanWorktrees;
   const scanSpy = spyOn(scan, "scanWorktrees").mockImplementation((cwd, options) =>
     originalScan(cwd, { ...options, ...scanOptions(claudeConfigDir) }),
@@ -302,7 +301,6 @@ test("--clean finishes new strays in the same run and retains the before-list", 
     expect(existsSync(parked[0] ?? "")).toBe(false);
     expect(existsSync(before)).toBe(false);
   } finally {
-    docker.mockRestore();
     scanSpy.mockRestore();
     removeSpy.mockRestore();
     gitSpy.mockRestore();

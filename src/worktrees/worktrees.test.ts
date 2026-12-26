@@ -29,6 +29,7 @@ import { type Checkout, loadProjectConfig, locateCheckout } from "../project/res
 import { shellQuote } from "../shell/quote";
 import { writeFakeProgram } from "../testing/fake-program";
 import { CAN_LINK_FILES, staleSocket } from "../testing/links";
+import { withoutDocker } from "../testing/no-docker";
 import { NO_TASK_RECORDS } from "../testing/task-records";
 import { cleanGitEnv, git, tempDir, withGitVersion } from "../testing/temp";
 import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
@@ -65,6 +66,7 @@ import { IDLE_MINUTES, verdict, type WorktreeFacts } from "./verdict";
 
 // Real git, many calls to a case: on Windows each new process takes long.
 setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
+withoutDocker();
 
 /** A repo with a bare "origin", one commit on `main`, and one linked worktree. */
 function repo(): { main: string; origin: string; worktree: string } {

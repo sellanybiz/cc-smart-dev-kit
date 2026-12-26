@@ -20,6 +20,7 @@ import { openWorkDb, workDbFile } from "../tasks/work/db";
 import * as workRead from "../tasks/work/read";
 import { createTask } from "../tasks/work/store";
 import type { WorkStatus } from "../tasks/work/types";
+import { withoutDocker } from "../testing/no-docker";
 import { NO_TASK_RECORDS } from "../testing/task-records";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
 import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
@@ -31,6 +32,7 @@ import { scanWorktrees } from "./scan";
 
 // Real git, many calls to a case: on Windows each new process takes long.
 setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
+withoutDocker();
 
 const freeLock = async (): Promise<{ close(): void }> => ({ close: () => undefined });
 
@@ -168,8 +170,8 @@ describe("the builder branch sweep", () => {
     const other = pathForm(join(root, "app-wt-done"), false);
     git(main, "worktree", "add", "-q", "-b", "fix/done", other);
     const before = branches();
-    const { code } = await run({ clean: false, remove: other });
-    expect(code).toBe(0);
+    const { code, text } = await run({ clean: false, remove: other });
+    expect(code, text).toBe(0);
     expect(branches()).toEqual(before.filter((name) => name !== "fix/done"));
   });
 
@@ -283,14 +285,10 @@ describe("every branch delete keeps a branch an open task records", () => {
     return folder;
   }
 
-  /** The machine's own facts (Docker, programs) would make a run depend on the host. */
+  /** The machine's own programs would make a run depend on the host. */
   function quietMachine() {
-    const docker = spyOn(machineFacts, "dockerMounts").mockReturnValue([]);
     const programs = spyOn(machineFacts, "runningPrograms").mockReturnValue([]);
-    return () => {
-      docker.mockRestore();
-      programs.mockRestore();
-    };
+    return () => programs.mockRestore();
   }
 
   test("--clean removes the folder of a finished worktree and keeps its branch", async () => {
@@ -329,7 +327,7 @@ describe("every branch delete keeps a branch an open task records", () => {
     const folder = finished(w, "fix/done");
     const number = w.record("fix/done");
     const { code, text } = await w.run({ clean: false, remove: folder });
-    expect(code).toBe(0);
+    expect(code, text).toBe(0);
     expect(text).toContain(`kept branch fix/done: task #${String(number)} still records it`);
     expect(existsSync(folder)).toBe(false);
     expect(w.branches()).toContain("fix/done");
