@@ -86,11 +86,13 @@ jobs:
         # A push to the default branch has no base: it runs everything. No file but docs changed:
         # the Linux job proves what reads them.
         run: |
-          if [ -z "$BASE_REF" ] || git diff --name-only "origin/$BASE_REF...HEAD" | grep -qvE '^(docs/|\.claude/|[^/]*\.md$)'; then
-            echo "code=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "code=false" >> "$GITHUB_OUTPUT"
+          code=true
+          if [ -n "$BASE_REF" ]; then
+            # On a line of its own: a diff that fails (the base branch is gone) fails the job.
+            changed="$(git diff --name-only "origin/$BASE_REF...HEAD")"
+            grep -qvE '^(docs/|\.claude/|[^/]*\.md$)' <<<"$changed" || code=false
           fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
 
   suite:
     needs: changes
@@ -103,7 +105,7 @@ jobs:
       matrix:
         part: [0, 1, 2, 3, 4]
     env:
-      PARTS: 5
+      PARTS: ${{ strategy.job-total }}
     steps:
       - uses: actions/checkout@v4
 
@@ -122,6 +124,8 @@ jobs:
         run: |
           mapfile -t files < <(git ls-files '*.test.ts' ':!portal' | awk "NR % $PARTS == $PART { print \"./\" \$0 }")
           echo "${#files[@]} test files"
+          # With no file, `bun test` would run them all.
+          [ "${#files[@]}" -gt 0 ]
           bun test "${files[@]}"
 
   tasks:
@@ -132,7 +136,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        proof: [router, omniroute]
+        proof: [router, omniroute, signin]
     steps:
       - uses: actions/checkout@v4
 
