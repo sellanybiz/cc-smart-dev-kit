@@ -429,9 +429,9 @@ describe("sessions --open with open-session records", () => {
     });
     expect(opens).toBe(1);
     expect(code).toBe(1);
-    expect(text.match(/^Not opened: Fix the login bug: the record of running session 777 /gm)).toHaveLength(
-      2,
-    );
+    expect(
+      text.match(/^Not opened: Fix the login bug: the record of running session 777 /gm),
+    ).toHaveLength(2);
   });
 
   test("a window keeps the person's own variables and drops a session's and a terminal's", () => {

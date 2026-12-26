@@ -13,14 +13,7 @@ import type { Runner } from "../gateway/service";
 import { hcRunnerWith } from "../herdr/hc";
 import { startDetached } from "../hooks/detached";
 import { type RunDeps, signinRun } from "./run";
-import {
-  askToSkip,
-  DAMAGED_RUN,
-  lastRunDate,
-  NO_RUN_YET,
-  readLastRun,
-  skipAsked,
-} from "./state";
+import { askToSkip, DAMAGED_RUN, lastRunDate, NO_RUN_YET, readLastRun, skipAsked } from "./state";
 import {
   registerSigninTask,
   removeSigninTask,

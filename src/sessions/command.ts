@@ -456,6 +456,9 @@ const RECORD_READ_PAUSE_MS = 500;
 /**
  * `read`, tried again after a pause while it throws: a running session's record that Claude Code
  * is writing reads well a moment later. The last error is thrown.
+ *
+ * Similar to `src/setup/write.ts:renameOver`; not shared yet: that one is synchronous and tries
+ * again only while Windows holds its target (code-structure § 5).
  */
 export async function readSettled<T>(
   read: () => T,

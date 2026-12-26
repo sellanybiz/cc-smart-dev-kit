@@ -169,7 +169,8 @@ function turnTail(file: string): "stopped" | "unfinished" | null {
     }
     if (entry?.type !== "user") continue;
     if (blocks.some((block) => block?.type === "tool_result")) return "unfinished";
-    if (stopFeedbackTexts(entry).some((said) => said.startsWith(STOP_FEEDBACK))) return "unfinished";
+    if (stopFeedbackTexts(entry).some((said) => said.startsWith(STOP_FEEDBACK)))
+      return "unfinished";
     const said = blocks.find((block) => block?.type === "text")?.text;
     if (typeof said === "string" && said.startsWith(INTERRUPTED)) return "stopped";
     // What Claude Code adds by itself (a skill's text, a reminder) does not end a turn.

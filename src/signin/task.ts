@@ -168,7 +168,10 @@ export function taskProblem(
   const setup = `${COMMAND} setup`;
   const { lastResult, lastRunAt, state } = facts;
   if (lastResult !== null && !NO_FAILURE.includes(lastResult)) {
-    return { text: `its last run failed (result 0x${(lastResult >>> 0).toString(16)})`, fix: setup };
+    return {
+      text: `its last run failed (result 0x${(lastResult >>> 0).toString(16)})`,
+      fix: setup,
+    };
   }
   if (lastRunAt === undefined || state === "Running" || !runLeftNothing(paths, lastRunAt)) {
     return null;

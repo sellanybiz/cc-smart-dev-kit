@@ -550,7 +550,12 @@ describe("the sessions signin opens", () => {
     ["the text before a tool call", [reply("tool_use", { type: "text", text: "x" })], false, true],
     ["a skill's text after a tool result", [call, result, skill], false, true],
     ["a line cut off after a tool call", [call, "half"], false, true],
-    ["a subagent's tool call after the answer", [answer, { ...call, isSidechain: true }], false, false],
+    [
+      "a subagent's tool call after the answer",
+      [answer, { ...call, isSidechain: true }],
+      false,
+      false,
+    ],
     ["a finished answer", [call, result, answer], false, false],
     ["a prompt, with no turn in the record", [prompt], false, false],
     ["a prompt, with a turn in the record", [prompt], true, true],
@@ -622,7 +627,9 @@ describe("the sessions signin opens", () => {
     const { ok, text } = await w.run();
     expect(ok).toBe(false);
     expect(w.started).toHaveLength(1);
-    expect(text.match(/^Not opened: kit work .*the record of running session 777 /gm)).toHaveLength(2);
+    expect(text.match(/^Not opened: kit work .*the record of running session 777 /gm)).toHaveLength(
+      2,
+    );
   });
 
   test("gives a session its gateway route in the settings file, and waits for the router", async () => {
