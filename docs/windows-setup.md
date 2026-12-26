@@ -19,7 +19,7 @@ Windows yet.
 | The portal | Opens the person's browser with `cmd.exe /c start "" <url>`. |
 | `sessions` | Lists sessions. `--open` brings sessions back in a **Windows Terminal** window each (`wt.exe`), else it says what to do by hand. Old saved tabs are left alone. |
 | Everything back at sign-in | `signin on` registers the Scheduled Task `cc-smart-dev-kit-signin`: Herdr's sessions and the plain Claude sessions come back by themselves after a restart. `setup` asks once. See [Sessions and worktrees](design/sessions.md) § Everything back at sign-in (Windows). |
-| `worktrees` | The scan and the removal are already Windows-aware (a PowerShell process scan, `hostPath`, move-before-delete). |
+| `worktrees` | The scan and the removal work on Windows: a PowerShell process scan, folder links, Claude's locks, move-before-delete ([below](#sessions-worktrees-and-the-portal)). |
 | The gateway service | A per-user **Scheduled Task**, `cc-smart-dev-kit-router`, instead of the systemd units: `gateway setup` writes its definition and registers it, `doctor` reads its state, `restore` stops and removes it. No socket activation and no journal (`windows-gateway.md`). |
 | The heavy-job queue | As many heavy runs at once as `job set max` allows (default 1). A named-file run bypasses the queue; no CPU or memory limits, no priority settings. See [Windows jobs](windows-jobs.md). |
 | Notifications | No custom kit desktop, sound or terminal notifications. Claude Code and other plugins keep their own behaviour. |
@@ -209,11 +209,19 @@ The gateway and the heavy-job queue have Windows answers of their own (`windows-
   So one session alone is told from one closed with `/exit` or with the X. A session with no record
   (older than the hook) is judged by times, as before: several sessions that closed in the same
   moment before the machine started were closed by the shutdown.
-- **`worktrees`** already branches for Windows where it matters: the process scan goes through
+- **`worktrees`** differs on Windows where it matters: the process scan goes through
   PowerShell, `hostPath()` converts drive-letter paths, and a worktree is **moved** before it is
   deleted, because a folder a program still uses cannot be renamed on Windows — so the move
   fails and nothing is touched, where a plain removal would delete files up to the first one in
-  use and leave half a folder nobody tracks.
+  use and leave half a folder nobody tracks. The line names the programs whose command line holds
+  that folder.
+  - **Folder links.** A junction or a mounted disk that leads out of the worktree keeps it. Git for
+    Windows leaves junctions behind after `git worktree remove`, so the kit then removes the links
+    and the empty folders, never a file and never what a link points to.
+  - **Locks.** Claude Code writes no start time in its lock there, so the time of the lock file
+    stands in: a process that started more than 2 seconds after it only got the same number.
+  - **Docker.** With its engine off, no container holds a worktree. `docker` may be a `.cmd` file,
+    so the kit passes it no quote.
 - **Ctrl+C**: Windows has no POSIX signals. Pressing Ctrl+C in a console is a console event,
   which Bun maps to `SIGINT` for the process, so the portal's own handler runs there too and
   `cc-smart-dev-kit portal` ends with **130** — the shell's code for "ended by SIGINT", and the

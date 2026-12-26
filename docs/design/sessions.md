@@ -34,8 +34,8 @@ asked for (`src/sessions/`, `src/worktrees/`):
 - **`cc-smart-dev-kit worktrees`** judges every worktree of the repo against
   `origin/<base>`: the verdict is a pure function of the facts (`verdict.ts`), so every reason
   to keep a worktree is one testable rule, and the facts themselves (git's list, the running
-  sessions, Docker's mounts, the programs using it) come from `machine-facts.ts` and
-  `scan.ts` — reading each process's parent too, so the command that asked about a worktree,
+  sessions, Docker's mounts, folder links that lead out, the programs using it) come from
+  `machine-facts.ts` and `scan.ts` — reading each process's parent too, so the command that asked about a worktree,
   and the shells that started it, are not taken for programs using it. Whether the work is on
   the base is asked four ways: every commit by ancestry, every commit under another sha
   (`git cherry`), a merge of the branch into the base that changes nothing
