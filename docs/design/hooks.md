@@ -682,7 +682,8 @@ since left — and that it shows on `PostModelSwitch` and `Stop` is still not pr
 
 Which model, per event:
 - a **start**: only the `model` the input names — no fallback there (the schema Claude Code
-  2.1.300 carries has `source` and an optional `model`);
+  2.1.300 carries has `source` and an optional `model`). The id `ANTHROPIC_DEFAULT_OPUS_MODEL`
+  names is read as `opus`, as at a finished turn;
 - a **switch** (`PostModelSwitch`): the alias the person picked (`requested_model`, when it is a
   family name: `opus`, `fable`), else `to_model` — "the resolved model id the session runs after
   the switch", from Claude Code's own input schema (2.1.302, read from the shipped binary). The

@@ -678,7 +678,7 @@ describe("doctor: what the end of Claude Code's own safety check asks of this ma
   test("any other value says nothing", () => {
     expect(variableLines({ env: { CLAUDE_CODE_AUTO_MODE_SERVER: "1" } })).toEqual([]);
     expect(variableLines({ env: { CLAUDE_CODE_AUTO_MODE_SERVER: "" } })).toEqual([]);
-    // A padded value is none, as for every switch variable the kit reads.
+    // A padded value counts as none, as for the auto-memory variable.
     expect(variableLines({ env: { CLAUDE_CODE_AUTO_MODE_SERVER: " 0" } })).toEqual([]);
   });
 

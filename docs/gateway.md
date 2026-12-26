@@ -114,7 +114,7 @@ ignored, so `/v1/messagesx` is no message path and a trailing slash makes anothe
 |---|---|
 | `/v1/messages` | a model call: routed by its model |
 | `/v1/messages/count_tokens` | routed by its model; no model answers, so it starts no rest and notes no limit |
-| `/v1/messages/threads/{id}/messages` | a turn of a message thread. For the Claude model that made the thread: to Anthropic on the same path, watched like any model call (limits, rests, the history, the error log, the safety-check count), and never held by the breaker. For a backend, or a Claude model that did not make it: the thread refusal (§ What an affordable backend sees), by the path alone, so Claude Code resends the turn to `/v1/messages`. A body with no `model`, or no JSON at all, goes to Anthropic as sent |
+| `/v1/messages/threads/{id}/messages` | a turn of a message thread. For the Claude model that made the thread: to Anthropic on the same path, watched like any model call (limits, rests, the history, the error log, the safety-check count), and held by the breaker only while that model is in the chain (§ The breaker). For a backend, or a Claude model that did not make it: the thread refusal (§ What an affordable backend sees), by the path alone, so Claude Code resends the turn to `/v1/messages`. A body with no `model`, or no JSON at all, goes to Anthropic as sent |
 | `/v1/messages/evaluate_safeguards` | Anthropic's own safety check: to Anthropic, byte for byte, on your login |
 | any other path under `/v1/messages/` | to Anthropic, byte for byte, on your login |
 | `/v1/messages/batches` | as every other path (the batches API, not a model call) |

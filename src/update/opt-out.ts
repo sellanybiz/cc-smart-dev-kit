@@ -28,8 +28,8 @@ export function isSet(value: unknown): boolean {
 }
 
 /**
- * True when a variable holds an off word: 0, false, no or off, in any casing. A padded value is
- * none (`docs/claude-code-contract.md`).
+ * True when a variable holds an off word: 0, false, no or off, in any casing. A padded value counts
+ * as none: how Claude Code reads one is not known (`docs/claude-code-contract.md`).
  */
 export function isTurnedOff(value: unknown): boolean {
   return typeof value === "string" && OFF_WORDS.includes(value.toLowerCase());
