@@ -112,7 +112,7 @@ ignored, so `/v1/messagesx` is no message path and a trailing slash makes anothe
 |---|---|
 | `/v1/messages` | a model call: routed by its model |
 | `/v1/messages/count_tokens` | routed by its model; no model answers, so it starts no rest and notes no limit |
-| `/v1/messages/threads/{id}/messages` | a turn of a message thread. With a model a Claude target answers: to Anthropic on the same path, watched like any model call (limits, rests, the history, the error log, the safety-check count), and never held by the breaker. With a model a backend answers: the thread refusal (§ What an affordable backend sees), by the path alone, so Claude Code resends the turn to `/v1/messages`. A body with no `model`, or no JSON at all, goes to Anthropic as sent |
+| `/v1/messages/threads/{id}/messages` | a turn of a message thread. For the Claude model that made the thread: to Anthropic on the same path, watched like any model call (limits, rests, the history, the error log, the safety-check count), and never held by the breaker. For a backend, or a Claude model that did not make it: the thread refusal (§ What an affordable backend sees), by the path alone, so Claude Code resends the turn to `/v1/messages`. A body with no `model`, or no JSON at all, goes to Anthropic as sent |
 | `/v1/messages/evaluate_safeguards` | Anthropic's own safety check: to Anthropic, byte for byte, on your login |
 | any other path under `/v1/messages/` | to Anthropic, byte for byte, on your login |
 | `/v1/messages/batches` | as every other path (the batches API, not a model call) |
@@ -283,9 +283,9 @@ cc-smart-dev-kit gateway projects [--folder <dir>]
   Anthropic's, so a session started on the gateway never has them. A session started with the
   gateway off can, and a switch on in the middle of it (`gateway on`, `gateway project on`)
   changes the address but not that answer. Its next turn is a thread continue, which a backend
-  cannot take (§ What an affordable backend sees): the router refuses it with a 400 and Claude
-  Code resends the turn whole, once per model, and the session works from then on. No restart
-  is needed.
+  cannot take, nor can a Claude model other than the one that made the thread (§ What an
+  affordable backend sees): the router refuses it with a 400 and Claude Code resends the turn
+  whole, once per model, and the session works from then on. No restart is needed.
 - **A worktree's copy of the personal file (P6).** A project's `.worktreeinclude` copies the
   git-ignored personal file into a new worktree. While the root's key is there it wins, but once
   `gateway project default` or `restore` removes it, a session started in that worktree reads its
@@ -1723,33 +1723,46 @@ The router builds a **new** request for an affordable backend:
   - `thinkingForBackend`: a thinking block the router marked in a backend's answer (§ Model
     slots) gets back the signature that backend wrote; a bare mark loses its `signature`
     field. Nothing else in the body changes.
-- **No message thread reaches a backend; the router answers a continue itself.** Claude Code
+- **A thread's turn goes only to a target that keeps the thread; else the router answers it
+  itself.** Claude Code
   2.1.310 can keep a conversation in *message threads* (beta header `message-threads-2026-08-12`).
   Then a normal turn is a **continue**: `thread: {type: "continue", previous_message_id:
   "msg_…"}`, only the messages after the last answer, only the per-turn `system` blocks, and no
   `tools` when they did not change. Anthropic keeps the rest on its side. A backend cannot, and
   it would answer 200 as if the conversation had just begun (no history, no tools, no system
-  prompt). So a body whose `thread.type` is `continue` is never sent to a backend target. The
-  router calls `threadContinueRefusal` (`src/gateway/threads.ts`) where it is about to build the
-  backend's request, and answers at once with a **400** `invalid_request_error` whose
+  prompt). Anthropic keeps a thread for the model that made it alone: it refuses another one
+  with a 400 `thread_fingerprint_mismatch`, which moves no chain on. So a turn (a body whose
+  `thread.type` is `continue`, or one on a thread's own path) is never sent to a backend
+  target, nor to a Claude target that did not make the thread. The router answers at once,
+  where it is about to build the target's request (`threadTurnRefusal`,
+  `src/gateway/router.ts`), with a **400** `invalid_request_error` whose
   `error.details.error_code` is `thread_unsupported_request` and whose message says "this
   gateway target keeps no thread: resend the whole conversation". Claude Code reads that code,
   logs "resending this turn stateless; this thread stays stateless on this model for the
   session", and sends the same turn whole, with no `thread`. That costs **one resend per model
-  per session**; the whole turn is then answered by the backend as any request is.
-  - A turn on a thread's own path (`/v1/messages/threads/{id}/messages`) is refused the same
+  per session**; the whole turn is then answered as any request is.
+  - A turn on a thread's own path (`/v1/messages/threads/{id}/messages`) is judged the same
     way, whatever its body holds (§ The paths under /v1/messages/).
-  - It holds when the backend is the slot's first target, when it is a fallback after a Claude
-    target failed, and for an explicit `<backend>:<model>`. The router never skips on to a
-    later target instead: that would keep the slot's backend from ever answering a threaded
-    session. It stays a chain's own order.
+  - **Which Claude model made a thread.** The router remembers, in memory, the Claude model
+    that answered each `create`, by the session, its agent and the model the request names
+    (the newest 1000). With none remembered (the thread was made with the gateway off, or the
+    router restarted) it is the Claude model the request names; for a slot's name, the chain's
+    first target. A chain whose first target is another Claude model therefore keeps its own
+    threads, and only a turn that would change the model is refused. A wrong guess costs one
+    resend; where it lets a turn through to another model, Anthropic's 400 reaches Claude
+    Code.
+  - It holds when that target is the slot's first, when it is a fallback after another target
+    failed, when the slot has no chain any more, and for an explicit `<backend>:<model>`. The
+    router never skips on to a later target instead: that would keep the slot's earlier target
+    from ever answering a threaded session. It stays a chain's own order.
   - The refusal is an outcome like the router's other own answers: the request line in the log
-    (the target is the backend, the status 400), the `recent` view, and the history row (the
+    (the target is the one refused, the status 400), the `recent` view, and the history row (the
     same outcome makes all three). One `WARN` per target says why. It rests no target and the
     breaker never holds it (a 400 is no capacity failure).
   - A body with `thread.type: "create"` is a whole request: it goes to a backend as before.
-    A request to an Anthropic target stays byte for byte, the beta header and `thread`
-    included. Nothing in a prompt changes, so this is no translation. The router never answers
+    A turn for the Claude model that made the thread goes to Anthropic with `thread` and the
+    beta header as sent (byte for byte when it is the model the request names). Nothing in a
+    prompt changes, so this is no translation. The router never answers
     `404 thread_not_found`: Claude Code would replay every turn.
   - Why it is needed: a session that started with the gateway off can have threads on, and the
     gateway can be turned on in the middle of it (§ Per project, the running sessions).
