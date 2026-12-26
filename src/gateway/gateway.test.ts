@@ -552,6 +552,45 @@ describe("Claude traffic", () => {
     expect(retargeted.safeguards).toEqual(safeguards);
   });
 
+  // Auto mode's server-side check (the gateway protocol page, § Feature pass-through): the beta
+  // value and the `safeguards` field travel as a pair, and `safeguard_results` comes back.
+  it.each([
+    ["JSON", "application/json", JSON.stringify({ safeguard_results: [{ flagged: false }] })],
+    [
+      "streamed",
+      "text/event-stream",
+      'event: message_delta\ndata: {"type":"message_delta","delta":{},"safeguard_results":[{"flagged":false}]}\n\n',
+    ],
+  ])(
+    "the anthropic-beta header reaches a Claude target, and safeguard_results comes back as sent (%s)",
+    async (_kind, contentType, answer) => {
+      const beta = "oauth-2025-04-20,dangerous-tool-use-2026-09-03";
+      const cfg = config();
+      const respond = () => new Response(answer, { headers: { "content-type": contentType } });
+      const { calls, handle } = router([respond, respond], {
+        config: {
+          ...cfg,
+          slots: { ...cfg.slots, "cc-smart-dev-kit-opus": ["claude-sonnet-5-5"] },
+        },
+      });
+      // One request as sent (no chain for the family), one to a chain's other Claude model.
+      for (const model of ["claude-fable-6", "claude-opus-5-5"]) {
+        const res = await handle(
+          clientRequest({
+            body: JSON.stringify({ ...message(model), safeguards: { enabled: true } }),
+            headers: { ...clientHeaders(), "anthropic-beta": beta },
+          }),
+        );
+        expect(await res.text()).toBe(answer);
+      }
+      expect(calls.map((call) => JSON.parse(call.body ?? "").model)).toEqual([
+        "claude-fable-6",
+        "claude-sonnet-5-5",
+      ]);
+      for (const call of calls) expect(call.headers).toContainEqual(["anthropic-beta", beta]);
+    },
+  );
+
   it("a request without a body goes on without one (no content-length: 0 on a DELETE)", async () => {
     const { calls, handle } = router([() => new Response(null, { status: 204 })]);
     const res = await handle(clientRequest({ method: "DELETE", path: "/v1/files/file_1" }));
