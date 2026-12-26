@@ -42,6 +42,7 @@ describe("the live-router guard", () => {
       env: { ...guard.env, PATH: "" },
       stderr: "pipe",
       stdout: "pipe",
+      windowsHide: true,
     });
     const [stdout, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
     expect(exitCode).toBe(GUARD_EXIT_CODE);

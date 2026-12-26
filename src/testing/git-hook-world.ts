@@ -12,6 +12,7 @@ import { type CliPaths, cliPaths } from "../cli/paths";
 import { installGitHooksFolder } from "../jobs/hook-folder";
 import { LAUNCHER_NAME } from "../setup/launcher";
 import { shellQuote } from "../shell/quote";
+import { writeFakeProgram } from "./fake-program";
 import { cleanGitEnv, git, tempDir } from "./temp";
 
 export interface GitRun {
@@ -54,8 +55,7 @@ export interface GitHookWorld {
 
 /** The strict fake launcher (`FakeLauncherAnswer.strict`): a Bun script that logs every call. */
 function strictLauncher(log: string, answer: string | null, exit: number): string {
-  return `#!${process.execPath}
-import { appendFileSync } from "node:fs";
+  return `import { appendFileSync } from "node:fs";
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(log)}, \`\${args.join(" ")}\\n\`);
 if (args[0] === "job" && args[1] === "hook") {
@@ -89,6 +89,7 @@ export function runIn(
     stdin: stdin === undefined ? "ignore" : Buffer.from(stdin),
     stdout: "pipe",
     stderr: "pipe",
+    windowsHide: true,
   });
   return {
     code: result.exitCode ?? -1,
@@ -120,17 +121,22 @@ export function gitHookWorld(label = "git-hooks"): GitHookWorld {
       installGitHooksFolder(paths);
     },
     fakeLauncher: ({ answer, exit = 0, strict = false }) => {
-      const launcher = join(paths.binDir, LAUNCHER_NAME);
       if (strict) {
-        writeFileIn(launcher, strictLauncher(log, answer, exit), 0o755);
+        const script = join(paths.binDir, `${LAUNCHER_NAME}.strict.js`);
+        writeFileIn(script, strictLauncher(log, answer, exit));
+        writeFakeProgram(
+          paths.binDir,
+          LAUNCHER_NAME,
+          `exec ${shellQuote(process.execPath)} ${shellQuote(script)} "$@"`,
+        );
         return;
       }
       const hook =
         answer === null ? `exit ${exit}` : `printf '%s\\n' ${shellQuote(answer)}\n  exit ${exit}`;
-      writeFileIn(
-        launcher,
-        `#!/bin/sh
-printf '%s\\n' "$*" >> ${shellQuote(log)}
+      writeFakeProgram(
+        paths.binDir,
+        LAUNCHER_NAME,
+        `printf '%s\\n' "$*" >> ${shellQuote(log)}
 if [ "$1" = job ] && [ "$2" = hook ]; then
   cat > /dev/null
   ${hook}
@@ -142,9 +148,7 @@ if [ "$1" = job ] && [ "$2" = run ]; then
   if [ "$1" = -- ]; then shift; fi
   exec "$@"
 fi
-exit 99
-`,
-        0o755,
+exit 99`,
       );
     },
     routedEnv: () => ({

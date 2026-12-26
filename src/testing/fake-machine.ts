@@ -6,20 +6,15 @@
  * manager, a real `claude`, the network, or the real home folder.
  */
 import { afterEach, beforeEach, spyOn } from "bun:test";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { cliPaths } from "../cli/paths";
 import { runSetup, type SetupOptions, statuslineDeclinedFile } from "../cli/setup";
 import type { Machine } from "../machine/machine";
 import { retryWatchdogDeclinedFile } from "../setup/retry-watchdog";
+import { shellQuote } from "../shell/quote";
 import { FAKE_CLAUDE_MCP_JS } from "./fake-claude-mcp";
+import { systemPath, writeFakeProgram } from "./fake-program";
 import { tempDir } from "./temp";
 
 export const UBUNTU = 'NAME="Ubuntu"\nID=ubuntu\nID_LIKE=debian\n';
@@ -152,14 +147,15 @@ export function world(options: WorldOptions = {}) {
   };
   if (options.mcp) writeFileSync(join(bin, "fake-claude-mcp.js"), FAKE_CLAUDE_MCP_JS);
   for (const [name, body] of Object.entries(bodies)) {
-    const file = join(bin, name);
-    writeFileSync(file, `#!/bin/sh\necho "${name} $*" >> ${JSON.stringify(log)}\n${body}\n`);
-    chmodSync(file, 0o755);
+    writeFakeProgram(bin, name, `echo "${name} $*" >> ${JSON.stringify(log)}\n${body}`);
   }
   if (options.git) {
     const realGit = Bun.which("git");
     if (realGit === null) throw new Error("this test needs git");
-    symlinkSync(realGit, join(bin, "git"));
+    // A symlink needs a right Windows does not give by default.
+    if (process.platform === "win32") {
+      writeFakeProgram(bin, "git", `exec ${shellQuote(realGit)} "$@"`);
+    } else symlinkSync(realGit, join(bin, "git"));
   }
   if (options.statuslineAnswered !== false) {
     mkdirSync(paths.stateDir, { recursive: true, mode: 0o700 });
@@ -169,7 +165,7 @@ export function world(options: WorldOptions = {}) {
     mkdirSync(paths.stateDir, { recursive: true, mode: 0o700 });
     writeFileSync(retryWatchdogDeclinedFile(paths.stateDir), "no\n", { mode: 0o600 });
   }
-  const env = { PATH: `${bin}:/usr/bin:/bin`, HOME: home };
+  const env = { PATH: [bin, ...systemPath()].join(delimiter), HOME: home, USERPROFILE: home };
   const questions: string[] = [];
   /** Every `spawnDetached` call, as one line: what a real run would have started. */
   const detached: string[] = [];
@@ -182,6 +178,7 @@ export function world(options: WorldOptions = {}) {
       env,
       stdout: "pipe",
       stderr: "pipe",
+      windowsHide: true,
     });
     return {
       exitCode: result.exitCode ?? 1,
