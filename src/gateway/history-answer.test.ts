@@ -144,7 +144,11 @@ describe("the status row's last answer", () => {
     try {
       const start = performance.now();
       expect(lastAnswer(path, "session-1", null, null, "claude-sonnet-5-5")).toBeNull();
-      expect(performance.now() - start).toBeLessThan(200);
+      // Windows: SQLite sleeps on a timer of about 15 ms and retries the lock several times
+      // each time, so the reader's 10 ms busy timeout alone takes some 200 ms there. A wait
+      // on the writer's own 5 s timeout still fails.
+      const limit = process.platform === "win32" ? 1000 : 200;
+      expect(performance.now() - start).toBeLessThan(limit);
     } finally {
       locked.run("ROLLBACK");
       locked.close();

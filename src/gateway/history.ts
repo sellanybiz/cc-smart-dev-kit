@@ -337,7 +337,9 @@ export function createHistoryWriter(options: HistoryWriterOptions): HistoryWrite
     }
     try {
       if (db === null) db = openDatabase(options.file);
-      const insert = db.prepare(INSERT_ROW);
+      // `query`, never `prepare`: `close` finalizes only the statements it keeps, and an open
+      // statement holds the database file, which Windows then refuses to move or delete.
+      const insert = db.query(INSERT_ROW);
       const write = db.transaction((batch: HistoryRow[]) => {
         for (const row of batch) insert.run(...insertValues(row));
       });
