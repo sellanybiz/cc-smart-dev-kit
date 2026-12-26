@@ -106,7 +106,9 @@ never hangs `job status`, a job's wait, or a stop.
   waiting job looks again every 5 seconds, so it does not wait for its own parent for good.
 - **A heavy git hook waits for the slot**, as on Linux (`jobs.md` § Git hooks). Windows starts no
   script, so `job run --hook` starts the hook through Git Bash, which reads its `#!` line. Git for
-  Windows has no execute bit and runs every hook file, so none is skipped for that.
+  Windows has no execute bit and runs every hook file, so none is skipped for that. The hook gets
+  its words as git gave them: Git Bash's start-up makes one backslash of two in a row, so each
+  backslash is handed over as a bash escape (`gitBashQuote`).
 
 ## Limits
 

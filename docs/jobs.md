@@ -66,7 +66,8 @@ cc-smart-dev-kit job hook pre-commit
 2. **Nesting.** A heavy job may start another one (a script that runs the type check, then the
    build). The inner one must not wait for a slot its parent holds. So `job run` walks its
    parent processes (`/proc/<pid>/stat`) and, when one of them holds a lease on this machine,
-   runs its command directly. Linux only. An inner job with `--exclusive` still takes its name,
+   runs its command directly (on Windows: `windows-jobs.md` § Running a job; not on macOS). An
+   inner job with `--exclusive` still takes its name,
    unless an ancestor holds that name already (§ One job per name).
 3. **Take the slot.** A job with a kind takes one slot, and waits until it is free
    (§ Waiting). A job with a name only (`--exclusive` without `--kind`) takes no slot.
