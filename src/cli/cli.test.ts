@@ -3883,14 +3883,14 @@ describe("cc-smart-dev-kit on Windows: the launcher, Git Bash, and what doctor s
     expect(run(["setup"], windowsHost()).stdout).toContain(`\n${UP_TO_DATE}\n`);
   });
 
-  test("on Windows setup writes no git hooks folder, and says so in one plain line", () => {
+  test("on Windows setup writes the git hooks folder, and a second setup changes nothing", () => {
     const { home, run } = setup();
     const result = run(["setup"], windowsHost());
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain(
-      "  · git hook queue: not set up on Windows yet; hooks run as they are\n",
-    );
-    expect(existsSync(join(home, ".local", "share", "cc-smart-dev-kit", "git-hooks"))).toBe(false);
+    expect(result.stdout).toContain("git-hooks: git hooks folder created");
+    const hooks = join(home, ".local", "share", "cc-smart-dev-kit", "git-hooks");
+    expect(existsSync(join(hooks, "pre-commit"))).toBe(true);
+    expect(run(["setup"], windowsHost()).stdout).toContain(`\n${UP_TO_DATE}\n`);
   });
 
   test("off Windows setup writes no .cmd, and Linux output is untouched", () => {
