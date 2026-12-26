@@ -17,10 +17,13 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { DEFAULT_ANTHROPIC_BASE_URL } from "../gateway/config";
 import type { HealthFetch } from "../gateway/health";
+import { keepsModes } from "../setup/file-mode";
 import { applyManagedJson } from "../setup/managed-json";
+import { writeFakeProgram } from "../testing/fake-program";
+import { nativeHomePaths, nativePath } from "../testing/native-path";
 import { subprocessGuard } from "../testing/port-guard";
 import { cleanGitEnv, tempDir } from "../testing/temp";
 import {
@@ -72,12 +75,13 @@ function world(): World {
   const bin = join(home, "bin");
   const log = join(home, "claude.log");
   mkdirSync(bin, { recursive: true });
-  const claude = join(bin, "claude");
-  writeFileSync(
-    claude,
-    `#!/bin/sh
-{
-  echo "cwd=$(pwd)"
+  // Git Bash's `pwd` answers `/c/…`; `-W` gives the Windows folder, written with `/`.
+  const workingFolder = process.platform === "win32" ? "pwd -W" : "pwd";
+  const claude = writeFakeProgram(
+    bin,
+    "claude",
+    `{
+  echo "cwd=$(${workingFolder})"
   previous=""
   for arg in "$@"; do
     echo "arg=$arg"
@@ -88,10 +92,8 @@ function world(): World {
     previous="$arg"
   done
 } >> "$FAKE_CLAUDE_LOG"
-exit 7
-`,
+exit 7`,
   );
-  chmodSync(claude, 0o755);
   return {
     bin,
     claude,
@@ -164,6 +166,11 @@ function runLog(world: World): string[] {
   return existsSync(world.log) ? readFileSync(world.log, "utf8").trimEnd().split("\n") : [];
 }
 
+/** A folder as the fake `claude` writes it: with `/` on every system. */
+function loggedFolder(folder: string): string {
+  return folder.split(sep).join("/");
+}
+
 /** The settings file's text the fake `claude` read, as it read it. */
 function loggedSettings(world: World): string {
   const lines = runLog(world);
@@ -232,7 +239,7 @@ describe("launch", () => {
 
     const settingsFile = settingsFileOf(home, "no-gateway");
     expect(runLog(home)).toEqual([
-      `cwd=${home.cwd}`,
+      `cwd=${loggedFolder(home.cwd)}`,
       "arg=--settings",
       `arg=${settingsFile}`,
       "settings:",
@@ -269,7 +276,8 @@ describe("launch", () => {
     expect(await runLaunch(["--no-gateway"], ctx)).toBe(7);
     expect(seen).toEqual([
       {
-        mode: 0o600,
+        // Windows keeps no POSIX modes (file-mode.ts): there is no 600 to read back.
+        mode: keepsModes() ? 0o600 : expect.any(Number),
         text: `${JSON.stringify({ env: { ANTHROPIC_BASE_URL: DEFAULT_ANTHROPIC_BASE_URL }, modelPicker: expectedPicker }, null, 2)}\n`,
       },
     ]);
@@ -290,7 +298,7 @@ describe("launch", () => {
     const plainCtx = context(plain);
     expect(await runLaunch(["--", "-p", "hi"], plainCtx)).toBe(7);
     expect(existsSync(join(plain.stateDir, "launch"))).toBe(false);
-    expect(runLog(plain)).toEqual([`cwd=${plain.cwd}`, "arg=-p", "arg=hi"]);
+    expect(runLog(plain)).toEqual([`cwd=${loggedFolder(plain.cwd)}`, "arg=-p", "arg=hi"]);
     expect(plainCtx.printed).toEqual(["launch: this machine's settings · no --settings file"]);
   });
 
@@ -440,13 +448,13 @@ describe("launch", () => {
 
   test("the settings file's name carries the process and the mode: two launches never clash", () => {
     expect(launchSettingsFile("/state", { kind: "no-gateway" }, 111)).toBe(
-      "/state/launch/no-gateway-111.json",
+      nativePath("/state/launch/no-gateway-111.json"),
     );
     expect(launchSettingsFile("/state", { kind: "no-gateway" }, 222)).toBe(
-      "/state/launch/no-gateway-222.json",
+      nativePath("/state/launch/no-gateway-222.json"),
     );
     expect(launchSettingsFile("/state", { kind: "profile", name: "fast" }, 111)).toBe(
-      "/state/launch/profile-fast-111.json",
+      nativePath("/state/launch/profile-fast-111.json"),
     );
     expect(launchSettingsFile("/state", { kind: "default" }, 111)).toBeNull();
     // A name no URL can carry never becomes a file name, however it got here.
@@ -472,7 +480,9 @@ describe("launch", () => {
     expect(await runLaunch(["--gateway"], ctx)).toBe(1);
     expect(ctx.errors).toEqual([
       `launch: the gateway's config cannot be read: ${home.configPath} is not a valid gateway config:`,
-      "Fix: fix ~/.config/cc-smart-dev-kit/gateway.json by hand, then run cc-smart-dev-kit gateway status to check it.",
+      nativeHomePaths(
+        "Fix: fix ~/.config/cc-smart-dev-kit/gateway.json by hand, then run cc-smart-dev-kit gateway status to check it.",
+      ),
     ]);
     expect(runLog(home)).toEqual([]);
   });
@@ -630,35 +640,47 @@ describe("RV3: the launcher hands a signal sent to it on to the session it runs"
     }
   }
 
-  test("a session ended by a signal gives the shell's code for it, 128 plus the number", async () => {
-    const dir = tempDir("launch-killed");
-    const claude = join(dir, "claude");
-    writeFileSync(claude, ["#!/bin/sh", "kill -KILL $$"].join("\n"));
-    chmodSync(claude, 0o755);
-    const runner = join(dir, "runner.ts");
-    writeFileSync(
-      runner,
-      [
-        `import { realRunSession } from ${JSON.stringify(join(import.meta.dir, "launch"))};`,
-        `process.exitCode = await realRunSession([${JSON.stringify(claude)}], { cwd: ${JSON.stringify(dir)}, env: process.env, platform: ${JSON.stringify(process.platform)}, verbatim: false });`,
-      ].join("\n"),
-    );
-    const guard = subprocessGuard();
-    const launcher = Bun.spawn([process.execPath, ...guard.args, runner], {
-      env: { ...process.env, ...guard.env },
-      stderr: "pipe",
-      stdout: "pipe",
-    });
-    expect(await launcher.exited).toBe(137);
-  });
+  // Windows has no signals: `kill` ends a process outright, so a session there has no
+  // signal's number to end with and the launcher nothing to hand on. A console's Ctrl+C
+  // cannot be sent without a console window. What the launcher listens for there is proved
+  // by the plan below, on every system.
+  const signals = test.skipIf(process.platform === "win32");
 
-  test("on Windows a console signal does not end the launcher before the session: it waits and returns the session's code", async () => {
-    // The console gives a Ctrl+C to every process on it: the launcher and the session each get
-    // the signal by themselves, and the launcher forwards nothing. With no listener Bun's default
-    // action would end the launcher at once, skipping its cleanup and the session's exit code.
-    expect(await signalLauncher("SIGINT", "win32", true)).toEqual({ code: 9, got: "INT" });
-    expect(await signalLauncher("SIGHUP", "win32", true)).toEqual({ code: 8, got: "HUP" });
-  });
+  signals(
+    "a session ended by a signal gives the shell's code for it, 128 plus the number",
+    async () => {
+      const dir = tempDir("launch-killed");
+      const claude = join(dir, "claude");
+      writeFileSync(claude, ["#!/bin/sh", "kill -KILL $$"].join("\n"));
+      chmodSync(claude, 0o755);
+      const runner = join(dir, "runner.ts");
+      writeFileSync(
+        runner,
+        [
+          `import { realRunSession } from ${JSON.stringify(join(import.meta.dir, "launch"))};`,
+          `process.exitCode = await realRunSession([${JSON.stringify(claude)}], { cwd: ${JSON.stringify(dir)}, env: process.env, platform: ${JSON.stringify(process.platform)}, verbatim: false });`,
+        ].join("\n"),
+      );
+      const guard = subprocessGuard();
+      const launcher = Bun.spawn([process.execPath, ...guard.args, runner], {
+        env: { ...process.env, ...guard.env },
+        stderr: "pipe",
+        stdout: "pipe",
+      });
+      expect(await launcher.exited).toBe(137);
+    },
+  );
+
+  signals(
+    "on Windows a console signal does not end the launcher before the session: it waits and returns the session's code",
+    async () => {
+      // The console gives a Ctrl+C to every process on it: the launcher and the session each get
+      // the signal by themselves, and the launcher forwards nothing. With no listener Bun's default
+      // action would end the launcher at once, skipping its cleanup and the session's exit code.
+      expect(await signalLauncher("SIGINT", "win32", true)).toEqual({ code: 9, got: "INT" });
+      expect(await signalLauncher("SIGHUP", "win32", true)).toEqual({ code: 8, got: "HUP" });
+    },
+  );
 
   test("the signals the launcher listens for: handed on off Windows; on Windows taken, handed on to no one", () => {
     const handedOn: SignalPlan[] = [
@@ -677,7 +699,7 @@ describe("RV3: the launcher hands a signal sent to it on to the session it runs"
     ]);
   });
 
-  test.each([
+  test.skipIf(process.platform === "win32").each([
     ["SIGTERM", "TERM", 7],
     ["SIGHUP", "HUP", 8],
     ["SIGINT", "INT", 9],
@@ -703,7 +725,9 @@ describe("RV3: launch says what its settings file leaves in place (the lead's ch
     const ctx = context(home);
     expect(await runLaunch(["--no-gateway"], ctx)).toBe(7);
     expect(ctx.errors).toEqual([
-      "launch: ANTHROPIC_API_KEY is set in ~/.claude/settings.json: this session bills through it, not through your plan's login. Remove it from that file to use the login.",
+      nativeHomePaths(
+        "launch: ANTHROPIC_API_KEY is set in ~/.claude/settings.json: this session bills through it, not through your plan's login. Remove it from that file to use the login.",
+      ),
     ]);
     expect(runLog(home)).toContain(`arg=${settingsFileOf(home, "no-gateway")}`);
   });
@@ -728,7 +752,7 @@ describe("RV3: launch says what its settings file leaves in place (the lead's ch
     expect(await runLaunch(["--gateway"], ctx)).toBe(7);
     expect(ctx.errors).toHaveLength(1);
     expect(ctx.errors[0]).toStartWith(
-      "launch: ANTHROPIC_API_KEY is set in ~/.claude/settings.json",
+      nativeHomePaths("launch: ANTHROPIC_API_KEY is set in ~/.claude/settings.json"),
     );
     const profile = context(home);
     expect(await runLaunch(["--profile", "cheap"], profile)).toBe(7);
@@ -746,7 +770,9 @@ describe("RV3: launch says what its settings file leaves in place (the lead's ch
     const ctx = context(home);
     expect(await runLaunch(["--no-gateway"], ctx)).toBe(7);
     expect(ctx.errors).toEqual([
-      'launch: env.ANTHROPIC_DEFAULT_SONNET_MODEL is "cc-smart-dev-kit-worker" in ~/.claude/settings.json: Anthropic has no model of that name, so the requests that use it fail. Remove it from that file (cc-smart-dev-kit gateway setup removes the ones 0.4.3 wrote).',
+      nativeHomePaths(
+        'launch: env.ANTHROPIC_DEFAULT_SONNET_MODEL is "cc-smart-dev-kit-worker" in ~/.claude/settings.json: Anthropic has no model of that name, so the requests that use it fail. Remove it from that file (cc-smart-dev-kit gateway setup removes the ones 0.4.3 wrote).',
+      ),
     ]);
   });
 
@@ -783,7 +809,9 @@ describe("RV3: launch says what its settings file leaves in place (the lead's ch
     expect(await runLaunch(["--no-gateway"], one)).toBe(7);
     expect(one.errors).toHaveLength(1);
     expect(one.errors[0]).toStartWith(
-      'launch: env.ANTHROPIC_DEFAULT_HAIKU_MODEL is "cc-smart-dev-kit-scout" in ~/.claude/settings.json:',
+      nativeHomePaths(
+        'launch: env.ANTHROPIC_DEFAULT_HAIKU_MODEL is "cc-smart-dev-kit-scout" in ~/.claude/settings.json:',
+      ),
     );
   });
 
