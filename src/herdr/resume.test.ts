@@ -604,8 +604,11 @@ describe("the resume record", () => {
     const state = tempDir();
     await writeResumeRecord(state, record());
     const file = resumeRecordPath(state, SOCKET, "t7") ?? "";
-    expect(statSync(file).mode & 0o777).toBe(0o600);
-    expect(statSync(join(state, "herdr", "resume")).mode & 0o777).toBe(0o700);
+    // Windows makes a mode up: the user profile's permissions protect the record there.
+    if (process.platform !== "win32") {
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+      expect(statSync(join(state, "herdr", "resume")).mode & 0o777).toBe(0o700);
+    }
     expect(readResumeRecord(state, SOCKET, "t7")).toEqual(record());
     await writeResumeRecord(state, record({ agents: [], child: null, name: null }));
     expect(readResumeRecord(state, SOCKET, "t7")).toEqual(

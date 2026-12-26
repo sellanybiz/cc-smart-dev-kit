@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
-import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { processAncestors } from "../jobs/ancestry";
+import { TEST_HOST_VAR } from "../machine/host";
 import { withLock } from "../setup/lock";
+import { writeFakeProgram } from "../testing/fake-program";
 import { tempDir } from "../testing/temp";
 import { reportPath, writeBrief, writePrivate } from "./brief";
 import { followEvents, WaitBarrier, waitFacts } from "./command";
@@ -40,7 +42,8 @@ test("3 report names unique and 4 no global lock for brief writes", async () => 
   const a = reportPath(dir, "core", "kit-one"),
     b = reportPath(dir, "core", "kit-one");
   expect(a).not.toBe(b);
-  expect(a).toMatch(/\/report-\d{4}-.*Z.*\.md$/);
+  // After the folder, with the system's separator.
+  expect(a).toMatch(/[\\/]report-\d{4}-.*Z.*\.md$/);
   await withLock(dir, async () => {
     await writeBrief(dir, "core", "kit-one", "brief", true);
     await writePrivate(a, "report");
@@ -56,7 +59,11 @@ test("5 doctor core down warns, does not fail; a missing terminal is skipped", (
           stdout: "",
           stderr: JSON.stringify({ error: { kind: "unavailable", message: "core down" } }),
         };
-  const checks = herdrChecks(r);
+  // The rule of Linux and macOS: Windows asks the core first, and says it is not running.
+  const checks = herdrChecks(r, {
+    ...process.env,
+    [TEST_HOST_VAR]: JSON.stringify({ platform: "linux" }),
+  });
   expect(checks.every((c) => c.ok)).toBe(true);
   expect(checks.at(-1)).toMatchObject({ warn: true, fix: "Start Herdr, then run doctor again." });
 });
@@ -91,25 +98,25 @@ test("doctor skips one disappearing terminal without losing other counts", () =>
   );
 });
 test("8 event stream ignores blank lines and carries stderr errors", async () => {
-  const dir = tempDir(),
-    file = join(dir, "hc");
+  const dir = tempDir();
   const old = process.env.PATH;
   try {
     process.env.PATH = dir;
-    writeFileSync(
-      file,
-      `#!/bin/sh\nprintf '\\n%s\\n' '{"terminals":[{"address":"t1","state":"live","status":{"state":"done"},"status_ms":8,"turn":6}]}'\n`,
+    writeFakeProgram(
+      dir,
+      "hc",
+      `printf '\\n%s\\n' '{"terminals":[{"address":"t1","state":"live","status":{"state":"done"},"status_ms":8,"turn":6}]}'\n`,
     );
-    chmodSync(file, 0o755);
     expect(await followEvents({}, 1000)).toEqual({
       addresses: ["t1"],
       news: [{ terminal: "t1", state: "done", status_ms: 8, turn: 6 }],
       pending: [],
       timeout: false,
     });
-    writeFileSync(
-      file,
-      `#!/bin/sh\nprintf '%s' '{"error":{"kind":"unavailable","message":"stream down","hint":"Start Herdr"}}' >&2\nexit 1\n`,
+    writeFakeProgram(
+      dir,
+      "hc",
+      `printf '%s' '{"error":{"kind":"unavailable","message":"stream down","hint":"Start Herdr"}}' >&2\nexit 1\n`,
     );
     await expect(followEvents({}, 1000)).rejects.toMatchObject({
       message: "stream down",
@@ -122,7 +129,6 @@ test("8 event stream ignores blank lines and carries stderr errors", async () =>
 });
 test("buffered status news is drained and enrich disappearance reports finished", async () => {
   const dir = tempDir(),
-    file = join(dir, "hc"),
     old = process.env.PATH;
   try {
     process.env.PATH = dir;
@@ -144,8 +150,7 @@ test("buffered status news is drained and enrich disappearance reports finished"
     ]
       .map((v) => JSON.stringify(v))
       .join("\n");
-    writeFileSync(file, `#!/bin/sh\nprintf '%s\\n' '${lines}'\n`);
-    chmodSync(file, 0o755);
+    writeFakeProgram(dir, "hc", `printf '%s\\n' '${lines}'\n`);
     const result = await followEvents({}, 1000);
     expect(result).toMatchObject({
       news: [
@@ -153,9 +158,10 @@ test("buffered status news is drained and enrich disappearance reports finished"
         { terminal: "b", state: "done", turn: 2 },
       ],
     });
-    writeFileSync(
-      file,
-      `#!/bin/sh\nif [ "$1" = get ]; then printf '%s' '{"error":{"kind":"not_found","message":"gone"}}' >&2; exit 3; fi\nprintf '%s\\n' '{"method":"event","params":{"terminal":"a","type":"status","data":{"state":"done"}}}'\n`,
+    writeFakeProgram(
+      dir,
+      "hc",
+      `if [ "$1" = get ]; then printf '%s' '{"error":{"kind":"not_found","message":"gone"}}' >&2; exit 3; fi\nprintf '%s\\n' '{"method":"event","params":{"terminal":"a","type":"status","data":{"state":"done"}}}'\n`,
     );
     expect(await followEvents({}, 1000)).toMatchObject({
       news: [{ terminal: "a", state: "finished", turn: null }],
@@ -167,7 +173,6 @@ test("buffered status news is drained and enrich disappearance reports finished"
 });
 test("a kept child's lost event is read again: nothing while Herdr brings it back, news as a shell", async () => {
   const dir = tempDir(),
-    file = join(dir, "hc"),
     old = process.env.PATH;
   const snapshot = JSON.stringify({
     terminals: [{ address: "t1", state: "live", status: { state: "working" }, turn: 1 }],
@@ -184,16 +189,19 @@ test("a kept child's lost event is read again: nothing while Herdr brings it bac
       keep: true,
       ...terminal,
     });
-    return `#!/bin/sh\nif [ "$1" = get ]; then printf '%s' '${read}'; exit 0; fi\nprintf '%s\\n' '${snapshot}' '${lost}'\n`;
+    return `if [ "$1" = get ]; then printf '%s' '${read}'; exit 0; fi\nprintf '%s\\n' '${snapshot}' '${lost}'\n`;
   };
   try {
     process.env.PATH = dir;
     // Kept and without a process: Herdr is bringing it back, so the lost event is no news.
-    writeFileSync(file, hcAnswering({}));
-    chmodSync(file, 0o755);
+    writeFakeProgram(dir, "hc", hcAnswering({}));
     expect(await followEvents({}, 1000)).toBe("ended");
     // Kept, with a shell where Claude was: news, with the shell's own state.
-    writeFileSync(file, hcAnswering({ pid: 7, foreground: { pid: 7, argv: ["zsh", "-l"] } }));
+    writeFakeProgram(
+      dir,
+      "hc",
+      hcAnswering({ pid: 7, foreground: { pid: 7, argv: ["zsh", "-l"] } }),
+    );
     expect(await followEvents({}, 1000)).toMatchObject({
       news: [{ terminal: "t1", state: "shell" }],
       pending: [],
@@ -205,7 +213,6 @@ test("a kept child's lost event is read again: nothing while Herdr brings it bac
 });
 test("a kept child hc is resuming stays pending at restarted; hc's foreground event makes a shell it left news", async () => {
   const dir = tempDir(),
-    file = join(dir, "hc"),
     old = process.env.PATH;
   const snapshot = JSON.stringify({
     terminals: [{ address: "t1", state: "live", status: { state: "working" }, turn: 1 }],
@@ -218,11 +225,11 @@ test("a kept child hc is resuming stays pending at restarted; hc's foreground ev
   const justRestarted = read({ argv: ["/usr/bin/zsh"], foreground: null });
   const hcThen = (terminal: Record<string, unknown>) => {
     rmSync(join(dir, "read"), { force: true });
-    writeFileSync(
-      file,
-      `#!/bin/sh\nif [ "$1" = get ]; then\n  if [ -f "${dir}/read" ]; then printf '%s' '${read(terminal)}'; else : > "${dir}/read"; printf '%s' '${justRestarted}'; fi\n  exit 0\nfi\nprintf '%s\\n' '${snapshot}' '${event("restarted", {})}' '${event("foreground", { pid: 7 })}'\n`,
+    writeFakeProgram(
+      dir,
+      "hc",
+      `if [ "$1" = get ]; then\n  if [ -f "${dir}/read" ]; then printf '%s' '${read(terminal)}'; else : > "${dir}/read"; printf '%s' '${justRestarted}'; fi\n  exit 0\nfi\nprintf '%s\\n' '${snapshot}' '${event("restarted", {})}' '${event("foreground", { pid: 7 })}'\n`,
     );
-    chmodSync(file, 0o755);
   };
   try {
     process.env.PATH = dir;

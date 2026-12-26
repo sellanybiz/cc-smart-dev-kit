@@ -4,19 +4,21 @@
  */
 import { describe, expect, spyOn, test } from "bun:test";
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { cliPaths } from "../cli/paths";
-import { HcError, type HcRunner } from "../herdr/hc";
+import { HcError, type HcRunner, hcRunnerWith } from "../herdr/hc";
 import { RESUME_RECORD_MAX_AGE_MS, type ResumeRecord } from "../herdr/resume";
 import { type ListedWorktree, listWorktrees } from "../hooks/git";
+import { shellQuote } from "../shell/quote";
+import { writeFakeProgram } from "../testing/fake-program";
 import { makeRepo } from "../testing/hooks";
 import { writeResumeRecord } from "../testing/resume-record";
 import { sessionProcessIdentity } from "../testing/session-record";
@@ -236,7 +238,8 @@ describe("reading a saved session", () => {
     const real = join(tempDir("real"), "feature-y");
     mkdirSync(real);
     const linkParent = tempDir("links");
-    symlinkSync(dirname(real), join(linkParent, "via"));
+    // A junction on Windows, which needs no right; the type is ignored elsewhere.
+    symlinkSync(dirname(real), join(linkParent, "via"), "junction");
     const throughLink = join(linkParent, "via", "feature-y");
     const listed: ListedWorktree[] = [
       { branch: "main", head: "", locked: false, path: repo, prunable: false },
@@ -414,6 +417,9 @@ describe("which sessions a restart or a closed window stopped", () => {
   });
 });
 
+/** The project of the command's tests, as the command spells a folder on this system. */
+const APP = resolve("/work/my-app");
+
 describe("the sessions command", () => {
   /** A config folder with this project's saved sessions in it. */
   function world(
@@ -424,13 +430,13 @@ describe("the sessions command", () => {
   ) {
     const home = tempDir("sessions");
     const paths = cliPaths({ CLAUDE_CONFIG_DIR: join(home, ".claude"), HOME: home });
-    const project = "/work/my-app";
+    const project = APP;
     const folder = join(paths.claudeConfigDir, "projects", projectFolderName(project));
     mkdirSync(folder, { recursive: true });
     for (const file of files) {
       writeFileSync(join(folder, `${file.id}.jsonl`), file.tail);
       const when = new Date(file.writtenAt);
-      Bun.spawnSync(["touch", "-d", when.toISOString(), join(folder, `${file.id}.jsonl`)]);
+      utimesSync(join(folder, `${file.id}.jsonl`), when, when);
     }
     if (options.runningSessions !== undefined) {
       const dir = join(paths.claudeConfigDir, "sessions");
@@ -474,7 +480,7 @@ describe("the sessions command", () => {
         id: "aaaaaaaa-1111-2222-3333-444444444444",
         tail: line({
           agentName: "Fix the login bug",
-          cwd: "/work/my-app-wt-fix-login",
+          cwd: `${APP}-wt-fix-login`,
           type: "agent-name",
         }),
         writtenAt: written,
@@ -511,7 +517,7 @@ describe("the sessions command", () => {
     const w = world([
       {
         id: "aaaaaaaa-1111-2222-3333-444444444444",
-        tail: line({ agentName: "Fix the login bug", cwd: "/work/my-app", type: "agent-name" }),
+        tail: line({ agentName: "Fix the login bug", cwd: APP, type: "agent-name" }),
         // Killed at the restart: not closed by Claude Code itself.
         writtenAt: startedAt - 1000,
       },
@@ -575,11 +581,11 @@ describe("the sessions command", () => {
       [
         {
           id,
-          tail: line({ agentName: "Fix the login bug", cwd: "/work/my-app", type: "agent-name" }),
+          tail: line({ agentName: "Fix the login bug", cwd: APP, type: "agent-name" }),
           writtenAt: startedAt - 1000,
         },
       ],
-      { runningSessions: [{ cwd: "/work/my-app", name: "it", pid: process.pid, sessionId: id }] },
+      { runningSessions: [{ cwd: APP, name: "it", pid: process.pid, sessionId: id }] },
     );
     const { deps: fake, opened } = deps();
     const out: string[] = [];
@@ -623,7 +629,10 @@ describe("the sessions command", () => {
     const w = world([]);
     const projects = join(w.paths.claudeConfigDir, "projects");
     // `<repo>/.claude/worktrees/fix-login`: Claude Code's project folder for the worktree.
-    const nested = join(projects, projectFolderName("/work/my-app/.claude/worktrees/fix-login"));
+    const nested = join(
+      projects,
+      projectFolderName(join(APP, ".claude", "worktrees", "fix-login")),
+    );
     mkdirSync(nested, { recursive: true });
     writeFileSync(
       join(nested, "bbbbbbbb-1111-2222-3333-444444444444.jsonl"),
@@ -672,7 +681,7 @@ describe("the sessions command", () => {
     const w = world([
       {
         id,
-        tail: line({ agentName: "Fix the login bug", cwd: "/work/my-app", type: "agent-name" }),
+        tail: line({ agentName: "Fix the login bug", cwd: APP, type: "agent-name" }),
         // Killed at the restart: the first `--open` brings it back.
         writtenAt: startedAt - 1000,
       },
@@ -738,7 +747,7 @@ describe("the sessions command", () => {
     const w = world([
       {
         id,
-        tail: line({ agentName: "Fix the login bug", cwd: "/work/my-app", type: "agent-name" }),
+        tail: line({ agentName: "Fix the login bug", cwd: APP, type: "agent-name" }),
         writtenAt: startedAt - 1000,
       },
     ]);
@@ -767,12 +776,12 @@ describe("the sessions command", () => {
     const w = world([
       {
         id: "aaaaaaaa-1111-2222-3333-444444444444",
-        tail: line({ agentName: "One", cwd: "/work/my-app", type: "agent-name" }),
+        tail: line({ agentName: "One", cwd: APP, type: "agent-name" }),
         writtenAt: startedAt - 1000,
       },
       {
         id: "bbbbbbbb-1111-2222-3333-444444444444",
-        tail: line({ agentName: "Two", cwd: "/work/my-app", type: "agent-name" }),
+        tail: line({ agentName: "Two", cwd: APP, type: "agent-name" }),
         writtenAt: startedAt - 1000,
       },
     ]);
@@ -810,7 +819,7 @@ describe("the sessions command", () => {
     const w = world([
       {
         id,
-        tail: line({ agentName: "Fix the login bug", cwd: "/work/my-app", type: "agent-name" }),
+        tail: line({ agentName: "Fix the login bug", cwd: APP, type: "agent-name" }),
         // Killed at the restart: `--open` brings it back.
         writtenAt: startedAt - 1000,
       },
@@ -844,7 +853,7 @@ describe("the sessions command", () => {
     /** A session killed at the restart: `--open` would bring it back. */
     const stoppedSession = (sessionId = id) => ({
       id: sessionId,
-      tail: line({ agentName: "Fix the login bug", cwd: "/work/my-app", type: "agent-name" }),
+      tail: line({ agentName: "Fix the login bug", cwd: APP, type: "agent-name" }),
       writtenAt: startedAt - 1000,
     });
     const recordOf = (over: Partial<ResumeRecord> = {}): ResumeRecord => ({
@@ -856,7 +865,7 @@ describe("the sessions command", () => {
       finished: true,
       at: 1,
       child: null,
-      cwd: "/work/my-app",
+      cwd: APP,
       labels: {},
       name: null,
       pid: 4242,
@@ -1195,7 +1204,7 @@ describe("the sessions command", () => {
       const other = "eeeeeeee-1111-2222-3333-444444444444";
       const claude = { app: "claude-code", state: "idle" };
       const withOtherSession = (pid: number) => ({
-        runningSessions: [{ cwd: "/work/my-app", name: "other", pid, sessionId: other }],
+        runningSessions: [{ cwd: APP, name: "other", pid, sessionId: other }],
       });
       // hc's terminal pid is Claude's own.
       const byPid = world([stoppedSession()], withOtherSession(process.pid));
@@ -1280,7 +1289,7 @@ describe("the sessions command", () => {
       const files = [
         {
           id,
-          tail: line({ agentName: "Fix the login bug", cwd: "/work/my-app", type: "agent-name" }),
+          tail: line({ agentName: "Fix the login bug", cwd: APP, type: "agent-name" }),
           writtenAt: bigNow - 3600 * 1000 - 1000,
         },
       ];
@@ -1327,7 +1336,7 @@ describe("the sessions command", () => {
       const closed = (sessionId: string, writtenAt: number) => ({
         id: sessionId,
         tail:
-          line({ agentName: "Fix the login bug", cwd: "/work/my-app", type: "agent-name" }) +
+          line({ agentName: "Fix the login bug", cwd: APP, type: "agent-name" }) +
           line({ type: "cost-state" }),
         writtenAt,
       });
@@ -1354,9 +1363,7 @@ describe("the sessions command", () => {
     test("a session open now, or from another project, is not asked about", async () => {
       const running = "cccccccc-1111-2222-3333-444444444444";
       const w = world([stoppedSession(running)], {
-        runningSessions: [
-          { cwd: "/work/my-app", name: "it", pid: process.pid, sessionId: running },
-        ],
+        runningSessions: [{ cwd: APP, name: "it", pid: process.pid, sessionId: running }],
       });
       await writeResumeRecord(w.paths.stateDir, recordOf({ sessionId: running }));
       await writeResumeRecord(
@@ -1374,9 +1381,7 @@ describe("the sessions command", () => {
       const dir = tempDir("fake-hc");
       const socket = join(dir, "core.sock");
       writeFileSync(socket, "");
-      const file = join(dir, "hc");
-      writeFileSync(file, "#!/bin/sh\nprintf '%s' \"$HC_SOCKET\"\n");
-      chmodSync(file, 0o755);
+      writeFakeProgram(dir, "hc", "printf '%s' \"$HC_SOCKET\"");
       const oldPath = process.env.PATH;
       const oldSocket = process.env.HC_SOCKET;
       try {
@@ -1413,14 +1418,15 @@ describe("the sessions command", () => {
 
     test("a socket that is gone is a core that is down: hc is not run, so it starts nothing", () => {
       const dir = tempDir("fake-hc");
-      const file = join(dir, "hc");
       const marker = join(dir, "ran");
-      writeFileSync(file, `#!/bin/sh\ntouch ${marker}\n`);
-      chmodSync(file, 0o755);
+      writeFakeProgram(dir, "hc", `touch ${shellQuote(marker)}`);
       const oldPath = process.env.PATH;
       try {
         process.env.PATH = dir;
-        expect(() => hcOnSocket(join(dir, "gone.sock"))(["ls"])).toThrow(HcError);
+        // The rule of a socket file, named for every system: a Windows core has a named pipe
+        // instead, and is asked for its status (`coreStopped`).
+        const hc = hcOnSocket(join(dir, "gone.sock"), process.env, hcRunnerWith, "linux");
+        expect(() => hc(["ls"])).toThrow(HcError);
         expect(existsSync(marker)).toBe(false);
       } finally {
         if (oldPath === undefined) delete process.env.PATH;

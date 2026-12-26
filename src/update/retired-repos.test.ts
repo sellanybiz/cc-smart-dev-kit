@@ -49,6 +49,14 @@ function repo(files: Record<string, string> = {}): string {
   return dir;
 }
 
+/** The project files as the lines name them, with the system's separator. */
+const CONFIG = join(".claude", "cc-smart-dev-kit.json");
+const SETTINGS = join(".claude", "settings.json");
+const LOCAL_SETTINGS = join(".claude", "settings.local.json");
+
+/** The `cd` of a fix: a Windows path holds `\\`, so a shell takes it only quoted. */
+const cdTo = (folder: string) => (process.platform === "win32" ? `cd '${folder}'` : `cd ${folder}`);
+
 describe("D33: the repos that still carry a retired piece", () => {
   test("D33: a session folder that is gone, or not in git, is skipped; a clean repo is not listed", () => {
     const m = machine();
@@ -81,9 +89,9 @@ describe("D33: the repos that still carry a retired piece", () => {
       parseError = (error as Error).message;
     }
     const expected = [
-      `! ${fields} still has worktrees.prefix, worktrees.setup, worktrees.engine in .claude/cc-smart-dev-kit.json, retired in 1.0.0: cd ${fields} && cc-smart-dev-kit project init`,
-      `! ${broken}: .claude/cc-smart-dev-kit.json cannot be read (${parseError}), so whether it still sets a field retired in 1.0.0 is unknown. Fix it, then: cd ${broken} && cc-smart-dev-kit project init`,
-      `! ${engineOnly} still has an engine hook line in .claude/settings.local.json, retired in 1.0.0: cd ${engineOnly} && cc-smart-dev-kit project init`,
+      `! ${fields} still has worktrees.prefix, worktrees.setup, worktrees.engine in ${CONFIG}, retired in 1.0.0: ${cdTo(fields)} && cc-smart-dev-kit project init`,
+      `! ${broken}: ${CONFIG} cannot be read (${parseError}), so whether it still sets a field retired in 1.0.0 is unknown. Fix it, then: ${cdTo(broken)} && cc-smart-dev-kit project init`,
+      `! ${engineOnly} still has an engine hook line in ${LOCAL_SETTINGS}, retired in 1.0.0: ${cdTo(engineOnly)} && cc-smart-dev-kit project init`,
     ];
     // By path: the temp folders sort the way they were made only by chance.
     expect(lines.sort()).toEqual(expected.sort());
@@ -98,7 +106,7 @@ describe("D33: the repos that still carry a retired piece", () => {
     });
     m.session(dir);
     expect(retiredRepoLines(m.paths, cleanGitEnv())).toEqual([
-      `! ${dir} still has worktrees.prefix in .claude/cc-smart-dev-kit.json and an engine hook line in .claude/settings.json and an engine hook line in .claude/settings.local.json, retired in 1.0.0: cd ${dir} && cc-smart-dev-kit project init`,
+      `! ${dir} still has worktrees.prefix in ${CONFIG} and an engine hook line in ${SETTINGS} and an engine hook line in ${LOCAL_SETTINGS}, retired in 1.0.0: ${cdTo(dir)} && cc-smart-dev-kit project init`,
     ]);
   });
 
@@ -133,7 +141,7 @@ describe("D33: the repos that still carry a retired piece", () => {
     writeFileSync(join(worktree, ".claude", "settings.json"), JSON.stringify(ENGINE_LINE));
     m.session(worktree);
     expect(retiredRepoLines(m.paths, cleanGitEnv())).toEqual([
-      `! ${worktree} (a worktree of ${main}) still has worktrees.prefix in .claude/cc-smart-dev-kit.json and an engine hook line in .claude/settings.json, retired in 1.0.0: cd ${worktree} && cc-smart-dev-kit project init`,
+      `! ${worktree} (a worktree of ${main}) still has worktrees.prefix in ${CONFIG} and an engine hook line in ${SETTINGS}, retired in 1.0.0: ${cdTo(worktree)} && cc-smart-dev-kit project init`,
     ]);
   });
 
@@ -152,7 +160,7 @@ describe("D33: the repos that still carry a retired piece", () => {
     m.session(retired);
     m.session(clean);
     expect(retiredRepoLines(m.paths, cleanGitEnv())).toEqual([
-      `! ${retired} still has worktrees.prefix in .claude/cc-smart-dev-kit.json, retired in 1.0.0: cd ${retired} && cc-smart-dev-kit project init`,
+      `! ${retired} still has worktrees.prefix in ${CONFIG}, retired in 1.0.0: ${cdTo(retired)} && cc-smart-dev-kit project init`,
     ]);
   });
 
@@ -164,7 +172,7 @@ describe("D33: the repos that still carry a retired piece", () => {
     writeFileSync(join(dir, ".claude", "settings.json"), JSON.stringify(ENGINE_LINE));
     m.session(dir);
     expect(retiredRepoLines(m.paths, cleanGitEnv())).toEqual([
-      `! ~/my app still has an engine hook line in .claude/settings.json, retired in 1.0.0: cd '${dir}' && cc-smart-dev-kit project init`,
+      `! ${join("~", "my app")} still has an engine hook line in ${SETTINGS}, retired in 1.0.0: cd '${dir}' && cc-smart-dev-kit project init`,
     ]);
   });
 

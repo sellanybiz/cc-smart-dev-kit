@@ -23,11 +23,15 @@ describe("holdPort", () => {
     if ("held" in again) again.held.close();
   });
 
-  test("a port the system keeps for itself is an error, not a taken lock", async () => {
-    // Port 1 is privileged: `listen` is refused with EACCES, not EADDRINUSE. Only root can bind
-    // it, so a root run has nothing to prove here.
-    if (typeof process.getuid === "function" && process.getuid() === 0) return;
-    const refused = await holdPort(1);
-    expect(refused).toEqual({ error: "EACCES" });
-  });
+  // Skipped on Windows: it keeps no port for an administrator, so a user's program binds port 1.
+  test.skipIf(process.platform === "win32")(
+    "a port the system keeps for itself is an error, not a taken lock",
+    async () => {
+      // Port 1 is privileged: `listen` is refused with EACCES, not EADDRINUSE. Only root can bind
+      // it, so a root run has nothing to prove here.
+      if (typeof process.getuid === "function" && process.getuid() === 0) return;
+      const refused = await holdPort(1);
+      expect(refused).toEqual({ error: "EACCES" });
+    },
+  );
 });

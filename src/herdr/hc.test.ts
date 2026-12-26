@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { writeFakeProgram } from "../testing/fake-program";
 import { tempDir } from "../testing/temp";
 import {
   coreId,
@@ -140,10 +141,8 @@ test("errors", () => {
 });
 test("default runner uses fake hc on PATH and timeout", () => {
   const dir = tempDir(),
-    file = join(dir, "hc"),
     log = join(dir, "args");
-  writeFileSync(file, '#!/bin/sh\nprintf "%s\\n" "$@" > "$HC_TEST_LOG"\nprintf \'{"ok":true}\'\n');
-  chmodSync(file, 0o755);
+  writeFakeProgram(dir, "hc", 'printf "%s\\n" "$@" > "$HC_TEST_LOG"\nprintf \'{"ok":true}\'\n');
   const path = process.env.PATH,
     oldLog = process.env.HC_TEST_LOG;
   try {
@@ -151,11 +150,11 @@ test("default runner uses fake hc on PATH and timeout", () => {
     process.env.HC_TEST_LOG = log;
     expect(defaultHcRunner(["a;b", "two words"]).stdout).toBe('{"ok":true}');
     expect(readFileSync(log, "utf8")).toBe("a;b\ntwo words\n");
-    writeFileSync(file, '#!/bin/sh\nIFS= read -r line\nprintf "%s" "$line"\n');
+    writeFakeProgram(dir, "hc", 'IFS= read -r line\nprintf "%s" "$line"\n');
     expect(defaultHcRunner(["file", "write"], { stdin: "private brief\n" }).stdout).toBe(
       "private brief",
     );
-    writeFileSync(file, "#!/bin/sh\nwhile :; do :; done\n");
+    writeFakeProgram(dir, "hc", "while :; do :; done\n");
     expect(() => hcGet((args) => defaultHcRunner(args, { timeoutMs: 10 }), "t7")).toThrow(HcError);
   } finally {
     if (path === undefined) delete process.env.PATH;
@@ -165,10 +164,8 @@ test("default runner uses fake hc on PATH and timeout", () => {
   }
 });
 test("a runner with its own environment gives hc that environment, and this process keeps its own", () => {
-  const dir = tempDir(),
-    file = join(dir, "hc");
-  writeFileSync(file, '#!/bin/sh\nprintf "%s" "$HC_SOCKET"\n');
-  chmodSync(file, 0o755);
+  const dir = tempDir();
+  writeFakeProgram(dir, "hc", 'printf "%s" "$HC_SOCKET"\n');
   const path = process.env.PATH,
     socket = process.env.HC_SOCKET;
   try {

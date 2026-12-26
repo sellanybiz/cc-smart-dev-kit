@@ -1,7 +1,9 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { cliPaths } from "../cli/paths";
+import { shellQuote } from "../shell/quote";
+import { writeFakeProgram } from "../testing/fake-program";
 import { tempDir } from "../testing/temp";
 import { runSessions, type SessionsDeps, type SessionsOptions } from "./command";
 import {
@@ -249,12 +251,11 @@ describe("finished session reader and command", () => {
     const w = world();
     w.rows.push(agent({ id: "bbbbbbbb", sessionId: "second", name: "Second" }));
     w.terminal(w.rows[1]);
-    const binary = join(w.home, "fake-claude");
+    const script = join(w.home, "fake-claude.js");
     const log = join(w.home, "removals.log");
     writeFileSync(
-      binary,
-      `#!${process.execPath}
-import { appendFileSync } from "node:fs";
+      script,
+      `import { appendFileSync } from "node:fs";
 appendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(" ") + "\\n");
 if (process.argv[3] === "aaaaaaaa") {
   console.error("worktree is still registered and locked");
@@ -262,7 +263,11 @@ if (process.argv[3] === "aaaaaaaa") {
 }
 `,
     );
-    chmodSync(binary, 0o755);
+    const binary = writeFakeProgram(
+      w.home,
+      "fake-claude",
+      `exec ${shellQuote(process.execPath)} ${shellQuote(script)} "$@"`,
+    );
     delete w.deps.runClaude;
     w.deps.which = (name) => (name === "claude" ? binary : null);
     expect(await w.run({ remove: true, yes: true })).toBe(1);
