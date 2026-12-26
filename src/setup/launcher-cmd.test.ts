@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { findGitBash } from "../cli/git-bash";
 import { tempDir } from "../testing/temp";
 import {
   cmdBakedBunPath,
@@ -105,7 +106,10 @@ describe("the Windows launcher script", () => {
       '"%bun%" --no-env-file "--config=%install_path%\\bunfig.toml" "%install_path%\\dist\\cli.js" %*',
     );
     expect(script).toContain('"%bun%" --no-env-file "%install_path%\\dist\\cli.js" %*');
-    expect(script).toContain("exit /b %ERRORLEVEL%");
+    // The batch context is left before the CLI runs: it may remove the file it was started from.
+    expect(script).toContain(
+      '(goto) 2>nul & "%bun%" --no-env-file "%install_path%\\dist\\cli.js" %*\r\n',
+    );
   });
 
   test("the plugin's own config, so the working folder's bunfig.toml never runs in the command", () => {
@@ -301,4 +305,115 @@ describe("the .cmd's line ends", () => {
       "C:\\Users\\me\\.bun\\bin\\bun.exe",
     );
   });
+});
+
+/** Only Windows runs a batch file. */
+describe.skipIf(process.platform !== "win32")("the .cmd that runs restore", () => {
+  /** What the fake CLI does with the launcher that runs it, then it exits 7. */
+  const CLI = [
+    'const fs = require("node:fs");',
+    'if (process.argv[2] === "delete") fs.rmSync(process.env.LAUNCHER_FILE);',
+    'if (process.argv[2] === "rewrite")',
+    '  fs.writeFileSync(process.env.LAUNCHER_FILE, "echo GARBAGE\\r\\n".repeat(400));',
+    'process.stdout.write("ran " + process.argv.slice(2).join(" ") + "\\n");',
+    "process.exit(7);",
+  ].join("\n");
+
+  /** An installed plugin whose CLI is the fake, and the launcher setup writes for it. */
+  function installedWorld(withConfig: boolean) {
+    const root = tempDir("launcher cmd run");
+    const install = join(root, "install");
+    mkdirSync(join(install, "dist"), { recursive: true });
+    writeFileSync(join(install, "dist", "cli.js"), CLI);
+    if (withConfig) writeFileSync(join(install, "bunfig.toml"), "");
+    mkdirSync(join(root, "config", "plugins"), { recursive: true });
+    writeFileSync(
+      join(root, "config", "plugins", "installed_plugins.json"),
+      JSON.stringify({
+        version: 2,
+        plugins: {
+          "cc-smart-dev-kit@cc-smart-dev-kit": [{ scope: "user", installPath: install }],
+        },
+      }),
+    );
+    const { path } = installLauncherCmd(join(root, "bin"), {
+      bunPath: process.execPath,
+      stateDir: join(root, "state"),
+    });
+    const env = { ...process.env, CLAUDE_CONFIG_DIR: join(root, "config"), LAUNCHER_FILE: path };
+    return { env, path, root };
+  }
+
+  function run(argv: string[], env: Record<string, string | undefined>) {
+    const result = Bun.spawnSync(argv, {
+      env,
+      stderr: "pipe",
+      stdin: "ignore",
+      stdout: "pipe",
+      windowsHide: true,
+    });
+    return {
+      exitCode: result.exitCode,
+      stderr: result.stderr.toString().trim(),
+      stdout: result.stdout.toString().trim(),
+    };
+  }
+
+  /** How each shell a person uses starts the .cmd; the last word is what the CLI is asked. */
+  const SHELLS: [string, (path: string, root: string, word: string) => string[]][] = [
+    ["cmd /c", (path, _root, word) => ["cmd.exe", "/d", "/c", path, word]],
+    [
+      "another batch file",
+      (path, root, word) => {
+        const caller = join(root, "caller.cmd");
+        writeFileSync(caller, `@echo off\r\ncall "${path}" ${word}\r\nexit /b %errorlevel%\r\n`);
+        return ["cmd.exe", "/d", "/c", caller];
+      },
+    ],
+    [
+      "PowerShell",
+      (path, _root, word) => [
+        "powershell.exe",
+        "-NoProfile",
+        "-Command",
+        `& '${path}' ${word}; exit $LASTEXITCODE`,
+      ],
+    ],
+    [
+      "Git Bash",
+      (path, _root, word) => {
+        const bash = findGitBash(process.env, {
+          exists: existsSync,
+          which: (command) => Bun.which(command),
+        }).path;
+        return [bash ?? "bash.exe", "-c", `'${path.replaceAll("\\", "/")}' ${word}`];
+      },
+    ],
+  ];
+
+  describe.each(SHELLS)("run from %s", (_shell, argv) => {
+    test.each([true, false])(
+      "a CLI that deletes the .cmd ends clean, with its own exit code (bunfig.toml: %p)",
+      (withConfig) => {
+        const { env, path, root } = installedWorld(withConfig);
+        expect(run(argv(path, root, "delete"), env)).toEqual({
+          exitCode: 7,
+          stderr: "",
+          stdout: "ran delete",
+        });
+        expect(existsSync(path)).toBe(false);
+      },
+      60_000,
+    );
+  });
+
+  // `setup` run from the launcher writes it anew: cmd must not read on into the new text.
+  test("a CLI that rewrites the .cmd runs none of the new text", () => {
+    const { env, path } = installedWorld(true);
+    expect(run(["cmd.exe", "/d", "/c", path, "rewrite"], env)).toEqual({
+      exitCode: 7,
+      stderr: "",
+      stdout: "ran rewrite",
+    });
+  }, 60_000);
 });

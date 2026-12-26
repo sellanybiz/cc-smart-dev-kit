@@ -75,6 +75,7 @@ import {
   formatKeyPath,
   getKey,
   isObject,
+  isOwnedValue,
   type KeyPath,
   ownedKeys,
   ownedRecords,
@@ -746,6 +747,22 @@ function askStatusline(paths: CliPaths, machine: Machine, managed: Managed, yes:
 }
 
 /**
+ * A status line setup wrote, and the person left as it was, is written again: it takes the form
+ * the kit writes now. One they changed stays theirs.
+ */
+function keepOwnStatusline(paths: CliPaths, managed: Managed): void {
+  try {
+    const settings = readUserJson(paths.settingsFile);
+    if (!isObject(settings)) return;
+    if (isOwnedValue(paths.stateDir, paths.settingsFile, STATUSLINE_KEY, settings.statusLine)) {
+      managed.statusline = true;
+    }
+  } catch {
+    // No settings file, or one that cannot be read: setup's own pass reports that.
+  }
+}
+
+/**
  * D56: Claude Code's retry watchdog is on by default. Nothing asked, on a terminal or not,
  * with `--yes` or not: it is turned on unless a flag already decided, a key of their own is in
  * the settings' `env` (their value stays, as ForeignKeyError rules), or the person said no
@@ -988,6 +1005,7 @@ export async function runSetup(paths: CliPaths, options: SetupOptions): Promise<
   // person's own already decides it; anything else turns it on here, before the read-only
   // pass, so a value of theirs that setup may not take still stops it in that pass.
   decideRetryWatchdog(paths, managed);
+  keepOwnStatusline(paths, managed);
   // A read-only pass: a key the user set (autoUpdate: true) throws ForeignKeyError here,
   // before anything is asked, written or run, the launcher and the state folder included.
   const planned = applySetup(paths, managed, true, plannedRemovals, machine.platform, options.env);
