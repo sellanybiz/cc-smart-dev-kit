@@ -804,7 +804,7 @@ function worldWithHooks(hooks: Record<string, string>, installed = true): GitHoo
  * colon.
  */
 function folderWord(folder: string): string {
-  return process.platform === "win32" ? `'${folder.replaceAll("\\", "/")}'` : folder;
+  return process.platform === "win32" ? `'${slashPath(folder)}'` : folder;
 }
 
 /** The three assignments in front of a routed git command; `pair` is the number of the pair. */

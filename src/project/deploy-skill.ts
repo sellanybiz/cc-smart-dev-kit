@@ -37,7 +37,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { isInside } from "../path-compare";
+import { isInside, withSlashes } from "../path-compare";
 import { setFileMode } from "../setup/file-mode";
 import {
   BLOCK_BEGIN,
@@ -73,7 +73,7 @@ export function skillsFolderLink(root: string): string | null {
 
 /** A path from the project's root, as a person reads it (`/` on every system). */
 export function shownPath(root: string, file: string): string {
-  return relative(root, file).split("\\").join("/");
+  return withSlashes(relative(root, file));
 }
 
 /** True when every line break in the text is CRLF (and there is at least one). */

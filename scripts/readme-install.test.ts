@@ -20,7 +20,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { shellQuote } from "../src/shell/quote";
 import { systemPath, writeFakeProgram } from "../src/testing/fake-program";
-import { tempDir } from "../src/testing/temp";
+import { slashPath, tempDir } from "../src/testing/temp";
 
 const README = join(import.meta.dir, "..", "README.md");
 // On Windows the line runs in Git Bash: `bash` on the PATH there may be WSL's, another system.
@@ -159,7 +159,7 @@ describe("README § Install", () => {
     }).toEqual({ code: 0, output: "" });
 
     // As a program is handed a path: with `/` from Git Bash on Windows.
-    const newest = join(cache, "0.10.0").replaceAll("\\", "/");
+    const newest = slashPath(join(cache, "0.10.0"));
     expect(
       readFileSync(log, "utf8")
         .split("\n")

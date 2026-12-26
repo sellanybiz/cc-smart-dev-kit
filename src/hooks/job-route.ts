@@ -109,7 +109,6 @@
  */
 
 import { existsSync } from "node:fs";
-import { sep } from "node:path";
 import { findGitBash, type GitBashFacts } from "../cli/git-bash";
 import {
   classifyHeavyCommand,
@@ -126,6 +125,7 @@ import { mergeKinds } from "../jobs/kind-defaults";
 import type { Kinds } from "../jobs/kinds";
 import { packageScripts } from "../jobs/package-scripts";
 import { diskWeightSource } from "../jobs/weight-source";
+import { withSlashes } from "../path-compare";
 import { LAUNCHER_IN_SHELL } from "../setup/launcher";
 import { CHANGES_FOLDER, FolderTracker, movedTo } from "../shell/change-dir";
 import {
@@ -420,7 +420,7 @@ export function routeGitHooks(command: string, context: HookContext, kinds: Kind
     `GIT_CONFIG_KEY_${pair}=core.hooksPath`,
     // With `/` on Windows too: Git Bash and git keep it as written, and the script compares it
     // with its own `$0`.
-    `GIT_CONFIG_VALUE_${pair}=${shellWord(folder.split(sep).join("/"))}`,
+    `GIT_CONFIG_VALUE_${pair}=${shellWord(withSlashes(folder))}`,
   ].join(" ");
   // From the last offset to the first, so an earlier offset is still where it was. The reader
   // lists the commands of a substitution before the command that holds it, so the order of

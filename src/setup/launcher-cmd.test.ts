@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { findGitBash } from "../cli/git-bash";
-import { tempDir } from "../testing/temp";
+import { slashPath, tempDir } from "../testing/temp";
 import {
   cmdBakedBunPath,
   installLauncherCmd,
@@ -386,7 +386,7 @@ describe.skipIf(process.platform !== "win32")("the .cmd that runs restore", () =
           exists: existsSync,
           which: (command) => Bun.which(command),
         }).path;
-        return [bash ?? "bash.exe", "-c", `'${path.replaceAll("\\", "/")}' ${word}`];
+        return [bash ?? "bash.exe", "-c", `'${slashPath(path)}' ${word}`];
       },
     ],
   ];

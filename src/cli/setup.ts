@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
-import { basename, delimiter, dirname, join, relative, sep } from "node:path";
+import { basename, delimiter, dirname, join, relative } from "node:path";
 import { browserSetupReport, realBrowserSetupDeps } from "../browser/setup";
 import {
   COMMAND,
@@ -47,7 +47,7 @@ import {
 import { applySerenaCleanup, planRetiredServers, planSerenaCleanup } from "../mcp/retired";
 import { mcpServers } from "../mcp/servers";
 import { readTavilyKey, TAVILY_KEY_PATH } from "../mcp/tavily";
-import { isStrictlyInside } from "../path-compare";
+import { isStrictlyInside, withSlashes } from "../path-compare";
 import { planAutoMemory } from "../setup/auto-memory";
 import {
   AUTO_MODE_PATH,
@@ -834,7 +834,7 @@ export function pathStep(
   return {
     text: `${why}: add this line to ${file}, then open a new terminal:`,
     // A line for a POSIX shell, so `/` whatever host built it.
-    command: `export PATH="${underHome ? `$HOME/${inHome.split(sep).join("/")}` : paths.binDir}:$PATH"`,
+    command: `export PATH="${underHome ? `$HOME/${withSlashes(inHome)}` : paths.binDir}:$PATH"`,
   };
 }
 

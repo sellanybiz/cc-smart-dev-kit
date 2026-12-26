@@ -30,6 +30,7 @@ import { folderFingerprint, hasUnsavedChanges, savedFingerprint } from "../hooks
 import { idleMinutesOrNull } from "../hooks/worktree-leftovers";
 import { ancestorsBy, type ParentReader } from "../jobs/ancestry";
 import { processIsGone } from "../jobs/windows";
+import { withSlashes } from "../path-compare";
 import { loadCcSmartDevKitConfig } from "../project/config";
 import { CONFIG_PATH } from "../project/config-facts";
 import { ownPidNamespace, processStartTime } from "../setup/lock";
@@ -927,7 +928,7 @@ function ownLinks(folder: string, env: Env): (path: string) => boolean {
           : [],
       );
     }
-    return tracked.has(relative(folder, path).replaceAll("\\", "/"));
+    return tracked.has(withSlashes(relative(folder, path)));
   };
 }
 
@@ -995,7 +996,9 @@ export function removeWorktree(
     );
     // The relock is a new file: with its new time, a pid given out again would read as the owner.
     if (relocked.ok && writtenAt !== null && !setLockWrittenAt(path, writtenAt)) {
-      removal.said.push(`note: the lock of ${path} has a new time, so it may read as live for longer`);
+      removal.said.push(
+        `note: the lock of ${path} has a new time, so it may read as live for longer`,
+      );
     }
     return removal;
   };

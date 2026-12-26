@@ -1,6 +1,7 @@
 import { mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { withSlashes } from "../path-compare";
 import { shellQuote } from "../shell/quote";
 import { systemPath, writeFakeProgram } from "./fake-program";
 
@@ -18,7 +19,7 @@ export function tempDir(label = "test"): string {
  * `git worktree list` or `rev-parse` holds, and how Claude Code names a plugin folder to a hook.
  */
 export function slashPath(path: string): string {
-  return process.platform === "win32" ? path.replaceAll("\\", "/") : path;
+  return withSlashes(path);
 }
 
 const opened: { close(): void }[] = [];

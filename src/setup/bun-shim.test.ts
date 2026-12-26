@@ -10,11 +10,11 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { GUARD_BUNDLES } from "../hooks/specs";
 import { runnableScript, systemPath } from "../testing/fake-program";
-import { tempDir } from "../testing/temp";
+import { slashPath, tempDir } from "../testing/temp";
 import { launcherScript } from "./launcher";
 
 // With `/` on every system, as a shell reads a path: the shim finds its own folder by it.
-const PLUGIN = join(import.meta.dir, "..", "..", "plugin").replaceAll("\\", "/");
+const PLUGIN = slashPath(join(import.meta.dir, "..", "..", "plugin"));
 const SHIM = `${PLUGIN}/bin/cc-smart-dev-kit-bun.sh`;
 /** The command shim, on the Bash tool's PATH. */
 const COMMAND_SHIM = `${PLUGIN}/bin/cc-smart-dev-kit`;
