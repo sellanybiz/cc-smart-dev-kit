@@ -152,7 +152,7 @@ run waits. Options with an optional value (`--bail`, vitest's `-u` and `--silent
 options such as `--reporters`) are left out of the tables on purpose: such a run waits.
 
 - **`bun test`**: a positional word is a path filter to Bun, not a file. It counts as a file only
-  when it starts with `./` or `/` and exists: `bun test ./src/a.test.ts` is light, `bun test
+  when it starts with `./` or `/` (on Windows also `.\` or a drive, `C:\`) and exists: `bun test ./src/a.test.ts` is light, `bun test
   src/a.test.ts` is a filter (it may match many files) and waits.
 - **vitest and jest**: a named file is still a filter to the runner (vitest reads each word as
   a part of a path, jest as a regular expression), so `vitest run a.test.ts` also runs
@@ -479,8 +479,8 @@ git changes what it does when one of them exists. `cc-smart-dev-kit setup` write
 the first session start of a new version rewrites it (each script in place, one file at a
 time, because git reads the folder while a commit runs), and `restore` removes it. It is a
 folder the kit owns whole, marked as its own: a folder at that path that the kit did not make
-is never replaced, and `doctor` says to move it away. Native Windows has no folder yet: the
-scripts are `sh`.
+is never replaced, and `doctor` says to move it away. On Windows, Git
+for Windows runs these `sh` scripts with its own `sh`.
 
 **The prefix.** With the route on, a `git commit`, `git merge` or `git push` whose hook is heavy
 gets three variable assignments in front of the `git` word, and no other change:
@@ -500,7 +500,7 @@ hooks asked about are the ones the command runs: `pre-commit` and `commit-msg` f
 the wrapper the other heavy lines get: § The route. Any doubt leaves the line as written, so no
 hook is ever skipped:
 
-- no prefix when the route is off, on native Windows, or when the kit's folder is missing or
+- no prefix when the route is off, or when the kit's folder is missing or
   not this version's (`doctor` names it);
 - none when the command skips its hooks (`--no-verify`, a commit's `-n`; a push's `-n` is
   `--dry-run`), or sets `core.hooksPath` itself (`git -c core.hooksPath=… commit`: the person's
@@ -1122,8 +1122,8 @@ Since 2.1, `job set max` chooses the heavy-job count, and since the limits, `job
   A process that leaves the group (`setsid`, a daemon) and also leaves the
   slice is not seen: the look is by process group.
 - **A hung job holds the slot for ever:** there is no timeout. Every waiting line names it.
-- **Nesting is found on Linux only** (unchanged by the git hooks). On macOS and Windows, a heavy
-  job must not start another one through `job run`.
+- **Nesting is found on Linux and Windows** (Windows: `windows-jobs.md`). On macOS, a heavy job must
+  not start another one through `job run`.
 - **Windows:** `job run` watches the job's first process, so a worker left behind is not seen
   and the slot is given back while it runs; and a holder whose start time cannot be read counts
   as alive (`windows-jobs.md`).
@@ -1185,7 +1185,7 @@ Since 2.1, `job set max` chooses the heavy-job count, and since the limits, `job
 - **`tsc` on named files ignores `tsconfig.json`** and may pull in the whole import graph of
   those files, so a "light" run can still be large. Name few, narrow files.
 - **vitest and `bun test` file arguments are filters**, not exact files. A named file that exists
-  counts as light (Bun only with `./` or `/`), yet the runner may run more than it.
+  counts as light (Bun only with `./` or `/`, or a Windows path), yet the runner may run more than it.
 - **A waiting hook holds git's `index.lock`.** A `git commit` whose `pre-commit` waits for the
   slot keeps the lock, so another git command in that repo that needs the index fails until the
   hook runs.
@@ -1196,8 +1196,6 @@ Since 2.1, `job set max` chooses the heavy-job count, and since the limits, `job
 - **`git -C <other repo> commit` is judged with this session's project kinds**, while `job hook`
   reads the other repo's: with kinds of its own, that repo may get a prefix it does not need
   (harmless: its `job hook` answers `direct`) or miss one.
-- **Git hooks are not prefixed on native Windows yet**: the scripts are `sh`, and the proof
-  through Git for Windows is still to do. `doctor` says so.
 - **The queue is not a substitute** for running targeted checks while building and one full
   check at the end.
 
