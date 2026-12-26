@@ -151,6 +151,19 @@ describe("the Windows launcher script", () => {
     expect(usesOutsideQuotes(script)).toEqual([]);
   });
 
+  test("the answer file is read as UTF-8, and the console's page is put back", () => {
+    // bun writes the folder as UTF-8; `set /p` reads it in the console's page (José, Иван).
+    const lines = script.split("\r\n");
+    const at = lines.indexOf('set /p install_path=<"%answer%"');
+    expect(lines.slice(at - 3, at + 2)).toEqual([
+      'set "page="',
+      `for /f "tokens=2 delims=:." %%p in ('"%SystemRoot%\\System32\\chcp.com"') do set "page=%%p"`,
+      '"%SystemRoot%\\System32\\chcp.com" 65001 >nul',
+      'set /p install_path=<"%answer%"',
+      'if defined page "%SystemRoot%\\System32\\chcp.com" %page% >nul',
+    ]);
+  });
+
   test("the lookup one-liner carries no double quote: it is one cmd argument", () => {
     const js = lookupJs(script);
     expect(js).not.toContain('"');
