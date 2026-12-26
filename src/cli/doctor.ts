@@ -111,7 +111,7 @@ import {
   notChecked,
   SETUP_FIX,
 } from "./check";
-import { checkGitBash } from "./git-bash";
+import { checkGitBash, checkGitForWindows } from "./git-bash";
 import { installedClaudeVersion, type LiveDeps, readLiveRecord, runLiveCheck } from "./live-check";
 import { type CliPaths, tildify } from "./paths";
 import {
@@ -1367,6 +1367,7 @@ function doctorGroups(paths: CliPaths, env: Env, options: DoctorOptions): GroupR
           ...(portal == null ? [] : [checkPortal(await portal())]),
           ...(await checkLauncher(paths, machine.platform, readCommand)),
           checkGitBash(machine.platform, env, machine),
+          await checkGitForWindows(machine.platform, machine.which, readCommand),
           checkInstructions(paths, local.instructionsSource),
           checkedCacheCheck(paths),
           ...autoMemoryChecks(paths, env, await projectFiles()),
