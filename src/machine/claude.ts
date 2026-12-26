@@ -3,12 +3,16 @@
  * --json`. The CLI's `launch`, `sessions` and the portal's agent view all start it this way.
  *
  * **Which `claude`:** the one on PATH (`Bun.which`), else the native installer's place,
- * `~/.local/bin` (`claude`; on Windows `claude.exe`, then npm's `claude.cmd`). **A `.cmd` is no
- * executable on Windows:** it runs through `cmd.exe` with one quoted line (`windowsRun`, the
- * hooks' own quoting); a `"` has no escape on that line.
+ * `~/.local/bin` (`claude`; on Windows `claude.exe`, then npm's `claude.cmd`).
+ *
+ * **A `.cmd` is no executable on Windows.** npm's `claude.cmd` only starts the program in its
+ * package, so that program is run itself (`programOf`): an argument then arrives as it is, JSON
+ * included. Any other batch file runs through `cmd.exe` with one quoted line (`windowsRun`, the
+ * hooks' own quoting), where a `"` has no escape. Every place that starts `claude` goes through
+ * `claudeArgv`, a runner of bare commands through `spawnableArgv`.
  */
-import { statSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { dirname, join, win32 } from "node:path";
 import { windowsRun } from "../hooks/detached";
 
 type Env = Record<string, string | undefined>;
@@ -104,6 +108,25 @@ function isBatchFile(binary: string): boolean {
   return /\.(cmd|bat)$/i.test(binary);
 }
 
+/** The line npm's shim runs a program with: `"%dp0%\<path>.exe"   %*`. */
+const SHIM_PROGRAM = /^"%(?:dp0%|~dp0)\\([^"%]+\.exe)"[ \t]+%\*/im;
+
+/** The program a batch file only starts, when it is npm's shim of one; else the file itself. */
+function programOf(binary: string): string {
+  if (!isBatchFile(binary)) return binary;
+  let text: string;
+  try {
+    text = readFileSync(binary, "utf8");
+  } catch {
+    // Not readable: `cmd` runs the file, and says what is wrong with it.
+    return binary;
+  }
+  const named = SHIM_PROGRAM.exec(text)?.[1];
+  if (named === undefined) return binary;
+  const program = join(dirname(binary), ...named.split("\\"));
+  return isFile(program) ? program : binary;
+}
+
 /**
  * The argv of `claude <args>` for a host that writes the command line itself and quotes only a
  * word with a space: Windows Terminal and `conhost`. There `cmd` reads a batch file's line with
@@ -113,8 +136,9 @@ export function hostedClaudeArgv(
   binary: string,
   args: readonly string[],
 ): { argv: string[] } | { why: string } {
-  if (!isBatchFile(binary)) return { argv: [binary, ...args] };
-  const words = [binary, ...args];
+  const program = programOf(binary);
+  if (!isBatchFile(program)) return { argv: [program, ...args] };
+  const words = [program, ...args];
   // `%` is a variable and `call` doubles `^`, both inside quotes too.
   const broken = words.find(
     (word) => /[%^]/.test(word) || (!/[ \t]/.test(word) && /[&|<>]/.test(word)),
@@ -130,12 +154,36 @@ export function claudeArgv(
   args: string[],
   platform: NodeJS.Platform,
 ): { argv: string[]; verbatim: boolean } | { why: string } {
-  if (platform !== "win32" || !isBatchFile(binary)) {
-    return { argv: [binary, ...args], verbatim: false };
+  const program = platform === "win32" ? programOf(binary) : binary;
+  if (platform !== "win32" || !isBatchFile(program)) {
+    return { argv: [program, ...args], verbatim: false };
   }
-  const line = windowsRun([binary, ...args]);
+  const line = windowsRun([program, ...args]);
   if (!line.ok) return { why: `cmd.exe cannot carry "${line.argument}": ${line.reason}` };
   return { argv: line.argv, verbatim: true };
+}
+
+/**
+ * What a runner of bare commands spawns for `argv`: a `claude` command (by that name, or npm's
+ * `claude.cmd`) as `claudeArgv` gives it, every other command as it is. It throws what `cmd.exe`
+ * cannot carry, so call it where the runner already catches a program that does not start.
+ */
+export function spawnableArgv(
+  argv: string[],
+  which: (command: string) => null | string = (command) => Bun.which(command),
+  platform: NodeJS.Platform = process.platform,
+): { argv: string[]; verbatim: boolean } {
+  const [program = "", ...args] = argv;
+  const binary = program === "claude" ? which(program) : program;
+  const shimmed =
+    platform === "win32" &&
+    binary !== null &&
+    isBatchFile(binary) &&
+    /^claude\./i.test(win32.basename(binary));
+  if (!shimmed) return { argv, verbatim: false };
+  const command = claudeArgv(binary, args, platform);
+  if ("why" in command) throw new Error(command.why);
+  return command;
 }
 
 /** One `claude` command's outcome: what it printed, or why it did not run. */

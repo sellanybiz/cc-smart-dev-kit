@@ -71,6 +71,7 @@ import {
   MODEL_SLOTS,
   parseTarget,
 } from "../gateway/targets";
+import { spawnableArgv } from "../machine/claude";
 import { companionChecks, companionState, companions } from "../machine/companions";
 import { type McpServerState, mcpServerStatus } from "../mcp/status";
 import { type OmnirouteContext, omnirouteFacts } from "../omniroute/commands";
@@ -1301,7 +1302,9 @@ export async function claudeCodeFacts(ctx: PortalContext): Promise<ClaudeCodeFac
   const claude = ctx.which("claude");
   if (claude === null) return { liveCheck, version: null, why: "claude is not on PATH" };
   try {
-    const child = Bun.spawn([claude, "--version"], {
+    const command = spawnableArgv([claude, "--version"], ctx.which);
+    const child = Bun.spawn(command.argv, {
+      windowsVerbatimArguments: command.verbatim,
       ...commandContext(ctx.env, ctx.paths.home),
       // Only the version line is read: a warning on stderr is not kept in a pipe nobody drains.
       stderr: "ignore",

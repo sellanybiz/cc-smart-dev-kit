@@ -21,6 +21,7 @@
 import { COMMAND } from "../build-info";
 import type { Check } from "../cli/check";
 import { type CliPaths, tildify } from "../cli/paths";
+import { spawnableArgv } from "../machine/claude";
 import type { CommandRunner } from "../update/apply";
 import { readMcpRecords } from "./records";
 import { overridingServer, readUserServers, sameConfig } from "./register";
@@ -73,7 +74,9 @@ export function realMcpDoctorDeps(read?: CommandRunner): McpDoctorDeps {
         return { ok: answer.exitCode === 0, output: answer.output };
       }
       try {
-        const result = Bun.spawnSync(argv, {
+        const command = spawnableArgv(argv);
+        const result = Bun.spawnSync(command.argv, {
+          windowsVerbatimArguments: command.verbatim,
           env: { ...process.env, ...extraEnv },
           stdin: "ignore",
           stdout: "pipe",
