@@ -73,6 +73,7 @@ function cliPaths(env = process.env) {
     browserTokenFile: join2(router.home, ".config", "cc-smart-dev-kit", "playwright-extension.token"),
     routerCopy: join2(router.home, ".local", "share", "cc-smart-dev-kit", "router.js"),
     routerTaskFile: join2(router.home, ".local", "share", "cc-smart-dev-kit", "router-task.xml"),
+    omnirouteTaskFile: join2(router.home, ".local", "share", "cc-smart-dev-kit", "omniroute-task.xml"),
     portalCopy: join2(router.home, ".local", "share", "cc-smart-dev-kit", "portal.js"),
     portalUiFolder: join2(router.home, ".local", "share", "cc-smart-dev-kit", "portal-ui"),
     gitHooksFolder: join2(router.home, ".local", "share", "cc-smart-dev-kit", "git-hooks"),
@@ -211,7 +212,7 @@ var INVALID_HANDLE = -1n;
 
 // src/setup/file-mode.ts
 import { chmodSync, fchmodSync } from "fs";
-function failureIsFatal(platform) {
+function keepsModes(platform = hostPlatform()) {
   return platform !== "win32";
 }
 function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
@@ -221,7 +222,7 @@ function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
     else
       chmodSync(fileOrFd, mode);
   } catch (error) {
-    if (failureIsFatal(platform))
+    if (keepsModes(platform))
       throw error;
   }
 }
@@ -568,7 +569,7 @@ import { dirname as dirname3, join as join6 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.5.0",
+  version: "7.6.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -585,7 +586,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "60a7b921bf921b6b388b9fc80ab910d6472b5ac842e61f777768d1fd1e573333";
+var PARSER_FINGERPRINT = "a7e9f1e59e388409a25d53d444e1e190ceec715892b94dc802ddf3237f6dd855";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;

@@ -72,6 +72,7 @@ function cliPaths(env = process.env) {
     browserTokenFile: join2(router.home, ".config", "cc-smart-dev-kit", "playwright-extension.token"),
     routerCopy: join2(router.home, ".local", "share", "cc-smart-dev-kit", "router.js"),
     routerTaskFile: join2(router.home, ".local", "share", "cc-smart-dev-kit", "router-task.xml"),
+    omnirouteTaskFile: join2(router.home, ".local", "share", "cc-smart-dev-kit", "omniroute-task.xml"),
     portalCopy: join2(router.home, ".local", "share", "cc-smart-dev-kit", "portal.js"),
     portalUiFolder: join2(router.home, ".local", "share", "cc-smart-dev-kit", "portal-ui"),
     gitHooksFolder: join2(router.home, ".local", "share", "cc-smart-dev-kit", "git-hooks"),
@@ -148,6 +149,9 @@ import { join as join6 } from "path";
 
 // src/path-compare.ts
 var IGNORE_CASE = process.platform === "win32";
+function withSlashes(path, platform = process.platform) {
+  return platform === "win32" ? path.replaceAll("\\", "/") : path;
+}
 
 // src/project/git-env.ts
 var REPO_SELECTING_GIT_VARS = [
@@ -274,7 +278,7 @@ function startTicks(pid, load = realKernel32) {
 
 // src/setup/file-mode.ts
 import { chmodSync, fchmodSync } from "fs";
-function failureIsFatal(platform) {
+function keepsModes(platform = hostPlatform()) {
   return platform !== "win32";
 }
 function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
@@ -284,7 +288,7 @@ function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
     else
       chmodSync(fileOrFd, mode);
   } catch (error) {
-    if (failureIsFatal(platform))
+    if (keepsModes(platform))
       throw error;
   }
 }
@@ -294,6 +298,7 @@ var FALLBACK_STALE_MS = 10 * 60 * 1000;
 var LOCK_FILE = "lock";
 var TAKEOVER_SUFFIX = ".takeover";
 var WINDOWS_START_PREFIX = "win:";
+var PROC_START_PREFIX = "proc:";
 
 class LockBusyError extends Error {
   name = "LockBusyError";
@@ -324,10 +329,10 @@ function processStartTime(pid, like, ticksOf = startTicks) {
     if (ticks !== null)
       return `${WINDOWS_START_PREFIX}${ticks}`;
   }
-  if (like === undefined || like.startsWith("proc:")) {
+  if (like === undefined || like.startsWith(PROC_START_PREFIX)) {
     const proc = procStartTime(pid);
     if (proc !== null)
-      return `proc:${proc}`;
+      return `${PROC_START_PREFIX}${proc}`;
   }
   if (like === undefined || like.startsWith("ps:")) {
     const ps = psStartTime(pid);
@@ -1024,7 +1029,7 @@ import { dirname as dirname4, join as join9 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.5.0",
+  version: "7.6.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -1041,7 +1046,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "60a7b921bf921b6b388b9fc80ab910d6472b5ac842e61f777768d1fd1e573333";
+var PARSER_FINGERPRINT = "a7e9f1e59e388409a25d53d444e1e190ceec715892b94dc802ddf3237f6dd855";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -9036,7 +9041,8 @@ var FIND_INSTALL_JS = [
 
 // src/setup/statusline.ts
 function statuslineSetting(paths) {
-  return { command: `${shellWord(join10(paths.binDir, LAUNCHER_NAME))} statusline`, type: "command" };
+  const launcher = withSlashes(join10(paths.binDir, LAUNCHER_NAME));
+  return { command: `${shellWord(launcher)} statusline`, type: "command" };
 }
 
 // src/zod-issues.ts
@@ -9162,7 +9168,11 @@ function statusLineIsOurs(paths) {
     if (typeof parsed !== "object" || parsed === null)
       return false;
     const statusLine = parsed.statusLine;
-    return Bun.deepEquals(statusLine, statuslineSetting(paths), true);
+    if (typeof statusLine !== "object" || statusLine === null)
+      return false;
+    const command = statusLine.command;
+    const found = typeof command === "string" ? { ...statusLine, command: withSlashes(command) } : statusLine;
+    return Bun.deepEquals(found, statuslineSetting(paths), true);
   } catch {
     return false;
   }

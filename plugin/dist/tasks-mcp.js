@@ -21527,7 +21527,7 @@ var COMMAND = "cc-smart-dev-kit";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.5.0",
+  version: "7.6.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -21547,8 +21547,8 @@ var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 var TASKS_SERVER_NAME = `${COMMAND}-tasks`;
 
 // src/tasks/ops.ts
-import { existsSync as existsSync9, readFileSync as readFileSync9, rmSync as rmSync5, statSync as statSync4 } from "fs";
-import { join as join9, relative } from "path";
+import { existsSync as existsSync10, readFileSync as readFileSync9, rmSync as rmSync5, statSync as statSync5 } from "fs";
+import { join as join10, relative } from "path";
 
 // src/tasks/schemas.ts
 import { isAbsolute } from "path";
@@ -21833,6 +21833,7 @@ function cliPaths(env = process.env) {
     browserTokenFile: join2(router.home, ".config", "cc-smart-dev-kit", "playwright-extension.token"),
     routerCopy: join2(router.home, ".local", "share", "cc-smart-dev-kit", "router.js"),
     routerTaskFile: join2(router.home, ".local", "share", "cc-smart-dev-kit", "router-task.xml"),
+    omnirouteTaskFile: join2(router.home, ".local", "share", "cc-smart-dev-kit", "omniroute-task.xml"),
     portalCopy: join2(router.home, ".local", "share", "cc-smart-dev-kit", "portal.js"),
     portalUiFolder: join2(router.home, ".local", "share", "cc-smart-dev-kit", "portal-ui"),
     gitHooksFolder: join2(router.home, ".local", "share", "cc-smart-dev-kit", "git-hooks"),
@@ -21943,6 +21944,16 @@ function windowsLibrary(platform, bind) {
 }
 
 // src/machine/windows-process.ts
+var UTF8_OUTPUT = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8";
+function processListCommand(select, line) {
+  return [
+    "powershell",
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    `${UTF8_OUTPUT};Get-CimInstance Win32_Process ${select} | ForEach-Object { "${line}" }`
+  ];
+}
 function bindKernel32({ dlopen }) {
   return dlopen("kernel32.dll", {
     OpenProcess: { args: ["u32", "i32", "u32"], returns: "i64" },
@@ -22059,7 +22070,7 @@ function parentReader(load = realKernel32) {
 
 // src/setup/file-mode.ts
 import { chmodSync, fchmodSync } from "fs";
-function failureIsFatal(platform) {
+function keepsModes(platform = hostPlatform()) {
   return platform !== "win32";
 }
 function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
@@ -22069,7 +22080,7 @@ function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
     else
       chmodSync(fileOrFd, mode);
   } catch (error) {
-    if (failureIsFatal(platform))
+    if (keepsModes(platform))
       throw error;
   }
 }
@@ -26040,8 +26051,47 @@ function sessionPid(env, ppid) {
 }
 
 // src/worktrees/machine-facts.ts
-import { readFileSync as readFileSync8, readlinkSync as readlinkSync2 } from "fs";
+import { readdirSync as readdirSync6, readFileSync as readFileSync8, readlinkSync as readlinkSync2, statSync as statSync4 } from "fs";
 import { platform } from "os";
+
+// src/worktrees/folder-links.ts
+import {
+  existsSync as existsSync9,
+  lstatSync as lstatSync2,
+  readdirSync as readdirSync5,
+  realpathSync as realpathSync4,
+  rmdirSync,
+  unlinkSync as unlinkSync2
+} from "fs";
+import { basename as basename3, dirname as dirname5, join as join8, win32 as win322 } from "path";
+var kernel32 = windowsLibrary(process.platform, ({ dlopen }) => dlopen("kernel32.dll", {
+  FindClose: { args: ["i64"], returns: "i32" },
+  FindFirstFileW: { args: ["ptr", "ptr"], returns: "i64" }
+}).symbols);
+var FIND_DATA = { attributes: 0, bytes: 592, tag: 36 };
+var FILE_ATTRIBUTE_DIRECTORY = 16;
+var FILE_ATTRIBUTE_REPARSE_POINT = 1024;
+var IO_REPARSE_TAG_AF_UNIX = 2147483683;
+function isSocketFile(path) {
+  const kernel = kernel32();
+  if (kernel === null)
+    return false;
+  const found = Buffer.alloc(FIND_DATA.bytes);
+  const name = Buffer.from(`${win322.toNamespacedPath(path)}\x00`, "utf16le");
+  const handle = kernel.FindFirstFileW(name, found);
+  if (BigInt(handle) === -1n)
+    return false;
+  kernel.FindClose(handle);
+  const attributes = found.readUInt32LE(FIND_DATA.attributes);
+  return (attributes & FILE_ATTRIBUTE_DIRECTORY) === 0 && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0 && found.readUInt32LE(FIND_DATA.tag) === IO_REPARSE_TAG_AF_UNIX;
+}
+var DISK = {
+  lstat: lstatSync2,
+  realpath: realpathSync4.native,
+  isSocket: isSocketFile
+};
+
+// src/worktrees/machine-facts.ts
 var PROGRAMS_TIMEOUT_MS = 15000;
 var PS_PROGRAMS_ARGV = ["ps", "-ww", "-axo", "pid=,ppid=,args="];
 function spawnPrograms(argv) {
@@ -26096,7 +26146,24 @@ function parseCommandLines(lines) {
 }
 var OUR_TOOLS = new Set(["git", "docker", "ps", "powershell", "pgrep"]);
 var SHELL_NAMES = new Set(["sh", "bash", "zsh", "dash", "fish", "ksh", "pwsh", "powershell"]);
-var LIST_PROGRAMS = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " + "Get-CimInstance Win32_Process | Where-Object ExecutablePath | " + 'ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.ExecutablePath)" }';
+var LIST_PROGRAMS = listScript("ExecutablePath");
+var LIST_COMMAND_LINES = listScript("CommandLine");
+function listScript(property) {
+  return processListCommand(`| Where-Object ${property}`, `$($_.ProcessId)\`t$($_.ParentProcessId)\`t$($_.${property})`);
+}
+function listedByPowerShell(command) {
+  try {
+    const run = Bun.spawnSync(command, {
+      stderr: "pipe",
+      stdout: "pipe",
+      timeout: PROGRAMS_TIMEOUT_MS,
+      windowsHide: true
+    });
+    return run.exitCode === 0 ? parsePrograms(run.stdout.toString()) : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
 function cwdOf(pid) {
   try {
     return readlinkSync2(`/proc/${String(pid)}/cwd`);
@@ -26105,19 +26172,8 @@ function cwdOf(pid) {
   }
 }
 function runningPrograms(on = platform(), spawn = spawnPrograms) {
-  if (on === "win32") {
-    try {
-      const run = Bun.spawnSync(["powershell", "-NoProfile", "-NonInteractive", "-Command", LIST_PROGRAMS], {
-        stderr: "pipe",
-        stdout: "pipe",
-        timeout: PROGRAMS_TIMEOUT_MS,
-        windowsHide: true
-      });
-      return run.exitCode === 0 ? parsePrograms(run.stdout.toString()) : "unknown";
-    } catch {
-      return "unknown";
-    }
-  }
+  if (on === "win32")
+    return listedByPowerShell(LIST_PROGRAMS);
   let lines;
   try {
     const run = spawn(PS_PROGRAMS_ARGV);
@@ -26370,7 +26426,7 @@ var REFLOG_TAIL_BYTES = 8 * 1024;
 // src/project/generated.ts
 import { mkdirSync as mkdirSync4, mkdtempSync, rmSync as rmSync4, writeFileSync as writeFileSync4 } from "fs";
 import { tmpdir } from "os";
-import { join as join8 } from "path";
+import { join as join9 } from "path";
 var GENERATED_ATTRIBUTE = "linguist-generated";
 var MARKED_VALUES = new Set(["set", "true"]);
 var SHA256_ID = /^[0-9a-f]{64}$/;
@@ -26388,21 +26444,21 @@ function committedHistory(none) {
   return { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: none, GIT_SHALLOW_FILE: none };
 }
 function openBaseOnlyGit(commonDir, source) {
-  const folder = mkdtempSync(join8(tmpdir(), `${COMMAND}-attributes-`));
-  const none = join8(folder, "none");
+  const folder = mkdtempSync(join9(tmpdir(), `${COMMAND}-attributes-`));
+  const none = join9(folder, "none");
   try {
-    mkdirSync4(join8(folder, "refs"));
-    mkdirSync4(join8(folder, "objects", "info"), { recursive: true });
-    mkdirSync4(join8(folder, "info"));
-    mkdirSync4(join8(folder, "tree"));
-    writeFileSync4(join8(folder, "info", "sparse-checkout"), `.gitattributes
+    mkdirSync4(join9(folder, "refs"));
+    mkdirSync4(join9(folder, "objects", "info"), { recursive: true });
+    mkdirSync4(join9(folder, "info"));
+    mkdirSync4(join9(folder, "tree"));
+    writeFileSync4(join9(folder, "info", "sparse-checkout"), `.gitattributes
 `);
-    writeFileSync4(join8(folder, "HEAD"), `ref: refs/heads/none
+    writeFileSync4(join9(folder, "HEAD"), `ref: refs/heads/none
 `);
-    writeFileSync4(join8(folder, "objects", "info", "alternates"), `${join8(commonDir, "objects")}
+    writeFileSync4(join9(folder, "objects", "info", "alternates"), `${join9(commonDir, "objects")}
 `);
     if (SHA256_ID.test(source)) {
-      writeFileSync4(join8(folder, "config"), `[core]
+      writeFileSync4(join9(folder, "config"), `[core]
 	repositoryformatversion = 1
 [extensions]
 	objectFormat = sha256
@@ -26420,11 +26476,11 @@ function openBaseOnlyGit(commonDir, source) {
     ...command
   ];
   return {
-    cwd: join8(folder, "tree"),
+    cwd: join9(folder, "tree"),
     env: {
       GIT_DIR: folder,
-      GIT_WORK_TREE: join8(folder, "tree"),
-      GIT_INDEX_FILE: join8(folder, "index"),
+      GIT_WORK_TREE: join9(folder, "tree"),
+      GIT_INDEX_FILE: join9(folder, "index"),
       GIT_CONFIG_GLOBAL: none,
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_ATTR_NOSYSTEM: "1",
@@ -27511,8 +27567,8 @@ function deployTasksIn(root) {
   return `Deploy tasks in ${root}:`;
 }
 function isFolderOnDisk(root, path) {
-  const full = join9(root, path);
-  return existsSync9(full) && statSync4(full).isDirectory();
+  const full = join10(root, path);
+  return existsSync10(full) && statSync5(full).isDirectory();
 }
 var DEPLOY_NOT_READ = "Deploy tasks were not read.";
 var DELETE_TRACKED = `Tracked deploy task: it is part of a commit, so close it with ${TASK_TOOL.done} instead`;

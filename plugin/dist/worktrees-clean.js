@@ -70,6 +70,7 @@ function cliPaths(env = process.env) {
     browserTokenFile: join2(router.home, ".config", "cc-smart-dev-kit", "playwright-extension.token"),
     routerCopy: join2(router.home, ".local", "share", "cc-smart-dev-kit", "router.js"),
     routerTaskFile: join2(router.home, ".local", "share", "cc-smart-dev-kit", "router-task.xml"),
+    omnirouteTaskFile: join2(router.home, ".local", "share", "cc-smart-dev-kit", "omniroute-task.xml"),
     portalCopy: join2(router.home, ".local", "share", "cc-smart-dev-kit", "portal.js"),
     portalUiFolder: join2(router.home, ".local", "share", "cc-smart-dev-kit", "portal-ui"),
     gitHooksFolder: join2(router.home, ".local", "share", "cc-smart-dev-kit", "git-hooks"),
@@ -87,8 +88,8 @@ function cliPaths(env = process.env) {
 }
 
 // src/worktrees/auto-clean.ts
-import { existsSync as existsSync12, readdirSync as readdirSync9 } from "fs";
-import { join as join17 } from "path";
+import { existsSync as existsSync13, readdirSync as readdirSync11 } from "fs";
+import { join as join19 } from "path";
 
 // src/error-message.ts
 function messageOf(error) {
@@ -100,6 +101,7 @@ import { readFileSync as readFileSync4, realpathSync as realpathSync2 } from "fs
 import { basename as basename2, dirname as dirname3, join as join4, resolve as resolve3 } from "path";
 
 // src/path-compare.ts
+import { statSync } from "fs";
 import { dirname, resolve } from "path";
 var IGNORE_CASE = process.platform === "win32";
 function isInside(path, folder, ignoreCase = IGNORE_CASE) {
@@ -111,8 +113,47 @@ function pathForm(path, ignoreCase = IGNORE_CASE) {
   const forward = resolve(path.replace(/\\/g, "/")).replace(/\\/g, "/").replace(/\/+$/, "");
   return ignoreCase ? forward.toLowerCase() : forward;
 }
+function withSlashes(path, platform = process.platform) {
+  return platform === "win32" ? path.replaceAll("\\", "/") : path;
+}
 function samePath(a, b, ignoreCase = IGNORE_CASE) {
   return isInside(a, b, ignoreCase) && isInside(b, a, ignoreCase);
+}
+function folderId(path) {
+  try {
+    const stat = statSync(path, { bigint: true });
+    return stat.ino === 0n ? null : `${stat.dev}:${stat.ino}`;
+  } catch {
+    return null;
+  }
+}
+function isInsideOnDisk(path, folder, ignoreCase = IGNORE_CASE) {
+  if (isInside(path, folder, ignoreCase))
+    return true;
+  const target = folderId(folder);
+  if (target === null)
+    return false;
+  let at = resolve(path);
+  for (;; ) {
+    if (folderId(at) === target)
+      return true;
+    const up = dirname(at);
+    if (up === at)
+      return false;
+    at = up;
+  }
+}
+function namesFolder(line, folder) {
+  const form = (text) => text.replace(/[\\/]+/g, "/").toLowerCase();
+  const text = form(line);
+  const at = form(folder).replace(/\/$/, "");
+  for (let index = text.indexOf(at);index !== -1; index = text.indexOf(at, index + 1)) {
+    const after = text[index + at.length];
+    if (after === undefined || after === "/" || after === " " || after === "'" || after === '"') {
+      return true;
+    }
+  }
+  return false;
 }
 
 // src/project/git-env.ts
@@ -145,7 +186,7 @@ import {
   openSync,
   readFileSync as readFileSync2,
   readlinkSync,
-  statSync,
+  statSync as statSync2,
   unlinkSync,
   writeSync
 } from "fs";
@@ -194,6 +235,16 @@ function windowsLibrary(platform, bind) {
 }
 
 // src/machine/windows-process.ts
+var UTF8_OUTPUT = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8";
+function processListCommand(select, line) {
+  return [
+    "powershell",
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    `${UTF8_OUTPUT};Get-CimInstance Win32_Process ${select} | ForEach-Object { "${line}" }`
+  ];
+}
 function bindKernel32({ dlopen }) {
   return dlopen("kernel32.dll", {
     OpenProcess: { args: ["u32", "i32", "u32"], returns: "i64" },
@@ -222,6 +273,10 @@ var ENTRY_PID = 8;
 var ENTRY_PARENT_PID = 32;
 var ENTRY_NAME = 44;
 var ENTRY_NAME_BYTES = 520;
+var FILETIME_EPOCH_MS = 11644473600000n;
+function filetimeMs(filetime) {
+  return /^\d+$/.test(filetime) ? Number(BigInt(filetime) / 10000n - FILETIME_EPOCH_MS) : null;
+}
 function startTicks(pid, load = realKernel32) {
   const kernel = load();
   if (kernel === null)
@@ -282,10 +337,35 @@ function snapshotProcesses(kernel) {
     kernel.CloseHandle(snapshot);
   }
 }
+function startedAfter(parent, child, ticksOf) {
+  const own = ticksOf(child);
+  const other = ticksOf(parent);
+  return own !== null && other !== null && BigInt(other) > BigInt(own);
+}
+function parentReader(load = realKernel32) {
+  const kernel = load();
+  if (kernel === null)
+    return null;
+  let taken;
+  try {
+    taken = snapshotProcesses(kernel);
+  } catch {
+    return null;
+  }
+  if (taken === null)
+    return null;
+  const listed = taken;
+  return (pid) => {
+    const parent = listed.get(pid)?.parent;
+    if (parent === undefined || parent === 0)
+      return null;
+    return startedAfter(parent, pid, (one) => startTicks(one, load)) ? null : parent;
+  };
+}
 
 // src/setup/file-mode.ts
 import { chmodSync, fchmodSync } from "fs";
-function failureIsFatal(platform) {
+function keepsModes(platform = hostPlatform()) {
   return platform !== "win32";
 }
 function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
@@ -295,7 +375,7 @@ function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
     else
       chmodSync(fileOrFd, mode);
   } catch (error) {
-    if (failureIsFatal(platform))
+    if (keepsModes(platform))
       throw error;
   }
 }
@@ -303,6 +383,7 @@ function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
 // src/setup/lock.ts
 var FALLBACK_STALE_MS = 10 * 60 * 1000;
 var WINDOWS_START_PREFIX = "win:";
+var PROC_START_PREFIX = "proc:";
 function procStartTime(pid) {
   const stat = readProcFile(pid, "stat");
   return stat === null ? null : startTimeFromStat(stat);
@@ -329,10 +410,10 @@ function processStartTime(pid, like, ticksOf = startTicks) {
     if (ticks !== null)
       return `${WINDOWS_START_PREFIX}${ticks}`;
   }
-  if (like === undefined || like.startsWith("proc:")) {
+  if (like === undefined || like.startsWith(PROC_START_PREFIX)) {
     const proc = procStartTime(pid);
     if (proc !== null)
-      return `proc:${proc}`;
+      return `${PROC_START_PREFIX}${proc}`;
   }
   if (like === undefined || like.startsWith("ps:")) {
     const ps = psStartTime(pid);
@@ -363,7 +444,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
-  statSync as statSync2,
+  statSync as statSync3,
   unlinkSync as unlinkSync2,
   writeFileSync
 } from "fs";
@@ -442,6 +523,17 @@ function runGit(cwd, args, env, timeoutMs = 15000, own = {}, input) {
 }
 function runGitRaw(cwd, args, env, timeoutMs = 15000, own = {}) {
   return spawnGit(cwd, args, env, timeoutMs, own, false);
+}
+function longPathsEnv(env, platform = process.platform) {
+  if (platform !== "win32")
+    return env;
+  const at = Number(env.GIT_CONFIG_COUNT ?? 0);
+  return {
+    ...env,
+    GIT_CONFIG_COUNT: String(at + 1),
+    [`GIT_CONFIG_KEY_${at}`]: "core.longpaths",
+    [`GIT_CONFIG_VALUE_${at}`]: "true"
+  };
 }
 var PATHS_PER_GIT_CALL = 200;
 function pathBatches(paths) {
@@ -540,7 +632,7 @@ function reflogEntryTime(line) {
 }
 
 // src/hooks/sessions.ts
-import { existsSync as existsSync2, readdirSync as readdirSync3, readFileSync as readFileSync5, statSync as statSync3 } from "fs";
+import { existsSync as existsSync2, readdirSync as readdirSync3, readFileSync as readFileSync5, statSync as statSync4 } from "fs";
 import { uptime } from "os";
 import { join as join5 } from "path";
 
@@ -580,6 +672,9 @@ function processStart(pid, facts) {
     return;
   const stat = facts.readStat === undefined ? readProcFile(pid, "stat") : facts.readStat(pid);
   return (stat === null ? null : startTimeFromStat(stat)) ?? undefined;
+}
+function sessionIdentityProved(record, facts = {}) {
+  return record.procStart !== undefined && processStart(record.pid, facts) === record.procStart;
 }
 function isRunning(pid) {
   try {
@@ -621,7 +716,7 @@ function sessionRecordOf(claudeConfigDir, pid, facts = {}) {
   const bootedAt = Date.now() - uptime() * 1000;
   let text;
   try {
-    if (statSync3(file).mtimeMs < bootedAt)
+    if (statSync4(file).mtimeMs < bootedAt)
       return null;
     text = readFileSync5(file, "utf8");
   } catch (error) {
@@ -6395,7 +6490,7 @@ function preprocess(fn, schema) {
 }
 // src/build-info/index.ts
 var info = {
-  version: "7.5.0",
+  version: "7.6.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -8500,7 +8595,7 @@ function checkCcSmartDevKitConfig(raw, where, pluginVersion = VERSION) {
 }
 
 // src/project/locate.ts
-import { existsSync as existsSync4, realpathSync as realpathSync3, statSync as statSync4 } from "fs";
+import { existsSync as existsSync4, realpathSync as realpathSync3, statSync as statSync5 } from "fs";
 import { join as join6 } from "path";
 var MIN_GIT_VERSION = "2.31.0";
 var RESOLVE_GIT_TIMEOUT_MS = 5000;
@@ -8596,7 +8691,7 @@ function checkoutRoots(parts) {
   return { commonDir, isWorktree: realpathSync3(parts.gitDir) !== commonDir, root };
 }
 function locateCheckout(cwd, options = {}) {
-  if (!existsSync4(cwd) || !statSync4(cwd).isDirectory()) {
+  if (!existsSync4(cwd) || !statSync5(cwd).isDirectory()) {
     throw new Error(`resolveProject: ${cwd} is not a folder`);
   }
   const git = gitIn(cwd, gitEnv(options.env ?? process.env), undefined, options.timeFor);
@@ -8674,7 +8769,7 @@ import {
   readdirSync as readdirSync4,
   readFileSync as readFileSync7,
   rmSync as rmSync2,
-  statSync as statSync5,
+  statSync as statSync6,
   writeFileSync as writeFileSync2
 } from "fs";
 import { join as join7 } from "path";
@@ -8691,7 +8786,7 @@ function isoSeconds(ms) {
 function appendLogLine(logFile, line, nowMs) {
   ensureDir(join7(logFile, ".."));
   try {
-    if (statSync5(logFile).size > LOG_MAX_BYTES) {
+    if (statSync6(logFile).size > LOG_MAX_BYTES) {
       const text = readFileSync7(logFile, "utf8");
       const keep = text.slice(text.length - LOG_MAX_BYTES / 2);
       writeFileSync2(logFile, keep.slice(keep.indexOf(`
@@ -8946,7 +9041,7 @@ function allTasks(db, project) {
 }
 
 // src/tasks/work/read.ts
-import { existsSync as existsSync7 } from "fs";
+import { existsSync as existsSync8 } from "fs";
 
 // src/tasks/work/db.ts
 import { Database } from "bun:sqlite";
@@ -9175,9 +9270,113 @@ function openWorkDb(file, options) {
   }
 }
 
+// src/hooks/session-pid.ts
+function sessionPid(env, ppid) {
+  const pid = Number(env.CLAUDE_PID ?? ppid);
+  return Number.isInteger(pid) && pid > 1 ? pid : null;
+}
+
 // src/worktrees/machine-facts.ts
-import { readFileSync as readFileSync9, readlinkSync as readlinkSync3 } from "fs";
+import { readdirSync as readdirSync6, readFileSync as readFileSync9, readlinkSync as readlinkSync3, statSync as statSync7 } from "fs";
 import { platform } from "os";
+import { dirname as dirname7, join as join11, resolve as resolve4 } from "path";
+
+// src/worktrees/folder-links.ts
+import {
+  existsSync as existsSync7,
+  lstatSync as lstatSync2,
+  readdirSync as readdirSync5,
+  realpathSync as realpathSync5,
+  rmdirSync,
+  unlinkSync as unlinkSync3
+} from "fs";
+import { basename as basename3, dirname as dirname6, join as join10, win32 as win322 } from "path";
+var kernel32 = windowsLibrary(process.platform, ({ dlopen }) => dlopen("kernel32.dll", {
+  FindClose: { args: ["i64"], returns: "i32" },
+  FindFirstFileW: { args: ["ptr", "ptr"], returns: "i64" }
+}).symbols);
+var FIND_DATA = { attributes: 0, bytes: 592, tag: 36 };
+var FILE_ATTRIBUTE_DIRECTORY = 16;
+var FILE_ATTRIBUTE_REPARSE_POINT = 1024;
+var IO_REPARSE_TAG_AF_UNIX = 2147483683;
+function isSocketFile(path) {
+  const kernel = kernel32();
+  if (kernel === null)
+    return false;
+  const found = Buffer.alloc(FIND_DATA.bytes);
+  const name = Buffer.from(`${win322.toNamespacedPath(path)}\x00`, "utf16le");
+  const handle = kernel.FindFirstFileW(name, found);
+  if (BigInt(handle) === -1n)
+    return false;
+  kernel.FindClose(handle);
+  const attributes = found.readUInt32LE(FIND_DATA.attributes);
+  return (attributes & FILE_ATTRIBUTE_DIRECTORY) === 0 && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0 && found.readUInt32LE(FIND_DATA.tag) === IO_REPARSE_TAG_AF_UNIX;
+}
+var DISK = {
+  lstat: lstatSync2,
+  realpath: realpathSync5.native,
+  isSocket: isSocketFile
+};
+function entryKind(path, listed, disk = DISK) {
+  if (!listed.isSymbolicLink())
+    return listed.isDirectory() ? "folder" : "file";
+  let stat;
+  try {
+    stat = disk.lstat(path);
+  } catch (error) {
+    if (disk.isSocket(path))
+      return "file";
+    throw error;
+  }
+  if (stat.isSymbolicLink())
+    return "link";
+  if (!stat.isDirectory())
+    return "file";
+  const own = join10(disk.realpath(dirname6(path)), basename3(path));
+  return samePath(disk.realpath(path), own) ? "folder" : "mount";
+}
+function takeOutLinks(folder, options = {}) {
+  const unlink = options.unlink ?? unlinkSync3;
+  const folders = [folder];
+  for (let at = folders.pop();at !== undefined; at = folders.pop()) {
+    options.read?.push(at);
+    let entries;
+    try {
+      entries = readdirSync5(at, { withFileTypes: true });
+    } catch (error) {
+      const { code } = error;
+      return `a folder in it could not be read: ${at} (${code})`;
+    }
+    for (const entry of entries) {
+      const path = join10(at, entry.name);
+      try {
+        const kind = entryKind(path, entry);
+        if (kind === "mount")
+          return `a disk is mounted in it: ${path}`;
+        if (kind === "folder")
+          folders.push(path);
+        else if (kind === "link" && options.stays?.(path) !== true)
+          unlink(path);
+      } catch (error) {
+        const { code } = error;
+        return `a folder link in it could not be taken out: ${path} (${code})`;
+      }
+    }
+  }
+  return null;
+}
+function removeLinksAndEmptyFolders(folder) {
+  const read = [];
+  takeOutLinks(folder, { read });
+  for (const at of read.reverse()) {
+    try {
+      rmdirSync(at);
+    } catch {}
+  }
+  return !existsSync7(folder);
+}
+
+// src/worktrees/machine-facts.ts
 var DOCKER_TIMEOUT_MS = 5000;
 var PROGRAMS_TIMEOUT_MS = 15000;
 var PS_PROGRAMS_ARGV = ["ps", "-ww", "-axo", "pid=,ppid=,args="];
@@ -9188,7 +9387,7 @@ function spawnPrograms(argv) {
     timeout: PROGRAMS_TIMEOUT_MS
   });
 }
-var CONTAINER_FORMAT = '{"name":{{json .Name}},"mounts":{{json .Mounts}}}';
+var CONTAINER_FORMAT = "[{{json .Name}},{{json .Mounts}}]";
 function parseContainerMounts(output) {
   const containers = [];
   for (const line of output.split(/\r?\n/)) {
@@ -9200,9 +9399,9 @@ function parseContainerMounts(output) {
     } catch {
       return null;
     }
-    if (typeof value !== "object" || value === null)
+    if (!Array.isArray(value))
       return null;
-    const { mounts, name } = value;
+    const [name, mounts] = value;
     if (typeof name !== "string")
       return null;
     if (mounts !== null && !Array.isArray(mounts))
@@ -9275,19 +9474,6 @@ function parseCommandLines(lines) {
   }
   return programs;
 }
-function mentions(line, folder) {
-  const form = (text) => text.replace(/\\/g, "/");
-  const inFolder = form(line);
-  const at = form(folder).replace(/\/+$/, "").toLowerCase();
-  const lower = inFolder.toLowerCase();
-  for (let index = lower.indexOf(at);index !== -1; index = lower.indexOf(at, index + 1)) {
-    const after = inFolder[index + at.length];
-    if (after === undefined || after === "/" || after === " " || after === "'" || after === '"') {
-      return true;
-    }
-  }
-  return false;
-}
 function lineage(programs, pid) {
   const parents = new Map;
   for (const program of programs) {
@@ -9307,15 +9493,21 @@ function lineage(programs, pid) {
 }
 var OUR_TOOLS = new Set(["git", "docker", "ps", "powershell", "pgrep"]);
 function programName2(program) {
-  const file = (program.path ?? "").split(/[\s"'`]/)[0] ?? "";
+  const path = program.path ?? "";
+  const windowsFile = /^"([^"]*)"/.exec(path)?.[1] ?? /^[a-z]:[\\/].*?\.exe(?=[\s"]|$)/i.exec(path)?.[0];
+  const file = windowsFile ?? path.split(/[\s"'`]/)[0] ?? "";
   const base = file.replace(/^.*[\\/]/, "");
   return base === "" ? `pid ${String(program.pid)}` : base;
 }
 var SHELL_NAMES = new Set(["sh", "bash", "zsh", "dash", "fish", "ksh", "pwsh", "powershell"]);
-var CLAUDE_NAME = "claude";
+function bareName(program) {
+  return programName(programName2(program).replace(/^-/, ""));
+}
 function isShell(program) {
-  const name = programName2(program).replace(/^-/, "").replace(/\.exe$/i, "").toLowerCase();
-  return SHELL_NAMES.has(name);
+  return SHELL_NAMES.has(bareName(program));
+}
+function isClaude(program) {
+  return bareName(program) === "claude";
 }
 function ownerChild(program, byPid, owner) {
   if (program.pid === owner.claudePid)
@@ -9323,7 +9515,7 @@ function ownerChild(program, byPid, owner) {
   const seen = new Set;
   let at = program;
   for (;; ) {
-    if (isShell(at) || programName2(at) === CLAUDE_NAME)
+    if (isShell(at) || isClaude(at))
       return false;
     seen.add(at.pid);
     const parent = at.parentPid;
@@ -9344,13 +9536,13 @@ function programsUsing(programs, worktree, ignoreCase = IGNORE_CASE, ownPid = pr
   const forms = real === worktree ? [worktree] : [worktree, real];
   const found = [];
   for (const program of programs) {
-    const named = program.path !== null && forms.some((form) => mentions(program.path ?? "", form));
+    const named = program.path !== null && forms.some((form) => namesFolder(program.path ?? "", form));
     const working = program.cwd !== undefined && isInside(realPath(program.cwd), real, ignoreCase);
     if (!named && !working)
       continue;
     if (!working && asking.has(program.pid))
       continue;
-    if (OUR_TOOLS.has(programName2(program)))
+    if (OUR_TOOLS.has(bareName(program)))
       continue;
     if (owner !== undefined && !named && ownerChild(program, byPid, owner))
       continue;
@@ -9365,7 +9557,7 @@ function programsInside(programs, worktree, ignoreCase = IGNORE_CASE, ownPid = p
   }
   return [...names].sort();
 }
-function docker(args) {
+var docker = (args) => {
   try {
     const run = Bun.spawnSync(["docker", ...args], {
       stderr: "pipe",
@@ -9383,9 +9575,9 @@ function docker(args) {
       return null;
     return { err: String(error), ok: false, out: "" };
   }
-}
-function dockerMounts() {
-  const listed = docker(["ps", "--all", "--quiet", "--no-trunc"]);
+};
+function dockerMounts(call = docker) {
+  const listed = call(["ps", "--all", "--quiet", "--no-trunc"]);
   if (listed === null)
     return [];
   if (!listed.ok)
@@ -9393,12 +9585,32 @@ function dockerMounts() {
   const ids = listed.out.split(/\s+/).filter((id) => id !== "");
   if (ids.length === 0)
     return [];
-  const inspected = docker(["inspect", "--format", CONTAINER_FORMAT, ...ids]);
+  const inspected = call(["inspect", "--format", CONTAINER_FORMAT, ...ids]);
   if (inspected === null || !inspected.ok)
     return "unknown";
   return parseContainerMounts(inspected.out) ?? "unknown";
 }
-var LIST_PROGRAMS = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " + "Get-CimInstance Win32_Process | Where-Object ExecutablePath | " + 'ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.ExecutablePath)" }';
+var LIST_PROGRAMS = listScript("ExecutablePath");
+var LIST_COMMAND_LINES = listScript("CommandLine");
+function listScript(property) {
+  return processListCommand(`| Where-Object ${property}`, `$($_.ProcessId)\`t$($_.ParentProcessId)\`t$($_.${property})`);
+}
+function listedByPowerShell(command) {
+  try {
+    const run = Bun.spawnSync(command, {
+      stderr: "pipe",
+      stdout: "pipe",
+      timeout: PROGRAMS_TIMEOUT_MS,
+      windowsHide: true
+    });
+    return run.exitCode === 0 ? parsePrograms(run.stdout.toString()) : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+function commandLinePrograms() {
+  return listedByPowerShell(LIST_COMMAND_LINES);
+}
 function cwdOf(pid) {
   try {
     return readlinkSync3(`/proc/${String(pid)}/cwd`);
@@ -9407,19 +9619,8 @@ function cwdOf(pid) {
   }
 }
 function runningPrograms(on = platform(), spawn = spawnPrograms) {
-  if (on === "win32") {
-    try {
-      const run = Bun.spawnSync(["powershell", "-NoProfile", "-NonInteractive", "-Command", LIST_PROGRAMS], {
-        stderr: "pipe",
-        stdout: "pipe",
-        timeout: PROGRAMS_TIMEOUT_MS,
-        windowsHide: true
-      });
-      return run.exitCode === 0 ? parsePrograms(run.stdout.toString()) : "unknown";
-    } catch {
-      return "unknown";
-    }
-  }
+  if (on === "win32")
+    return listedByPowerShell(LIST_PROGRAMS);
   let lines;
   try {
     const run = spawn(PS_PROGRAMS_ARGV);
@@ -9459,13 +9660,46 @@ function parseMountPoints(text) {
   }
   return mounts.includes("/") ? mounts : null;
 }
+function leadsOut(path, name, folder) {
+  if (name === "node_modules")
+    return false;
+  try {
+    if (statSync7(path).isFile())
+      return false;
+  } catch {}
+  const target = resolve4(dirname7(path), readlinkSync3(path).replace(/^\\\\\?\\/, ""));
+  return !isInsideOnDisk(realPath(target), realPath(folder));
+}
+function linksLeadingOut(folder) {
+  const found = [];
+  const folders = [folder];
+  try {
+    for (let at = folders.pop();at !== undefined; at = folders.pop()) {
+      for (const entry of readdirSync6(at, { withFileTypes: true })) {
+        const path = join11(at, entry.name);
+        const kind = entryKind(path, entry);
+        if (kind === "mount" || kind === "link" && leadsOut(path, entry.name, folder)) {
+          found.push(path);
+        } else if (kind === "folder" && entry.name !== "node_modules") {
+          folders.push(path);
+        }
+      }
+    }
+  } catch {
+    return "unknown";
+  }
+  return found;
+}
 function mountKeptWhy(worktree, mounts) {
-  if (mounts === "unknown")
+  const listed = typeof mounts === "function" ? mounts(worktree) : mounts;
+  if (listed === "unknown")
     return "its mount points could not be read, so it cannot be shown that nothing is mounted in it";
-  const mounted = mounts.find((path) => isInside(realPath(path), realPath(worktree)));
+  const mounted = typeof mounts === "function" ? listed[0] : listed.find((path) => isInside(realPath(path), realPath(worktree)));
   return mounted === undefined ? null : `a mount point lies inside it: ${mounted}`;
 }
 function mountPoints(on = platform()) {
+  if (on === "win32")
+    return linksLeadingOut;
   if (on !== "linux")
     return "unknown";
   try {
@@ -9498,6 +9732,55 @@ function ancestorsBy(pid, parentOf) {
   }
   return ancestors;
 }
+function ancestorPids(pid, readStat) {
+  return ancestorsBy(pid, (one) => {
+    const stat = readStat(one);
+    return stat === null ? null : parentPidFromStat(stat);
+  });
+}
+function cutOffSession(chain, facts) {
+  const env = facts.env ?? process.env;
+  const claude = sessionPid(env, 0);
+  if (claude === null || chain.includes(claude))
+    return null;
+  const running = facts.running ?? isRunning;
+  const session = {
+    platform: "win32",
+    startTicks: facts.startTicks ?? startTicks,
+    running
+  };
+  const top = chain.findLast((one) => running(one));
+  const topStart = top === undefined ? null : session.startTicks(top);
+  if (topStart === null)
+    return null;
+  try {
+    const dir = facts.claudeConfigDir ?? cliPaths(env).claudeConfigDir;
+    const record = sessionRecordOf(dir, claude, session);
+    return record?.procStart !== undefined && sessionIdentityProved(record, session) && BigInt(topStart) > BigInt(record.procStart) ? claude : null;
+  } catch {
+    return null;
+  }
+}
+function listedParents(programs) {
+  const rows = programs();
+  if (rows === "unknown")
+    return null;
+  const parents = new Map(rows.map((p) => [p.pid, p.parentPid]));
+  return (pid) => parents.get(pid) ?? null;
+}
+function processAncestors(pid, platform = process.platform, programs = runningPrograms, windows = {}) {
+  if (platform === "linux")
+    return ancestorPids(pid, readProcStat);
+  const native = platform === "win32" ? (windows.snapshot ?? parentReader)() : null;
+  const parents = native ?? listedParents(programs);
+  if (parents === null)
+    return [];
+  const ancestors = ancestorsBy(pid, parents);
+  if (platform !== "win32")
+    return ancestors;
+  const claude = cutOffSession([pid, ...ancestors], windows);
+  return claude === null ? ancestors : [...ancestors, claude, ...ancestorsBy(claude, parents)];
+}
 var readProcStat = (pid) => readProcFile(pid, "stat");
 
 // src/tasks/work/identity.ts
@@ -9508,7 +9791,7 @@ function readWorkStore(paths, body) {
   let db;
   try {
     const file = workDbFile(paths);
-    if (!existsSync7(file))
+    if (!existsSync8(file))
       return { state: "none" };
     db = openWorkDb(file, { mode: "hook" });
     return { state: "ready", value: body(db) };
@@ -9520,11 +9803,11 @@ function readWorkStore(paths, body) {
 }
 
 // src/worktrees/paths.ts
-import { basename as basename3, dirname as dirname6, join as join10 } from "path";
+import { basename as basename4, dirname as dirname8, join as join12 } from "path";
 var WORKTREES_FOLDER_SEGMENTS = [".claude", "worktrees"];
 var WORKTREES_GITIGNORE_ENTRY = `${WORKTREES_FOLDER_SEGMENTS.join("/")}/`;
 function worktreesFolder(repoRoot) {
-  return join10(repoRoot, ...WORKTREES_FOLDER_SEGMENTS);
+  return join12(repoRoot, ...WORKTREES_FOLDER_SEGMENTS);
 }
 function worktreeBranch(name) {
   return `worktree-${name}`;
@@ -9534,14 +9817,14 @@ var SUBAGENT_BRANCH_PREFIX = worktreeBranch(SUBAGENT_NAME_PREFIX);
 function worktreeFolders(repoRoot, listed) {
   const folders = new Set([worktreesFolder(repoRoot)]);
   for (const one of listed.slice(1))
-    folders.add(dirname6(one.path));
+    folders.add(join12(dirname8(one.path)));
   return [...folders];
 }
 
 // src/worktrees/scan.ts
-import { existsSync as existsSync10, mkdtempSync, readdirSync as readdirSync7, rmSync as rmSync4, statSync as statSync8 } from "fs";
+import { existsSync as existsSync11, mkdtempSync, readdirSync as readdirSync9, readlinkSync as readlinkSync5, rmSync as rmSync4, statSync as statSync11 } from "fs";
 import { tmpdir } from "os";
-import { basename as basename5, join as join15 } from "path";
+import { basename as basename6, isAbsolute, join as join17, relative } from "path";
 
 // src/hooks/gh.ts
 var GH_TIMEOUT_MS = 1e4;
@@ -9589,14 +9872,14 @@ function runGhSync(args, call) {
 // src/hooks/local-files.ts
 import {
   closeSync as closeSync3,
-  lstatSync as lstatSync2,
+  lstatSync as lstatSync3,
   openSync as openSync3,
-  readdirSync as readdirSync5,
+  readdirSync as readdirSync7,
   readFileSync as readFileSync10,
   readlinkSync as readlinkSync4,
   readSync
 } from "fs";
-import { join as join11 } from "path";
+import { join as join13 } from "path";
 var REBUILDABLE = [
   /(?:^|\/)(?:node_modules|bower_components|jspm_packages|\.venv|venv|\.tox|\.nox|\.bundle|\.gradle|\.pnpm-store|\.yarn\/cache)\/$/,
   /(?:^|\/)(?:dist|build|out|target|coverage|\.next|\.nuxt|\.output|\.svelte-kit|\.turbo|\.vercel|\.parcel-cache|\.angular|storybook-static|test-results|playwright-report|htmlcov|\.nyc_output)\/$/,
@@ -9619,12 +9902,12 @@ function setupTime(worktree) {
     return null;
   const times = [];
   try {
-    const time = lstatSync2(join11(admin, "commondir")).mtimeMs;
+    const time = lstatSync3(join13(admin, "commondir")).mtimeMs;
     if (Number.isFinite(time))
       times.push(time);
   } catch {}
   try {
-    const fd = openSync3(join11(admin, "logs", "HEAD"), "r");
+    const fd = openSync3(join13(admin, "logs", "HEAD"), "r");
     try {
       const buffer = Buffer.alloc(FIRST_REFLOG_BYTES);
       const size = readSync(fd, buffer, 0, buffer.length, 0);
@@ -9644,8 +9927,8 @@ function setupTime(worktree) {
 }
 function untouchedCopy(worktree, mainCheckout, entry) {
   try {
-    const here = lstatSync2(join11(worktree, entry));
-    if (!here.isFile() || !lstatSync2(join11(mainCheckout, entry)).isFile())
+    const here = lstatSync3(join13(worktree, entry));
+    if (!here.isFile() || !lstatSync3(join13(mainCheckout, entry)).isFile())
       return false;
     const setup = setupTime(worktree);
     return setup !== null && here.mtimeMs <= setup + INCLUDE_COPY_SLACK_MS;
@@ -9661,16 +9944,16 @@ function sameAsMain(worktree, mainCheckout, path) {
   const same = (relative) => {
     if (--budget < 0)
       return false;
-    const here = join11(worktree, relative);
-    const there = join11(mainCheckout, relative);
+    const here = join13(worktree, relative);
+    const there = join13(mainCheckout, relative);
     try {
-      const a = lstatSync2(here);
-      const b = lstatSync2(there);
+      const a = lstatSync3(here);
+      const b = lstatSync3(there);
       if (a.isSymbolicLink() || b.isSymbolicLink()) {
         return a.isSymbolicLink() && b.isSymbolicLink() && readlinkSync4(here) === readlinkSync4(there);
       }
       if (a.isDirectory()) {
-        return b.isDirectory() && readdirSync5(here).every((entry) => same(join11(relative, entry)));
+        return b.isDirectory() && readdirSync7(here).every((entry) => same(join13(relative, entry)));
       }
       return a.isFile() && b.isFile() && a.size === b.size && readFileSync10(here).equals(readFileSync10(there));
     } catch {
@@ -9689,7 +9972,7 @@ function safeEntry(worktree, mainCheckout, entry, patterns) {
     if (!entry.endsWith("/cli-latest"))
       return true;
     try {
-      if (lstatSync2(join11(worktree, entry)).isFile())
+      if (lstatSync3(join13(worktree, entry)).isFile())
         return true;
     } catch {
       return false;
@@ -9717,10 +10000,10 @@ function localFiles(worktree, mainCheckout, env, patterns) {
       if (--budget < 0)
         return false;
       try {
-        if (!lstatSync2(join11(worktree, path)).isDirectory())
+        if (!lstatSync3(join13(worktree, path)).isDirectory())
           return safe(path);
         const folder = `${path.replace(/\/$/, "")}/`;
-        return safe(folder) || readdirSync5(join11(worktree, path)).every((name) => visit(`${folder}${name}`));
+        return safe(folder) || readdirSync7(join13(worktree, path)).every((name) => visit(`${folder}${name}`));
       } catch {
         return false;
       }
@@ -9731,8 +10014,8 @@ function localFiles(worktree, mainCheckout, env, patterns) {
 }
 
 // src/hooks/unsaved-changes.ts
-import { lstatSync as lstatSync3 } from "fs";
-import { join as join12 } from "path";
+import { lstatSync as lstatSync4 } from "fs";
+import { join as join14 } from "path";
 var NO_FILE = "000000";
 var FILE_MODES = new Set(["100644", "100755"]);
 function hasUnsavedChanges(folder, ref, env, options = {}) {
@@ -9773,7 +10056,7 @@ function readStatus(out, folder, ownDeletions) {
     const kind = entry[0];
     if (kind === "?") {
       const path = entry.slice(2);
-      if (!isPlainFile(join12(folder, path)))
+      if (!isPlainFile(join14(folder, path)))
         return null;
       wanted.toHash.push(path);
       continue;
@@ -9796,7 +10079,7 @@ function readStatus(out, folder, ownDeletions) {
       if (modeFolder === NO_FILE) {
         if (!ownDeletions)
           wanted.absent.push(path);
-      } else if (FILE_MODES.has(modeFolder) && isPlainFile(join12(folder, path))) {
+      } else if (FILE_MODES.has(modeFolder) && isPlainFile(join14(folder, path))) {
         wanted.toHash.push(path);
       } else
         return null;
@@ -9806,7 +10089,7 @@ function readStatus(out, folder, ownDeletions) {
       const from = entries[index];
       if (from === undefined || from === "")
         return null;
-      if (!isPresent(join12(folder, from)))
+      if (!isPresent(join14(folder, from)))
         wanted.absent.push(from);
     }
   }
@@ -9824,21 +10107,21 @@ function wantVersion(wanted, path, mode, hash) {
 }
 function isPlainFile(path) {
   try {
-    return lstatSync3(path).isFile();
+    return lstatSync4(path).isFile();
   } catch {
     return false;
   }
 }
 function isPresent(path) {
   try {
-    lstatSync3(path);
+    lstatSync4(path);
     return true;
   } catch {
     return false;
   }
 }
 function fileMode(path) {
-  return (lstatSync3(path).mode & 73) !== 0 ? "100755" : "100644";
+  return (lstatSync4(path).mode & 73) !== 0 ? "100755" : "100644";
 }
 function hashFiles(folder, paths, env) {
   const filtered = filteredPaths(folder, paths, env);
@@ -9885,7 +10168,7 @@ function hashChunks(folder, paths, flags, env) {
       return null;
     for (const [at, path] of chunk.entries()) {
       try {
-        versions.push({ path, version: `${fileMode(join12(folder, path))} ${hashes[at]}` });
+        versions.push({ path, version: `${fileMode(join14(folder, path))} ${hashes[at]}` });
       } catch {
         return null;
       }
@@ -9941,12 +10224,12 @@ function allInHistory(folder, ref, versions, env) {
 }
 
 // src/hooks/worktree-leftovers.ts
-import { closeSync as closeSync4, existsSync as existsSync9, fstatSync, openSync as openSync4, readSync as readSync2, statSync as statSync7 } from "fs";
-import { basename as basename4, join as join13, resolve as resolve5 } from "path";
+import { closeSync as closeSync4, existsSync as existsSync10, fstatSync, openSync as openSync4, readSync as readSync2, statSync as statSync9 } from "fs";
+import { basename as basename5, join as join15, resolve as resolve6 } from "path";
 
 // src/worktrees/in-progress.ts
-import { existsSync as existsSync8, readFileSync as readFileSync11, statSync as statSync6 } from "fs";
-import { resolve as resolve4 } from "path";
+import { existsSync as existsSync9, readFileSync as readFileSync11, statSync as statSync8 } from "fs";
+import { resolve as resolve5 } from "path";
 var BISECT = { ending: "`git bisect reset`", what: "a bisect" };
 var REBASE = { ending: "`git rebase --abort`", what: "a rebase" };
 var AM = { ending: "`git am --abort`", what: "a git am" };
@@ -9974,7 +10257,7 @@ var OPERATIONS = [
   { ...SERIES, kind: "folder", namesBranch: false, path: "sequencer" }
 ];
 function readInProgress(worktree, env) {
-  if (!existsSync8(worktree))
+  if (!existsSync9(worktree))
     return { running: [], state: "read" };
   const located = runGit(worktree, ["rev-parse", ...OPERATIONS.flatMap((operation) => ["--git-path", operation.path])], env);
   if (!located.ok)
@@ -9988,11 +10271,11 @@ function readInProgress(worktree, env) {
   }
   const running = [];
   for (const [index, operation] of OPERATIONS.entries()) {
-    const marker = resolve4(worktree, paths[index] ?? "");
+    const marker = resolve5(worktree, paths[index] ?? "");
     let text = "";
     try {
       if (operation.kind === "folder")
-        statSync6(marker);
+        statSync8(marker);
       else
         text = readFileSync11(marker, "utf8");
     } catch (error) {
@@ -10062,10 +10345,10 @@ function idleMinutesOrNull(worktree, now) {
   const admin = worktreeAdminDir(worktree);
   if (admin === null)
     return null;
-  let last = lastReflogTime(join13(admin, "logs", "HEAD"), now) ?? 0;
+  let last = lastReflogTime(join15(admin, "logs", "HEAD"), now) ?? 0;
   for (const file of ["index", "HEAD"]) {
     try {
-      last = Math.max(last, statSync7(join13(admin, file)).mtimeMs);
+      last = Math.max(last, statSync9(join15(admin, file)).mtimeMs);
     } catch {}
   }
   return last === 0 ? null : (now - last) / 60000;
@@ -10091,8 +10374,8 @@ function parseGitVersion(out) {
 }
 
 // src/worktrees/agent-lock.ts
-import { readdirSync as readdirSync6, readFileSync as readFileSync12, realpathSync as realpathSync5 } from "fs";
-import { join as join14 } from "path";
+import { readdirSync as readdirSync8, readFileSync as readFileSync12, realpathSync as realpathSync6, statSync as statSync10, utimesSync } from "fs";
+import { join as join16 } from "path";
 function parseClaudeLock(reason) {
   const match = /^claude (agent|session) (.{1,255}) \(pid (\d{1,10})(?: start (.{1,255}))?\)$/.exec(reason);
   if (match === null)
@@ -10106,33 +10389,91 @@ function parseClaudeLock(reason) {
     return null;
   return { kind, name, pid, start: match[4] ?? null };
 }
-var parentOf = (pid) => {
+var procParentOf = (pid) => {
   const stat = readProcStat(pid);
   return stat === null ? null : parentPidFromStat(stat);
 };
-function ownsClaudeLock(lock, callerPid, parent, startTime) {
-  if (lock.start === null || !/^\d+$/.test(lock.start))
+function callerParentOf(claudeConfigDir, platform = process.platform, ancestors = processAncestors) {
+  if (platform !== "win32")
+    return procParentOf;
+  let chain;
+  return (pid) => {
+    if (chain === undefined) {
+      const up = [process.pid, ...ancestors(process.pid, platform, undefined, { claudeConfigDir })];
+      chain = new Map(up.slice(1).map((parent, at) => [up[at] ?? 0, parent]));
+    }
+    return chain.get(pid) ?? null;
+  };
+}
+function lockFile(worktree) {
+  const admin = worktreeAdminDir(worktree);
+  return admin === null ? null : join16(admin, "locked");
+}
+function lockWrittenAt(worktree) {
+  const file = lockFile(worktree);
+  if (file === null)
+    return null;
+  try {
+    return statSync10(file).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+function setLockWrittenAt(worktree, writtenAt) {
+  const file = lockFile(worktree);
+  if (file === null)
     return false;
+  try {
+    utimesSync(file, writtenAt / 1000, writtenAt / 1000);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function writtenElsewhere(lock, platform) {
+  if (platform !== "win32" || lock.start === null)
+    return false;
+  const written = filetimeMs(lock.start);
+  return written === null || written < 0;
+}
+var CLOCK_SLACK_MS = 2000;
+function lockerIs(lock, startTime, writtenAt, platform) {
+  if (writtenElsewhere(lock, platform))
+    return null;
+  const prefix = platform === "win32" ? WINDOWS_START_PREFIX : PROC_START_PREFIX;
+  if (lock.start !== null && /^\d+$/.test(lock.start)) {
+    const actual = startTime(lock.pid, `${prefix}${lock.start}`);
+    return actual === null ? null : actual === `${prefix}${lock.start}`;
+  }
+  if (platform !== "win32" || lock.start !== null)
+    return null;
+  const actual = startTime(lock.pid, prefix);
+  const written = writtenAt();
+  if (actual === null || !actual.startsWith(prefix) || written === null)
+    return null;
+  const started = filetimeMs(actual.slice(prefix.length));
+  return started === null ? null : started <= written + CLOCK_SLACK_MS;
+}
+function ownsClaudeLock(lock, callerPid, parent, startTime, writtenAt = () => null, platform = process.platform) {
   if (![callerPid, ...ancestorsBy(callerPid, parent)].includes(lock.pid))
     return false;
-  const expected = `proc:${lock.start}`;
-  return startTime(lock.pid, expected) === expected;
+  return lockerIs(lock, startTime, writtenAt, platform) === true;
 }
 function agentFinished(agentId, worktreePath, claudeConfigDir) {
   if (claudeConfigDir === undefined || !/^[A-Za-z0-9_-]+$/.test(agentId))
     return false;
   try {
-    const target = realpathSync5(worktreePath);
-    const projects = join14(claudeConfigDir, "projects");
+    const target = realpathSync6(worktreePath);
+    const projects = join16(claudeConfigDir, "projects");
     let found = false;
-    for (const project of readdirSync6(projects, { withFileTypes: true })) {
+    for (const project of readdirSync8(projects, { withFileTypes: true })) {
       if (!project.isDirectory())
         continue;
-      const folder = join14(projects, project.name);
-      for (const session of readdirSync6(folder, { withFileTypes: true })) {
+      const folder = join16(projects, project.name);
+      for (const session of readdirSync8(folder, { withFileTypes: true })) {
         if (!session.isDirectory())
           continue;
-        const file = join14(folder, session.name, "subagents", `agent-${agentId}.meta.json`);
+        const file = join16(folder, session.name, "subagents", `agent-${agentId}.meta.json`);
         let text;
         try {
           text = readFileSync12(file, "utf8");
@@ -10142,7 +10483,7 @@ function agentFinished(agentId, worktreePath, claudeConfigDir) {
           return false;
         }
         const parsed = JSON.parse(text);
-        if (parsed === null || typeof parsed !== "object" || !("finished" in parsed) || parsed.finished !== true || !("worktreePath" in parsed) || typeof parsed.worktreePath !== "string" || realpathSync5(parsed.worktreePath) !== target)
+        if (parsed === null || typeof parsed !== "object" || !("finished" in parsed) || parsed.finished !== true || !("worktreePath" in parsed) || typeof parsed.worktreePath !== "string" || !samePath(realpathSync6(parsed.worktreePath), target))
           return false;
         found = true;
       }
@@ -10268,14 +10609,14 @@ function innerWorktreeOf(worktree, all) {
   const claudeOwn = worktreesFolder(worktree);
   let entries;
   try {
-    entries = readdirSync7(claudeOwn);
+    entries = readdirSync9(claudeOwn);
   } catch {
     return null;
   }
   for (const entry of entries) {
-    const folder = join15(claudeOwn, entry);
+    const folder = join17(claudeOwn, entry);
     try {
-      if (statSync8(folder).isDirectory() && readdirSync7(folder).length > 0)
+      if (statSync11(folder).isDirectory() && readdirSync9(folder).length > 0)
         return folder;
     } catch {}
   }
@@ -10283,7 +10624,7 @@ function innerWorktreeOf(worktree, all) {
 }
 function projectRebuildable(mainCheckout) {
   try {
-    return rebuildableGlobs(loadCcSmartDevKitConfig(join15(mainCheckout, CONFIG_PATH)));
+    return rebuildableGlobs(loadCcSmartDevKitConfig(join17(mainCheckout, CONFIG_PATH)));
   } catch {
     return [];
   }
@@ -10352,8 +10693,8 @@ function objectFolder(repo, env) {
   const common = runGit(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"], env);
   if (!common.ok || common.out === "")
     return null;
-  const dir = mkdtempSync(join15(tmpdir(), `${COMMAND}-worktrees-`));
-  const objects = join15(common.out, "objects");
+  const dir = mkdtempSync(join17(tmpdir(), `${COMMAND}-worktrees-`));
+  const objects = join17(common.out, "objects");
   return {
     dir,
     own: {
@@ -10423,22 +10764,26 @@ function staleClaudeLock(listed, look) {
   const lock = parseClaudeLock(listed.lockReason ?? "");
   if (!listed.locked || lock === null || !lockPlatform(look))
     return false;
-  return lockerGone(listed.lockReason ?? "", look) && (lock.kind === "session" || finishedAgent(lock.name, listed.path, look));
+  return lockerGone(listed, look) && (lock.kind === "session" || finishedAgent(lock.name, listed.path, look));
 }
-function lockerGone(reason, look) {
-  const lock = parseClaudeLock(reason);
-  if (lock === null || !lockPlatform(look))
+function lockerGone(listed, look) {
+  const lock = parseClaudeLock(listed.lockReason ?? "");
+  if (lock === null || !lockPlatform(look) || writtenElsewhere(lock, look.platform))
     return false;
-  const expected = lock.start !== null && /^\d+$/.test(lock.start) ? `proc:${lock.start}` : null;
-  if (lock.kind === "session" && expected === null)
+  const numeric = lock.start !== null && /^\d+$/.test(lock.start);
+  if (look.platform !== "win32" && lock.kind === "session" && !numeric)
     return false;
   if (look.processIsGone(lock.pid))
     return true;
-  const actual = expected === null ? null : look.processStartTime(lock.pid, expected);
-  return actual !== null && actual !== expected;
+  const writtenAt = () => lockWrittenAt(listed.path);
+  return lockerIs(lock, look.processStartTime, writtenAt, look.platform) === false;
 }
 function lockPlatform(look) {
-  return look.platform === "linux" && look.pidNamespace === INITIAL_PID_NAMESPACE;
+  return look.platform === "win32" || look.platform === "linux" && look.pidNamespace === INITIAL_PID_NAMESPACE;
+}
+function ownsLock(listed, look) {
+  const lock = parseClaudeLock(listed.lockReason ?? "");
+  return lock !== null && ownsClaudeLock(lock, process.pid, look.parentOf, look.processStartTime, () => lockWrittenAt(listed.path), look.platform);
 }
 function finishedAgent(name, path, look) {
   return /^agent-[A-Za-z0-9_-]+$/.test(name) && look.agentFinished(name.slice(6), path);
@@ -10449,18 +10794,17 @@ function releasableClaudeLock(listed, look) {
   if (!look.ownerMode || !lockPlatform(look))
     return false;
   const lock = parseClaudeLock(listed.lockReason ?? "");
-  return lock !== null && ownsClaudeLock(lock, process.pid, look.parentOf, look.processStartTime) && (lock.kind === "session" || finishedAgent(lock.name, listed.path, look));
+  return lock !== null && ownsLock(listed, look) && (lock.kind === "session" || finishedAgent(lock.name, listed.path, look));
 }
 function ownerSession(listed, look) {
   if (!look.ownerMode || !lockPlatform(look) || look.programs === "unknown")
     return;
   const lock = parseClaudeLock(listed.lockReason ?? "");
-  if (lock !== null && ownsClaudeLock(lock, process.pid, look.parentOf, look.processStartTime)) {
+  if (lock !== null && ownsLock(listed, look))
     return { claudePid: lock.pid };
-  }
   for (const pid of ancestorsBy(process.pid, look.parentOf)) {
     const program = look.programs.find((one) => one.pid === pid);
-    if (program !== undefined && programName2(program) === CLAUDE_NAME)
+    if (program !== undefined && isClaude(program))
       return { claudePid: pid };
   }
   return;
@@ -10473,7 +10817,7 @@ function holdingBranch(repo, listed, all, env) {
   const holders = new Set(containing.out.split(`
 `).filter((ref) => ref.startsWith(prefix)).map((ref) => ref.slice(prefix.length)));
   for (const other of all) {
-    if (other.branch !== null && other.branch !== listed.branch && holders.has(other.branch) && !other.prunable && !samePath(other.path, listed.path) && existsSync10(other.path)) {
+    if (other.branch !== null && other.branch !== listed.branch && holders.has(other.branch) && !other.prunable && !samePath(other.path, listed.path) && existsSync11(other.path)) {
       return other.branch;
     }
   }
@@ -10485,7 +10829,7 @@ function provedFinishedBuilder(listed, look) {
     return lock.kind === "agent";
   if (listed.locked)
     return false;
-  return finishedAgent(basename5(listed.path), listed.path, look);
+  return finishedAgent(basename6(listed.path), listed.path, look);
 }
 function judgeOne(repo, listed, all, look, idle) {
   const ahead = runGit(repo, ["rev-list", "--count", `${look.ref}..${listed.head}`], look.env);
@@ -10500,10 +10844,11 @@ function judgeOne(repo, listed, all, look, idle) {
   const owner = ownerSession(listed, look);
   const session = look.sessions.find((one) => one.pid !== owner?.claudePid && isInside(realPath(one.cwd), realPath(listed.path)));
   const parked = isParkedWorktree(listed.path) && listed.branch !== null;
+  const mountWhy = () => mountKeptWhy(listed.path, look.mounts);
   if (parked) {
-    const mountWhy = mountKeptWhy(listed.path, look.mounts);
-    if (mountWhy !== null)
-      return { finished: false, held: false, why: mountWhy };
+    const why = mountWhy();
+    if (why !== null)
+      return { finished: false, held: false, why };
   }
   const mergedBy = aheadOfBase > 0 ? workOnBase(repo, look.ref, listed.head, listed.branch, look.env, look.replayer) : null;
   const facts = {
@@ -10521,17 +10866,24 @@ function judgeOne(repo, listed, all, look, idle) {
     programs: look.programs === "unknown" ? "unknown" : programsInside(look.programs, listed.path, undefined, undefined, owner),
     sessionName: session?.name ?? null
   };
-  return verdict(facts, () => contentsOf(listed.path, repo, look.ref, look.env, isParkedWorktree(listed.path)), look.idleLimit);
+  const judged = verdict(facts, () => contentsOf(listed.path, repo, look.ref, look.env, isParkedWorktree(listed.path)), look.idleLimit);
+  if (judged.finished && !parked && look.platform === "win32") {
+    const why = mountWhy();
+    if (why !== null)
+      return { finished: false, held: false, why };
+  }
+  return judged;
 }
 function machineFactsOf(options) {
+  const platform = options.facts?.platform ?? process.platform;
   return {
     containers: options.facts?.containers ?? dockerMounts(),
-    mounts: options.facts?.mounts ?? mountPoints(),
+    mounts: options.facts?.mounts ?? mountPoints(platform),
     programs: options.facts?.programs ?? runningPrograms(),
     sessions: options.facts?.sessions ?? liveSessions(options.claudeConfigDir),
     processStartTime: options.facts?.processStartTime ?? processStartTime,
     processIsGone: options.facts?.processIsGone ?? processIsGone,
-    platform: options.facts?.platform ?? process.platform,
+    platform,
     pidNamespace: options.facts?.pidNamespace === undefined ? ownPidNamespace() : options.facts.pidNamespace
   };
 }
@@ -10544,10 +10896,13 @@ function baseRefOf(options) {
 function comparedWith(options) {
   return options.against?.label ?? `origin/${options.base}`;
 }
+function seeingLongPaths(options) {
+  return { ...options, env: longPathsEnv(options.env, options.facts?.platform) };
+}
 function lookAt(repo, options) {
   return {
     ...machineFactsOf(options),
-    parentOf: options.facts?.parentOf ?? parentOf,
+    parentOf: options.facts?.parentOf ?? callerParentOf(options.claudeConfigDir, options.facts?.platform),
     agentFinished: options.facts?.agentFinished ?? ((agentId, worktreePath) => agentFinished(agentId, worktreePath, options.claudeConfigDir)),
     ownerMode: options.ownerMode === true,
     env: options.env,
@@ -10564,17 +10919,20 @@ function lockLine(listed, look, onBase = false) {
   const lock = parseClaudeLock(reason);
   if (lock === null)
     return `locked: ${reason} (locker cannot be proved gone)`;
+  if (writtenElsewhere(lock, look.platform))
+    return `locked: ${reason} (written by another system, such as WSL or a container: its locker cannot be judged here)`;
   if (lock.kind === "agent") {
-    const gone = lockerGone(reason, look);
+    const gone = lockerGone(listed, look);
     if (gone)
       return `the session that locked it has ended, but builder ${lock.name} could not be proved finished; check its work, then \`git worktree unlock "${listed.path}"\` and \`${COMMAND} worktrees --remove "${listed.path}"\``;
-    if (lock.start === null || !/^\d+$/.test(lock.start))
+    if (look.platform !== "win32" && (lock.start === null || !/^\d+$/.test(lock.start)))
       return `locked by live or unprovable Claude session's builder ${lock.name}; its lock has no start time, so no one can prove they own it \u2014 it goes when that session ends and the builder is proved finished`;
     return `locked by live or unprovable Claude session's builder ${lock.name}; its lead removes it after the merge, or it goes when that session ends and it is proved finished`;
   }
   return `locked by live or unprovable Claude session ${lock.name}${onBase ? "; its work is on the base \u2014 that session leaves it with ExitWorktree (keep) and runs `worktrees --remove`, or it goes when that session ends" : "; its locker is not proved gone"}`;
 }
-function scanWorktrees(repo, options) {
+function scanWorktrees(repo, given) {
+  const options = seeingLongPaths(given);
   const { env } = options;
   const { label: againstLabel, ref: againstRef } = baseRefOf(options);
   if (!runGit(repo, ["rev-parse", "--verify", "--quiet", againstRef], env).ok) {
@@ -10585,7 +10943,7 @@ function scanWorktrees(repo, options) {
   const [main, ...others] = all;
   const scanned = main === undefined ? [] : [{ idleMinutes: null, listed: main, state: "main" }];
   for (const listed of others) {
-    if (listed.locked && (!existsSync10(listed.path) || !releasableClaudeLock(listed, look))) {
+    if (listed.locked && (!existsSync11(listed.path) || !releasableClaudeLock(listed, look))) {
       const onBase = (listed.lockReason ?? "").startsWith("claude session ") && ["ancestor", "replay"].includes(workOnRef(repo, look.ref, listed.head, env, look.replayer));
       scanned.push({
         idleMinutes: idleMinutesOrNull(listed.path, look.now),
@@ -10594,7 +10952,7 @@ function scanWorktrees(repo, options) {
       });
       continue;
     }
-    if (listed.prunable || !existsSync10(listed.path)) {
+    if (listed.prunable || !existsSync11(listed.path)) {
       scanned.push({ idleMinutes: null, listed, state: "gone" });
       continue;
     }
@@ -10604,7 +10962,20 @@ function scanWorktrees(repo, options) {
   return scanned;
 }
 var REMOVAL_TIMEOUT_MS = 10 * 60000;
-function removeWorktree(repo, listed, options) {
+function ownLinks(folder, env) {
+  let tracked = null;
+  return (path) => {
+    if (isAbsolute(readlinkSync5(path)))
+      return false;
+    if (tracked === null) {
+      const listed = runGitRaw(folder, ["ls-files", "-z", "--stage"], env);
+      tracked = new Set(listed.ok ? listed.out.split("\x00").filter((line) => line.startsWith("120000 ")).map((line) => line.slice(line.indexOf("\t") + 1)) : []);
+    }
+    return tracked.has(withSlashes(relative(folder, path)));
+  };
+}
+function removeWorktree(repo, listed, given) {
+  const options = seeingLongPaths(given);
   let all;
   try {
     all = listWorktrees(repo, options.env);
@@ -10612,7 +10983,7 @@ function removeWorktree(repo, listed, options) {
     return { said: [`kept ${listed.path}: git could not list the worktrees`], status: "kept" };
   }
   const current = all.find((one) => samePath(one.path, listed.path));
-  if (current === undefined || !existsSync10(current.path)) {
+  if (current === undefined || !existsSync11(current.path)) {
     return {
       said: [`kept ${listed.path}: its folder is gone \u2014 \`${COMMAND} worktrees\` forgets it`],
       status: "kept"
@@ -10630,11 +11001,15 @@ function removeWorktree(repo, listed, options) {
     };
   }
   let released = false;
+  let writtenAt = null;
   const keptAfterUnlock = (removal, path = current.path) => {
     if (!released)
       return removal;
     const relocked = runGit(repo, ["worktree", "lock", "--reason", current.lockReason ?? "", path], options.env);
     removal.said.push(relocked.ok ? `locked ${path} again, with the same reason` : `note: ${path} could not be locked again (${relocked.err}); its removal is not finished`);
+    if (relocked.ok && writtenAt !== null && !setLockWrittenAt(path, writtenAt)) {
+      removal.said.push(`note: the lock of ${path} has a new time, so it may read as live for longer`);
+    }
     return removal;
   };
   if (current.locked) {
@@ -10650,6 +11025,7 @@ function removeWorktree(repo, listed, options) {
     if (check === undefined || check.head !== current.head || check.branch !== current.branch || check.lockReason !== current.lockReason || !releasableClaudeLock(check, look)) {
       return { said: [`kept ${listed.path}: lock state changed during removal`], status: "kept" };
     }
+    writtenAt = lockWrittenAt(current.path);
     const unlocked = runGit(repo, ["worktree", "unlock", current.path], options.env);
     if (!unlocked.ok) {
       return {
@@ -10672,12 +11048,25 @@ function removeWorktree(repo, listed, options) {
           status: "kept"
         });
       }
+      const naming = look.platform === "win32" ? options.facts?.commandLines ?? commandLinePrograms() : "unknown";
+      const holders = naming === "unknown" ? [] : programsInside(naming, listed.path);
+      const named = holders.length === 0 ? "" : `; these name it: ${holders.join(", ")}`;
       return keptAfterUnlock({
         said: [
-          `kept ${listed.path}: a program may still work in it \u2014 a terminal, a background command, ` + `or an MCP server restarted while a session was in it (${moved.err})`
+          `kept ${listed.path}: a program may still work in it \u2014 a terminal, a background command, ` + `or an MCP server restarted while a session was in it${named} (${moved.err})`
         ],
         status: "held"
       });
+    }
+  }
+  if (look.platform === "win32") {
+    const stays = takeOutLinks(parked, {
+      stays: ownLinks(parked, options.env),
+      unlink: options.facts?.unlink
+    });
+    if (stays !== null) {
+      const where = alreadyParked ? `kept ${parked}` : `moved ${listed.path} to ${parked}, then kept it`;
+      return keptAfterUnlock({ said: [`${where}: ${stays}`], status: "failed" }, parked);
     }
   }
   const own = { ownDeletions: alreadyParked };
@@ -10695,6 +11084,9 @@ function removeWorktree(repo, listed, options) {
   const said = [
     current.locked ? `unlocked stale Claude lock and removed ${listed.path}` : `removed ${listed.path}`
   ];
+  if (look.platform === "win32" && existsSync11(parked) && !removeLinksAndEmptyFolders(parked)) {
+    said.push(`${parked} stays: something in it is neither a link nor an empty folder`);
+  }
   if (listed.branch !== null) {
     const outcome = tryDeleteBranch(repo, look.ref, comparedWith(options), listed.branch, options.env, options.recorded);
     said.push(outcome.kind === "not-on-ref" && fresh.heldBy !== undefined ? `kept branch ${listed.branch}: its work is held by ${fresh.heldBy}, not yet on ${refName(fresh.heldBy, look.label, options.against !== undefined)}` : branchOutcomeLine(listed.branch, comparedWith(options), outcome));
@@ -10806,7 +11198,7 @@ function recordedBranches(paths, project) {
 }
 
 // src/worktrees/clean.ts
-import { basename as basename6 } from "path";
+import { basename as basename7 } from "path";
 
 // src/machine/hold-port.ts
 import { createServer } from "net";
@@ -10834,8 +11226,8 @@ var LOCK_PORTS = {
 };
 
 // src/worktrees/scan-parked.ts
-import { existsSync as existsSync11, lstatSync as lstatSync4, readdirSync as readdirSync8, rmSync as rmSync5 } from "fs";
-import { join as join16, relative } from "path";
+import { existsSync as existsSync12, lstatSync as lstatSync5, readdirSync as readdirSync10, rmSync as rmSync5 } from "fs";
+import { join as join18, relative as relative2 } from "path";
 function parkedAtOf(path) {
   if (!isParkedWorktree(path))
     return null;
@@ -10857,17 +11249,17 @@ function strayParkedFolders(repo, env, earlier = []) {
   for (const folder of folders) {
     let names;
     try {
-      names = readdirSync8(folder);
+      names = readdirSync10(folder);
     } catch {
       continue;
     }
     for (const name of names) {
-      const path = join16(folder, name);
+      const path = join18(folder, name);
       const parkedAt = parkedAtOf(path);
       if (parkedAt === null || all.some((listed) => samePath(listed.path, path)))
         continue;
       try {
-        if (!lstatSync4(path).isDirectory())
+        if (!lstatSync5(path).isDirectory())
           continue;
       } catch {
         continue;
@@ -10888,7 +11280,7 @@ function walkLeftover(root, limitMs) {
   };
   let rootDevice;
   try {
-    rootDevice = lstatSync4(root).dev;
+    rootDevice = lstatSync5(root).dev;
   } catch {
     walk.unreadable = true;
     return walk;
@@ -10896,47 +11288,50 @@ function walkLeftover(root, limitMs) {
   const folders = [root];
   let seen = 0;
   for (let folder = folders.pop();folder !== undefined; folder = folders.pop()) {
-    let names;
+    let entries;
     try {
-      names = readdirSync8(folder);
+      entries = readdirSync10(folder, { withFileTypes: true });
     } catch {
       walk.unreadable = true;
       continue;
     }
-    for (const name of names) {
+    for (const entry of entries) {
       seen += 1;
       if (seen > MAX_ENTRIES) {
         walk.tooMany = true;
         return walk;
       }
-      const path = join16(folder, name);
+      const path = join18(folder, entry.name);
       let stat;
+      let kind;
       try {
-        stat = lstatSync4(path);
+        kind = entryKind(path, entry);
+        stat = lstatSync5(path);
       } catch {
-        walk.unreadable = true;
+        if (!entry.isSymbolicLink() || kind !== "file")
+          walk.unreadable = true;
         continue;
       }
-      if (stat.dev !== rootDevice) {
+      if (stat.dev !== rootDevice || kind === "mount") {
         walk.crossesMount = true;
         continue;
       }
-      if (stat.isDirectory()) {
+      if (kind === "folder") {
         folders.push(path);
       } else if (stat.mtimeMs > limitMs) {
         walk.newer.count += 1;
         if (walk.newer.first.length < 3)
-          walk.newer.first.push(relative(root, path));
+          walk.newer.first.push(relative2(root, path));
       }
     }
   }
   return walk;
 }
 function gitEntryWhy(folder) {
-  const dotGit = join16(folder, ".git");
+  const dotGit = join18(folder, ".git");
   let stat;
   try {
-    stat = lstatSync4(dotGit);
+    stat = lstatSync5(dotGit);
   } catch (error) {
     return error.code === "ENOENT" ? null : "its .git entry cannot be read";
   }
@@ -10947,7 +11342,7 @@ function gitEntryWhy(folder) {
   const admin = worktreeAdminDir(folder);
   if (admin === null)
     return "its .git file cannot be read";
-  return existsSync11(admin) ? `git still has an administrative folder for it: ${admin}` : null;
+  return existsSync12(admin) ? `git still has an administrative folder for it: ${admin}` : null;
 }
 function strayKeptWhy(stray, machine) {
   const mountWhy = mountKeptWhy(stray.path, machine.mounts);
@@ -10998,6 +11393,11 @@ function finishStrays(repo, options, say, strays = strayParkedFolders(repo, opti
       pass.kept.push({ path: stray.path, why });
       continue;
     }
+    const stays = machine.platform === "win32" ? takeOutLinks(stray.path, { unlink: options.facts?.unlink }) : null;
+    if (stays !== null) {
+      pass.kept.push({ path: stray.path, why: stays });
+      continue;
+    }
     try {
       rmSync5(stray.path, { recursive: true });
     } catch (error) {
@@ -11043,7 +11443,7 @@ function cleanFinished(repo, scanned, judged, say) {
     const removal = removeWorktree(repo, worktree.listed, judged);
     for (const said of removal.said)
       say(`  ${said}`);
-    const name = basename6(worktree.listed.path);
+    const name = basename7(worktree.listed.path);
     if (removal.status === "removed") {
       removed.push({
         branch: worktree.listed.branch,
@@ -11082,7 +11482,7 @@ function cleanFinished(repo, scanned, judged, say) {
     const { state } = worktree;
     if (typeof state === "object" && !state.finished) {
       kept.push({
-        name: basename6(worktree.listed.path),
+        name: basename7(worktree.listed.path),
         path: worktree.listed.path,
         why: state.why
       });
@@ -11125,9 +11525,9 @@ function refLockUnder(dir, depth = 0) {
   if (depth > 8)
     return null;
   try {
-    for (const entry of readdirSync9(dir, { withFileTypes: true })) {
+    for (const entry of readdirSync11(dir, { withFileTypes: true })) {
       if (entry.isDirectory()) {
-        const found = refLockUnder(join17(dir, entry.name), depth + 1);
+        const found = refLockUnder(join19(dir, entry.name), depth + 1);
         if (found !== null)
           return found;
       } else if (entry.name.endsWith(".lock")) {
@@ -11139,10 +11539,10 @@ function refLockUnder(dir, depth = 0) {
 }
 function gitLockHeld(gitDir) {
   for (const name of GIT_LOCKS) {
-    if (existsSync12(join17(gitDir, name)))
+    if (existsSync13(join19(gitDir, name)))
       return name;
   }
-  return refLockUnder(join17(gitDir, "refs"));
+  return refLockUnder(join19(gitDir, "refs"));
 }
 function sessionsToKeep(deps, claudeConfigDir) {
   const running = deps.facts?.sessions ?? liveSessions(claudeConfigDir);

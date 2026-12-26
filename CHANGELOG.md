@@ -3,6 +3,48 @@
 What each release changed, newest first. A release's **What to run** steps are the ones to do
 in your own terminal after the update; the user guide is [README.md](README.md).
 
+## 7.6.0
+
+The rest of the kit now works on native Windows, and every pull request proves it there: GitHub's
+Windows machine runs the whole test suite. On Linux and macOS little changes.
+
+- **The router runs without a window (Windows).** Its Scheduled Task opened a console window, and
+  closing that window stopped the router. Now there is none, and a router that ended is back within a
+  minute. A task you switch off stays off until `gateway setup`, and `doctor` says that it is off. When
+  another program holds the router's port, `doctor` names that program.
+- **OmniRoute starts by itself (Windows).** Nothing started it before, so the affordable slots failed
+  after each sign-in. `gateway setup` asks if it may make a Scheduled Task for it (Enter means yes).
+  `omniroute status`, `update` and `rollback` work with that task. An OmniRoute you start your own way
+  is left alone. An update or a rollback that was cut off is named by `status`, `doctor` and the portal,
+  with the command that finishes it; OmniRoute stays off until an install succeeds. `restore` tells you
+  before it stops OmniRoute, and removes the task.
+- **The kit updates itself on Windows.** Its background check never started there: the command was
+  wrapped twice, and Windows refused it. It opens no Git sign-in window.
+- **Cleaning a worktree never empties what it links to (Windows).** Git for Windows can follow a link
+  such as `node_modules` and delete the files behind it. The kit now takes such links away first.
+- **Finished worktrees can be removed (Windows).** The kit could not see what was linked or mounted
+  inside a worktree, and could not tell a dead lock from a live one, so it kept nearly every folder. A
+  folder mounted from another drive, or a link that cannot be taken away, still keeps the worktree, with
+  the reason. Paths longer than 260 characters are read and removed like any other.
+- **Heavy jobs open no window and run queued git hooks (Windows).** A job started inside another job is
+  known, so it does not wait for itself. A heavy command after `cd /c/…` waits its turn too: before, it
+  ran at once.
+- **The portal on Windows** restarts the router through its task, and says what is true there: a
+  request can fail while the router restarts.
+- **`restore` ends cleanly from `cmd` and PowerShell,** which read the launcher it was removing. The
+  first `setup` after this update still starts from the old launcher: it may run its steps twice and
+  print one stray line.
+- **`claude` from npm works everywhere (Windows).** The kit starts the program itself, not its
+  `claude.cmd`, which lost quotes on the way.
+- **Smaller fixes on Windows:** a second `setup` with nothing to change changes nothing; `install.ps1`
+  reads names with letters outside English; the status line's path works in every shell; `doctor`
+  warns when the `git` on PATH is not Git for Windows.
+- **What to run:** `cc-smart-dev-kit update`, then `cc-smart-dev-kit setup`, then restart Claude Code.
+  On a machine that uses the gateway also `cc-smart-dev-kit gateway setup`: on Windows it replaces the
+  router's task and restarts the router once, which cuts an answer that is still being written, so run
+  it when your sessions are idle. On Linux it restarts the router once too, because code the router
+  shares with Windows changed; answers in flight finish first.
+
 ## 7.5.0
 
 The kit is now tested on Claude Code 2.1.358 (it was 2.1.310), and ready for two changes that come on

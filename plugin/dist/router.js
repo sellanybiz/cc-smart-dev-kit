@@ -70,7 +70,7 @@ import { basename, dirname, join as join2, resolve } from "path";
 
 // src/setup/file-mode.ts
 import { chmodSync, fchmodSync } from "fs";
-function failureIsFatal(platform) {
+function keepsModes(platform = hostPlatform()) {
   return platform !== "win32";
 }
 function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
@@ -80,7 +80,7 @@ function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
     else
       chmodSync(fileOrFd, mode);
   } catch (error) {
-    if (failureIsFatal(platform))
+    if (keepsModes(platform))
       throw error;
   }
 }
@@ -6160,7 +6160,7 @@ function createHistoryWriter(options) {
     try {
       if (db === null)
         db = openDatabase(options.file);
-      const insert = db.prepare(INSERT_ROW);
+      const insert = db.query(INSERT_ROW);
       const write = db.transaction((batch) => {
         for (const row of batch)
           insert.run(...insertValues(row));
