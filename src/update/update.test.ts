@@ -5,9 +5,18 @@
  * commands) and the notifiers. Each fake logs its calls, so the tests assert them.
  * Nothing here reaches the network, the real ~/.claude or the real `claude`.
  */
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import { isOlder } from "../build-info/semver";
 import { cliPaths } from "../cli/paths";
 import { gitHooksState, installGitHooksFolder } from "../jobs/hook-folder";
@@ -20,6 +29,7 @@ import {
 } from "../setup/instructions";
 import { lockIsHeld, withLock } from "../setup/lock";
 import { applyManagedJson } from "../setup/managed-json";
+import { systemPath, writeFakeProgram } from "../testing/fake-program";
 import { subprocessGuard } from "../testing/port-guard";
 import { git, tempDir } from "../testing/temp";
 import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
@@ -57,6 +67,9 @@ setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
 const HOOK = join(import.meta.dir, "..", "entries", "update-check.ts");
 const CLI = join(import.meta.dir, "..", "entries", "cli.ts");
 const HEAD_A = "a".repeat(40);
+/** Two files as the lines show them, with the separator of the system the test runs on. */
+const LOG_SHOWN = join("~", ".claude", "cc-smart-dev-kit", "update.log");
+const SETTINGS_SHOWN = join("~", ".claude", "settings.json");
 const HEAD_B = "b".repeat(40);
 const NOW = Date.UTC(2026, 9, 15, 10, 0, 0);
 
@@ -92,9 +105,48 @@ interface MachineOptions {
   companion?: string;
 }
 
+/** The home folders of this test's machines. */
+const homes: string[] = [];
+
+/**
+ * Windows removes no folder a process stands in, and the detached check and the portal's starter
+ * run in the home folder, past the hook and the result they write. A folder can be renamed only
+ * when no process stands in it: wait for that. Runs before the preload's own `afterEach`,
+ * which removes the temp folders.
+ */
+afterEach(async () => {
+  for (const home of homes.splice(0)) {
+    if (process.platform !== "win32") continue;
+    const moved = `${home}-free`;
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      try {
+        renameSync(home, moved);
+        renameSync(moved, home);
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if ((code !== "EBUSY" && code !== "EPERM") || Date.now() > deadline) throw error;
+        await Bun.sleep(50);
+      }
+    }
+  }
+});
+
+/** Where Windows keeps `cmd`, which starts the detached check there. */
+const windowsRoot = process.env.SystemRoot ?? "C:\\Windows";
+const windowsFolders = process.platform === "win32" ? [join(windowsRoot, "System32")] : [];
+
+/** What a child needs on Windows beside `HOME`, inside the temp machine. */
+function windowsEnv(home: string): Record<string, string> {
+  if (process.platform !== "win32") return {};
+  return { SystemRoot: windowsRoot, TEMP: tmpdir(), USERPROFILE: home };
+}
+
 /** A temp machine as `claude plugin install cc-smart-dev-kit@cc-smart-dev-kit` leaves it, with fakes on PATH. */
 function machine(options: MachineOptions = {}) {
   const home = tempDir("update");
+  homes.push(home);
   const configDir = join(home, ".claude");
   const plugins = join(configDir, "plugins");
   const copy = join(plugins, "marketplaces", "cc-smart-dev-kit");
@@ -173,10 +225,9 @@ function machine(options: MachineOptions = {}) {
   writeFileSync(join(fake, "remote-marketplace"), marketplaceJson);
   writeFileSync(join(fake, "remote-plugin"), copyManifest(options.remoteVersion ?? newVersion));
   const q = (path: string) => `'${path}'`;
-  const script = (name: string, lines: string[]) => {
-    writeFileSync(join(bin, name), ["#!/bin/sh", ...lines, ""].join("\n"));
-    chmodSync(join(bin, name), 0o755);
-  };
+  const script = (name: string, lines: string[]) => writeFakeProgram(bin, name, lines.join("\n"));
+  // The folder a fake runs in, as the system spells it: Git Bash's plain `pwd` does not on Windows.
+  const pwd = process.platform === "win32" ? "$(pwd -W)" : "$(pwd)";
   script("git", [
     // The repo scan's own calls (it finds a session's checkout) reach the real git, unlogged.
     `case "$*" in *--path-format*|"worktree list"*) exec ${q(realGit)} "$@" ;; esac`,
@@ -195,7 +246,7 @@ function machine(options: MachineOptions = {}) {
   script("claude", [
     `echo "$*" >> ${q(join(fake, "claude.log"))}`,
     // Where it runs, and git's repo variables it was given.
-    `echo "cwd=$(pwd) GIT_DIR=\${GIT_DIR-unset} GIT_WORK_TREE=\${GIT_WORK_TREE-unset} GIT_INDEX_FILE=\${GIT_INDEX_FILE-unset}" >> ${q(join(fake, "claude-env.log"))}`,
+    `echo "cwd=${pwd} GIT_DIR=\${GIT_DIR-unset} GIT_WORK_TREE=\${GIT_WORK_TREE-unset} GIT_INDEX_FILE=\${GIT_INDEX_FILE-unset}" >> ${q(join(fake, "claude-env.log"))}`,
     'case "$*" in',
     options.refreshFails !== undefined
       ? `  "plugin marketplace update cc-smart-dev-kit") echo ${q(options.refreshFails)} >&2; exit 1 ;;`
@@ -216,7 +267,8 @@ function machine(options: MachineOptions = {}) {
     // The test's own process: alive, so the session record stays.
     CLAUDE_PID: String(process.pid),
     HOME: home,
-    PATH: `${bin}:/usr/bin:/bin`,
+    PATH: [bin, ...systemPath(), ...windowsFolders].join(delimiter),
+    ...windowsEnv(home),
     ...options.env,
   };
   const paths = cliPaths(env);
@@ -281,7 +333,8 @@ describe("backgroundCommand", () => {
     ).toEqual([
       "/opt/bun/bin/bun",
       "--no-env-file",
-      "--config=/plugins/cc-smart-dev-kit/bunfig.toml",
+      // The config file is joined with the system's separator.
+      `--config=${join("/plugins/cc-smart-dev-kit", "bunfig.toml")}`,
       "/plugins/cc-smart-dev-kit/dist/update-check.js",
       "--background",
     ]);
@@ -428,7 +481,7 @@ describe("the SessionStart hook and the background check, end to end", () => {
     expect(m.read("notify.log")).toBe("");
     const told = await m.hook();
     expect(JSON.parse(told.stdout)).toEqual({
-      systemMessage: `cc-smart-dev-kit: the background update failed at ${last.at} (${last.detail}). The log: ~/.claude/cc-smart-dev-kit/update.log. To try now: cc-smart-dev-kit update`,
+      systemMessage: `cc-smart-dev-kit: the background update failed at ${last.at} (${last.detail}). The log: ${LOG_SHOWN}. To try now: cc-smart-dev-kit update`,
     });
     expect(told.stderr).toBe("");
     // Once: the next session is not told again.
@@ -463,7 +516,8 @@ describe("the SessionStart hook and the background check, end to end", () => {
     // The hook runs in this repo's folder (the test's own), like a session in a project.
     await m.hook();
     expect((await m.settled()).result).toBe("updated");
-    const clean = `cwd=${m.home} GIT_DIR=unset GIT_WORK_TREE=unset GIT_INDEX_FILE=unset\n`;
+    const home = process.platform === "win32" ? m.home.replaceAll("\\", "/") : m.home;
+    const clean = `cwd=${home} GIT_DIR=unset GIT_WORK_TREE=unset GIT_INDEX_FILE=unset\n`;
     expect(m.read("claude-env.log")).toBe(clean + clean);
   }, 30_000);
 
@@ -667,9 +721,10 @@ describe("a failure: when it counts, and who is told", () => {
       "✗ background update: the last check, 2026-10-16T10:00:00Z, failed: cannot read the marketplace since 2026-10-15T10:00:00Z",
     );
     // The marketplace answers again: no streak left.
-    writeFileSync(
-      join(m.home, "fake", "bin", "git"),
-      "#!/bin/sh\ncase \"$*\" in config*) exit 1 ;; ls-remote*) printf '%s\\tHEAD\\n' 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' ;; *rev-parse*) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;; esac\n",
+    writeFakeProgram(
+      join(m.home, "fake", "bin"),
+      "git",
+      "case \"$*\" in config*) exit 1 ;; ls-remote*) printf '%s\\tHEAD\\n' 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' ;; *rev-parse*) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;; esac",
     );
     await checkAt(m, NOW + 25 * HOUR);
     expect(readLastCheck(m.files)).toEqual({
@@ -702,8 +757,7 @@ describe("a failure: when it counts, and who is told", () => {
     expect(hookHere(m, NOW, unattended).answer).toBe("");
     const attended = { ...m.env, CLAUDE_CODE_SESSION_ATTENDED: "1" };
     expect(JSON.parse(hookHere(m, NOW, attended).answer)).toEqual({
-      systemMessage:
-        "cc-smart-dev-kit: the background update failed at 2026-10-15T09:00:00Z (boom). The log: ~/.claude/cc-smart-dev-kit/update.log. To try now: cc-smart-dev-kit update",
+      systemMessage: `cc-smart-dev-kit: the background update failed at 2026-10-15T09:00:00Z (boom). The log: ${LOG_SHOWN}. To try now: cc-smart-dev-kit update`,
     });
     expect(hookHere(m, NOW, attended).answer).toBe("");
   });
@@ -812,9 +866,10 @@ describe("a failure: when it counts, and who is told", () => {
       await refuseAt(m, NOW);
       await refuseAt(m, NOW + 30 * HOUR);
       // The marketplace cannot be read now: its own streak starts here, not 31 h ago.
-      writeFileSync(
-        join(m.home, "fake", "bin", "git"),
-        "#!/bin/sh\necho 'fatal: could not read from remote repository' >&2\nexit 128\n",
+      writeFakeProgram(
+        join(m.home, "fake", "bin"),
+        "git",
+        "echo 'fatal: could not read from remote repository' >&2\nexit 128",
       );
       await refuseAt(m, NOW + 31 * HOUR);
       expect(readLastCheck(m.files)).toMatchObject({
@@ -882,7 +937,7 @@ describe("the throttle, the hold and the lock", () => {
     );
     const resumed = await m.cli(["update", "--resume"]);
     expect(resumed.stdout).toBe(
-      "Background updates resume: a new Claude session checks for a newer cc-smart-dev-kit, at most once an hour (~/.claude/cc-smart-dev-kit/update.log).\n",
+      `Background updates resume: a new Claude session checks for a newer cc-smart-dev-kit, at most once an hour (${LOG_SHOWN}).\n`,
     );
     expect(hookHere(m).started).toBe(1);
     expect((await m.cli(["update", "--resume"])).stdout).toBe(
@@ -908,7 +963,7 @@ describe("the throttle, the hold and the lock", () => {
     expect(held.ms).toBeLessThan(5_000);
     const resumed = await m.cli(["update", "--resume"]);
     expect(resumed.stdout).toBe(
-      "Background updates resume: a new Claude session checks for a newer cc-smart-dev-kit, at most once an hour (~/.claude/cc-smart-dev-kit/update.log).\nA check is running now; it finishes.\n",
+      `Background updates resume: a new Claude session checks for a newer cc-smart-dev-kit, at most once an hour (${LOG_SHOWN}).\nA check is running now; it finishes.\n`,
     );
     release();
     await Promise.all([update, setup]);
@@ -1094,7 +1149,7 @@ describe("a companion plugin the new version needs", () => {
     expect(m.read("notify.log")).toBe("");
     const told = await m.hook();
     expect(JSON.parse(told.stdout)).toEqual({
-      systemMessage: `cc-smart-dev-kit: the background update failed at ${last.at} (${TOO_OLD}). The log: ~/.claude/cc-smart-dev-kit/update.log. To try now: cc-smart-dev-kit update`,
+      systemMessage: `cc-smart-dev-kit: the background update failed at ${last.at} (${TOO_OLD}). The log: ${LOG_SHOWN}. To try now: cc-smart-dev-kit update`,
     });
   }, 30_000);
 
@@ -1193,7 +1248,7 @@ describe("running sessions and the version they loaded", () => {
     const failed = await m.cli(["doctor", "--verbose"]);
     expect(failed.exitCode).toBe(1);
     expect(failed.stdout).toContain(
-      "· background updates are on hold (since 2026-10-15T11:30:00Z). To resume: cc-smart-dev-kit update --resume\n  ✗ background update: the last check, 2026-10-15T11:00:00Z, failed: boom. The log: ~/.claude/cc-smart-dev-kit/update.log\n    Fix: cc-smart-dev-kit update\n",
+      `· background updates are on hold (since 2026-10-15T11:30:00Z). To resume: cc-smart-dev-kit update --resume\n  ✗ background update: the last check, 2026-10-15T11:00:00Z, failed: boom. The log: ${LOG_SHOWN}\n    Fix: cc-smart-dev-kit update\n`,
     );
   }, 30_000);
 });
@@ -1232,7 +1287,7 @@ describe("the background check's argv", () => {
       "/s",
       "/v:off",
       "/c",
-      String.raw`"start "" /b "C:\Users\u\.bun\bin\bun.exe" "--no-env-file" "--config=C:\p/bunfig.toml" "C:\p\dist\update-check.js" "--background""`,
+      String.raw`"start "" /b "C:\Users\u\.bun\bin\bun.exe" "--no-env-file" "--config=${join("C:\\p", "bunfig.toml")}" "C:\p\dist\update-check.js" "--background""`,
     ]);
     for (const platform of ["linux", "darwin"] as const) {
       const argv = backgroundCheckArgv(platform, "/usr/bin/bun", "/p/dist/update-check.js", "/p");
@@ -1688,7 +1743,7 @@ describe("D33: a major version waits for the person", () => {
     holdMajor(m, ["it refuses old project fields"]);
     writeLastCheck(m.files, { at: "2026-10-15T09:00:00Z", detail: "boom", result: "failed" });
     expect(JSON.parse(hookHere(m).answer)).toEqual({
-      systemMessage: `cc-smart-dev-kit: the background update failed at 2026-10-15T09:00:00Z (boom). The log: ~/.claude/cc-smart-dev-kit/update.log. To try now: cc-smart-dev-kit update\n${LINE_1_0_0}`,
+      systemMessage: `cc-smart-dev-kit: the background update failed at 2026-10-15T09:00:00Z (boom). The log: ${LOG_SHOWN}. To try now: cc-smart-dev-kit update\n${LINE_1_0_0}`,
     });
   });
 
@@ -1739,12 +1794,14 @@ describe("D33: a major version waits for the person", () => {
     const run = await m.cli(["update"]);
     expect(run.stderr).toBe("");
     expect(run.exitCode).toBe(0);
+    // A Windows path holds a backslash, so the fix's cd quotes it.
+    const shownRepo = process.platform === "win32" ? `'${repo}'` : repo;
     expect(run.stdout).toBe(
       [
         "$ claude plugin marketplace update cc-smart-dev-kit",
         "refreshed",
         "cc-smart-dev-kit 1.0.0 is a major version (it refuses old project fields): installing it.",
-        `! ${repo} still has worktrees.prefix in .claude/cc-smart-dev-kit.json, retired in 1.0.0: cd ${repo} && cc-smart-dev-kit project init`,
+        `! ${repo} still has worktrees.prefix in ${join(".claude", "cc-smart-dev-kit.json")}, retired in 1.0.0: cd ${shownRepo} && cc-smart-dev-kit project init`,
         "$ claude plugin update cc-smart-dev-kit@cc-smart-dev-kit --scope user",
         "updated",
         "cc-smart-dev-kit 1.0.0 installed (was 0.6.0). Restart Claude sessions to load it.",
@@ -1876,7 +1933,7 @@ describe("D39: the background check turns setup's own leftover autoUpdate true o
     expect((await checkHere(m)).last?.result).toBe("up-to-date");
     expect(autoUpdateIn(m)).toBe(false);
     expect(autoUpdateLines(m)).toEqual([
-      `auto-update: ${KEY} set to false in ~/.claude/settings.json: Claude Code's own plugin auto-update is off`,
+      `auto-update: ${KEY} set to false in ${SETTINGS_SHOWN}: Claude Code's own plugin auto-update is off`,
     ]);
     // The next check changes nothing more.
     writeLastCheck(m.files, { at: "2026-10-15T08:00:00Z", detail: "", result: "up-to-date" });
@@ -1893,7 +1950,7 @@ describe("D39: the background check turns setup's own leftover autoUpdate true o
     expect((await checkHere(m)).last?.result).toBe("up-to-date");
     expect(autoUpdateIn(m)).toBe(true);
     expect(autoUpdateLines(m)).toEqual([
-      `auto-update: left on: ${KEY} is true in ~/.claude/settings.json, set by you; \`cc-smart-dev-kit doctor\` says how to turn it off`,
+      `auto-update: left on: ${KEY} is true in ${SETTINGS_SHOWN}, set by you; \`cc-smart-dev-kit doctor\` says how to turn it off`,
     ]);
   });
 
