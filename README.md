@@ -481,7 +481,7 @@ Removes what setup added (its settings keys, the auto-mode entries it copied, an
 | Command | What it does |
 |---|---|
 | `cc-smart-dev-kit gateway <command>` | The optional AI gateway (below). |
-| `cc-smart-dev-kit omniroute <status\|update\|rollback>` | The OmniRoute behind the gateway's affordable slots (below): what is installed, the newest npm release at least three days old, the user unit that runs it, and the backend that talks to it. `update` installs the newest such release, restarts its unit, checks the model path, and puts the old version back when the new one does not answer. `rollback` installs the version the last update replaced. `update` and `rollback` refuse to run inside a Claude Code session, and are never in the background. |
+| `cc-smart-dev-kit omniroute <status\|update\|rollback>` | The OmniRoute behind the gateway's affordable slots (below): what is installed, the newest npm release at least three days old, what runs it (a systemd user unit; on Windows the kit's own Scheduled Task), and the backend that talks to it. `update` installs the newest such release, restarts it, checks the model path, and puts the old version back when the new one does not answer. `rollback` installs the version the last update replaced. `update` and `rollback` refuse to run inside a Claude Code session, and are never in the background. |
 
 ### The browser
 
@@ -1530,7 +1530,8 @@ stays in your settings; `cc-smart-dev-kit gateway off` brings Remote Control bac
 ### OmniRoute updates
 
 The affordable slots answer through OmniRoute, a program a person installs themselves (a
-global Bun or npm install) and runs as a user service. cc-smart-dev-kit keeps it on a
+global Bun or npm install) and runs in the background: on Linux as a user service of their
+own, on Windows by a Scheduled Task `gateway setup` offers. cc-smart-dev-kit keeps it on a
 version that has had a few days to prove itself:
 
 ```sh
@@ -1558,12 +1559,15 @@ cc-smart-dev-kit omniroute rollback   # put back what the last update replaced
   folders of Bun and npm and the `omniroute` on PATH are looked in. The backend that talks to
   it is the one named `omniroute` in `gateway.json`, else one on this machine whose port the
   unit names. `status` says which it found.
-- **The update restarts it.** The confirmation says what that costs: while the unit comes
-  back, a request to an OmniRoute target fails — a slot with its fallback on moves to its
+- **On Windows, `gateway setup` offers a task that starts it** (`cc-smart-dev-kit-omniroute`), when
+  your gateway uses an OmniRoute on this PC: at sign-in, with no window, and again within a minute
+  when it ends. An OmniRoute you start your own way is left alone, and `restore` removes the task.
+- **The update restarts it.** The confirmation says what that costs: while it comes
+  back (on Windows also during the install, since Windows cannot replace files in use), a request to an OmniRoute target fails — a slot with its fallback on moves to its
   next target, if it has one; any other slot answers with that error.
 - **A version that does not answer is put back**, and the failure is said: after the restart
   the check waits up to a minute — with a growing pause between tries — for `/v1/models` to
-  answer at all, because `systemctl --user restart` returns before OmniRoute listens and a
+  answer at all, because the restart returns before OmniRoute listens and a
   good release must not be rolled back for being slow. Then it reads `/v1/models` with the
   backend's key (a 401 there is named as the key, not the version) and sends one tiny chat to
   the first affordable target of the scout slot. The prompt is a fixed word of the plugin's

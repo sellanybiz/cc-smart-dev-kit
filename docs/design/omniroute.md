@@ -2,11 +2,12 @@
 
 
 The affordable slots answer through OmniRoute, a program a person installs themselves (a
-global Bun or npm install) and runs as a user service (`src/omniroute/`).
+global Bun or npm install). On Linux it runs as a user service of the person's own; on Windows
+the kit has a Scheduled Task for it (§ On Windows). The code: `src/omniroute/`.
 `cc-smart-dev-kit omniroute status|update|rollback` keeps it on a version that has had a few
 days to prove itself. `doctor` says, as information, when one is waiting.
 
-- **Nothing about one machine is written into the plugin.** The unit is found by reading
+- **Nothing about one machine is written into the plugin.** On Linux the unit is found by reading
   `~/.config/systemd/user/*.service` and taking the one whose `ExecStart` runs OmniRoute; the
   install is found from that command line by walking up to the package's own manifest. With
   no unit, Bun's and npm's global folders and the `omniroute` on PATH are looked in. The
@@ -19,7 +20,7 @@ days to prove itself. `doctor` says, as information, when one is waiting.
   OmniRoute is the model path of every affordable slot here.
 - **The update.** Record the version it replaces in `<stateDir>/omniroute.json`; install
   through the manager that owns the install (`bun add --global omniroute@<v>`, or
-  `npm install --global`); `systemctl --user restart <unit>`; wait until the backend answers
+  `npm install --global`); restart it (`systemctl --user restart <unit>`, or the Windows task); wait until the backend answers
   `GET /v1/models` at all — up to a minute, with a growing pause between tries (`waitForBackend`,
   refused connections are "not listening yet"; an HTTP answer, 401 included, ends the wait);
   then check the model path (`probeModel`, `src/gateway/backends.ts`): `GET /v1/models` with
@@ -35,8 +36,8 @@ days to prove itself. `doctor` says, as information, when one is waiting.
 - **A folder this user cannot write is refused before anything is recorded or run**
   (`installIsWritable`: the package's folder and the one holding it). A global install under a
   root-owned prefix fails with EACCES halfway through, and the put-back then "fails" the same
-  way though nothing changed; the command to copy (`sudo <manager> …`) is printed instead, and
-  `sudo` is never run.
+  way though nothing changed; the command to copy (`sudo <manager> …`; on Windows, one for a
+  Command Prompt opened as administrator) is printed instead, and never run.
 - **`--to <version>` follows the three-day rule** (`toRefusal`). It must be a plain `x.y.z`
   that the registry lists and that is at least three days old; a version published this
   morning, a canary, a `https://…` tarball and a `github:…` spec are refused in words and
@@ -46,13 +47,33 @@ days to prove itself. `doctor` says, as information, when one is waiting.
 - **Never in the background, and never inside a Claude Code session.** It restarts a service
   that answers real requests, so a person runs it, sees each step and reads what failed; and a
   session must not move its own model path mid-turn. The confirmation says what the restart
-  costs: while the unit comes back, a slot whose fallback is on falls to its next target,
+  costs: while it comes back, a slot whose fallback is on falls to its next target,
   and one whose chain is used up fails.
 - **`rollback`** installs the recorded version and keeps the record, so a second rollback is a
   no-op rather than a bounce.
 - **Every effect goes through an injected `runner`, `registry` and `fetch`**, so a test uses a
-  fake bun, a fake systemctl, a fake registry and a fake backend, and never reaches the real
-  OmniRoute, the real registry or systemd (`src/omniroute/omniroute.test.ts`).
+  fake bun, a fake systemctl or PowerShell, a fake registry and a fake backend, and never reaches
+  the real OmniRoute, the real registry, systemd or Task Scheduler
+  (`src/omniroute/omniroute.test.ts`, `service-windows.test.ts`).
+
+## On Windows
+
+`src/omniroute/service-windows.ts` is the task `cc-smart-dev-kit-omniroute`; how any task of the
+kit is made, and why it needs no window: `docs/windows-gateway.md` § The task.
+
+- **Only `gateway setup` makes it,** after a yes, and only when `gateway.json` names an OmniRoute on
+  this machine: a person without the gateway never gets a program that starts at sign-in.
+- **It runs `omniroute serve` with Node**, at sign-in and again within a minute when it ended. `serve`
+  is a supervisor: a second Node process it starts holds the port. So a stop ends the supervisor
+  first, then what it started, each proved by its parent and its start time.
+- **Only the kit's own copy is ever ended.** Its command line carries a Node option nobody types by
+  hand (`--title=…`). An OmniRoute started another way, or another program on its port, is named and
+  left alone: `gateway setup` then makes no task, and `update` and `rollback` refuse, since Windows
+  cannot replace files in use.
+- **An update stops it first**: switch the task off (so no minute starts it), stop it, wait for the
+  port, install, switch it on, start, check. The task comes back on after a failed install too.
+- **A task the person switched off stays off.** An update then installs and starts nothing; only
+  `gateway setup` switches it on.
 
 
 
