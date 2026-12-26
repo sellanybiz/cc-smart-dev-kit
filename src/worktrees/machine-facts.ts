@@ -429,31 +429,19 @@ const docker: DockerCall = (args) => {
 };
 
 /**
- * Docker's own words for "no engine is there": its local pipe or socket is missing, or nothing
- * listens on it. Any other failure may be an engine that runs and did not answer. The first is
- * Docker CLI 28 and newer, the second also older ones on Linux and in WSL, the third older ones
- * on Windows (in Windows' own language: in another it matches nothing, and the worktree stays).
- */
-const NO_ENGINE = [
-  /failed to connect to the docker API at (?:npipe|unix):\/\/\S+; check if the path is correct and if the daemon is running/,
-  /Cannot connect to the Docker daemon at (?:npipe|unix):\/\/\S+\. Is the docker daemon running\?/,
-  /open \/\/\.\/pipe\/\S+: The system cannot find the file specified\./,
-];
-
-/**
  * Every Docker container, running or stopped, with the sources of its bind mounts. A stopped
  * one counts: Docker starts it again by itself, and a source that is gone by then breaks it
  * (a local database stack once lost the files it mounts that way, after the worktree it had
  * been started from was removed).
  *
- * None when Docker is not installed, and when no engine is running (`NO_ENGINE`): then no
- * container uses a file. "unknown" when it does not answer — Docker Desktop still starting —
- * and then nothing may be removed.
+ * None when Docker is not installed. "unknown" when it is installed and does not answer — its
+ * engine off, or Docker Desktop still starting — and then nothing may be removed: an engine
+ * that is off still holds its containers.
  */
 export function dockerMounts(call: DockerCall = docker): "unknown" | ContainerMounts[] {
   const listed = call(["ps", "--all", "--quiet", "--no-trunc"]);
   if (listed === null) return [];
-  if (!listed.ok) return NO_ENGINE.some((words) => words.test(listed.err)) ? [] : "unknown";
+  if (!listed.ok) return "unknown";
   const ids = listed.out.split(/\s+/).filter((id) => id !== "");
   if (ids.length === 0) return [];
   // A container removed between the two calls fails this one: the next run asks again.

@@ -2744,8 +2744,9 @@ when removing it can lose nothing and disturb no one:
   read on Linux only: on macOS the command line alone counts, on Windows the file the program was
   started from. A Claude session in the worktree is kept by the rule above, and Windows moves no
   folder a program holds open, so that worktree stays whole;
-- no Docker container, running or stopped, mounts files from inside it (with no Docker, or with its
-  engine switched off, there is none to ask; one that does not answer keeps the worktree);
+- no Docker container, running or stopped, mounts files from inside it (with no Docker installed
+  there is none; a Docker that does not answer, also with its engine switched off, keeps the
+  worktree);
 - on Windows, no folder link in it (a junction, or a disk mounted on a folder) leads out of it. A
   linked `node_modules` is fine: before git removes the folder, the kit takes every link out of it,
   and what a link points to stays;

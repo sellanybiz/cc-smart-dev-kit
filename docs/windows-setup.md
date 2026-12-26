@@ -224,8 +224,8 @@ The gateway and the heavy-job queue have Windows answers of their own (`windows-
     tested on a real OneDrive folder.
   - **Locks.** Claude Code writes no start time in its lock there, so the time of the lock file
     stands in: a process that started more than 2 seconds after it only got the same number.
-  - **Docker.** With its engine off, no container holds a worktree. `docker` may be a `.cmd` file,
-    so the kit passes it no quote.
+  - **Docker.** With its engine off, the worktrees stay: a container may mount their files, and
+    only a running engine can say. `docker` may be a `.cmd` file, so the kit passes it no quote.
 - **Ctrl+C**: Windows has no POSIX signals. Pressing Ctrl+C in a console is a console event,
   which Bun maps to `SIGINT` for the process, so the portal's own handler runs there too and
   `cc-smart-dev-kit portal` ends with **130** — the shell's code for "ended by SIGINT", and the

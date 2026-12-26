@@ -2349,14 +2349,18 @@ test("explicit removal reports a port failure without waiting", async () => {
   expect(existsSync(worktree)).toBe(true);
 });
 
-describe("Docker that has no engine holds nothing", () => {
+describe("a Docker that does not answer keeps the worktree", () => {
   const failed = (err: string) => () => ({ err, ok: false, out: "" });
 
   test("Docker not installed: no container", () => {
     expect(dockerMounts(() => null)).toEqual([]);
   });
 
+  // An engine that is off still holds its containers: they start again with it, and a mount
+  // source that is gone by then breaks them.
   test.each([
+    // A timeout says nothing.
+    "",
     // Docker CLI 29 on Linux and in WSL, with no socket.
     "failed to connect to the docker API at unix:///nonexistent/docker.sock; check if the path is correct and if the daemon is running: dial unix /nonexistent/docker.sock: connect: no such file or directory",
     // Docker Desktop not running: its pipe is missing.
@@ -2364,18 +2368,10 @@ describe("Docker that has no engine holds nothing", () => {
     "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?",
     // An older Docker CLI on Windows.
     'error during connect: Get "http://%2F%2F.%2Fpipe%2Fdocker_engine/v1.24/containers/json?all=1": open //./pipe/docker_engine: The system cannot find the file specified.',
-  ])("no engine: %s", (err) => {
-    expect(dockerMounts(failed(err))).toEqual([]);
-  });
-
-  test.each([
-    // A timeout says nothing.
-    "",
     "permission denied while trying to connect to the docker API at npipe:////./pipe/docker_engine",
     "request returned 500 Internal Server Error for API route and version http://%2F%2F.%2Fpipe%2FdockerDesktopLinuxEngine/v1.47/containers/json, check if the server supports the requested API version",
-    // A remote engine that does not answer says nothing of this machine's.
     "Cannot connect to the Docker daemon at tcp://127.0.0.1:1. Is the docker daemon running?",
-  ])("an engine that may run keeps the worktree: %s", (err) => {
+  ])("unknown: %s", (err) => {
     expect(dockerMounts(failed(err))).toBe("unknown");
   });
 
