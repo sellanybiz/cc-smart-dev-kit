@@ -17,9 +17,27 @@ export function isLiveClaude(t: Terminal | null | undefined): boolean {
 function runsClaude(t: Terminal): boolean {
   return (
     t.state === "live" &&
-    (t.status?.app === CLAUDE_CODE_APP ||
+    ((t.status?.app === CLAUDE_CODE_APP && !atPowerShellPrompt(t)) ||
       isClaudeProgram(t.foreground?.name) ||
       isClaudeProgram(t.foreground?.argv?.[0]))
+  );
+}
+
+/** Whether `program` is Windows PowerShell or PowerShell 7, by any path, with or without `.exe`. */
+export function isPowerShell(program: string): boolean {
+  return ["powershell", "pwsh"].includes(programName(program));
+}
+
+/**
+ * Whether PowerShell itself is in front, the terminal's own process: it waits at its prompt. hc
+ * does not clear Claude's status there when Claude is killed (its manual: PowerShell does not
+ * clear on shell return yet), so that status is not proof. Text sent to the terminal would run as
+ * PowerShell commands.
+ */
+function atPowerShellPrompt(t: Terminal): boolean {
+  const front = t.foreground;
+  return (
+    front?.pid != null && front.pid === t.pid && isPowerShell(front.argv?.[0] ?? front.name ?? "")
   );
 }
 

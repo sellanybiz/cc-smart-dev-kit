@@ -574,8 +574,8 @@ async function run(paths: CliPaths, deps: RunDeps, options: RunOptions): Promise
       (record) =>
         returnOf(record, deps.platform) === "back" &&
         !openRecordExpired(record, deps.now()) &&
-        // A session with no turn yet has no conversation to resume.
-        (record.finished || record.turn || recordWorking(record)),
+        // A session that was never used has no conversation to resume.
+        (record.used || recordWorking(record)),
     )
     .sort((a, b) => b.at - a.at);
   const waiting = back.filter((record) => openProcessGone(record, facts));

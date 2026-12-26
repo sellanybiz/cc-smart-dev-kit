@@ -5,8 +5,11 @@
  *
  * It uses a real Herdr core, the kit's built `herdr start` and its built `herdr-resume` hook. Only
  * `claude` is a stand-in (`claude.ts`): no login, no model. It starts one session a person opened and
- * one the kit started, stops the core and starts it again, twice, and checks each time that the same
- * two sessions came back in the same terminals and folders, with the note that makes a cut turn go on.
+ * one the kit started, in a folder whose name holds characters a command line may act on, and stops
+ * the core and starts it again, twice. Each time it checks that the same two sessions came back in
+ * the same terminals and folders: after the first restart with the note that makes a cut turn go on,
+ * after the second, with that turn still unfinished, without it. For the kit's child it also checks
+ * what arrived on `claude`'s command line.
  *
  * **It touches nothing of the person's.** It runs a private core of its own (`HC_SESSION`), a Claude
  * config folder of its own and a folder in the home folder that it removes, and it stops only that
@@ -19,9 +22,10 @@
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
-import { RESUME_PROMPT_ENV, RESUME_TURN_ENV } from "../../src/herdr/resume";
-import type { StandInStart } from "./claude";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { launchArgv } from "../../src/herdr/launch-argv";
+import { KIT_HERDR_CHILD, RESUME_PROMPT_ENV, RESUME_TURN_ENV } from "../../src/herdr/resume";
+import { type StandInStart, valueAfter } from "./claude";
 
 const CORE = `kitproof${String(process.pid)}`;
 const ROUNDS = 2;
@@ -31,8 +35,10 @@ const [plugin = "", bin = ""] = process.argv.slice(2).map((folder) => resolve(fo
 const localData = process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local");
 const root = mkdtempSync(join(homedir(), ".kit-herdr-proof-"));
 const log = join(root, "starts.log");
-// A space in the path, as in many people's folders.
-const project = join(root, "my app");
+// Spaces, a letter outside ASCII, and characters `cmd` and PowerShell act on: all are in people's folders.
+const project = join(root, "my app & 50% é!");
+/** What the kit's child is told in its brief. */
+const BRIEF_TEXT = "50% done & more; go on";
 
 function proofEnv(): Record<string, string> {
   const inherited = Object.entries(process.env).filter(
@@ -87,6 +93,36 @@ function check(what: string, ok: boolean, seen: unknown): void {
   console.log(`+ ${what}`);
 }
 
+function quiet(one: StandInStart): boolean {
+  return one.hooks.every((hook) => hook.code === 0 && hook.said === "");
+}
+
+/** The permissions `--settings` gives on a command line, as JSON; null with none. */
+function permissionsOf(argv: readonly string[]): string {
+  const settings = JSON.parse(valueAfter("--settings", argv) ?? "{}") as { permissions?: unknown };
+  return JSON.stringify(settings.permissions ?? null);
+}
+
+/** What the kit's child must have been started with, at its first start and at each resume. */
+function checkChild(title: string, one: StandInStart, briefFolder: string): void {
+  const facts = JSON.parse(one.settingsEnv[KIT_HERDR_CHILD] ?? "{}") as Record<string, unknown>;
+  const wanted = { addDir: briefFolder, model: "sonnet", effort: "high", mode: "auto" };
+  const same = Object.entries(wanted).every(([key, value]) => facts[key] === value);
+  check(`${title}: the child's launch facts arrived whole`, same, facts);
+  const rule = launchArgv("win32", { env: null, head: [], readFolder: briefFolder, args: [] });
+  check(
+    `${title}: with the read rule of its brief`,
+    permissionsOf(one.argv) === permissionsOf(rule),
+    one.argv,
+  );
+  const flags = valueAfter("--model", one.argv) === "sonnet";
+  check(
+    `${title}: with its model and mode`,
+    flags && valueAfter("--permission-mode", one.argv) === "auto",
+    one.argv,
+  );
+}
+
 /** The `claude` a new Herdr terminal finds: by the machine's and the user's PATH settings. */
 function claudeOfTerminals(): string | null {
   const ask = ["Machine", "User"]
@@ -108,17 +144,35 @@ async function prove(): Promise<void> {
     );
   }
   run(["git", "init", "--quiet"]);
+  console.log(run(["hc", "--version"]));
   run(["hc", "server", "start"]);
 
   run(["hc", "run", "--bg", "--keep", "--name", "lead", "--cwd", project, "claude", "first"]);
   const kit = [process.execPath, "--no-env-file", join(plugin, "dist", "cli.js"), "herdr", "start"];
   const launch = ["--model", "sonnet", "--effort", "high", "--mode", "auto", "--name", "child"];
-  run([...kit, ...launch, "--independent", "--cwd", project, "--", "50% done & more; go on"]);
+  run([...kit, ...launch, "--independent", "--cwd", project, "--", BRIEF_TEXT]);
 
   const first = await startsAfter(2, 2);
   for (const one of first) {
-    check(`the hook ran quietly in ${one.terminal}`, !/[a-z]+: /.test(one.hook), one.hook);
+    check(`the hook ran quietly in ${one.terminal}`, quiet(one), one.hooks);
+    check(
+      `${one.terminal}: in the project's folder`,
+      basename(one.cwd) === basename(project),
+      one.cwd,
+    );
   }
+  const child = first.find((one) => one.settingsEnv[KIT_HERDR_CHILD] !== undefined);
+  if (child === undefined)
+    throw new Error(`no start was the kit's child: ${JSON.stringify(first)}`);
+  const prompt = child.argv.at(-1) ?? "";
+  const brief = /Read your brief at (.+?) and do it\./.exec(prompt)?.[1] ?? "";
+  const text = existsSync(brief) ? readFileSync(brief, "utf8") : "";
+  check(
+    "the child's prompt names a brief that holds what it was told",
+    text.includes(BRIEF_TEXT),
+    prompt,
+  );
+  checkChild("the first start", child, dirname(brief));
 
   for (let round = 1; round <= ROUNDS; round += 1) {
     run(["hc", "server", "stop"]);
@@ -128,10 +182,19 @@ async function prove(): Promise<void> {
       const now = back.find((one) => one.terminal === was.terminal);
       const title = `restart ${String(round)}, ${was.terminal}`;
       check(`${title}: the same session came back`, now?.sessionId === was.sessionId, back);
-      check(`${title}: in its own folder`, now?.cwd === was.cwd, now?.cwd);
-      const sent = now?.settingsEnv ?? {};
-      const goesOn = sent[RESUME_TURN_ENV] === "1" && Boolean(sent[RESUME_PROMPT_ENV]);
-      check(`${title}: with the note that makes a cut turn go on`, goesOn, sent);
+      if (now === undefined) continue;
+      check(`${title}: in its own folder`, now.cwd === was.cwd, now.cwd);
+      check(`${title}: with a quiet hook`, quiet(now), now.hooks);
+      const sent = now.settingsEnv;
+      // The stand-in never finishes its turn: it is continued after the first restart only.
+      if (round === 1) {
+        const goesOn = sent[RESUME_TURN_ENV] === "1" && Boolean(sent[RESUME_PROMPT_ENV]);
+        check(`${title}: with the note that makes a cut turn go on`, goesOn, sent);
+      } else {
+        const waits = sent[RESUME_TURN_ENV] === undefined && sent[RESUME_PROMPT_ENV] === undefined;
+        check(`${title}: and waits, its turn continued once already`, waits, sent);
+      }
+      if (was.terminal === child.terminal) checkChild(title, now, dirname(brief));
     }
   }
 }

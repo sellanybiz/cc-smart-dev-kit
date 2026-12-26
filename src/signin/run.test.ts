@@ -78,10 +78,10 @@ function world() {
       model: null,
       finished: true,
       turn: false,
+      used: true,
       agents: [],
       tasks: 0,
       baseUrl: null,
-      configDir: paths.claudeConfigDir,
       end: null,
       ...over,
     };
@@ -296,7 +296,7 @@ describe("the sessions signin opens", () => {
     await w.open({ end: { at: NOW - HOUR, reason: "prompt_input_exit", shutdown: false } });
     await w.open({ sessionId: OTHER, pid: 999 });
     w.alive.add(999);
-    await w.open({ sessionId: THIRD, finished: false, turn: false });
+    await w.open({ sessionId: THIRD, finished: false, turn: false, used: false });
     await w.open({ sessionId: "dddddddd-1111-2222-3333-444444444444", at: NOW - 30 * 24 * HOUR });
     const damaged = openRecordPath(w.paths.stateDir, "eeeeeeee-1111-2222-3333-444444444444") ?? "";
     writeFileSync(damaged, "not json");

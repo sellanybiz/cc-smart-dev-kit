@@ -1217,6 +1217,72 @@ describe("the model of a lead cut in its first turn", () => {
   });
 });
 
+describe("a turn cut off goes on once (Windows, where the sign-in task starts the core)", () => {
+  /** The command of a session that comes back and waits: no `--settings`, so no continue variables. */
+  const IDLE = ["claude", "--resume", SESSION];
+  async function started() {
+    const w = world({ platform: "win32" });
+    await w.run("SessionStart", { source: "startup" });
+    return { w, startup: w.sent[0]?.bytes };
+  }
+  const restart = (w: World) => w.run("SessionStart", { source: "resume" });
+
+  test("after two resumes with no Stop between them the command carries no continue variables", async () => {
+    const { w, startup } = await started();
+    await w.run("UserPromptSubmit");
+    await restart(w);
+    expect(w.sent.at(-1)?.bytes).toBe(report(IDLE, w.repo));
+    await restart(w);
+    expect(w.sent.at(-1)?.bytes).toBe(report(IDLE, w.repo));
+    expect(w.record()).toMatchObject({ continued: true, reported: "idle" });
+    // A turn that finishes is the session's own again: the command goes back to the normal one.
+    await w.run("Stop");
+    expect(w.sent.at(-1)?.bytes).toBe(startup);
+    expect(w.record()?.continued).toBeUndefined();
+  });
+
+  test("background work that was running at a restart sends no background note a second time", async () => {
+    const { w } = await started();
+    await w.run("SubagentStart", { agent_id: "a1" });
+    await restart(w);
+    expect(w.sent.at(-1)?.bytes).toBe(report(IDLE, w.repo));
+  });
+
+  test("a compaction in the middle of the turn keeps it running", async () => {
+    const { w } = await started();
+    await w.run("UserPromptSubmit");
+    await w.run("SessionStart", { source: "compact" });
+    await restart(w);
+    expect(w.sent.at(-1)?.bytes).toBe(report(IDLE, w.repo));
+  });
+
+  test("a session that was idle keeps the turn note: nothing was continued", async () => {
+    const { w, startup } = await started();
+    await w.run("UserPromptSubmit");
+    await w.run("Stop");
+    await restart(w);
+    expect(w.sent.at(-1)?.bytes).toBe(startup);
+  });
+
+  test("a teammate's Stop does not clear the mark", async () => {
+    const { w } = await started();
+    await w.run("UserPromptSubmit");
+    await restart(w);
+    await w.run("Stop", { agent_id: "a1" });
+    expect(w.record()?.continued).toBe(true);
+  });
+
+  test("Linux keeps the command it always had, and records no turn", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    await w.run("UserPromptSubmit");
+    await restart(w);
+    expect(w.sent.at(-1)?.bytes).toBe(report(RESUME_ARGV, w.repo));
+    expect(w.record()).not.toHaveProperty("turn");
+    expect(w.record()).not.toHaveProperty("continued");
+  });
+});
+
 describe("a report that did not reach hc", () => {
   test("is sent again at the next event, while the agents still run", async () => {
     const w = world();

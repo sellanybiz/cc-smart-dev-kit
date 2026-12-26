@@ -201,6 +201,8 @@ export function modelToken(value: string | null | undefined): string | null {
 export interface ResumeCommand {
   /** Background agents or tasks were running: the session takes one turn on `BACKGROUND_NOTE`. */
   background: boolean;
+  /** The session comes back and waits, with no continued turn and no note (`ResumeRecord.continued`). */
+  idle?: boolean;
   mode: string | null;
   /**
    * The model a lead's command names, or null to leave it to Claude Code. A resume restores the
@@ -216,9 +218,10 @@ export interface ResumeCommand {
  * what it was started with (`childClaudeFlags`). Without background work a session cut off
  * mid-turn continues with `RESUME_NOTE` and an idle one comes back idle; with it the session takes
  * one turn on `BACKGROUND_NOTE`, since a finished turn with work running would not continue by
- * itself. The session's permission mode comes back with it (`restorableMode`): a resume does not
- * always restore the mode it ended in. A lead cut before its first turn finished also names its
- * model (`ResumeCommand.model`): a resume restores the model only after a finished turn.
+ * itself. An `idle` command does neither. The session's permission mode comes back with it
+ * (`restorableMode`): a resume does not always restore the mode it ended in. A lead cut before its
+ * first turn finished also names its model (`ResumeCommand.model`): a resume restores the model
+ * only after a finished turn.
  * A lead's start that continues the plan's conversation gives `restart` instead: this call's
  * permission mode, and its own first message (the lead's current brief) in place of both notes.
  */
@@ -229,7 +232,7 @@ export function resumeArgv(
   command: ResumeCommand,
   restart?: { permissionMode: string; prompt: string },
 ): string[] {
-  const noted = !command.background && restart === undefined;
+  const noted = !command.idle && !command.background && restart === undefined;
   const mode = restorableMode(command.mode);
   const kit = child === null ? null : childClaudeFlags(child);
   const model = command.model === null ? [] : ["--model", command.model];
@@ -298,6 +301,15 @@ export interface ResumeRecord {
    * so until then the command carries `model`.
    */
   finished: boolean;
+  /** A turn of the session runs (Windows only): a prompt started it, no Stop ended it. */
+  turn?: boolean;
+  /**
+   * The session was started again while a turn or background work was running, and no Stop has
+   * come since (Windows only). The command then carries no continue variables and no background
+   * note: a turn that was continued once and never finished is not continued again, so one that
+   * freezes or kills the PC cannot do it at every sign-in.
+   */
+  continued?: boolean;
   /**
    * The command hc was last told for this session, or null when nothing was sent or the last send
    * failed. The next event sends again whenever the command it wants differs, so a lost report
@@ -316,34 +328,39 @@ export function recordWorking(record: Pick<ResumeRecord, "agents" | "tasks">): b
  * never names one; a lead's does until its first turn has finished.
  */
 export function resumeCommandOf(
-  state: Pick<ResumeRecord, "agents" | "tasks" | "mode" | "model" | "finished" | "child">,
+  state: Pick<
+    ResumeRecord,
+    "agents" | "tasks" | "mode" | "model" | "finished" | "child" | "continued"
+  >,
 ): ResumeCommand {
+  const idle = state.continued === true;
   return {
-    background: recordWorking(state),
+    ...(idle ? { idle } : {}),
+    background: !idle && recordWorking(state),
     mode: state.mode ?? state.child?.mode ?? null,
     model: state.child !== null || state.finished ? null : state.model,
   };
 }
 
-type ReportedKind = "plain" | "background";
+type ReportedKind = "plain" | "background" | "idle";
 type ReportedWithMode = ReportedKind | `${ReportedKind}:${RestorableMode}`;
 
 /**
- * The command hc was told: `plain` (no background work) or `background`, then `:<mode>` when the
- * command passes a permission mode, then `+model` when it passes the model. Written by
+ * The command hc was told: `plain` (no background work), `background` or `idle`, then `:<mode>`
+ * when the command passes a permission mode, then `+model` when it passes the model. Written by
  * `reportedCommand` only: a change in any part is a new report.
  */
 export type ReportedCommand = ReportedWithMode | `${ReportedWithMode}+model`;
 
 export function reportedCommand(command: ResumeCommand): ReportedCommand {
-  const kind = command.background ? "background" : "plain";
+  const kind = command.idle ? "idle" : command.background ? "background" : "plain";
   const mode = restorableMode(command.mode);
   const named = mode === null ? kind : (`${kind}:${mode}` as const);
   return command.model === null ? named : `${named}+model`;
 }
 
 const REPORTED_COMMAND = new RegExp(
-  `^(plain|background)(:(${RESTORABLE_MODES.join("|")}))?(\\+model)?$`,
+  `^(plain|background|idle)(:(${RESTORABLE_MODES.join("|")}))?(\\+model)?$`,
 );
 
 function isReportedCommand(value: unknown): value is ReportedCommand {
@@ -396,12 +413,13 @@ function resumeRecordOf(text: string): ResumeRecord | null {
   // A command this build does not know (a record a newer build wrote) reads as nothing reported:
   // the next event sends the right one, and the rest of the record stays.
   const reported = isReportedCommand(fields.reported) ? fields.reported : null;
-  // A record a build before `tasks`, `mode`, `model` and `finished` wrote has none of them: no
-  // tasks, no mode seen, and no model to pass (a finished turn makes it not matter).
+  // A record an older build wrote has none of `tasks`, `mode`, `model` and `finished`: no tasks,
+  // no mode seen, and no model to pass (a finished turn makes it not matter).
   const tasks = fields.tasks ?? 0;
   const mode = fields.mode ?? null;
   const model = fields.model ?? null;
   const finished = fields.finished ?? true;
+  const { turn = false, continued = false } = fields;
   const launch = child === null ? null : childLaunchOf(child);
   if (
     sessionId === null ||
@@ -418,7 +436,9 @@ function resumeRecordOf(text: string): ResumeRecord | null {
     typeof tasks !== "number" ||
     (mode !== null && typeof mode !== "string") ||
     (model !== null && typeof model !== "string") ||
-    typeof finished !== "boolean"
+    typeof finished !== "boolean" ||
+    typeof turn !== "boolean" ||
+    typeof continued !== "boolean"
   )
     return null;
   return {
@@ -436,6 +456,8 @@ function resumeRecordOf(text: string): ResumeRecord | null {
     mode,
     model: modelToken(model),
     finished,
+    ...(turn ? { turn } : {}),
+    ...(continued ? { continued } : {}),
     reported,
   };
 }

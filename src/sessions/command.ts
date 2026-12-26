@@ -886,14 +886,12 @@ export async function runSessions(
   const toOpen = plain.filter((session) => !reopening(session.id).blocked);
   const blocked = plain.length - toOpen.length;
   const toResume = stoppedToOpen.filter((session) => herdr.linked.has(session.id));
-  // A session that had a turn and was open, with no conversation to resume: said, never dropped
-  // in silence.
+  // A session that was used and open, with no conversation to resume: said, never dropped in
+  // silence.
   const listedIds = new Set(sessions.map((session) => session.id));
   const unfound = owed.filter(
     (record) =>
-      !listedIds.has(record.sessionId) &&
-      running?.has(record.sessionId) === false &&
-      (record.finished || record.turn),
+      !listedIds.has(record.sessionId) && running?.has(record.sessionId) === false && record.used,
   );
   const stopped = new Set(
     running === null

@@ -26,8 +26,8 @@ export interface OpenEnd {
   reason: string;
   /**
    * Whether Windows was shutting down or signing out. Null when nothing answered: a system with
-   * no such question, a Windows end that was cut off before the answer, or a `gone` end that no
-   * later sweep has confirmed.
+   * no such question, a Windows end that was cut off before the answer, or a `gone` end. A later
+   * sweep that finds the PC still on answers false (on Linux and macOS for a `gone` end only).
    */
   shutdown: boolean | null;
 }
@@ -55,12 +55,15 @@ export interface OpenRecord {
   finished: boolean;
   /** A turn of the session runs: a prompt started it and no Stop has ended it. */
   turn: boolean;
+  /**
+   * The session was used: it had a prompt, or it is a resumed conversation. Kept after that. One
+   * that was never used has no conversation to bring back.
+   */
+  used: boolean;
   agents: string[];
   tasks: number;
   /** `ANTHROPIC_BASE_URL` as the session had it (`keptBaseUrl`): what tells its launch route. */
   baseUrl: string | null;
-  /** The session's Claude config folder. */
-  configDir: string;
   /** Null while the session is open, and after an end nothing saw. */
   end: OpenEnd | null;
 }
@@ -130,7 +133,9 @@ function openRecordOf(text: string): OpenRecord | null {
   if (typeof parsed !== "object" || parsed === null) return null;
   const fields = parsed as Record<string, unknown>;
   const { sessionId, pid, procStart, at, cwd, mainCheckout, name, mode, model } = fields;
-  const { finished, turn, agents, tasks, baseUrl, configDir } = fields;
+  const { finished, turn, agents, tasks, baseUrl } = fields;
+  // A record an older build wrote has no `used`: a finished or a running turn says it was.
+  const used = fields.used ?? (finished === true || turn === true);
   const end = fields.end === null ? null : openEndOf(fields.end);
   if (
     typeof sessionId !== "string" ||
@@ -145,11 +150,11 @@ function openRecordOf(text: string): OpenRecord | null {
     !isText(model) ||
     typeof finished !== "boolean" ||
     typeof turn !== "boolean" ||
+    typeof used !== "boolean" ||
     !Array.isArray(agents) ||
     !agents.every((one) => typeof one === "string") ||
     typeof tasks !== "number" ||
     !isText(baseUrl) ||
-    typeof configDir !== "string" ||
     (fields.end !== null && end === null)
   )
     return null;
@@ -165,10 +170,10 @@ function openRecordOf(text: string): OpenRecord | null {
     model,
     finished,
     turn,
+    used,
     agents,
     tasks,
     baseUrl,
-    configDir,
     end,
   };
 }
@@ -280,8 +285,8 @@ export function returnOf(
 ): "back" | "closed" | "guess" {
   if (record.end === null || record.end.shutdown === true) return "back";
   if (record.end.shutdown === false) return "closed";
-  // No answer yet: on Windows a shutdown may have cut the question off, or a `gone` end is not
-  // confirmed, so the session comes back. Elsewhere nothing asks, and the files decide.
+  // No answer yet: on Windows a shutdown may have cut the question off, and no later sweep has
+  // found the PC still on, so the session comes back. Elsewhere nothing asks, and the files decide.
   return platform === "win32" ? "back" : "guess";
 }
 
@@ -338,8 +343,9 @@ function sweepChanges(records: readonly OpenRecord[], facts: SweepFacts): SweepC
       const seen = { at: facts.now, reason: "gone", shutdown: null };
       return [{ sessionId, next: { ...record, end: seen } }];
     }
-    if (end.reason !== "gone" || end.shutdown !== null || facts.now - end.at < GONE_CONFIRM_MS)
-      return [];
+    // Only Windows asks at a SessionEnd, so only there is its missing answer one that was cut off.
+    const unanswered = facts.platform === "win32" || end.reason === "gone";
+    if (!unanswered || end.shutdown !== null || facts.now - end.at < GONE_CONFIRM_MS) return [];
     return [{ sessionId, next: { ...record, end: { ...end, shutdown: false } } }];
   });
 }
@@ -347,8 +353,9 @@ function sweepChanges(records: readonly OpenRecord[], facts: SweepFacts): SweepC
 /**
  * Gives an end to each record whose process died while the PC stayed on (a closed window, a
  * kill: the person's to reopen, not a restart's), in two sightings: the first marks it `gone`,
- * with no answer about a shutdown, and one `GONE_CONFIRM_MS` later closes it. Drops the expired
- * ones. Takes the lock only when there is something to change.
+ * with no answer about a shutdown, and one `GONE_CONFIRM_MS` later closes it. On Windows the same
+ * second sighting closes a SessionEnd's end whose shutdown answer never came (the hook was cut
+ * off). Drops the expired ones. Takes the lock only when there is something to change.
  */
 export async function sweepOpenRecords(
   stateDir: string,
