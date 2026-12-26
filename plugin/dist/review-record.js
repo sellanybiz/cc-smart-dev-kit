@@ -564,8 +564,8 @@ function renameOver(from, to, facts, beforeRename) {
   const rename = facts.rename ?? renameSync;
   const waits = facts.retry === false ? [] : renameWaits(facts.platform);
   for (const wait of waits) {
-    beforeRename?.();
     try {
+      beforeRename?.();
       rename(from, to);
       return;
     } catch (error) {
@@ -1041,7 +1041,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "0b74b3f90ae81ddc5d90d6eb9c10ac09feb398782701e28f322c546f6f8cee67";
+var PARSER_FINGERPRINT = "84214ad51679afbf4ed64d693c0d772080836564c1ea9c22b71986a511687e5f";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;

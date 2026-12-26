@@ -554,20 +554,35 @@ async function openPlainSessions(
       opened += 1;
       continue;
     }
-    const words = claudeWords(paths, current, continueIt, one.route.set);
-    const tab = tabArgv(claude, words, one.folder, terminal);
-    if ("why" in tab) {
-      leave(tab.why);
-      continue;
-    }
     // Both marks before the window: the PC may go down as the turn starts, and `sessions --open`
-    // may check while the window opens.
-    if (continueIt) await markContinued(paths.stateDir, id, true);
-    markOpened(paths.stateDir, id, deps.now());
-    const problem = deps.start(tab.argv, { cwd: one.folder, env, ownWindow: tab.ownWindow });
+    // may check at any moment. So the marker comes first: the other mark waits for a lock.
+    const undo: (() => Promise<void> | void)[] = [];
+    let problem: string | null;
+    try {
+      const words = claudeWords(paths, current, continueIt, one.route.set);
+      const tab = tabArgv(claude, words, one.folder, terminal);
+      if ("why" in tab) {
+        leave(tab.why);
+        continue;
+      }
+      undo.push(() => unmarkOpened(paths.stateDir, id));
+      markOpened(paths.stateDir, id, deps.now());
+      if (continueIt) {
+        await markContinued(paths.stateDir, id, true);
+        undo.push(() => markContinued(paths.stateDir, id, false));
+      }
+      problem = deps.start(tab.argv, { cwd: one.folder, env, ownWindow: tab.ownWindow });
+    } catch (error) {
+      problem = messageOf(error);
+    }
     if (problem !== null) {
-      unmarkOpened(paths.stateDir, id);
-      if (continueIt) await markContinued(paths.stateDir, id, false);
+      for (const takeBack of undo) {
+        try {
+          await takeBack();
+        } catch (error) {
+          problem += `; a mark stays: ${messageOf(error)}`;
+        }
+      }
       say({ mark: "warn", text: `Could not open ${name}: ${problem}` });
       started = false;
       continue;

@@ -177,8 +177,9 @@ function renameOver(from: string, to: string, facts: RenameFacts, beforeRename?:
   const rename = facts.rename ?? renameSync;
   const waits = facts.retry === false ? [] : renameWaits(facts.platform);
   for (const wait of waits) {
-    beforeRename?.();
     try {
+      // Inside: a target held so that it cannot be read either is tried again too.
+      beforeRename?.();
       rename(from, to);
       return;
     } catch (error) {

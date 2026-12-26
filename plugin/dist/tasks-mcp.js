@@ -22132,8 +22132,8 @@ function renameOver(from, to, facts, beforeRename) {
   const rename = facts.rename ?? renameSync;
   const waits = facts.retry === false ? [] : renameWaits(facts.platform);
   for (const wait of waits) {
-    beforeRename?.();
     try {
+      beforeRename?.();
       rename(from, to);
       return;
     } catch (error) {

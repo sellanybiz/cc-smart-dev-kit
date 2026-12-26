@@ -65,6 +65,18 @@ describe("atomicWrite's rename on Windows", () => {
     },
   );
 
+  test("a compare that cannot read the held file is tried again", () => {
+    const { file } = folder();
+    let compares = 0;
+    const compare = () => {
+      compares += 1;
+      if (compares === 1) throw Object.assign(new Error("EBUSY: read"), { code: "EBUSY" });
+    };
+    atomicWrite(file, "new", 0o600, compare, { platform: "win32" });
+    expect(readFileSync(file, "utf8")).toBe("new");
+    expect(compares).toBe(2);
+  });
+
   // The program that makes Windows refuse the rename holds the target, so it may write it.
   test("a change made while the rename waits is seen, and nothing is renamed over it", () => {
     const { dir, file } = folder();

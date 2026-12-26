@@ -304,8 +304,8 @@ export interface ResumeRecord {
   /** A turn of the session runs (Windows only): a prompt started it, no Stop ended it. */
   turn?: boolean;
   /**
-   * The session was started again while a turn or background work was running, and no Stop has
-   * come since (Windows only). The command then carries no continue variables and no background
+   * The session was started again while a turn or background work was running, and since then no
+   * Stop has come and the person has typed no prompt (Windows only). The command then carries no continue variables and no background
    * note: a turn that was continued once and never finished is not continued again, so one that
    * freezes or kills the PC cannot do it at every sign-in.
    */

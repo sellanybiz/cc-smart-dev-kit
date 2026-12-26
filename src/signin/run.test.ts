@@ -518,6 +518,45 @@ describe("the sessions signin opens", () => {
     expect(seen).toEqual([true, true]);
   });
 
+  test("is marked as opened while it still waits for the records' lock", async () => {
+    const w = world();
+    await w.open({ turn: true });
+    let release = () => {};
+    const held = withOpenRecords(
+      w.paths.stateDir,
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const running = w.run();
+    const until = Date.now() + 2_000;
+    while (!openedRecently(w.paths.stateDir, ID, NOW) && Date.now() < until) await Bun.sleep(20);
+    const seen = [openedRecently(w.paths.stateDir, ID, NOW), w.marked(), w.started.length];
+    release();
+    await Promise.all([held, running]);
+    expect(seen).toEqual([true, false, 0]);
+    expect(w.started).toHaveLength(1);
+  });
+
+  test("an error on one session is said, takes its marks back, and stops none of the others", async () => {
+    const w = world();
+    await w.open({ turn: true, at: NOW - HOUR });
+    await w.open({ sessionId: OTHER, name: "second", at: NOW - 2 * HOUR });
+    await w.open({ sessionId: THIRD, name: "third", at: NOW - 3 * HOUR });
+    const start = w.deps.start;
+    w.deps.start = (argv, options) => {
+      if (argv.includes(ID)) throw new Error("the disk is full");
+      return start(argv, options);
+    };
+    const { ok, text } = await w.run();
+    expect(ok).toBe(false);
+    expect(text).toContain(`Could not open kit work (${w.project}): the disk is full`);
+    expect(w.marked()).toBe(false);
+    expect(openedRecently(w.paths.stateDir, ID, NOW)).toBe(false);
+    expect(w.started).toHaveLength(2);
+  });
+
   const reply = (stop: string, ...content: object[]) => ({
     type: "assistant",
     message: { stop_reason: stop, content },

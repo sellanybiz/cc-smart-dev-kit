@@ -1372,12 +1372,16 @@ async function resumeChild(
   me: Identity,
 ): Promise<number> {
   if (target.includes("/")) return refuseRemoteResume(ctx, target);
-  let listed: Terminal | null = null;
-  try {
-    listed = hcGet(r, target);
-  } catch (error) {
-    if (!terminalEnded(error)) throw error;
-  }
+  /** The terminal as hc lists it now, or null when it ended. */
+  const look = (name: string): Terminal | null => {
+    try {
+      return hcGet(r, name);
+    } catch (error) {
+      if (!terminalEnded(error)) throw error;
+      return null;
+    }
+  };
+  let listed = look(target);
   const socket = ctx.env.HC_TERMINAL_SOCKET;
   // `target` may be a name. While hc lists the terminal it resolves the name; once it does not,
   // only the records know it, and they are kept under the terminal's address.
@@ -1404,7 +1408,7 @@ async function resumeChild(
   // A look later, a recovery that read as a shell runs Claude.
   if (maybeRecovering(listed)) {
     await ctx.sleep(RECOVERY_LOOK_MS);
-    listed = hcGet(r, address);
+    listed = look(address);
   }
   const life = paneLife(listed);
   if (life === "claude")

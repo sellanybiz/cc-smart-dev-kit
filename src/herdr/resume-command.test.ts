@@ -803,6 +803,17 @@ test("resume looks again at a pane on Herdr's recovery line, and leaves it once 
   for (const verb of ["run", "kill", "rm"]) expect(w.ran(verb)).toHaveLength(0);
 });
 
+test("resume starts from the record when the pane ends before the second look", async () => {
+  const w = world();
+  await gone(w);
+  w.rows.t2 = recovering();
+  w.ctx.sleep = async () => {
+    delete w.rows.t2;
+  };
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
+  expect(w.ran("run")).toHaveLength(1);
+});
+
 test("resume clears a pane that is still on the recovery line after the second look", async () => {
   const w = world();
   await gone(w);

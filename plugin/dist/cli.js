@@ -565,8 +565,8 @@ function renameOver(from, to, facts, beforeRename) {
   const rename = facts.rename ?? renameSync;
   const waits = facts.retry === false ? [] : renameWaits(facts.platform);
   for (const wait of waits) {
-    beforeRename?.();
     try {
+      beforeRename?.();
       rename(from, to);
       return;
     } catch (error) {
@@ -23242,7 +23242,7 @@ function checkedCacheProblem(paths, exists = existsSync23) {
     return `cannot be written${code === undefined ? "" : ` (${code})`}`;
   }
 }
-var PARSER_FINGERPRINT = "0b74b3f90ae81ddc5d90d6eb9c10ac09feb398782701e28f322c546f6f8cee67", CHECKED_DIR = "checked", CHECKED_CACHE_LIMIT = 64, CHECKED_FILE_MAX_BYTES, CHECKED_TEMP_MAX_AGE_MS = 60000, ENTRY_FORMAT = 1, TEMP_NAME, PARSE;
+var PARSER_FINGERPRINT = "84214ad51679afbf4ed64d693c0d772080836564c1ea9c22b71986a511687e5f", CHECKED_DIR = "checked", CHECKED_CACHE_LIMIT = 64, CHECKED_FILE_MAX_BYTES, CHECKED_TEMP_MAX_AGE_MS = 60000, ENTRY_FORMAT = 1, TEMP_NAME, PARSE;
 var init_checked_config = __esm(() => {
   init_build_info();
   init_locate();
@@ -62314,13 +62314,16 @@ function taskOpsOf(ctx) {
 async function resumeChild(target, ctx, r, me) {
   if (target.includes("/"))
     return refuseRemoteResume(ctx, target);
-  let listed = null;
-  try {
-    listed = hcGet(r, target);
-  } catch (error) {
-    if (!terminalEnded(error))
-      throw error;
-  }
+  const look = (name) => {
+    try {
+      return hcGet(r, name);
+    } catch (error) {
+      if (!terminalEnded(error))
+        throw error;
+      return null;
+    }
+  };
+  let listed = look(target);
   const socket = ctx.env.HC_TERMINAL_SOCKET;
   const named = listed === null && socket ? readResumeRecordNamed(ctx.paths.stateDir, socket, target) : null;
   const address = listed?.address ?? named?.address ?? target;
@@ -62334,7 +62337,7 @@ async function resumeChild(target, ctx, r, me) {
     return refuse4(ctx, labels[KIT_LEAD] === undefined && listed === null ? `${address} is not listed, and its record does not say whose child it was.` : NOT_YOUR_CHILD, labels[KIT_LEAD] === undefined && listed === null ? START_AGAIN : undefined);
   if (maybeRecovering(listed)) {
     await ctx.sleep(RECOVERY_LOOK_MS);
-    listed = hcGet(r, address);
+    listed = look(address);
   }
   const life = paneLife(listed);
   if (life === "claude")
@@ -63829,20 +63832,33 @@ async function openPlainSessions(paths, owed, holds, env, deps, { dryRun, say })
       opened += 1;
       continue;
     }
-    const words = claudeWords3(paths, current, continueIt, one.route.set);
-    const tab = tabArgv(claude, words, one.folder, terminal);
-    if ("why" in tab) {
-      leave(tab.why);
-      continue;
+    const undo = [];
+    let problem;
+    try {
+      const words = claudeWords3(paths, current, continueIt, one.route.set);
+      const tab = tabArgv(claude, words, one.folder, terminal);
+      if ("why" in tab) {
+        leave(tab.why);
+        continue;
+      }
+      undo.push(() => unmarkOpened(paths.stateDir, id));
+      markOpened(paths.stateDir, id, deps.now());
+      if (continueIt) {
+        await markContinued(paths.stateDir, id, true);
+        undo.push(() => markContinued(paths.stateDir, id, false));
+      }
+      problem = deps.start(tab.argv, { cwd: one.folder, env, ownWindow: tab.ownWindow });
+    } catch (error) {
+      problem = messageOf(error);
     }
-    if (continueIt)
-      await markContinued(paths.stateDir, id, true);
-    markOpened(paths.stateDir, id, deps.now());
-    const problem = deps.start(tab.argv, { cwd: one.folder, env, ownWindow: tab.ownWindow });
     if (problem !== null) {
-      unmarkOpened(paths.stateDir, id);
-      if (continueIt)
-        await markContinued(paths.stateDir, id, false);
+      for (const takeBack of undo) {
+        try {
+          await takeBack();
+        } catch (error) {
+          problem += `; a mark stays: ${messageOf(error)}`;
+        }
+      }
       say({ mark: "warn", text: `Could not open ${name}: ${problem}` });
       started = false;
       continue;
