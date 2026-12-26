@@ -400,6 +400,15 @@ export function planNewDeploySkill(
         note: `${shown} already exists: not overwritten; --deploy-skill <path> names the deploy skill`,
       };
     }
+    // Windows answers "not found" for a path under a file, where Linux answers ENOTDIR: each
+    // folder on the way is looked at.
+    let folder = root;
+    for (const part of NEW_SKILL_PATH.slice(0, -1)) {
+      folder = join(folder, part);
+      if (statSync(folder, { throwIfNoEntry: false })?.isDirectory() === false) {
+        return { note: `${shown} cannot be created (${shownPath(root, folder)} is not a folder)` };
+      }
+    }
     if (!isInside(realTarget(file), realTarget(root))) {
       return { note: `${shown} would be outside this checkout: not created` };
     }
