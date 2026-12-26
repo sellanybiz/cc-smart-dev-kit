@@ -771,6 +771,7 @@ export function mockData(empty: boolean): MockData {
         previous: { at: "2026-10-14", version: "3.3.9" },
         registryError: null,
         state: "behind",
+        taskOff: null,
         unit: "omniroute.service",
       },
       gatewayKey: empty ? "not-set-up" : "set",

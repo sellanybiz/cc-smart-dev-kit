@@ -686,8 +686,8 @@ const HOLDS_ITS_PORT = new Set(["active", "deactivating"]);
 
 /** What `RouterService.stop` waited for, so `restore` can say it. */
 export type StopResult =
-  /** The router's port closed: it takes no new request. */
-  | { kind: "closed" }
+  /** The router's port closed: it takes no new request. `noTask`: only its router was left. */
+  | { kind: "closed"; noTask?: true }
   /** The port is unknown (an unusable config): nothing was asked. */
   | { kind: "no-port" }
   /** The unit was not running (`state`, from `is-active`): nothing of it to wait for. */

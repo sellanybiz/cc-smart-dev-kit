@@ -296,7 +296,7 @@ function OmnirouteCard({ data }: { data: MachineData }) {
           </dd>
           <dt className="text-muted-foreground">Service</dt>
           {omniroute.unit === null ? (
-            <dd>none</dd>
+            <dd>{omniroute.taskOff === null ? "none" : "switched off"}</dd>
           ) : (
             <dd className="font-mono text-xs">{omniroute.unit}</dd>
           )}
@@ -327,9 +327,10 @@ function OmnirouteCard({ data }: { data: MachineData }) {
         )}
         {omniroute.install !== null && (
           <p className="text-pretty text-muted-foreground">
-            {omniroute.unit === null
-              ? `The kit found no service or task that runs OmniRoute here, so an update installs the new version but cannot restart it or check it: restart OmniRoute the way this machine runs it, then run ${KIT_NAME} omniroute status.`
-              : `The update restarts ${omniroute.unit}. ${OMNIROUTE_RESTART}`}
+            {omniroute.taskOff ??
+              (omniroute.unit === null
+                ? `The kit found no service or task that runs OmniRoute here, so an update installs the new version but cannot restart it or check it: restart OmniRoute the way this machine runs it, then run ${KIT_NAME} omniroute status.`
+                : `The update restarts ${omniroute.unit}. ${OMNIROUTE_RESTART}`)}
           </p>
         )}
         {(canUpdate || omniroute.previous !== null) && (

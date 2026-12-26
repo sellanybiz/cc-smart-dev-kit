@@ -464,11 +464,15 @@ setTimeout(() => process.exit(), 60_000);`,
 
 describe("work done while a task is switched off", () => {
   /** The order of everything the helper does, by name. */
-  function recorded(over: Partial<Parameters<typeof whileTaskIsOff>[2]> = {}) {
+  function recorded(
+    over: Partial<Parameters<typeof whileTaskIsOff>[2]> = {},
+    refused: null | string = null,
+  ) {
     const events: string[] = [];
     const runner = (cmd: string[]) => {
-      events.push(cmd.at(-1)?.split("-ScheduledTask")[0]?.toLowerCase() ?? "");
-      return { exitCode: 0, output: "" };
+      const verb = cmd.at(-1)?.split("-ScheduledTask")[0]?.toLowerCase() ?? "";
+      events.push(verb);
+      return { exitCode: verb === refused ? 1 : 0, output: "" };
     };
     const run = () =>
       whileTaskIsOff(runner, "t", {
@@ -500,8 +504,8 @@ describe("work done while a task is switched off", () => {
       "free",
       "work",
       "enable",
-      "start",
       "note on",
+      "start",
     ]);
   });
 
@@ -511,7 +515,23 @@ describe("work done while a task is switched off", () => {
     expect(events).toEqual(["note off", "disable", "stop", "enable", "note on"]);
     const again = recorded({ free: async () => "it still runs", startAfterFailure: true });
     await again.run();
-    expect(again.events.slice(-3)).toEqual(["enable", "start", "note on"]);
+    expect(again.events.slice(-3)).toEqual(["enable", "note on", "start"]);
+  });
+
+  test("a refused switch-off or start leaves no note; a refused switch-on does", async () => {
+    const off = recorded({}, "disable");
+    await expect(off.run()).rejects.toThrow("switching off the task t");
+    expect(off.events).toEqual(["note off", "disable", "enable", "note on"]);
+    const start = recorded({
+      start: () => {
+        throw new Error("refused");
+      },
+    });
+    await expect(start.run()).rejects.toThrow("refused");
+    expect(start.events.slice(-2)).toEqual(["enable", "note on"]);
+    const on = recorded({}, "enable");
+    await expect(on.run()).rejects.toThrow("switching on the task t");
+    expect(on.events).not.toContain("note on");
   });
 
   test("a work that throws: the task is on again, and the error goes on", async () => {

@@ -58,7 +58,16 @@ await waitFor(
   RUN_MS,
 );
 check("the run opens no window", opened.size === 0, [...opened]);
-check("Windows says the run ended well", task().lastResult === 0, task());
+// Not the task's last result: `conhost` ends with 0 whatever its program did.
+const last = readLastRun(paths.stateDir);
+check(
+  "the run ended well, by its own record",
+  last !== null &&
+    last !== "damaged" &&
+    last.lines.length > 0 &&
+    last.lines.every((line) => line.mark !== "warn"),
+  last,
+);
 console.log(kit(["signin", "status"]));
 
 kit(["signin", "off"]);

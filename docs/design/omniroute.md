@@ -78,14 +78,20 @@ kit is made, and why it needs no window: `docs/windows-gateway.md` § The task.
   processes, wait for the port, install, switch it on, start, check. The task comes back on after a
   failed install too. When a process is left running or the port stays held, nothing is installed.
 - **An update that did not finish is said and finished.** Before the kit switches the task off, it
-  writes a note, `omniroute-task-off`, in its state folder, and removes it once the task is on and
-  started. While the note is there, the task is the kit's to switch on: `update`, `rollback` and
-  `gateway setup` do it, `status` and `doctor` fail with that fix, and `restore` removes the note.
+  writes a note, `omniroute-task-off`, in its state folder (for an install, or for a setup that
+  writes the task again), and removes it once the task is on. The note counts only while the task is
+  off, and as unfinished only while nobody holds setup's lock: until then an update simply runs, and
+  `status` and `doctor` say that. An install that was cut short may be half written, so `update`
+  installs that version again and checks it, also with nothing newer, and `gateway setup` starts
+  nothing and names that command. A cut setup is finished by a setup. `restore` removes the note.
+- **The record `rollback` uses is written just before the package manager runs.** A run that
+  installs nothing, or the same version again, leaves it as it was.
 - **A task the person switched off stays off** (`Settings.Enabled`, `docs/windows-gateway.md`
   § The task). An update then installs, starts nothing, and says "installed; it was not started";
   only `gateway setup` switches it on. Linux with no unit says the same.
 - **`restore` names what it ends.** When the task runs OmniRoute, the question says so, and after
-  it, that OmniRoute was ended and how to start it (`omniroute serve`).
+  it, that OmniRoute was ended and how to start it (`omniroute serve`). A program that could not be
+  ended is named and fails the restore: with the task gone, only the person can end it.
 
 
 

@@ -218,7 +218,7 @@ export function scheduledTaskService(options: {
   /** The account the task runs as (`MACHINE\user`); Windows' own answer when it is null. */
   account: null | string;
   /** A process's start time; a test passes a fake. */
-  startTicks?: (pid: number) => string | null;
+  startTicks?: ((pid: number) => string | null) | undefined;
   /** Where `stop` says what it left running: the terminal in use. */
   say?: (line: string) => void;
 }): RouterService {
@@ -368,20 +368,19 @@ export function scheduledTaskService(options: {
       const { ended, left } =
         router === null ? { ended: [], left: [] } : endTaskProgram(runner, router, ticksOf);
       if (left.length > 0) say(`! ${leftWords(left)}`);
-      if (!before.registered) {
-        if (ended.length === 0 && left.length === 0) {
-          return { kind: "not-running", state: "not registered" };
-        }
-        if (ended.length > 0) {
-          say(`  ${TASK_LABEL} was already gone; the router it left running is ended`);
-        }
+      if (!before.registered && ended.length === 0 && left.length === 0) {
+        return { kind: "not-running", state: "not registered" };
       }
       if (port === null) return { kind: "no-port" };
       if (!wasRunning && ended.length === 0 && left.length === 0) {
         return { kind: "not-running", state: before.state };
       }
       const result = await waitWhileRouterAnswers(port, probe, STOP_WAIT_MS);
-      if (result.state === "free") return { kind: "closed" };
+      if (result.state === "free") {
+        return before.registered || left.length > 0
+          ? { kind: "closed" }
+          : { kind: "closed", noTask: true };
+      }
       if (result.state === "other") return { detail: result.detail, kind: "other" };
       throw new Error(
         `${TASK_LABEL} was removed, but 127.0.0.1:${port} still takes connections after ${STOP_WAIT_MS / 1000} s${heldBy(runner, port)}. Nothing else was restored. Stop what holds that port, then run ${COMMAND} restore again.`,

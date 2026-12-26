@@ -13,14 +13,15 @@
  * types by hand, so an OmniRoute the person starts their own way is told apart and left alone.
  *
  * Before the kit switches the task off, it leaves a note in the state folder, and removes it once
- * the task is on again. A note that stays is an update that did not finish: the task is then the
- * kit's to switch on, not one the person switched off.
+ * the task is on again. A note beside a task that is off, while no command of the kit runs, is one
+ * that did not finish: the task is then the kit's to switch on, not one the person switched off,
+ * and an install that was cut short may be half written, so it is installed again.
  *
  * Task Scheduler and PowerShell are Windows: the callers call these only there.
  */
 
-import { existsSync, realpathSync, rmSync } from "node:fs";
-import { join, win32 } from "node:path";
+import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { isAbsolute, join, win32 } from "node:path";
 import { COMMAND } from "../build-info/names";
 import type { Check } from "../cli/check";
 import type { CliPaths } from "../cli/paths";
@@ -32,7 +33,6 @@ import {
   checkTaskPath,
   comparableLine,
   descendantsOf,
-  enableWindowsTask,
   endProvedProcesses,
   headlessAction,
   headlessProgram,
@@ -57,6 +57,7 @@ import {
   windowsTaskFacts,
 } from "../machine/windows-task";
 import { namesFolder } from "../path-compare";
+import { lockIsHeld } from "../setup/lock";
 import { atomicWrite, writeManagedFile } from "../setup/write";
 import { signinAccount } from "../signin/task";
 import { configuredBackend, findOmniroute, localPort, NAME } from "./install";
@@ -103,21 +104,55 @@ export function omnirouteTaskOffFile(stateDir: string): string {
   return join(stateDir, "omniroute-task-off");
 }
 
-/** What that note says, for `status` and `doctor`. */
-const UNFINISHED = `an update of ${NAME} switched ${OMNIROUTE_TASK_LABEL} off and did not switch it on again`;
+/** What switched the task off: an `install` (update, rollback), or `setup` writing it again. */
+type OffFor = "install" | "setup";
+
+/** What a step that did not finish left, and the command that finishes it. */
+const UNFINISHED: Record<OffFor, { fix: string; text: string }> = {
+  install: {
+    fix: `${COMMAND} omniroute update`,
+    text: `an install of ${NAME} did not finish: it may be half written, and ${OMNIROUTE_TASK_LABEL} is off`,
+  },
+  setup: {
+    fix: OMNIROUTE_TASK_SETUP,
+    text: `a ${OMNIROUTE_TASK_SETUP} did not finish: ${OMNIROUTE_TASK_LABEL} is off`,
+  },
+};
+
+/** What is said while the command that switched the task off still runs. */
+const BUSY = `${OMNIROUTE_TASK_LABEL} is off while an update or a setup of the kit runs`;
 
 /** Writes the note before the task is switched off, and removes it once it is on again. */
-function offNote(ctx: Pick<WindowsOmniroute, "now" | "paths">) {
+function offNote(ctx: Pick<WindowsOmniroute, "now" | "paths">, why: OffFor) {
   const file = omnirouteTaskOffFile(ctx.paths.stateDir);
   return {
     off: () =>
       atomicWrite(
         file,
-        `${COMMAND} switched ${OMNIROUTE_TASK_LABEL} off at ${new Date(ctx.now()).toISOString()} and has not switched it on again.\n`,
+        `${why}: ${COMMAND} switched ${OMNIROUTE_TASK_LABEL} off at ${new Date(ctx.now()).toISOString()} and has not switched it on again.\n`,
         0o600,
       ),
     on: () => rmSync(file, { force: true }),
   };
+}
+
+/** What the kit switched `task` off for and has not switched it on again; null: it did not. */
+function offForNow(task: TaskFacts, stateDir: string): null | OffFor {
+  if (!switchedOff(task)) return null;
+  const file = omnirouteTaskOffFile(stateDir);
+  if (!existsSync(file)) return null;
+  return readFileSync(file, "utf8").startsWith("setup:") ? "setup" : "install";
+}
+
+/** What a person must know of a task that is off, for the portal's page; null: nothing. */
+export function omnirouteTaskOffWords(task: TaskFacts, stateDir: string): null | string {
+  if (!switchedOff(task)) return null;
+  const offFor = offForNow(task, stateDir);
+  if (offFor === null) {
+    return `${OMNIROUTE_TASK_LABEL} is switched off, so an update installs the new version and does not start it. To switch it on: ${OMNIROUTE_TASK_SETUP}`;
+  }
+  if (lockIsHeld(stateDir)) return `${BUSY}.`;
+  return `${UNFINISHED[offFor].text}. Fix: ${UNFINISHED[offFor].fix}`;
 }
 
 /** The program the task runs: the install's own entry file, with Node. */
@@ -183,8 +218,10 @@ export interface WindowsLook {
   serving: ProcessRow[];
   /** Who listens on the backend's port; null with no program there, or no port to ask about. */
   holder: null | string;
-  /** The kit switched the task off and did not switch it on again (`omnirouteTaskOffFile`). */
-  unfinished: boolean;
+  /** What the kit switched the task off for and has not switched it on again; null: it did not. */
+  offFor: null | OffFor;
+  /** That command still runs: it holds setup's lock. */
+  busy: boolean;
 }
 
 export function lookAtOmniroute(
@@ -208,8 +245,9 @@ export function lookAtOmniroute(
   const serving = others.filter(
     (row) => row.pid === holderPid || comparableLine(row.command).split(" ").includes("serve"),
   );
-  const unfinished = task.registered && existsSync(omnirouteTaskOffFile(stateDir));
-  return { holder, others, own, program, serving, task, unfinished };
+  const offFor = offForNow(task, stateDir);
+  const busy = offFor !== null && lockIsHeld(stateDir);
+  return { busy, holder, offFor, others, own, program, serving, task };
 }
 
 /** The task's program, or one it started, runs. */
@@ -221,7 +259,12 @@ const runsNow = (look: WindowsLook): boolean =>
  * because the kit left it so.
  */
 export function taskRestarts(look: WindowsLook): boolean {
-  return look.task.registered && (!switchedOff(look.task) || look.unfinished);
+  return look.task.registered && (!switchedOff(look.task) || look.offFor !== null);
+}
+
+/** An install that was cut short, with nothing running that would finish it. */
+export function installWasCut(look: WindowsLook): boolean {
+  return look.offFor === "install" && !look.busy;
 }
 
 /** The task points at another install, or at a Node that is gone. */
@@ -255,7 +298,7 @@ export function updateRefusal(
   folder: string,
   port: null | number,
 ): null | string {
-  const { task, program, own, others, holder, unfinished } = look;
+  const { task, program, own, others, holder, offFor } = look;
   if (others.length > 0) {
     const what = others
       .map((row) => `${row.name} pid ${row.pid}${runsWhat(row.command, folder)}`)
@@ -266,7 +309,7 @@ export function updateRefusal(
   if (program === null || stale(program, folder)) {
     return `${OMNIROUTE_TASK_LABEL} does not run this install of ${NAME}. Run \`${OMNIROUTE_TASK_SETUP}\` first, so it does.`;
   }
-  if (switchedOff(task) && !unfinished) {
+  if (switchedOff(task) && offFor === null) {
     return own.length === 0
       ? null
       : `${OMNIROUTE_TASK_LABEL} is switched off but its ${NAME} still runs, and an update could not start it again. Run \`${OMNIROUTE_TASK_SETUP}\` to switch it on, or stop it, then run this again.`;
@@ -279,7 +322,7 @@ export function updateRefusal(
 
 /** `omniroute status`'s lines about the task and what runs. */
 export function taskStatusLines(look: WindowsLook, folder: string, port: null | number): string[] {
-  const { task, program, own, serving, holder, unfinished } = look;
+  const { task, program, own, serving, holder, offFor, busy } = look;
   const lines: string[] = [];
   if (!task.registered) {
     lines.push(
@@ -293,12 +336,17 @@ export function taskStatusLines(look: WindowsLook, folder: string, port: null | 
     );
   } else {
     const runs = runsNow(look);
-    if (unfinished) lines.push(`  ✗ ${UNFINISHED}. Fix: ${OMNIROUTE_TASK_SETUP}`);
-    lines.push(
-      switchedOff(task)
-        ? `  ${OMNIROUTE_TASK_LABEL}: switched off, so it does not start at sign-in (\`${OMNIROUTE_TASK_SETUP}\` switches it on)${runs ? "; its program still runs" : ""}`
-        : `  ${OMNIROUTE_TASK_LABEL}: ${runs ? "running" : "not running"}`,
-    );
+    if (busy) {
+      lines.push(`  ${BUSY}`);
+    } else if (offFor !== null) {
+      lines.push(`  ✗ ${UNFINISHED[offFor].text}. Fix: ${UNFINISHED[offFor].fix}`);
+    } else {
+      lines.push(
+        switchedOff(task)
+          ? `  ${OMNIROUTE_TASK_LABEL}: switched off, so it does not start at sign-in (\`${OMNIROUTE_TASK_SETUP}\` switches it on)${runs ? "; its program still runs" : ""}`
+          : `  ${OMNIROUTE_TASK_LABEL}: ${runs ? "running" : "not running"}`,
+      );
+    }
     if (stale(program, folder)) {
       lines.push(
         `  ! the task runs another install of ${NAME}, or a Node that is gone: \`${OMNIROUTE_TASK_SETUP}\` writes it again`,
@@ -371,9 +419,7 @@ export async function restartAround(
 ): Promise<{ failure: null | string; started: boolean }> {
   const task = windowsTaskFacts(ctx.runner, OMNIROUTE_TASK_NAME);
   const program = kitProgram(task);
-  const note = offNote(ctx);
-  const unfinished = existsSync(omnirouteTaskOffFile(ctx.paths.stateDir));
-  if (program === null || (switchedOff(task) && !unfinished)) {
+  if (program === null || (switchedOff(task) && offForNow(task, ctx.paths.stateDir) === null)) {
     const failure = await work();
     ctx.say(
       task.registered
@@ -388,7 +434,7 @@ export async function restartAround(
       const why = await freeOmniroute(ctx, program, port);
       return why === null ? null : `${why}, so nothing was installed`;
     },
-    note,
+    note: offNote(ctx, "install"),
     start: () => {
       ctx.say(`  starting ${OMNIROUTE_TASK_LABEL}`);
       startWindowsTask(ctx.runner, OMNIROUTE_TASK_NAME);
@@ -402,27 +448,17 @@ export async function restartAround(
 }
 
 /**
- * Switches on and starts a task the kit left switched off, when there is nothing to install.
- * True: there was such a task.
- */
-export function finishUnfinishedUpdate(
-  ctx: Pick<WindowsOmniroute, "now" | "paths" | "runner" | "say">,
-): boolean {
-  if (!existsSync(omnirouteTaskOffFile(ctx.paths.stateDir))) return false;
-  const task = windowsTaskFacts(ctx.runner, OMNIROUTE_TASK_NAME);
-  if (kitProgram(task) === null) return false;
-  if (switchedOff(task)) enableWindowsTask(ctx.runner, OMNIROUTE_TASK_NAME);
-  startWindowsTask(ctx.runner, OMNIROUTE_TASK_NAME);
-  offNote(ctx).on();
-  ctx.say(`  ${UNFINISHED}: it is on and started again`);
-  return true;
-}
-
-/**
  * What `setUpOmnirouteTask` did. `left-alone`: OmniRoute, or another program on its port,
- * already runs another way, so nothing was made or changed.
+ * already runs another way, so nothing was made or changed. `cut-install`: only an update can
+ * finish the install, so the task stays off.
  */
-export type TaskSetup = "left-alone" | "no-install" | "no-node" | "unchanged" | "written";
+export type TaskSetup =
+  | "cut-install"
+  | "left-alone"
+  | "no-install"
+  | "no-node"
+  | "unchanged"
+  | "written";
 
 /** The backend's port on this machine; null when the gateway has no OmniRoute here. */
 function omniroutePort(paths: CliPaths): null | number {
@@ -445,6 +481,7 @@ function writeDefinition(paths: CliPaths, text: string, dryRun: boolean) {
 type TaskPlan =
   | { kind: "no-install" }
   | { kind: "no-node" }
+  | { kind: "cut-install" }
   | { kind: "left-alone"; where: string }
   | { kind: "unchanged"; idle: boolean }
   | { kind: "write"; look: WindowsLook; text: string };
@@ -456,8 +493,11 @@ type TaskPlan =
  */
 function realNode(runner: Runner, found: string): null | string {
   const result = runner([realpathSync(found), "-p", "process.execPath"]);
-  const said = result.output.trim().split(/\r?\n/).at(-1)?.trim() ?? "";
-  return result.exitCode === 0 && existsSync(said) ? realpathSync(said) : null;
+  if (result.exitCode !== 0) return null;
+  // Node may print a warning around its answer (`NODE_OPTIONS`): the answer is the path.
+  const said = result.output.split(/\r?\n/).map((line) => line.trim());
+  const path = said.find((line) => isAbsolute(line) && existsSync(line));
+  return path === undefined ? null : realpathSync(path);
 }
 
 /** Reads only: nothing is written, started or said. `port`: OmniRoute's, when known. */
@@ -479,6 +519,10 @@ function planTask(
   if (look.serving.length > 0) return { kind: "left-alone", where: processList(look.serving) };
   if (look.own.length === 0 && look.holder !== null) {
     return { kind: "left-alone", where: `127.0.0.1:${port}, held by ${look.holder}` };
+  }
+  // Started now, it would run half-written files. A task of another install is written again.
+  if (look.offFor === "install" && look.program !== null && !stale(look.program, install.folder)) {
+    return { kind: "cut-install" };
   }
   const { account, home, systemRoot } = signinAccount(
     ctx.paths,
@@ -546,6 +590,7 @@ export function askForOmnirouteTask(
  */
 export async function setUpOmnirouteTask(ctx: WindowsOmniroute): Promise<TaskSetup> {
   const plan = planTask(ctx, omniroutePort(ctx.paths));
+  const note = offNote(ctx, "setup");
   switch (plan.kind) {
     case "no-install":
       return plan.kind;
@@ -553,6 +598,9 @@ export async function setUpOmnirouteTask(ctx: WindowsOmniroute): Promise<TaskSet
       ctx.say(
         `! ${NAME} is installed, but no Node.js on PATH answers: no task was made to start it`,
       );
+      return plan.kind;
+    case "cut-install":
+      ctx.say(`! ${UNFINISHED.install.text}. Fix: ${UNFINISHED.install.fix}`);
       return plan.kind;
     case "left-alone":
       ctx.say(
@@ -564,7 +612,7 @@ export async function setUpOmnirouteTask(ctx: WindowsOmniroute): Promise<TaskSet
         startWindowsTask(ctx.runner, OMNIROUTE_TASK_NAME);
         ctx.say(`+ ${OMNIROUTE_TASK_LABEL}: started`);
       }
-      offNote(ctx).on();
+      note.on();
       return plan.kind;
     case "write":
       break;
@@ -572,7 +620,6 @@ export async function setUpOmnirouteTask(ctx: WindowsOmniroute): Promise<TaskSet
   const { look, text } = plan;
   writeDefinition(ctx.paths, text, false);
   const { registered } = look.task;
-  const note = offNote(ctx);
   const port = omniroutePort(ctx.paths);
   const failure = await whileTaskIsOff(ctx.runner, OMNIROUTE_TASK_NAME, {
     free: async () => {
@@ -616,7 +663,8 @@ export function omnirouteRunsUnderTask(runner: Runner): boolean {
 
 /**
  * `restore`'s part: stops the task, removes it, and ends its program. The lines to print; `ok`
- * false when the task, or its program, may still be there.
+ * false when the task, or its program, may still be there. Once the task is gone a second restore
+ * finds nothing, so a program that is left is the person's to end.
  */
 export function removeOmnirouteTask(
   ctx: Pick<WindowsOmniroute, "paths" | "runner" | "startTicks">,
@@ -625,7 +673,7 @@ export function removeOmnirouteTask(
   ok: boolean;
 } {
   const lines: string[] = [];
-  let left = `${OMNIROUTE_TASK_LABEL} may still be there`;
+  let left = `${OMNIROUTE_TASK_LABEL} may still be there. Fix: run restore again, or delete ${OMNIROUTE_TASK_NAME} in Task Scheduler`;
   try {
     const task = windowsTaskFacts(ctx.runner, OMNIROUTE_TASK_NAME);
     rmSync(omnirouteTaskOffFile(ctx.paths.stateDir), { force: true });
@@ -633,18 +681,20 @@ export function removeOmnirouteTask(
     if (task.state === "Running") stopWindowsTask(ctx.runner, OMNIROUTE_TASK_NAME);
     removeWindowsTask(ctx.runner, OMNIROUTE_TASK_NAME);
     lines.push(`- ${OMNIROUTE_TASK_LABEL}: removed`);
-    left = `its ${NAME} may still run`;
+    left = `its ${NAME} may still run. Fix: end its node.exe in Task Manager`;
     const program = kitProgram(task);
-    if (program !== null && endOwn({ ...ctx, say: (line) => lines.push(line) }, program).ended) {
+    if (program === null) return { lines, ok: true };
+    const done = endOwn({ ...ctx, say: (line) => lines.push(line) }, program);
+    if (done.left !== null) {
+      lines.push(`! ${done.left}. Fix: end it in Task Manager`);
+    } else if (done.ended) {
       lines.push(
         `  ${NAME} was ended, and nothing starts it at sign-in now. To start it again: omniroute serve`,
       );
     }
-    return { lines, ok: true };
+    return { lines, ok: done.left === null };
   } catch (error) {
-    lines.push(
-      `! ${messageOf(error)}: ${left}. Fix: run restore again, or delete ${OMNIROUTE_TASK_NAME} in Task Scheduler`,
-    );
+    lines.push(`! ${messageOf(error)}: ${left}`);
     return { lines, ok: false };
   }
 }
@@ -679,7 +729,7 @@ export function omnirouteTaskDoctorLine(
       text: messageOf(error),
     };
   }
-  const { task, program, serving, unfinished } = look;
+  const { task, program, serving, offFor, busy } = look;
   if (!task.registered) {
     return {
       info: true,
@@ -697,7 +747,8 @@ export function omnirouteTaskDoctorLine(
       text: `${OMNIROUTE_TASK_LABEL} does not run this install of ${NAME}`,
     };
   }
-  if (unfinished) return { fix: OMNIROUTE_TASK_SETUP, ok: false, text: UNFINISHED };
+  if (busy) return { info: true, ok: true, text: BUSY };
+  if (offFor !== null) return { ...UNFINISHED[offFor], ok: false };
   if (switchedOff(task)) {
     return {
       info: true,

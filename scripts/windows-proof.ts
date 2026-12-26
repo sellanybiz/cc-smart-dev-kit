@@ -8,8 +8,8 @@
  */
 import { join } from "node:path";
 import { cliPaths } from "../src/cli/paths";
+import { configuredPort } from "../src/gateway/commands";
 import { routerHealth } from "../src/gateway/health";
-import { readGatewayConfig } from "../src/gateway/project-state";
 
 if (process.env.GITHUB_ACTIONS !== "true" || process.platform !== "win32") {
   throw new Error(
@@ -66,11 +66,9 @@ public static string[] All() { var a = new List<string>(); EnumWindows((h, l) =>
   return listed.split(/\r?\n/).filter(Boolean);
 }
 
-/** The router's port, from the config `gateway setup` wrote. */
+/** The router's port: a setup with no backend key writes no config, so it is then the default. */
 export function routerPort(): number {
-  const { config } = readGatewayConfig(paths.gatewayConfigFile);
-  if (config === null) throw new Error("no gateway config after setup");
-  return config.port;
+  return configuredPort(paths.gatewayConfigFile);
 }
 
 export async function routerAnswers(): Promise<boolean> {

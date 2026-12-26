@@ -31,6 +31,9 @@ import {
   waitFor,
 } from "./windows-proof";
 
+/** A start that finds the port taken lives for a moment, so one look could catch it. */
+const SETTLE_MS = 15_000;
+
 function router(): TaskProgram {
   const action = taskAction({
     bunPath: process.execPath,
@@ -80,7 +83,11 @@ await waitFor("a router that ended is back by itself", routerAnswers, NEXT_MINUT
 powershell(`Stop-ScheduledTask -TaskName '${TASK_NAME}'`);
 check("a stopped task leaves the router running", routers().length === 1, routers());
 await Bun.sleep(NEXT_MINUTE_MS);
-only();
+await waitFor(
+  "the next minute's start leaves one router",
+  async () => routers().length === 1,
+  SETTLE_MS,
+);
 check("the router still answers after the next minute's start", await routerAnswers(), routers());
 
 const old = only();
@@ -109,7 +116,11 @@ const holder = Bun.serve({
 });
 powershell(`Enable-ScheduledTask -TaskName '${TASK_NAME}' | Out-Null`);
 await Bun.sleep(NEXT_MINUTE_MS);
-check("no router stays while another program holds the port", routers().length === 0, routers());
+await waitFor(
+  "no router stays while another program holds the port",
+  async () => routers().length === 0,
+  SETTLE_MS,
+);
 const said = kit(["doctor"], null);
 check("doctor names the program that holds the port", said.includes(`(pid ${process.pid})`), "");
 await holder.stop(true);

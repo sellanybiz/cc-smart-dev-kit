@@ -1198,8 +1198,10 @@ as one JSON object instead: `format`, `version`, `ok`, `counts`, and `groups`, e
   running router is an older copy without the new message paths (`/v1/messages/…`); a `!`
   warning for a slot on a backend, which has no safety check once Claude Code's own one is gone,
   and a `·` line that the judge slot then judges nothing; and, as
-  information, each slot's first target. On Windows a line also shows the state of OmniRoute's
-  Scheduled Task, when there is one. Without
+  information, each slot's first target. On Windows doctor also reads the two
+  Scheduled Tasks. It fails when the router's task is switched off or shows a window, when
+  OmniRoute's task runs another install, and when an install of OmniRoute did not finish, each
+  with its `Fix:`. An OmniRoute task you switched off is information. Without
   `gateway.json` (set up with `--no-backend-key`), a `·` line says every slot answers on
   Claude. Doctor lists the gateway model menu rows. If user settings fix `model` to a
   concrete id, it explains that `/model <alias>` follows the newest instead; this is
@@ -1577,7 +1579,7 @@ cc-smart-dev-kit omniroute rollback   # put back what the last update replaced
   version is installed again, restarted, and waited for the same way, then the reason is
   printed.
 - **`rollback`** installs the version the last update replaced, recorded in
-  `~/.claude/cc-smart-dev-kit/omniroute.json` before the install. It keeps that record, so a
+  `~/.claude/cc-smart-dev-kit/omniroute.json` just before the install. It keeps that record, so a
   second rollback is a no-op rather than a bounce.
 - **Never in the background, and never inside a Claude Code session.** It restarts a service
   that answers real requests, so a person runs it, watches it and reads what failed; and a

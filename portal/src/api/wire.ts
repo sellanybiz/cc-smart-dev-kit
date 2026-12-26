@@ -280,6 +280,7 @@ export interface OmnirouteRow {
   previous: null | { at: string; version: string };
   registryError: null | string;
   state: "behind" | "ok" | "unknown";
+  taskOff: null | string;
   unit: null | string;
 }
 

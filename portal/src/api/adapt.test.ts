@@ -391,6 +391,7 @@ describe("the B6d facts", () => {
         previous: null,
         registryError: null,
         state: "unknown",
+        taskOff: null,
         unit: null,
       },
       project: {} as MachineAnswer["project"],

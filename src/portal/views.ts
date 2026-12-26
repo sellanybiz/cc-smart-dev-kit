@@ -999,14 +999,16 @@ ${
     : `<div class="kv">
 <div class="item"><span class="label">Installed</span><span class="value mono">${escapeHtml(install.version)}</span></div>
 <div class="item"><span class="label">Newest, 3 days old</span><span class="value mono">${omniroute.newestVersion === null ? "(not read)" : `${escapeHtml(omniroute.newestVersion)}${omniroute.state === "ok" ? ' <span class="ok">✓</span>' : ""}`}</span></div>
-<div class="item"><span class="label">Service</span><span class="value mono">${omniroute.unit === null ? "none" : escapeHtml(omniroute.unit)}</span></div>
+<div class="item"><span class="label">Service</span><span class="value mono">${escapeHtml(omniroute.unit ?? (omniroute.taskOff === null ? "none" : "switched off"))}</span></div>
 <div class="item"><span class="label">Backend</span><span class="value mono small">${escapeHtml(backendLine)}</span></div>
 </div>
 ${omniroute.registryError === null ? "" : `<p class="notice">The npm registry could not be read: ${escapeHtml(omniroute.registryError)}</p>`}
 ${
-  omniroute.unit === null
-    ? `<p class="notice">The kit found no service or task that runs OmniRoute here, so an update installs the new version but cannot restart it or check it: restart OmniRoute the way this machine runs it, then run <code>${COMMAND} omniroute status</code>.</p>`
-    : `<p class="muted">The update restarts ${escapeHtml(omniroute.unit)}. ${OMNIROUTE_RESTART}</p>`
+  omniroute.taskOff !== null
+    ? `<p class="notice">${escapeHtml(omniroute.taskOff)}</p>`
+    : omniroute.unit === null
+      ? `<p class="notice">The kit found no service or task that runs OmniRoute here, so an update installs the new version but cannot restart it or check it: restart OmniRoute the way this machine runs it, then run <code>${COMMAND} omniroute status</code>.</p>`
+      : `<p class="muted">The update restarts ${escapeHtml(omniroute.unit)}. ${OMNIROUTE_RESTART}</p>`
 }
 <div class="row">
 <button type="button" class="btn primary" data-action="omniroute.update" data-confirm="It installs the newest release that is three days old or more, and restarts the model path. ${OMNIROUTE_RESTART}" data-reload>${omniroute.state === "behind" ? `Update to ${escapeHtml(omniroute.newestVersion ?? "")}` : "Update"}</button>

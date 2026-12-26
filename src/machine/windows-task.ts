@@ -381,8 +381,8 @@ export interface TaskOffSteps {
   /** Start it after a failure too: it ran before. */
   startAfterFailure: boolean;
   /**
-   * `off` runs before the task is switched off, `on` once it is on again and started. A process
-   * that is killed between them leaves what `off` noted.
+   * `off` runs before the task is switched off, `on` once it is on again. A process that is killed
+   * between them, or a task Windows does not switch on again, leaves what `off` noted.
    */
   note?: undefined | { off: () => void; on: () => void };
 }
@@ -398,17 +398,18 @@ export async function whileTaskIsOff(
   steps: TaskOffSteps,
 ): Promise<null | string> {
   steps.note?.off();
-  if (steps.switchOff) disableWindowsTask(runner, name);
   let failure: null | string = null;
   let worked = false;
   try {
+    // Inside: a refused step may have switched it off all the same.
+    if (steps.switchOff) disableWindowsTask(runner, name);
     if (steps.stop) stopWindowsTask(runner, name);
     failure = (await steps.free()) ?? (await steps.work());
     worked = failure === null;
   } finally {
     if (steps.switchOff) enableWindowsTask(runner, name);
-    if (worked || steps.startAfterFailure) steps.start();
     steps.note?.on();
+    if (worked || steps.startAfterFailure) steps.start();
   }
   return failure;
 }

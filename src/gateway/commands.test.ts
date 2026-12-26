@@ -21,6 +21,7 @@ import { join } from "node:path";
 import { applyManagedJson, ForeignKeyError, ownedKeys } from "../setup/managed-json";
 import { restore } from "../setup/restore";
 import { listBackups } from "../setup/write";
+import { fakeTask, runTaskStep, taskStep } from "../testing/fake-task-scheduler";
 import { nativePath } from "../testing/native-path";
 import { tempDir } from "../testing/temp";
 import { parseModelList } from "./backends";
@@ -2045,11 +2046,6 @@ describe("the judge test", () => {
 });
 
 describe("the router as a Windows Scheduled Task", () => {
-  /** `<` and `&` back, as Task Scheduler un-escapes the XML it reads. */
-  function unescapeXml(text: string): string {
-    return text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
-  }
-
   /**
    * A Windows machine, driven from Linux: a fake `powershell` answers the task queries from
    * `state`, logs each call's short name in `actions`, and reads the task's definition file
@@ -2067,22 +2063,7 @@ describe("the router as a Windows Scheduled Task", () => {
     const taskPath = join(dataDir, "router-task.xml");
     const stateDir = join(home, ".claude", "cc-smart-dev-kit");
     const marker = join(stateDir, "restart-pending");
-    const state: {
-      action: null | { arguments: string; execute: string; workingDirectory: string };
-      lastResult: null | number;
-      registered: boolean;
-      router: null | string;
-      taskState: string;
-      /** The task's own setting. A disable ends nothing, so a running task still says Running. */
-      enabled: boolean;
-    } = {
-      action: null,
-      enabled: true,
-      lastResult: 267011,
-      registered: false,
-      router: null,
-      taskState: "Ready",
-    };
+    const state = { ...fakeTask(), router: null as null | string };
     /**
      * `other`: something that is not this router answers on the port (`gateway serve` by hand).
      * `holder`: what Windows says listens there.
@@ -2098,57 +2079,14 @@ describe("the router as a Windows Scheduled Task", () => {
     const runner = (cmd: string[]) => {
       const script = cmd.at(-1) ?? "";
       scripts.push(script);
-      if (script.includes("Get-ScheduledTaskInfo")) {
-        actions.push("query");
-        if (!state.registered) return { exitCode: 0, output: "registered=false\n" };
-        const action = state.action;
-        return {
-          exitCode: 0,
-          output: [
-            "registered=true",
-            `state=${state.taskState}`,
-            `enabled=${state.enabled ? "True" : "False"}`,
-            `last=${String(state.lastResult)}`,
-            `execute=${action?.execute ?? ""}`,
-            `arguments=${action?.arguments ?? ""}`,
-            `working=${action?.workingDirectory ?? ""}`,
-            "",
-          ].join("\n"),
-        };
-      }
-      if (script.startsWith("Register-ScheduledTask")) {
-        actions.push("register");
-        const xml = readFileSync(taskPath, "utf8");
-        const pick = (tag: string) =>
-          unescapeXml(new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(xml)?.[1] ?? "");
-        state.action = {
-          arguments: pick("Arguments"),
-          execute: pick("Command"),
-          workingDirectory: pick("WorkingDirectory"),
-        };
-        state.registered = true;
-        state.enabled = true;
-        state.taskState = "Ready";
-        return { exitCode: 0, output: "" };
-      }
-      if (script.startsWith("Start-ScheduledTask")) {
-        actions.push("start");
-        if (!state.enabled) return { exitCode: 1, output: "the task is disabled" };
-        state.taskState = "Running";
-        state.router = state.action?.arguments.replace(/^--headless /, "") ?? "";
-        return { exitCode: 0, output: "" };
-      }
-      if (script.startsWith("Disable-ScheduledTask")) {
-        actions.push("disable");
-        state.enabled = false;
-        if (state.taskState !== "Running") state.taskState = "Disabled";
-        return { exitCode: 0, output: "" };
-      }
-      if (script.startsWith("Enable-ScheduledTask")) {
-        actions.push("enable");
-        state.enabled = true;
-        if (state.taskState === "Disabled") state.taskState = "Ready";
-        return { exitCode: 0, output: "" };
+      const step = taskStep(script);
+      if (step !== null) {
+        actions.push(step.verb);
+        const answer = runTaskStep(step.verb, state, script);
+        if (step.verb === "start" && answer.exitCode === 0) {
+          state.router = state.action?.arguments.replace(/^--headless /, "") ?? "";
+        }
+        return answer;
       }
       if (script.includes("Win32_Process")) {
         actions.push("list");
@@ -2164,17 +2102,6 @@ describe("the router as a Windows Scheduled Task", () => {
       if (script.startsWith("Get-NetTCPConnection")) {
         actions.push("holder");
         return { exitCode: 0, output: port.holder };
-      }
-      if (script.startsWith("Stop-ScheduledTask")) {
-        actions.push("stop");
-        state.taskState = state.enabled ? "Ready" : "Disabled";
-        return { exitCode: 0, output: "" };
-      }
-      if (script.startsWith("Unregister-ScheduledTask")) {
-        actions.push("unregister");
-        state.registered = false;
-        state.taskState = "Ready";
-        return { exitCode: 0, output: "" };
       }
       actions.push(`unknown: ${script}`);
       return { exitCode: 0, output: "" };
@@ -2271,7 +2198,7 @@ describe("the router as a Windows Scheduled Task", () => {
       execute: expect.stringMatching(/\\System32\\conhost\.exe$/),
       workingDirectory: m.home,
     });
-    expect(m.state.taskState).toBe("Running");
+    expect(m.state.state).toBe("Running");
     expect(existsSync(m.marker)).toBe(false);
     // The port is asked before anything, then once for the router to answer.
     expect(m.probed).toEqual([
@@ -2306,7 +2233,7 @@ describe("the router as a Windows Scheduled Task", () => {
     expect(m.actions).toEqual(["query", "query", "query"]);
     expect(m.events).toEqual([UP_TO_DATE]);
     // Nothing runs: the task is registered again and started.
-    m.state.taskState = "Ready";
+    m.state.state = "Ready";
     m.state.router = null;
     m.actions.length = 0;
     m.events.length = 0;
@@ -2322,7 +2249,7 @@ describe("the router as a Windows Scheduled Task", () => {
     const m = taskMachine();
     await m.install({});
     writeFileSync(m.copyPath, "// router v2\n");
-    m.state.taskState = "Ready";
+    m.state.state = "Ready";
     m.events.length = 0;
     expect(await m.install({})).toBe("declined");
     expect(m.events[0]).toBe(TASK_RESTART_WARNING);
@@ -2349,19 +2276,19 @@ describe("the router as a Windows Scheduled Task", () => {
     expect(m.state.router).toBe(router);
     // Off and its router gone: registered again, which switches it on, and started.
     m.state.enabled = false;
-    m.state.taskState = "Disabled";
+    m.state.state = "Disabled";
     m.state.router = null;
     m.events.length = 0;
     expect(await m.install({})).toBe("installed");
     expect(m.events).toEqual([SWITCHED_ON, STARTED]);
     expect(m.state.enabled).toBe(true);
-    expect(m.state.taskState).toBe("Running");
+    expect(m.state.state).toBe("Running");
   });
 
   it("a router that runs while its task does not: it still counts as running", async () => {
     const m = taskMachine();
     await m.install({});
-    m.state.taskState = "Ready";
+    m.state.state = "Ready";
     expect(await m.service().stateAsync(m.runner)).toEqual({ running: true, state: "Ready" });
     m.state.router = null;
     expect(await m.service().stateAsync(m.runner)).toEqual({ running: false, state: "Ready" });
@@ -2374,11 +2301,12 @@ describe("the router as a Windows Scheduled Task", () => {
     expect(m.service().running(m.runner)).toBe(true);
     m.actions.length = 0;
     m.events.length = 0;
-    expect(await m.service().stop(m.runner, FAKE_PORT, m.probe)).toEqual({ kind: "closed" });
+    expect(await m.service().stop(m.runner, FAKE_PORT, m.probe)).toEqual({
+      kind: "closed",
+      noTask: true,
+    });
     expect(m.actions).toEqual(["query", "list", "end"]);
-    expect(m.events).toEqual([
-      "  the task cc-smart-dev-kit-router was already gone; the router it left running is ended",
-    ]);
+    expect(m.events).toEqual([]);
     expect(m.state.router).toBeNull();
   });
 
@@ -2397,7 +2325,7 @@ describe("the router as a Windows Scheduled Task", () => {
     );
     expect(m.state.router).not.toBeNull();
     // The task is switched on again all the same: it must start the router at the next logon.
-    expect(m.state.taskState).toBe("Ready");
+    expect(m.state.state).toBe("Ready");
   });
 
   it("the task Windows holds runs another program: setup registers the one it writes", async () => {
@@ -2451,7 +2379,7 @@ describe("the router as a Windows Scheduled Task", () => {
     ]);
     // The copy is the bundle's now: that is what the restart was for.
     expect(readFileSync(m.copyPath, "utf8")).toBe("// router v1\n");
-    expect(m.state.taskState).toBe("Running");
+    expect(m.state.state).toBe("Running");
   });
 
   it("the port still answering after the stop: the restart stops with the reason, nothing started", async () => {
@@ -2499,7 +2427,7 @@ describe("the router as a Windows Scheduled Task", () => {
   it("a task that is not running, and a machine with no task at all", async () => {
     const m = taskMachine();
     await m.install({});
-    m.state.taskState = "Ready";
+    m.state.state = "Ready";
     m.state.router = null;
     m.actions.length = 0;
     // A task that is not running is removed all the same: it must not start at logon again.
@@ -2512,7 +2440,7 @@ describe("the router as a Windows Scheduled Task", () => {
     // A task stopped by hand left its router: `restore` ends it too.
     const left = taskMachine();
     await left.install({});
-    left.state.taskState = "Ready";
+    left.state.state = "Ready";
     left.actions.length = 0;
     expect(await left.service().stop(left.runner, FAKE_PORT, left.probe)).toEqual({
       kind: "closed",

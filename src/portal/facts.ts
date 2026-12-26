@@ -73,11 +73,15 @@ import {
 } from "../gateway/targets";
 import { spawnable } from "../machine/claude";
 import { companionChecks, companionState, companions } from "../machine/companions";
-import { switchedOff, windowsTaskFactsFrom, windowsTaskQuery } from "../machine/windows-task";
+import { windowsTaskFactsFrom, windowsTaskQuery } from "../machine/windows-task";
 import { type McpServerState, mcpServerStatus } from "../mcp/status";
 import { type OmnirouteContext, omnirouteFacts } from "../omniroute/commands";
 import type { GlobalInstall } from "../omniroute/install";
-import { OMNIROUTE_TASK_LABEL, OMNIROUTE_TASK_NAME } from "../omniroute/service-windows";
+import {
+  OMNIROUTE_TASK_LABEL,
+  OMNIROUTE_TASK_NAME,
+  omnirouteTaskOffWords,
+} from "../omniroute/service-windows";
 import { type CcSmartDevKitConfig, CcSmartDevKitRetiredFieldError } from "../project/config";
 import { locateCheckoutAsync, resolveProjectAsync } from "../project/resolve";
 import { redactUrlsIn } from "../setup/marketplace-access";
@@ -891,6 +895,9 @@ export interface OmnirouteRow {
   registryError: null | string;
   /** The word for the state: `ok`, `behind`, `unknown`. */
   state: "behind" | "ok" | "unknown";
+  /** What a Windows task that is switched off means for an update, in words; null: none is off. */
+  taskOff: null | string;
+  /** What an update restarts; null with no service or task, or a task that is off. */
   unit: null | string;
 }
 
@@ -1278,21 +1285,29 @@ export async function omnirouteRow(
         : installedIsOlder(facts.install.version, newest.version)
           ? "behind"
           : "ok",
-    unit: facts.unit?.name ?? (facts.install === null ? null : await omnirouteTask(portal)),
+    ...(facts.unit === null && facts.install !== null
+      ? await omnirouteTask(portal, omnirouteCtx.paths.stateDir)
+      : { taskOff: null, unit: facts.unit?.name ?? null }),
   };
 }
 
 /**
- * Windows has no user unit: the kit's task runs OmniRoute, named while it is registered and on.
- * Null when Windows does not answer: the card then says it found nothing that runs OmniRoute, and
- * `omniroute status` says why.
+ * Windows has no user unit: the kit's task runs OmniRoute, named while it is registered and on;
+ * `taskOff` says what a task that is off means. Both null when Windows does not answer: the card
+ * then says it found nothing that runs OmniRoute, and `omniroute status` says why.
  */
-async function omnirouteTask(portal: Parameters<typeof omnirouteRow>[2]): Promise<null | string> {
-  if (routerServiceKind(portal.machine.platform, portal.which) !== "scheduled-task") return null;
+async function omnirouteTask(
+  portal: Parameters<typeof omnirouteRow>[2],
+  stateDir: string,
+): Promise<Pick<OmnirouteRow, "taskOff" | "unit">> {
+  const none = { taskOff: null, unit: null };
+  if (routerServiceKind(portal.machine.platform, portal.which) !== "scheduled-task") return none;
   const answer = await portal.runRead(windowsTaskQuery(OMNIROUTE_TASK_NAME));
-  if (answer.exitCode !== 0) return null;
+  if (answer.exitCode !== 0) return none;
   const task = windowsTaskFactsFrom(OMNIROUTE_TASK_NAME, answer);
-  return task.registered && !switchedOff(task) ? OMNIROUTE_TASK_LABEL : null;
+  if (!task.registered) return none;
+  const taskOff = omnirouteTaskOffWords(task, stateDir);
+  return { taskOff, unit: taskOff === null ? OMNIROUTE_TASK_LABEL : null };
 }
 
 // ── B6d: the versions, the MCP servers, the router's port holder, the 5-hour window ─────

@@ -30,6 +30,7 @@ import { applyManagedJson } from "../setup/managed-json";
 import { listBackups } from "../setup/write";
 import { shellQuote } from "../shell/quote";
 import { writeFakeProgram } from "../testing/fake-program";
+import { fakeTask, runTaskStep, taskStep } from "../testing/fake-task-scheduler";
 import { nativeHomePaths, nativePath } from "../testing/native-path";
 import { subprocessGuard } from "../testing/port-guard";
 import { git, linkProgram, tempDir } from "../testing/temp";
@@ -183,64 +184,14 @@ function machine(
    * and the calls that changed it. `register` reads the definition file back, so the driver
    * sees what setup wrote.
    */
-  const task: {
-    action: null | { arguments: string; execute: string; workingDirectory: string };
-    lastResult: null | number;
-    registered: boolean;
-    state: string;
-  } = { action: null, lastResult: 267011, registered: false, state: "Ready" };
+  const task = fakeTask();
   const taskCalls: string[] = [];
   const windowsRunner = (cmd: string[]) => {
     const script = cmd.at(-1) ?? "";
-    if (script.includes("Get-ScheduledTaskInfo")) {
-      taskCalls.push("query");
-      if (!task.registered) return { exitCode: 0, output: "registered=false\n" };
-      const action = task.action;
-      return {
-        exitCode: 0,
-        output: [
-          "registered=true",
-          `state=${task.state}`,
-          `last=${String(task.lastResult)}`,
-          `execute=${action?.execute ?? ""}`,
-          `arguments=${action?.arguments ?? ""}`,
-          `working=${action?.workingDirectory ?? ""}`,
-          "",
-        ].join("\n"),
-      };
-    }
-    if (script.startsWith("Register-ScheduledTask")) {
-      taskCalls.push("register");
-      const xml = existsSync(taskPath) ? readFileSync(taskPath, "utf8") : "";
-      const pick = (tag: string) =>
-        (new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(xml)?.[1] ?? "")
-          .replaceAll("&lt;", "<")
-          .replaceAll("&gt;", ">")
-          .replaceAll("&amp;", "&");
-      task.action = {
-        arguments: pick("Arguments"),
-        execute: pick("Command"),
-        workingDirectory: pick("WorkingDirectory"),
-      };
-      task.registered = true;
-      task.state = "Ready";
-      return { exitCode: 0, output: "" };
-    }
-    if (script.startsWith("Start-ScheduledTask")) {
-      taskCalls.push("start");
-      task.state = "Running";
-      return { exitCode: 0, output: "" };
-    }
-    if (script.startsWith("Stop-ScheduledTask")) {
-      taskCalls.push("stop");
-      task.state = "Ready";
-      return { exitCode: 0, output: "" };
-    }
-    if (script.startsWith("Unregister-ScheduledTask")) {
-      taskCalls.push("unregister");
-      task.registered = false;
-      task.state = "Ready";
-      return { exitCode: 0, output: "" };
+    const step = taskStep(script);
+    if (step !== null) {
+      taskCalls.push(step.verb);
+      return runTaskStep(step.verb, task, script);
     }
     // Which processes run a task's program: none is left once the task has stopped.
     if (script.includes("Get-CimInstance Win32_Process")) {

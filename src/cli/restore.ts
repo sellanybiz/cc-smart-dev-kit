@@ -470,6 +470,7 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
     paths,
     runner: options.runner,
     service: options.service,
+    startTicks: options.startTicks,
   });
   // A key the person changed since is theirs: `ownedGatewayEnvKeys` leaves it out, so it
   // does not keep the router up for sessions that no longer point at it.
@@ -632,9 +633,11 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
         switch (stopped.kind) {
           case "closed":
             console.log(
-              windows
-                ? `- ${where}: removed (port ${port} closed)`
-                : `- ${where}: disabled and stopped (port ${port} closed; answers in flight finish in the background)`,
+              stopped.noTask
+                ? `- ${where} was already gone; the router it left running: ended (port ${port} closed)`
+                : windows
+                  ? `- ${where}: removed (port ${port} closed)`
+                  : `- ${where}: disabled and stopped (port ${port} closed; answers in flight finish in the background)`,
             );
             break;
           case "no-port":
