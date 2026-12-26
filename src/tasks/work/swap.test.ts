@@ -3,7 +3,7 @@
  * release that only gives back the reservation it saw.
  */
 import { expect, test } from "bun:test";
-import { tempDir } from "../../testing/temp";
+import { closedWithTemp, tempDir } from "../../testing/temp";
 import { openWorkDb, workDbFile } from "./db";
 import { eventsOf, planByRef, taskById } from "./queries";
 import { createTask, releasePlan, reservePlan, swapPlanAgent, updateTask } from "./store";
@@ -20,7 +20,7 @@ function why<T>(result: Result<T>): string {
   return result.why;
 }
 function setup() {
-  const db = openWorkDb(workDbFile({ stateDir: tempDir() }), { mode: "write" });
+  const db = closedWithTemp(openWorkDb(workDbFile({ stateDir: tempDir() }), { mode: "write" }));
   const plan = (slug: string): WorkTask =>
     ok(
       createTask(

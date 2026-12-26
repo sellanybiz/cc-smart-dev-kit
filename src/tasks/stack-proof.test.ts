@@ -6,14 +6,15 @@
  * is not on the default branch), and a stacked plan that records a branch holds its start.
  * Real git in a temp clone, whose `origin/main` is the default branch.
  */
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPaths } from "../cli/paths";
 import { runGit } from "../hooks/git";
 import { hookEnv, makeClone } from "../testing/hooks";
 import { sharedWords, warned } from "../testing/overlap-lines";
-import { git, gitAt, tempDir } from "../testing/temp";
+import { closedWithTemp, git, gitAt, tempDir } from "../testing/temp";
+import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import { folderProject } from "./context";
 import { createTaskOps, type TaskAnswer } from "./ops";
 import {
@@ -27,6 +28,9 @@ import { openWorkDb, workDbFile } from "./work/db";
 import { allTasks, taskById } from "./work/queries";
 import { createTask, reservePlan, updateTask } from "./work/store";
 import type { Result, Who, WorkTask } from "./work/types";
+
+// Git runs in real repositories, and is slow to start on Windows.
+setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
 
 const LEAD: Who = { sessionId: "lead", pid: 4101, procStart: "41010" };
 const OTHER: Who = { sessionId: "other", pid: 6303, procStart: "63030" };
@@ -97,7 +101,7 @@ function stackRepo() {
 
 /** A store in a temp folder, and plan rows made in it by `who`. */
 function store() {
-  const db = openWorkDb(workDbFile({ stateDir: tempDir() }), { mode: "write" });
+  const db = closedWithTemp(openWorkDb(workDbFile({ stateDir: tempDir() }), { mode: "write" }));
   const plan = (slug: string, change: Parameters<typeof updateTask>[2] = {}, who = LEAD) => {
     const made = ok(
       createTask(db, { project: "p", subject: slug, kind: "plan", plan: slug, files: [] }, who, 1),
@@ -528,7 +532,7 @@ function world() {
   const project = folderProject(g.repo);
   /** Runs `work` on the store, closed after. */
   const db = <T>(work: (db: ReturnType<typeof openWorkDb>) => T): T => {
-    const opened = openWorkDb(workDbFile(paths), { mode: "write" });
+    const opened = closedWithTemp(openWorkDb(workDbFile(paths), { mode: "write" }));
     try {
       return work(opened);
     } finally {

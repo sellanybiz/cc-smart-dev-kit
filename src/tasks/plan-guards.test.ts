@@ -5,7 +5,7 @@
  * operations the MCP tools and the `task` command run (`createTaskOps`), in a temp repo and a
  * temp home, so no real workflow setting is read.
  */
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Check } from "../cli/check";
@@ -14,12 +14,16 @@ import { ancestorHoldChecks, planCapChecks } from "../cli/project-checks";
 import { taskSegment } from "../cli/statusline";
 import { hookEnv, makeRepo, writeClaudeFile } from "../testing/hooks";
 import { git, tempDir } from "../testing/temp";
+import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import { folderProject } from "./context";
 import { createTaskOps, type TaskAnswer } from "./ops";
 import { openWorkDb, type WorkDb, workDbFile, writeWork } from "./work/db";
 import { allTasks, inFlightPlanOf, livePhaseCount } from "./work/queries";
 import { planProgress } from "./work/read";
 import { applyUpdate, layPhase } from "./work/store";
+
+// Git runs in real repositories, and is slow to start on Windows.
+setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
 
 const LEAD = { sessionId: "lead", pid: 4101, procStart: "41010" };
 const OTHER = { sessionId: "other", pid: 5202, procStart: "52020" };

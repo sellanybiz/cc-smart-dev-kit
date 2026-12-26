@@ -3,7 +3,7 @@
  * is proved dead, and the hand-out a child holds keeps working.
  */
 import { expect, test } from "bun:test";
-import { tempDir } from "../../testing/temp";
+import { closedWithTemp, tempDir } from "../../testing/temp";
 import { openWorkDb, workDbFile } from "./db";
 import { classifyLeadPlans } from "./lead-plans";
 import { eventsOf, taskById } from "./queries";
@@ -20,7 +20,7 @@ function ok<T>(result: Result<T>): T {
   return result.value;
 }
 function setup() {
-  const db = openWorkDb(workDbFile({ stateDir: tempDir() }), { mode: "write" });
+  const db = closedWithTemp(openWorkDb(workDbFile({ stateDir: tempDir() }), { mode: "write" }));
   const plan = (slug: string, files: string[], who: Who): WorkTask =>
     ok(createTask(db, { project: "p", subject: slug, kind: "plan", plan: slug, files }, who, 1));
   const reserve = (slug: string, who: Who, holder: "self" | "child" = "child") =>

@@ -7,7 +7,7 @@
  * `src/tasks/stack-proof.test.ts`.
  */
 import { expect, test } from "bun:test";
-import { tempDir } from "../../testing/temp";
+import { closedWithTemp, tempDir } from "../../testing/temp";
 import { openWorkDb, workDbFile } from "./db";
 import {
   allTasks,
@@ -51,7 +51,7 @@ function on(task: WorkTask) {
 
 function setup() {
   const paths = { stateDir: tempDir() };
-  return { paths, db: openWorkDb(workDbFile(paths), { mode: "write" }) };
+  return { paths, db: closedWithTemp(openWorkDb(workDbFile(paths), { mode: "write" })) };
 }
 type Db = ReturnType<typeof setup>["db"];
 
@@ -299,7 +299,7 @@ test("a schema 6 store moves to 7: a hook reads no stack before, and the column 
   expect(
     readWorkStore(paths, (hook) => allTasks(hook, "p").map((t) => [t.plan, t.stackedOn])),
   ).toEqual({ state: "ready", value: [["alpha", null]] });
-  const moved = openWorkDb(workDbFile(paths), { mode: "write" });
+  const moved = closedWithTemp(openWorkDb(workDbFile(paths), { mode: "write" }));
   try {
     expect(moved.sqlite.query("PRAGMA user_version").get()).toEqual({ user_version: 7 });
     expect(moved.sqlite.query("SELECT value FROM meta WHERE key='min_compatible'").get()).toEqual({

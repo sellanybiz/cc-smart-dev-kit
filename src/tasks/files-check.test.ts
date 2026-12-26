@@ -3,16 +3,21 @@
  * generated: from `origin/<base>`'s own `.gitattributes` alone, a folder read as the files it
  * holds there, and nothing when the base or git cannot say, so the warning is then plain.
  */
-import { expect, test } from "bun:test";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
+import { writeFakeProgram } from "../testing/fake-program";
 import { commitConfig, makeClone, makeRepo } from "../testing/hooks";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
+import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import { ignoresCase, planFilesCheck, warnOverlaps } from "./files-check";
 import { openWorkDb, workDbFile } from "./work/db";
 import { notesOf } from "./work/queries";
 import { createTask, type PlanOverlap, reservePlan } from "./work/store";
 import type { Result, Who } from "./work/types";
+
+// Git runs in real repositories, and is slow to start on Windows.
+setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
 
 const LEAD: Who = { sessionId: "lead", pid: 4101, procStart: "41010" };
 
@@ -87,12 +92,12 @@ test("no .gitattributes on the base, a mark only on the branch, or a local attri
 function withoutSource(env: Record<string, string>): Record<string, string> {
   const dir = tempDir("old-git");
   const real = Bun.which("git") ?? "/usr/bin/git";
-  writeFileSync(
-    join(dir, "git"),
-    `#!/bin/sh\nfor arg in "$@"; do case "$arg" in --source=*) echo "error: unknown option '$arg'" >&2; exit 129;; esac; done\nexec "${real}" "$@"\n`,
+  writeFakeProgram(
+    dir,
+    "git",
+    `for arg in "$@"; do case "$arg" in --source=*) echo "error: unknown option '$arg'" >&2; exit 129;; esac; done\nexec "${real}" "$@"`,
   );
-  chmodSync(join(dir, "git"), 0o755);
-  return { ...env, PATH: `${dir}:${env.PATH ?? ""}` };
+  return { ...env, PATH: `${dir}${delimiter}${env.PATH ?? ""}` };
 }
 
 test("an old git, or no base ref, cannot say: the reader answers null and the warning is plain", () => {

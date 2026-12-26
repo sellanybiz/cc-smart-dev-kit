@@ -7,7 +7,7 @@ import {
   renameSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { subprocessGuard } from "../testing/port-guard";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
 import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
@@ -36,7 +36,7 @@ function world(options: { origin?: boolean; git?: boolean } = {}) {
     ...guard.env,
     HOME: home,
     CLAUDE_CONFIG_DIR: join(home, ".claude"),
-    PATH: `${dirname(process.execPath)}:${dirname(Bun.which("git") ?? "/usr/bin/git")}`,
+    PATH: [dirname(process.execPath), dirname(Bun.which("git") ?? "/usr/bin/git")].join(delimiter),
   };
   async function run(args: string[], extra: Record<string, string> = {}) {
     const child = Bun.spawn([Bun.which("bun") ?? "bun", ...guard.args, CLI, "task", ...args], {
@@ -118,7 +118,7 @@ test("drop of a blocking deploy task is refused inside Claude Code and allowed i
   });
   expect(await run(["drop", id, "--note", "no longer owed"])).toEqual({
     code: 0,
-    text: `${id} "Gate" · dropped · .claude/tasks/prod/archive/${id}-gate.md · written in ${cwd}: commit the file with your branch\n`,
+    text: `${id} "Gate" · dropped · ${join(".claude", "tasks", "prod", "archive", `${id}-gate.md`)} · written in ${cwd}: commit the file with your branch\n`,
     error: "",
   });
 });
@@ -131,7 +131,7 @@ test("done needs evidence; reopen moves the file back; an old id is answered", a
   expect(existsSync(join(tasks, "staging", "archive"))).toBe(true);
   expect(await run(["reopen", id])).toEqual({
     code: 0,
-    text: `${id} "Cache" · open again · .claude/tasks/staging/${id}-cache.md · written in ${cwd}: commit the file with your branch\n`,
+    text: `${id} "Cache" · open again · ${join(".claude", "tasks", "staging", `${id}-cache.md`)} · written in ${cwd}: commit the file with your branch\n`,
     error: "",
   });
   expect(readdirSync(join(tasks, "staging")).filter((name) => name.endsWith(".md"))).toHaveLength(
@@ -265,12 +265,12 @@ test("release --before refuses a prod task whose twin names no task", async () =
   const refused = await run(["release", "prod", "--before"]);
   expect(refused.code).toBe(1);
   expect(refused.text).toContain(
-    `${prodId} "Migrate" names its staging twin ${stagingId}, but no task has that id: remove the \`twin\` line from ${cwd}/.claude/tasks/prod/${prodId}-migrate.md, or drop ${prodId} (only the person drops a blocking one) and make a new pair with \`cc-smart-dev-kit task add "<title>" --kind staging --pair --deploy <before|after> --type <blocking|non-blocking>\``,
+    `${prodId} "Migrate" names its staging twin ${stagingId}, but no task has that id: remove the \`twin\` line from ${join(cwd, ".claude", "tasks", "prod", `${prodId}-migrate.md`)}, or drop ${prodId} (only the person drops a blocking one) and make a new pair with \`cc-smart-dev-kit task add "<title>" --kind staging --pair --deploy <before|after> --type <blocking|non-blocking>\``,
   );
   const checked = await run(["check"]);
   // `task check` ends each finding with its file, so the fix says "this file" instead.
   expect(checked.text).toContain(
-    `twin-missing: Its twin ${stagingId} is not a task: remove the \`twin\` line from this file, or drop ${prodId} (only the person drops a blocking one) and make a new pair with \`cc-smart-dev-kit task add "<title>" --kind staging --pair --deploy <before|after> --type <blocking|non-blocking>\` · ${cwd}/.claude/tasks/prod/${prodId}-migrate.md`,
+    `twin-missing: Its twin ${stagingId} is not a task: remove the \`twin\` line from this file, or drop ${prodId} (only the person drops a blocking one) and make a new pair with \`cc-smart-dev-kit task add "<title>" --kind staging --pair --deploy <before|after> --type <blocking|non-blocking>\` · ${join(cwd, ".claude", "tasks", "prod", `${prodId}-migrate.md`)}`,
   );
 });
 
@@ -395,13 +395,13 @@ test("set and delete of a blocking deploy task are refused inside Claude Code an
   // The person's own terminal may do each of them.
   expect(await run(["set", id, "--type", "non-blocking"])).toEqual({
     code: 0,
-    text: `${id} "Gate" · updated · .claude/tasks/prod/${id}-gate.md · written in ${cwd}: commit the file with your branch\n`,
+    text: `${id} "Gate" · updated · ${join(".claude", "tasks", "prod", `${id}-gate.md`)} · written in ${cwd}: commit the file with your branch\n`,
     error: "",
   });
   expect(await run(["set", id, "--deploy", "after"])).toMatchObject({ code: 0 });
   expect(await run(["delete", id])).toEqual({
     code: 0,
-    text: `${id} · deleted · .claude/tasks/prod/${id}-gate.md · removed from ${cwd}\n`,
+    text: `${id} · deleted · ${join(".claude", "tasks", "prod", `${id}-gate.md`)} · removed from ${cwd}\n`,
     error: "",
   });
   expect(readdirSync(join(tasks, "prod"))).toHaveLength(0);

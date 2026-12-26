@@ -41,9 +41,41 @@ export function slashPath(path: string): string {
   return process.platform === "win32" ? path.replaceAll("\\", "/") : path;
 }
 
+const opened: { close(): void }[] = [];
+
+/**
+ * Closes `handle` (a database in a temp folder) before the temp folders go, when the test did not:
+ * Windows cannot delete a file that is still open.
+ */
+export function closedWithTemp<T extends { close(): void }>(handle: T): T {
+  opened.push(handle);
+  return handle;
+}
+
 /** Removes every temp folder made so far. Runs after each test (bunfig.toml preloads setup.ts). */
 export function removeTempDirs(): void {
+  for (const handle of opened.splice(0)) handle.close();
   for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true });
+}
+
+/**
+ * Runs `run` while no temp folder can be made: the variable that names it points at a folder
+ * that is not there (TMPDIR on Linux and macOS, TEMP and TMP on Windows).
+ */
+export function withoutTempFolder<T>(run: () => T): T {
+  const names = ["TMPDIR", "TEMP", "TMP"];
+  const before = names.map((name) => process.env[name]);
+  const missing = join(tempDir("tmp"), "missing");
+  for (const name of names) process.env[name] = missing;
+  try {
+    return run();
+  } finally {
+    for (const [at, name] of names.entries()) {
+      const value = before[at];
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
 }
 
 /**
