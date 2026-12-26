@@ -405,18 +405,40 @@ export function portHolderFrom(result: { exitCode: number; output: string }): nu
 }
 
 /**
- * A command line as this file compares it: no quotes (`conhost` writes its program's line again),
+ * A command line as the kit compares it: no quotes (`conhost` writes its program's line again),
  * one slash, one case.
  */
-function comparableLine(line: string): string {
+export function comparableLine(line: string): string {
   return line.replaceAll('"', "").replaceAll("/", "\\").trim().toLowerCase();
 }
 
-/** A process that runs a task's program. */
+/** A running process: what `endProvedProcesses` needs to prove it and end it. */
 export interface ProgramProcess {
   pid: number;
   /** When it was created, as `startTicks` writes it, to the microsecond. */
   created: string;
+}
+
+/**
+ * One line for each process Windows lists, in the shape of `fields`. `select` narrows the list
+ * (a filter or a pipeline step); `what` names it in the error.
+ */
+function queryProcesses(runner: Runner, select: string, fields: string, what: string): string[] {
+  // Similar to src/browser/legacy.ts:WINDOWS_LIST; not shared yet: this one asks for each
+  // process's creation time too, which proves a process before it is ended (code-structure § 5).
+  const result = runner([
+    POWERSHELL,
+    ...PS_FLAGS,
+    [UTF8_OUTPUT, `Get-CimInstance Win32_Process ${select} | ForEach-Object { "${fields}" }`].join(
+      ";",
+    ),
+  ]);
+  if (result.exitCode !== 0) {
+    throw new Error(
+      `could not ask Windows which ${what} run (exit ${result.exitCode}): ${oneLine(result.output, 300)}`,
+    );
+  }
+  return result.output.split(/\r?\n/).map((line) => line.trim());
 }
 
 /**
@@ -426,27 +448,68 @@ export interface ProgramProcess {
  */
 export function taskProgramProcesses(runner: Runner, program: TaskProgram): ProgramProcess[] {
   const image = win32.basename(program.execute).replaceAll("'", "\\'");
-  // Similar to src/browser/legacy.ts:WINDOWS_LIST; not shared yet: this one asks for one
-  // program's processes, with when each was created (code-structure § 5).
-  const result = runner([
-    POWERSHELL,
-    ...PS_FLAGS,
-    [
-      UTF8_OUTPUT,
-      `Get-CimInstance Win32_Process -Filter ${powershellLiteral(`Name='${image}'`)} | ForEach-Object { "$($_.ProcessId)|$($_.CreationDate.ToFileTimeUtc())|$($_.CommandLine)" }`,
-    ].join(";"),
-  ]);
-  if (result.exitCode !== 0) {
-    throw new Error(
-      `could not ask Windows which ${win32.basename(program.execute)} processes run (exit ${result.exitCode}): ${oneLine(result.output, 300)}`,
-    );
-  }
+  const lines = queryProcesses(
+    runner,
+    `-Filter ${powershellLiteral(`Name='${image}'`)}`,
+    "$($_.ProcessId)|$($_.CreationDate.ToFileTimeUtc())|$($_.CommandLine)",
+    `${win32.basename(program.execute)} processes`,
+  );
   const wanted = ` ${comparableLine(program.arguments)}`;
-  return result.output.split(/\r?\n/).flatMap((line) => {
-    const [, pid, created, command] = /^(\d+)\|(\d+)\|(.*)$/.exec(line.trim()) ?? [];
+  return lines.flatMap((line) => {
+    const [, pid, created, command] = /^(\d+)\|(\d+)\|(.*)$/.exec(line) ?? [];
     if (created === undefined || command === undefined) return [];
     return comparableLine(command).endsWith(wanted) ? [{ pid: Number(pid), created }] : [];
   });
+}
+
+/** A process with its parent, its image name and its command line. */
+export interface ProcessRow extends ProgramProcess {
+  parent: number;
+  /** `node.exe`. */
+  name: string;
+  /** Empty when Windows does not show it (another account's process). */
+  command: string;
+}
+
+/** Every process Windows lists with a creation time. */
+export function processTable(runner: Runner): ProcessRow[] {
+  const lines = queryProcesses(
+    runner,
+    "| Where-Object CreationDate",
+    "$($_.ProcessId)|$($_.ParentProcessId)|$($_.CreationDate.ToFileTimeUtc())|$($_.Name)|$($_.CommandLine)",
+    "processes",
+  );
+  return lines.flatMap((line) => {
+    const [, pid, parent, created, name, command] =
+      /^(\d+)\|(\d+)\|(\d+)\|([^|]*)\|(.*)$/.exec(line) ?? [];
+    if (created === undefined || name === undefined || command === undefined) return [];
+    return [{ command, created, name, parent: Number(parent), pid: Number(pid) }];
+  });
+}
+
+/**
+ * The processes `roots` started, and what those started, parents before their children. Windows
+ * gives a free pid to a new process, so a "child" created before its parent only holds the
+ * number of a parent that ended: it is not one.
+ */
+export function descendantsOf(
+  table: readonly ProcessRow[],
+  roots: readonly ProgramProcess[],
+): ProcessRow[] {
+  const seen = new Set(roots.map((root) => root.pid));
+  const found: ProcessRow[] = [];
+  const parents: ProgramProcess[] = [...roots];
+  // The list grows while it is walked, so a child's own children are reached too.
+  for (const parent of parents) {
+    for (const row of table) {
+      if (row.parent !== parent.pid || seen.has(row.pid)) continue;
+      if (BigInt(row.created) < BigInt(parent.created)) continue;
+      seen.add(row.pid);
+      found.push(row);
+      parents.push(row);
+    }
+  }
+  return found;
 }
 
 /** Whether the kernel's start time is the listed one: the listing drops the last digit. */
@@ -467,18 +530,18 @@ function endScript(pid: number, ticks: string): string {
 }
 
 /**
- * Ends every process that runs `program`. A process is ended only when it is proved: its command
- * line is the program's, and the kernel's start time is the one the listing gave with that line.
- * One that cannot be proved, or that Windows will not end, stays and is in `left`.
+ * Ends each of `processes`, in that order. A process is ended only when it is proved: the
+ * kernel's start time is the one the listing gave. One that cannot be proved, or that Windows
+ * will not end, stays and is in `left`.
  */
-export function endTaskProgram(
+export function endProvedProcesses(
   runner: Runner,
-  program: TaskProgram,
+  processes: readonly ProgramProcess[],
   ticksOf: (pid: number) => string | null = startTicks,
 ): { ended: number[]; left: number[] } {
   const ended: number[] = [];
   const left: number[] = [];
-  for (const { pid, created } of taskProgramProcesses(runner, program)) {
+  for (const { pid, created } of processes) {
     const ticks = ticksOf(pid);
     const proved = ticks !== null && sameStart(ticks, created);
     // No process started at -1: an unproved one is only asked whether it is still there.
@@ -488,4 +551,16 @@ export function endTaskProgram(
     else if (word !== "gone") left.push(pid);
   }
   return { ended, left };
+}
+
+/**
+ * Ends every process that runs `program`: each is found by its command line and proved by its
+ * start time (`endProvedProcesses`).
+ */
+export function endTaskProgram(
+  runner: Runner,
+  program: TaskProgram,
+  ticksOf: (pid: number) => string | null = startTicks,
+): { ended: number[]; left: number[] } {
+  return endProvedProcesses(runner, taskProgramProcesses(runner, program), ticksOf);
 }

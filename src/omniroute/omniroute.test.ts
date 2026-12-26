@@ -53,12 +53,17 @@ function fakeBunInstall(home: string, version: string): string {
   return folder;
 }
 
+/** `chmod` cannot make a folder unwritable on Windows. */
+const CANNOT_CHMOD = process.platform === "win32";
+
 /** A systemd user unit that runs it, as `~/.config/systemd/user/<name>.service`. */
 function fakeUnit(home: string, unitFile: string, script: string, extra = ""): void {
   mkdirSync(join(home, ".config", "systemd", "user"), { recursive: true });
+  // A systemd unit holds Linux paths: a backslash there is an escape, not a separator.
+  const path = script.replaceAll("\\", "/");
   writeFileSync(
     unitFile,
-    `[Unit]\nDescription=OmniRoute\n\n[Service]\nExecStart=/usr/local/bin/node "${script}" serve --no-open\n${extra}\n[Install]\nWantedBy=default.target\n`,
+    `[Unit]\nDescription=OmniRoute\n\n[Service]\nExecStart=/usr/local/bin/node "${path}" serve --no-open\n${extra}\n[Install]\nWantedBy=default.target\n`,
   );
 }
 
@@ -668,7 +673,7 @@ describe("cc-smart-dev-kit omniroute", () => {
     const world = machine({ behind: true });
     const line = await omnirouteDoctorLine(world.ctx);
     expect(line?.text).toContain(
-      "OmniRoute 3.8.51 at ~/.bun/install/global/node_modules/omniroute",
+      `OmniRoute 3.8.51 at ${join("~", ".bun", "install", "global", "node_modules", "omniroute")}`,
     );
     expect(line?.text).toContain("is behind 3.9.0 (published");
     expect(line?.text).toContain("cc-smart-dev-kit omniroute update");
@@ -783,45 +788,51 @@ describe("cc-smart-dev-kit omniroute", () => {
     expect(seen).toEqual(seen.map(() => true));
   });
 
-  test("an install folder this user cannot write is refused before anything runs", async () => {
-    const world = machine({ behind: true });
-    chmodSync(world.folder, 0o555);
-    try {
-      expect(await runOmniroute(["update", "--yes"], world.ctx)).toBe(1);
-      const text = world.said.join("\n");
-      expect(text).toContain("which this user cannot write");
-      // The command to copy, never run: it needs sudo, and the plugin never runs that.
-      expect(text).toContain(
-        `sudo ${join(world.home, ".bun", "bin", "bun")} add --global omniroute@3.9.0`,
-      );
-      expect(world.ran).toEqual([]);
-      expect(readState(stateFile(world.paths)).previous).toBe(null);
-    } finally {
-      chmodSync(world.folder, 0o755);
-    }
-  });
+  test.skipIf(CANNOT_CHMOD)(
+    "an install folder this user cannot write is refused before anything runs",
+    async () => {
+      const world = machine({ behind: true });
+      chmodSync(world.folder, 0o555);
+      try {
+        expect(await runOmniroute(["update", "--yes"], world.ctx)).toBe(1);
+        const text = world.said.join("\n");
+        expect(text).toContain("which this user cannot write");
+        // The command to copy, never run: it needs sudo, and the plugin never runs that.
+        expect(text).toContain(
+          `sudo ${join(world.home, ".bun", "bin", "bun")} add --global omniroute@3.9.0`,
+        );
+        expect(world.ran).toEqual([]);
+        expect(readState(stateFile(world.paths)).previous).toBe(null);
+      } finally {
+        chmodSync(world.folder, 0o755);
+      }
+    },
+  );
 
-  test("rollback refuses that folder too, with its own command to copy", async () => {
-    const world = machine();
-    writeState(stateFile(world.paths), {
-      previous: { at: "2026-10-15T00:00:00.000Z", version: "3.8.51" },
-      version: 1,
-    });
-    chmodSync(world.folder, 0o555);
-    try {
-      expect(await runOmniroute(["rollback", "--yes"], world.ctx)).toBe(1);
-      const text = world.said.join("\n");
-      expect(text).toContain("which this user cannot write");
-      expect(text).toContain(
-        `sudo ${join(world.home, ".bun", "bin", "bun")} add --global omniroute@3.8.51`,
-      );
-      expect(world.ran).toEqual([]);
-      // The record stays: it is what the next rollback goes back to.
-      expect(readState(stateFile(world.paths)).previous?.version).toBe("3.8.51");
-    } finally {
-      chmodSync(world.folder, 0o755);
-    }
-  });
+  test.skipIf(CANNOT_CHMOD)(
+    "rollback refuses that folder too, with its own command to copy",
+    async () => {
+      const world = machine();
+      writeState(stateFile(world.paths), {
+        previous: { at: "2026-10-15T00:00:00.000Z", version: "3.8.51" },
+        version: 1,
+      });
+      chmodSync(world.folder, 0o555);
+      try {
+        expect(await runOmniroute(["rollback", "--yes"], world.ctx)).toBe(1);
+        const text = world.said.join("\n");
+        expect(text).toContain("which this user cannot write");
+        expect(text).toContain(
+          `sudo ${join(world.home, ".bun", "bin", "bun")} add --global omniroute@3.8.51`,
+        );
+        expect(world.ran).toEqual([]);
+        // The record stays: it is what the next rollback goes back to.
+        expect(readState(stateFile(world.paths)).previous?.version).toBe("3.8.51");
+      } finally {
+        chmodSync(world.folder, 0o755);
+      }
+    },
+  );
 });
 
 // ── Where the first affordable target comes from ─────────────────────────────────
