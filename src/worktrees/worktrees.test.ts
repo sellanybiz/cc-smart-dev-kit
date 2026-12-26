@@ -2590,7 +2590,11 @@ describe("removing a worktree with folder links", () => {
       "junction",
     );
     symlinkSync(store, join(worktree, "web", "node_modules"), "junction");
-    const watched = watchingGit(["node_modules/@app/pkg", "node_modules/alias", "web/node_modules"]);
+    const watched = watchingGit([
+      "node_modules/@app/pkg",
+      "node_modules/alias",
+      "web/node_modules",
+    ]);
     const options = windowsFacts(watched.env);
     const found = linked(main, options);
     expect(removeWorktree(main, found.listed, options).status).toBe("removed");

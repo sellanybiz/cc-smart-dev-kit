@@ -443,7 +443,15 @@ describe.skipIf(process.platform !== "win32")("on this Windows machine", () => {
     );
     writeFileSync(join(ctx.cwd, "a.txt"), "");
     // Git Bash's start-up halves two backslashes in a row: a network path keeps both.
-    const words = ["a*", "x y", "it's", "{a,b}", "\\\\server\\share\\repo.git", "C:\\a\\b", "a\\'b\\"];
+    const words = [
+      "a*",
+      "x y",
+      "it's",
+      "{a,b}",
+      "\\\\server\\share\\repo.git",
+      "C:\\a\\b",
+      "a\\'b\\",
+    ];
     expect(
       await runJobCommand(["run", "--hook", "--kind", "test:run", "--", hook, ...words], ctx),
     ).toBe(7);

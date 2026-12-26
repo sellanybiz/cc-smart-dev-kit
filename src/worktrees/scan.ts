@@ -1055,7 +1055,9 @@ export function removeWorktree(
       unlink: options.facts?.unlink,
     });
     if (stays !== null) {
-      const where = alreadyParked ? `kept ${parked}` : `moved ${listed.path} to ${parked}, then kept it`;
+      const where = alreadyParked
+        ? `kept ${parked}`
+        : `moved ${listed.path} to ${parked}, then kept it`;
       return keptAfterUnlock({ said: [`${where}: ${stays}`], status: "failed" }, parked);
     }
   }
