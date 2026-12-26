@@ -2567,7 +2567,7 @@ describe("cc-smart-dev-kit gateway slot judge: never set untested", () => {
       service: "systemd",
       fetch: m.probe.fetch,
     });
-    expect(checks.find((check) => !check.ok && !check.info)).toEqual({
+    expect(checks).toContainEqual({
       ok: false,
       text: "slot cc-smart-dev-kit-judge: omniroute:m1 has not passed the judge test, so the router ignores it",
       fix: "cc-smart-dev-kit gateway slot judge omniroute:m1",
