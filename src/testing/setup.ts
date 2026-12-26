@@ -1,6 +1,7 @@
 // Preloaded before every test file (bunfig.toml): hooks here apply to every test.
 import { afterAll, afterEach } from "bun:test";
 import { bunTooOld } from "../build-info/bun";
+import { prepareFakePrograms } from "./fake-program";
 import { installPortGuard, removeSubprocessLog, takeViolations } from "./port-guard";
 import { removeTempDirs } from "./temp";
 import { installTestHome, removeTestHome } from "./test-home";
@@ -27,6 +28,9 @@ installPortGuard();
 // `os.homedir()`, a child started with an env that has no HOME) lands in a temp folder that
 // lives for the whole run. The folder is removed once, after the last test.
 installTestHome();
+
+// On Windows a fake program needs a compiled launcher (fake-program.ts).
+prepareFakePrograms();
 
 afterEach(() => {
   removeTempDirs();
