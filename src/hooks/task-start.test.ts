@@ -24,7 +24,9 @@ test("a 500-task store stays capped and startView and planProgress fit the hook 
   const env = hookEnv();
   const paths = cliPaths(env);
   const project = projectKey(repo);
-  const who = { sessionId: "s", crewId: null, pid: 7, procStart: "70" };
+  // A pid no process has. Windows ignores a pid's low two bits, so 7 is its System process
+  // there, which may not be opened: the claim check then lists every process.
+  const who = { sessionId: "s", crewId: null, pid: 999_999_999, procStart: "70" };
   const db = openWorkDb(workDbFile(paths), { mode: "write" });
   // Touched a minute ago, one millisecond apart: none is stale, and the newest sorts first.
   const base = Date.now() - 60_000;

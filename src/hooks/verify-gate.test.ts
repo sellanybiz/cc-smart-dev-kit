@@ -1,4 +1,6 @@
 /** The verification gate: one Stop block when files changed and the fast check did not run. */
+// The links here are to folders, typed "junction": Windows needs no right for one, and other
+// systems ignore the type.
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -217,7 +219,7 @@ describe("verify-gate", () => {
     writeClaudeFile(repo, "settings.json", { plansDirectory: "project-plans" });
     writeClaudeFile(repo, "settings.local.json", { plansDirectory: "local-plans" });
     mkdirSync(join(repo, "local-plans"));
-    symlinkSync(join(repo, "local-plans"), join(repo, "linked-plans"), "dir");
+    symlinkSync(join(repo, "local-plans"), join(repo, "linked-plans"), "junction");
     for (const file of ["local-plans/new.ts", "linked-plans/new.ts"]) {
       expect(
         await runHook(
@@ -243,9 +245,9 @@ describe("verify-gate", () => {
     const repo = project();
     const other = project();
     const link = join(repo, "outside-link");
-    symlinkSync(other, link, "dir");
+    symlinkSync(other, link, "junction");
     const alias = join(tempDir("alias"), "repo");
-    symlinkSync(repo, alias, "dir");
+    symlinkSync(repo, alias, "junction");
     for (const file of [join(link, "new.ts"), join(other, "new.ts")]) {
       expect(
         await runHook(
@@ -428,7 +430,7 @@ describe("verify-gate: one checkout under two spellings", () => {
   function aliased(): { alias: string; repo: string } {
     const repo = project();
     const alias = join(tempDir("alias"), "repo");
-    symlinkSync(repo, alias, "dir");
+    symlinkSync(repo, alias, "junction");
     return { alias, repo };
   }
 

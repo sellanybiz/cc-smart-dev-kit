@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { shellQuote } from "../shell/quote";
@@ -11,6 +11,34 @@ export function tempDir(label = "test"): string {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), `cc-smart-dev-kit-${label}-`)));
   created.push(dir);
   return dir;
+}
+
+/**
+ * True where this account may make a symbolic link to a file. Windows keeps that right from a
+ * plain account (Developer Mode or an administrator has it), so a test of a file link skips
+ * without it. A link to a folder needs none there when made as a "junction".
+ */
+export const CAN_SYMLINK = canSymlink();
+
+function canSymlink(): boolean {
+  const dir = mkdtempSync(join(tmpdir(), "cc-smart-dev-kit-link-"));
+  try {
+    symlinkSync("target", join(dir, "link"));
+    return true;
+  } catch (error) {
+    if ((error as { code?: string }).code !== "EPERM") throw error;
+    return false;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * A path with `/` on Windows too: how git prints one, so what a note or a message built from
+ * `git worktree list` or `rev-parse` holds, and how Claude Code names a plugin folder to a hook.
+ */
+export function slashPath(path: string): string {
+  return process.platform === "win32" ? path.replaceAll("\\", "/") : path;
 }
 
 /** Removes every temp folder made so far. Runs after each test (bunfig.toml preloads setup.ts). */

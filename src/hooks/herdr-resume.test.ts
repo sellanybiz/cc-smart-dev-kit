@@ -181,6 +181,9 @@ function world(options: WorldOptions = {}): World {
   };
 }
 
+/** A control character a folder name can hold: Windows refuses C0 there, not DEL. */
+const CONTROL = process.platform === "win32" ? "\u007f" : "\u0001";
+
 describe("when it stays silent: nothing is sent and nothing is kept", () => {
   test.each([
     ["no token", { env: { OSC7577_TOKEN: undefined } }],
@@ -1336,7 +1339,7 @@ describe("a report that did not reach hc", () => {
   test("a report hc would refuse leaves reported empty, so a later event tries again", async () => {
     // hc refuses a value with a control character; a folder can be named with one.
     const w = world();
-    const odd = join(w.repo, "odd\u0001folder");
+    const odd = join(w.repo, `odd${CONTROL}folder`);
     mkdirSync(odd);
     w.writeSession({ cwd: odd });
     await w.run("SessionStart", { source: "startup" });
@@ -1534,7 +1537,7 @@ describe("what goes wrong", () => {
   test("a report hc would refuse leaves the record and says so", async () => {
     // A folder named with a control character: hc refuses the report.
     const w = world();
-    const odd = join(w.repo, "odd\u0001folder");
+    const odd = join(w.repo, `odd${CONTROL}folder`);
     mkdirSync(odd);
     w.writeSession({ cwd: odd });
     const result = await w.run("SessionStart", { source: "startup" });

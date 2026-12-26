@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync
 import { join } from "node:path";
 import { loadCcSmartDevKitConfig } from "../project/config";
 import { CONFIG_PATH } from "../project/config-facts";
-import { cleanGitEnv, git, tempDir } from "../testing/temp";
+import { CAN_SYMLINK, cleanGitEnv, git, gitAt, slashPath, tempDir } from "../testing/temp";
 import { scanWorktrees } from "../worktrees/scan";
 import { localFiles, rebuildableGlobs, safeEntry } from "./local-files";
 
@@ -19,7 +19,8 @@ function world(ignored = "supabase/.temp/\n") {
   git(main, "add", ".gitignore", "supabase/config.toml");
   git(main, "commit", "-qm", "base");
   git(main, "update-ref", "refs/remotes/origin/main", "HEAD");
-  git(main, "worktree", "add", "-qb", "work", worktree);
+  // A date with the zone `setupTime` reads back: git on Windows ignores the suite's TZ.
+  gitAt("2026-01-01T00:00:00+0000", main, "worktree", "add", "-qb", "work", worktree);
   const put = (folder: string, name: string, text: string) => {
     mkdirSync(join(folder, "supabase", ".temp"), { recursive: true });
     writeFileSync(join(folder, "supabase", ".temp", name), text);
@@ -31,7 +32,7 @@ function world(ignored = "supabase/.temp/\n") {
       env: cleanGitEnv(),
       idleLimit: 0,
       facts: { containers: [], mounts: [], programs: [], sessions: [] },
-    }).find((one) => one.listed.path === worktree)?.state;
+    }).find((one) => one.listed.path === slashPath(worktree))?.state;
   return { main, worktree, put, state };
 }
 
@@ -155,17 +156,25 @@ test("a folder named like a log file is read, never taken whole by the .log patt
   });
 });
 
-test("a directory or link named cli-latest is not a disposable version-cache file", () => {
-  for (const kind of ["directory", "link"]) {
-    const { worktree, state } = world();
-    const cache = join(worktree, "supabase", ".temp", "cli-latest");
-    mkdirSync(join(worktree, "supabase", ".temp"), { recursive: true });
-    if (kind === "directory") {
-      mkdirSync(cache);
-      writeFileSync(join(cache, "notes"), "keep my notes");
-    } else symlinkSync("../config.toml", cache);
-    expect(state()).toMatchObject({ finished: false });
-  }
+/** A worktree with an ignored `supabase/.temp/` folder, and where its `cli-latest` goes. */
+function cacheWorld() {
+  const { worktree, state } = world();
+  mkdirSync(join(worktree, "supabase", ".temp"), { recursive: true });
+  return { cache: join(worktree, "supabase", ".temp", "cli-latest"), state };
+}
+
+test("a directory named cli-latest is not a disposable version-cache file", () => {
+  const { cache, state } = cacheWorld();
+  mkdirSync(cache);
+  writeFileSync(join(cache, "notes"), "keep my notes");
+  expect(state()).toMatchObject({ finished: false });
+});
+
+// Skipped on an account that may not make a file link (Windows without that right).
+test.skipIf(!CAN_SYMLINK)("a link named cli-latest is not a disposable version-cache file", () => {
+  const { cache, state } = cacheWorld();
+  symlinkSync("../config.toml", cache);
+  expect(state()).toMatchObject({ finished: false });
 });
 
 // Fixed historical times keep setup-copy tests independent of the test runner's speed.
@@ -242,16 +251,27 @@ test.each(["reflog", "commondir"])(
   },
 );
 
-test("folders and symbolic links do not gain timestamp permission", () => {
+/** An ignored `private/` folder in both checkouts, older in the worktree than its setup. */
+function privateFolders() {
   const { main, worktree } = world("private/\n.env.local\n");
   setupTime(worktree);
   for (const folder of [main, worktree]) mkdirSync(join(folder, "private"));
   writeFileSync(join(main, "private", "notes"), "main");
   writeFileSync(join(worktree, "private", "notes"), "session");
   utimesSync(join(worktree, "private"), SETUP_SECONDS, SETUP_SECONDS);
+  return { main, worktree };
+}
+
+test("folders do not gain timestamp permission", () => {
+  const { main, worktree } = privateFolders();
+  expect(safeEntry(worktree, main, "private/", [])).toBe(false);
+});
+
+// Skipped on an account that may not make a file link (Windows without that right).
+test.skipIf(!CAN_SYMLINK)("symbolic links do not gain timestamp permission", () => {
+  const { main, worktree } = privateFolders();
   symlinkSync("private/notes", join(worktree, ".env.local"));
   writeFileSync(join(main, ".env.local"), "main");
-  expect(safeEntry(worktree, main, "private/", [])).toBe(false);
   expect(safeEntry(worktree, main, ".env.local", [])).toBe(false);
 });
 

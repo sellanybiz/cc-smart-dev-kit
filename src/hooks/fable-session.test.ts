@@ -248,15 +248,23 @@ describe("a session on the fable tier", () => {
     ).toBe(BY_BACKEND);
   });
 
-  it("a mark another run made means told already; one that cannot be made means silence", async () => {
-    // EEXIST: a broken symlink passes `existsSync` and makes the `wx` write fail — what a run
-    // that races this one sees.
-    const racing = hookEnv();
-    const raced = fableSessionMark(racing, SESSION);
-    mkdirSync(dirname(raced), { recursive: true });
-    symlinkSync(join(racing.TMPDIR ?? "", "nowhere"), raced);
-    expect(await runHook(fableSessionHook, start("claude-fable-5-1"), racing)).toEqual({});
-    expect(await runHook(fableSessionHook, switchTo("claude-fable-5-1"), racing)).toEqual({});
+  // Skipped on Windows: an exclusive create with no data goes through a broken link there and
+  // succeeds, so a link cannot stand for the run that got there first.
+  it.skipIf(process.platform === "win32")(
+    "a mark another run made means told already",
+    async () => {
+      // EEXIST: a broken symlink passes `existsSync` and makes the `wx` write fail — what a run
+      // that races this one sees.
+      const racing = hookEnv();
+      const raced = fableSessionMark(racing, SESSION);
+      mkdirSync(dirname(raced), { recursive: true });
+      symlinkSync(join(racing.TMPDIR ?? "", "nowhere"), raced);
+      expect(await runHook(fableSessionHook, start("claude-fable-5-1"), racing)).toEqual({});
+      expect(await runHook(fableSessionHook, switchTo("claude-fable-5-1"), racing)).toEqual({});
+    },
+  );
+
+  it("a mark that cannot be made means silence", async () => {
     // A state folder that cannot be written at all: the same silence, never a second line.
     const broken = hookEnv();
     const mark = fableSessionMark(broken, SESSION);

@@ -2,21 +2,28 @@
  * `plugin/bin/cc-smart-dev-kit-bun.sh`: the plugin's hooks run through it, so they work where PATH has
  * no bun (Claude Code's hooks get the PATH Claude Code started with). It finds bun in a fixed
  * order and needs no other program, so every run here has a PATH with nothing on it.
+ *
+ * On Windows Claude Code runs the shim as `bash <command>` under Git Bash and names the plugin
+ * folder with `/` (`docs/windows-hooks.md`), so these runs do both.
  */
 import { describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { MIN_BUN } from "../build-info/bun";
 import { launcherScript } from "../setup/launcher";
+import { systemPath } from "../testing/fake-program";
 import { hookEnv, makeRepo, writeClaudeFile } from "../testing/hooks";
-import { tempDir } from "../testing/temp";
+import { slashPath, tempDir } from "../testing/temp";
 
 const ROOT = join(import.meta.dir, "..", "..");
-const PLUGIN = join(ROOT, "plugin");
-const SHIM = join(PLUGIN, "bin", "cc-smart-dev-kit-bun.sh");
+const PLUGIN = slashPath(join(ROOT, "plugin"));
+const SHIM = `${PLUGIN}/bin/cc-smart-dev-kit-bun.sh`;
+/** How the shim is started: by itself, and on Windows by Git Bash, found before PATH changes. */
+const START =
+  process.platform === "win32" ? [join(systemPath()[0] ?? "", "bash.exe"), SHIM] : [SHIM];
 
 /** The two flags the shim gives every bun it starts, with the config path as the shim spells it. */
-const FLAGS = `--no-env-file --config=${join(PLUGIN, "bin")}/../bunfig.toml`;
+const FLAGS = `--no-env-file --config=${PLUGIN}/bin/../bunfig.toml`;
 
 /** A fake bun that says which one it is, its arguments, and its version when asked. */
 function fakeBun(path: string, label: string, version = "1.9.9"): string {
@@ -42,7 +49,7 @@ function realBundle(name = "git-guard.js"): string {
 }
 
 function runShim(env: Record<string, string>, args: string[] = ["a", "b c"], stdin?: string) {
-  const result = Bun.spawnSync([SHIM, ...args], {
+  const result = Bun.spawnSync([...START, ...args], {
     env,
     stdout: "pipe",
     stderr: "pipe",
@@ -69,7 +76,7 @@ describe("cc-smart-dev-kit-bun.sh finds bun without PATH", () => {
     const env = {
       HOME: home,
       BUN_INSTALL: join(installed, "..", ".."),
-      PATH: `${emptyPath}:${pathDir}`,
+      PATH: `${emptyPath}${delimiter}${pathDir}`,
     };
 
     expect(runShim(env)).toEqual({
@@ -99,7 +106,7 @@ describe("cc-smart-dev-kit-bun.sh finds bun without PATH", () => {
     const env = {
       HOME: home,
       BUN_INSTALL: join(installed, "..", ".."),
-      PATH: `${emptyPath}:${pathDir}`,
+      PATH: `${emptyPath}${delimiter}${pathDir}`,
     };
 
     // The flags the shim gives every bun it starts ride along, as they do for the plain names.
@@ -258,7 +265,7 @@ describe("cc-smart-dev-kit-bun.sh finds bun without PATH", () => {
       probe,
       "console.log(JSON.stringify({ fromDotenv: process.env.CCSDK_FROM_DOTENV ?? null }));\n",
     );
-    const result = Bun.spawnSync([SHIM, probe], {
+    const result = Bun.spawnSync([...START, probe], {
       cwd: project,
       env: { HOME: home, PATH: tempDir("empty-path") },
       stderr: "pipe",
@@ -283,7 +290,7 @@ describe("cc-smart-dev-kit-bun.sh finds bun without PATH", () => {
     writeFileSync(join(project, "bunfig.toml"), 'preload = ["./preload.js"]\n');
     const probe = join(project, "probe.js");
     writeFileSync(probe, 'console.log("hook ran");\n');
-    const result = Bun.spawnSync([SHIM, probe], {
+    const result = Bun.spawnSync([...START, probe], {
       cwd: project,
       env: { HOME: home, PATH: tempDir("empty-path") },
       stderr: "pipe",
@@ -393,7 +400,7 @@ echo "baked $*"
     );
     // git for the guard, and nothing that holds bun.
     const run = runShim(
-      { ...env, PATH: "/usr/bin:/bin" },
+      { ...env, PATH: systemPath().join(delimiter) },
       ["--missing=ask", join(ROOT, "plugin", "dist", "git-guard.js")],
       JSON.stringify({
         hook_event_name: "PreToolUse",
