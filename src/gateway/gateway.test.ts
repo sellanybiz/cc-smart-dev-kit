@@ -8573,10 +8573,15 @@ describe("paths under /v1/messages/", () => {
     tools: [{ name: "web_search", type: "web_search_20250305" }],
   });
 
+  /** Who answers a request that a backend alone would take. */
+  type Who = "404" | "Anthropic" | "a backend" | "thread refusal";
+
   /** What one path gets, place by place where the router compared its two message paths. */
   interface Places {
-    /** An opus chain that is a backend alone: who answers. */
-    backend: "404" | "Anthropic" | "a backend" | "thread refusal";
+    /** An opus chain that is a backend alone. */
+    backend: Who;
+    /** An explicit `<backend>:<model>` as the model. */
+    explicit: Who;
     /** A request with no anthropic-version header is refused. */
     wantsHeaders: boolean;
     /** The router's marked thinking blocks leave the body for a Claude target. */
@@ -8587,10 +8592,14 @@ describe("paths under /v1/messages/", () => {
     rests: boolean;
     /** Claude's stream that goes silent is ended. */
     endsSilent: boolean;
+    /** The breaker answers when every target of the slot is down. */
+    breaks: boolean;
     /** A row in the request history. */
     historyRow: boolean;
     /** Auto mode's safety check is counted. */
     countsCheck: boolean;
+    /** A tested worker target stands in for a safety check while Claude cannot answer. */
+    standsIn: boolean;
     /** A web search gets the router's note while Claude cannot answer. */
     searchNote: boolean;
     /** Claude's error answer is logged. */
@@ -8605,9 +8614,12 @@ describe("paths under /v1/messages/", () => {
     notesLimit: true,
     rests: true,
     searchNote: true,
+    standsIn: true,
     stripsThinking: true,
+    wantsHeaders: false,
   };
   const NOT_A_CALL = {
+    breaks: false,
     countsCheck: false,
     endsSilent: false,
     historyRow: false,
@@ -8615,35 +8627,49 @@ describe("paths under /v1/messages/", () => {
     notesLimit: false,
     rests: false,
     searchNote: false,
+    standsIn: false,
+    wantsHeaders: false,
   };
+  /** A path the router does not route: Anthropic gets it, whatever model it names. */
+  const TO_ANTHROPIC = {
+    ...NOT_A_CALL,
+    backend: "Anthropic",
+    explicit: "Anthropic",
+    stripsThinking: true,
+  } as const;
 
   const PATHS: [string, string, Places][] = [
     [
       "messages",
       "/v1/messages?beta=true",
-      { ...MODEL_CALL, backend: "a backend", wantsHeaders: true },
+      {
+        ...MODEL_CALL,
+        backend: "a backend",
+        breaks: true,
+        explicit: "a backend",
+        wantsHeaders: true,
+      },
     ],
     [
       "count-tokens",
       "/v1/messages/count_tokens?beta=true",
-      { ...NOT_A_CALL, backend: "404", logsError: true, stripsThinking: true, wantsHeaders: true },
-    ],
-    ["thread-messages", THREAD, { ...MODEL_CALL, backend: "thread refusal", wantsHeaders: false }],
-    [
-      "safeguards",
-      "/v1/messages/evaluate_safeguards?beta=true",
-      { ...NOT_A_CALL, backend: "Anthropic", stripsThinking: true, wantsHeaders: false },
-    ],
-    [
-      "other-messages",
-      "/v1/messages/something_new",
-      { ...NOT_A_CALL, backend: "Anthropic", stripsThinking: true, wantsHeaders: false },
+      {
+        ...NOT_A_CALL,
+        backend: "404",
+        explicit: "404",
+        logsError: true,
+        stripsThinking: true,
+        wantsHeaders: true,
+      },
     ],
     [
-      "other (batches)",
-      "/v1/messages/batches",
-      { ...NOT_A_CALL, backend: "Anthropic", stripsThinking: false, wantsHeaders: false },
+      "thread-messages",
+      THREAD,
+      { ...MODEL_CALL, backend: "thread refusal", breaks: false, explicit: "thread refusal" },
     ],
+    ["safeguards", "/v1/messages/evaluate_safeguards?beta=true", TO_ANTHROPIC],
+    ["other-messages", "/v1/messages/something_new", TO_ANTHROPIC],
+    ["other (batches)", "/v1/messages/batches", { ...TO_ANTHROPIC, stripsThinking: false }],
   ];
 
   /** Sends `body` to `path` through an opus chain of Claude alone, with these replies. */
@@ -8664,20 +8690,39 @@ describe("paths under /v1/messages/", () => {
     return { ...run, checks, res, rows, states };
   }
 
+  /** Who answers `model` on `path`, with an opus chain that is a backend alone. */
+  async function who(path: string, model: string): Promise<Who> {
+    const run = router([ok], { config: opusChain([BACKEND]) });
+    const res = await run.handle(clientRequest({ body: JSON.stringify(message(model)), path }));
+    const url = run.calls[0]?.url;
+    if (url === undefined) return res.status === 404 ? "404" : "thread refusal";
+    return url.startsWith("http://omni.test/") ? "a backend" : "Anthropic";
+  }
+
   async function placesOf(path: string): Promise<Places> {
-    const toBackend = router([ok], { config: opusChain([BACKEND]) });
-    const answered = await toBackend.handle(
+    const down529 = () => new Response("down", { status: 529 });
+    // Claude and the backend both down: only the breaker answers 429.
+    const both = router([down529, down529], {
+      breaker: true,
+      config: opusChain(["claude-opus-5-5", BACKEND], {
+        fallback: { [OPUS]: true },
+        timeouts: { breakerHoldMs: 0, firstByteMs: 1000 },
+      }),
+    });
+    const exhausted = await both.handle(
       clientRequest({ body: JSON.stringify(message("claude-opus-5-5")), path }),
     );
-    const url = toBackend.calls[0]?.url;
-    const backend: Places["backend"] =
-      url === undefined
-        ? answered.status === 404
-          ? "404"
-          : "thread refusal"
-        : url.startsWith("http://omni.test/")
-          ? "a backend"
-          : "Anthropic";
+
+    // Claude down for a check, a worker target that passed the judge test behind it.
+    const cfg = config();
+    const judged = router([down529, ok], {
+      config: {
+        ...cfg,
+        judgeTested: JUDGE_PROOFS,
+        slots: { ...cfg.slots, "cc-smart-dev-kit-worker": [BACKEND] },
+      },
+    });
+    const checked = await judged.handle(clientRequest({ body: JSON.stringify(check()), path }));
 
     const bare = router([ok], { config: opusChain(["claude-opus-5-5"]) });
     const noVersion = await bare.handle(
@@ -8726,14 +8771,17 @@ describe("paths under /v1/messages/", () => {
       () => new Response("boom", { status: 500 }),
     ]);
     return {
-      backend,
+      backend: await who(path, "claude-opus-5-5"),
+      breaks: exhausted.status === 429,
       countsCheck: counted.checks.length > 0,
       endsSilent,
+      explicit: await who(path, BACKEND),
       historyRow: row.rows.length === 1,
       logsError: failed.logs.some((line) => /^WARN .* answered 500/.test(line)),
       notesLimit: limited.states.some((state) => state.includes('"five_hour"')),
       rests: "claude-opus-5-5" in health.cooling,
       searchNote: searched.res.status === 200,
+      standsIn: checked.status !== 529,
       stripsThinking: !(strips.calls[0]?.body ?? "").includes("cc-smart-dev-kit-router:thinking:"),
       wantsHeaders: noVersion.status === 403,
     };
