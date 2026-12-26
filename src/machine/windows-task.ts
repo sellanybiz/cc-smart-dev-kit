@@ -135,9 +135,6 @@ function triggerXml(trigger: TaskTrigger, account: string): string {
  * `action` run with no window, under `conhost.exe --headless`: a program a task starts as the
  * person opens a console window, and closing that window ends the program. `conhost` hands the
  * program the rest of the line, quotes and all. `systemRoot` is `%SystemRoot%`.
- *
- * Similar to src/signin/task.ts:signinTaskXml; not shared yet: that one runs a `.cmd` launcher
- * through `cmd /c call`, and its definition must not change (code-structure § 5).
  */
 export function headlessAction(action: TaskAction, systemRoot: string): TaskAction {
   checkTaskPath(action.execute);
