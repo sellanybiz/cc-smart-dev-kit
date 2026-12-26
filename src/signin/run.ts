@@ -4,7 +4,6 @@
  * each in its own tab. It asks nothing and types into no terminal. Every step is bounded, and
  * every session it leaves is named with why.
  */
-
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { join, win32 } from "node:path";
 import { COMMAND } from "../build-info/names";
