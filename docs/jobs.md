@@ -676,7 +676,7 @@ the same files, so:
   the slice (limits off, macOS, Windows) and reads no other process's files there.
 - **Windows** has no signals and no process groups to signal, so stopping a job (Ctrl+C at
   `job run`, or `job run` ended) ends its whole process tree with `taskkill /PID <pid> /T /F`
-  (`windows-jobs.md`).
+  (`windows-jobs.md`). The job shares `job run`'s console there.
 
 ## CPU and memory limits
 

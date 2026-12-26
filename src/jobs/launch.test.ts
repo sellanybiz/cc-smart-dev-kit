@@ -1,3 +1,4 @@
+import { dlopen } from "bun:ffi";
 import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -748,6 +749,17 @@ describe("spawnAndWait on Windows", () => {
       });
       expect(killed).toEqual([pid]);
     }
+  });
+
+  // A job with no console makes Windows open a window for every console program it starts.
+  test.skipIf(process.platform !== "win32")("the job shares this process's console", async () => {
+    const { symbols } = dlopen("kernel32.dll", { GetConsoleCP: { args: [], returns: "u32" } });
+    const file = join(tempDir("windows-job"), "console");
+    const script = `const { symbols } = require("bun:ffi").dlopen("kernel32.dll", { GetConsoleCP: { args: [], returns: "u32" } }); require("node:fs").writeFileSync(process.argv[1], String(symbols.GetConsoleCP()));`;
+    const end = await spawnAndWait([process.execPath, "-e", script, file], new EventEmitter());
+    expect(end.code).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe(String(symbols.GetConsoleCP()));
+    expect(symbols.GetConsoleCP()).toBeGreaterThan(0);
   });
 
   test("the job is empty once its first process is gone, even with a worker left behind", async () => {

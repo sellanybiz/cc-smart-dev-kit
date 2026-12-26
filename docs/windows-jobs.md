@@ -66,12 +66,15 @@ never hangs `job status`, a job's wait, or a stop.
   taskkill /PID <job pid> /T /F
   ```
 
-  That is what makes a person's Ctrl+C at `job run` end the job too: the job runs in a process
-  group of its own (it has no console of its own), so it never sees the terminal's own Ctrl+C —
-  `job run` gets it and ends the tree. Windows has no graceful stop: the job ends forcefully, and
+  A person's Ctrl+C at `job run` reaches the job too, since both share one console, and `job run`
+  then ends what is left of the tree. Windows has no graceful stop: the job ends forcefully, and
   `job run` passes on the code its runtime reports for that end. A `taskkill` that reports 128
   ("no such process") has nothing to do: the job was already gone. Where `taskkill` cannot run at
   all, `job run` falls back to Node's own kill for the job's first process.
+- **The job shares `job run`'s console.** On Linux and macOS a job starts detached, in a session of its
+  own. On Windows a detached process has no console, and Windows then opens a new window for each
+  console program the job starts: an empty window that takes the keyboard focus (measured on
+  Windows 11, 2026-12-26). So a job is never detached there (`spawnAndWait` in `src/jobs/launch.ts`).
 - **`job run` watches the job's first process** on Windows, not its whole process group: a
   worker the job leaves behind is not seen, so the slot is given back while it still runs. On
   Linux the group is watched instead.

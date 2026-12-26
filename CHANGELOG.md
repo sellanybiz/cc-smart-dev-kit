@@ -3,6 +3,15 @@
 What each release changed, newest first. A release's **What to run** steps are the ones to do
 in your own terminal after the update; the user guide is [README.md](README.md).
 
+## 7.3.1
+
+- **No more empty windows during heavy jobs on Windows.** While a heavy command ran through the kit's
+  queue, empty console windows could open and close by themselves and take your keyboard focus. The kit
+  started the job without a console, so Windows opened a new window for each console program the job
+  started. The job now shares the console of `job run`. Ctrl+C still ends the job and everything it
+  started. Linux and macOS are unchanged.
+- **What to run:** on Windows, `cc-smart-dev-kit update`, then restart Claude Code. Elsewhere, nothing.
+
 ## 7.3.0
 
 Claude now spends fewer CI runs by design. These are instructions, not a hook: nothing blocks a push.
