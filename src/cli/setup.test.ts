@@ -612,7 +612,8 @@ describe("setup takes back what an older setup left in claude-mem's settings", (
     expect(out).not.toContain("Nothing to change. Setup is up to date.");
   });
 
-  // Root writes anywhere, so a folder without write permission is no problem for it.
+  // Root writes anywhere, so a folder without write permission is no problem for it. Windows
+  // has no POSIX modes: chmod cannot make a folder that refuses a write there.
   test.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
     "a write that fails: one line, the file whole and tracked, every other step done, exit 1",
     async () => {
