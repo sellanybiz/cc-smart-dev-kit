@@ -506,6 +506,26 @@ function askToRestart(ctx: OmnirouteContext, yes: boolean, question: string): bo
   return ctx.confirm(question);
 }
 
+/**
+ * A command line for Command Prompt, which splits an unquoted word at a space, `&`, `|` and the
+ * like. A word it cannot quote at all is left as it is, and said.
+ */
+export function commandPromptLine(argv: readonly string[]): string {
+  let odd: null | string = null;
+  const words = argv.map((word) => {
+    if (/^[\w.@\\/:-]+$/.test(word)) return word;
+    const quoted = cmdArgument(word);
+    if (quoted.ok) return quoted.text;
+    odd ??= /["%]/.exec(word)?.[0] ?? "a line break";
+    return word;
+  });
+  const note =
+    odd === null
+      ? ""
+      : `   (Command Prompt reads ${odd} in this path its own way: type it with care)`;
+  return `${words.join(" ")}${note}`;
+}
+
 /** Says why this user cannot replace the package, with the command for the person to run. */
 function sayNotWritable(ctx: OmnirouteContext, install: GlobalInstall, version: string): void {
   ctx.say(
@@ -516,13 +536,7 @@ function sayNotWritable(ctx: OmnirouteContext, install: GlobalInstall, version: 
     ctx.say(`  sudo ${argv.join(" ")}`);
     return;
   }
-  // Command Prompt splits an unquoted word at a space, `&`, `|` and the like.
-  const words = argv.map((word) => {
-    if (/^[\w.@\\/:-]+$/.test(word)) return word;
-    const quoted = cmdArgument(word);
-    return quoted.ok ? quoted.text : word;
-  });
-  ctx.say(`  ${words.join(" ")}   (in a Command Prompt opened as administrator)`);
+  ctx.say(`  ${commandPromptLine(argv)}   (in a Command Prompt opened as administrator)`);
 }
 
 /**

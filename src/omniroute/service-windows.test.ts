@@ -25,7 +25,14 @@ import { headlessAction, processTable } from "../machine/windows-task";
 import { omnirouteRow } from "../portal/facts";
 import { world as setupWorld } from "../testing/fake-machine";
 import { tempDir } from "../testing/temp";
-import { type OmnirouteContext, readState, runOmniroute, stateFile, writeState } from "./commands";
+import {
+  commandPromptLine,
+  type OmnirouteContext,
+  readState,
+  runOmniroute,
+  stateFile,
+  writeState,
+} from "./commands";
 import { findOmniroute } from "./install";
 import {
   OMNIROUTE_TASK_NAME,
@@ -728,6 +735,24 @@ describe("status, doctor and restore", () => {
     expect(await status(world)).toContain("not the task's program, so it is left alone");
     world.serve(`"${world.node}" "${world.entry}" serve`);
     expect(await status(world)).toContain("runs, started another way (node.exe pid");
+  });
+
+  test("a task that says Running with no program listed: status and doctor agree", async () => {
+    const world = windows();
+    await world.installTask();
+    world.processes.length = 0;
+    expect(await status(world)).toContain("the task cc-smart-dev-kit-omniroute: running");
+    expect(omnirouteTaskDoctorLine(world.ctx)?.text).toContain("(running)");
+  });
+
+  test("the command for an administrator quotes what Command Prompt would split", () => {
+    const npm = "C:\\Users\\A&B\\AppData\\Roaming\\npm\\npm.cmd";
+    expect(commandPromptLine([npm, "install", "--global", "omniroute@3.9.0"])).toBe(
+      `"${npm}" install --global omniroute@3.9.0`,
+    );
+    expect(commandPromptLine(["C:\\100%\\npm.cmd", "install"])).toBe(
+      "C:\\100%\\npm.cmd install   (Command Prompt reads % in this path its own way: type it with care)",
+    );
   });
 
   test("doctor's line: none, fine, switched off, another install", async () => {
