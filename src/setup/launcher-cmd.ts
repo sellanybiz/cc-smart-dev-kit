@@ -155,12 +155,14 @@ rem refuses a config path that does not exist, so the flag is left out then.
 rem The whole path, flag included, is one quoted argument: a "&" or a space in it must not
 rem split this line, and it cannot be built up in a variable first (its quotes would come
 rem back outside the quotes of the next line, where cmd reads them again).
+rem "(goto) 2>nul" leaves this batch file and then runs the rest of its own line. cmd reads a
+rem batch file line by line, and the CLI may remove or rewrite this one while it runs
+rem ("restore", "setup"): after this, cmd never reads it again. "exit /b" would read it. The
+rem exit code is the CLI's, and it gets the caller's environment, without the variables above.
 if not exist "%install_path%\\${BUN_CONFIG_NAME}" goto no_config
-"%bun%" --no-env-file "--config=%install_path%\\${BUN_CONFIG_NAME}" "%install_path%\\dist\\cli.js" %*
-exit /b %ERRORLEVEL%
+(goto) 2>nul & "%bun%" --no-env-file "--config=%install_path%\\${BUN_CONFIG_NAME}" "%install_path%\\dist\\cli.js" %*
 :no_config
-"%bun%" --no-env-file "%install_path%\\dist\\cli.js" %*
-exit /b %ERRORLEVEL%
+(goto) 2>nul & "%bun%" --no-env-file "%install_path%\\dist\\cli.js" %*
 :missing_folder
 echo cc-smart-dev-kit: the cc-smart-dev-kit plugin folder is missing: "%install_path%". Run: claude plugin install ${PLUGIN_ID} 1>&2
 exit /b 1

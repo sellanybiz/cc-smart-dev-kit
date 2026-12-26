@@ -48,6 +48,7 @@ import { RETIRED_ENGINE_HOOKS } from "../hooks/settings-hooks";
 import { runIssue } from "../issues/command";
 import { runJobCommand } from "../jobs/commands";
 import { realLimitFacts } from "../jobs/limits";
+import { spawnableArgv } from "../machine/claude";
 import { NO_HERDR_FLAG } from "../machine/herdr";
 import { realMachine } from "../machine/machine";
 import { realMcpDoctorDeps } from "../mcp/doctor";
@@ -97,7 +98,9 @@ function pluginDir(): string {
 
 const liveRunner: LiveRunner = (argv, { cwd, env, timeoutMs }) => {
   try {
-    const result = Bun.spawnSync(argv, {
+    const command = spawnableArgv(argv, (name) => Bun.which(name, { PATH: env.PATH ?? "" }));
+    const result = Bun.spawnSync(command.argv, {
+      windowsVerbatimArguments: command.verbatim,
       cwd,
       env,
       stdin: "ignore",
@@ -118,7 +121,13 @@ const liveRunner: LiveRunner = (argv, { cwd, env, timeoutMs }) => {
 // drained its answers in flight (the unit's TimeoutStopSec, 120 s). A shorter timeout
 // would kill systemctl mid-wait and report a restart that is still going on as failed.
 const runner: InstallRunner = (cmd, timeoutMs = 180_000) => {
-  const result = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
+  const command = spawnableArgv(cmd);
+  const result = Bun.spawnSync(command.argv, {
+    windowsVerbatimArguments: command.verbatim,
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: timeoutMs,
+  });
   return {
     exitCode: result.exitCode ?? 1,
     output: `${result.stdout.toString()}${result.stderr.toString()}`,
@@ -527,7 +536,12 @@ async function main(argv: string[]): Promise<number> {
         // What stage 1 names when it removed the launcher: the bundle a person runs then.
         cliBundle: distBundle("cli.js"),
         claude: (argv) => {
-          const result = Bun.spawnSync(argv, { stdout: "pipe", stderr: "pipe" });
+          const command = spawnableArgv(argv);
+          const result = Bun.spawnSync(command.argv, {
+            windowsVerbatimArguments: command.verbatim,
+            stdout: "pipe",
+            stderr: "pipe",
+          });
           return {
             ok: result.exitCode === 0,
             out: `${result.stdout.toString()}\n${result.stderr.toString()}`,

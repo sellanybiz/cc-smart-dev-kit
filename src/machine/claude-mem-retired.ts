@@ -39,7 +39,7 @@ import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { COMMAND, PLUGIN } from "../build-info";
 import type { Check } from "../cli/check";
-import { type CliPaths, tildify } from "../cli/paths";
+import { type CliPaths, tildify, tildifyFolder } from "../cli/paths";
 import { messageOf } from "../error-message";
 import { maskedLine } from "../gateway/plain-text";
 import {
@@ -486,7 +486,7 @@ function takeBackRecords(
     out.info.push(`  ${short}: is not there any more; ${PLUGIN}'s claims on its keys are dropped`);
     return false;
   }
-  const backups = `${tildify(backupDir(paths.stateDir, file), paths.home)}/`;
+  const backups = tildifyFolder(backupDir(paths.stateDir, file), paths.home);
   // A real run names the copy it made; a dry run makes none, and says where a real run keeps it.
   const copy = options.dryRun
     ? `a real run keeps a copy of the file with it in ${backups}`

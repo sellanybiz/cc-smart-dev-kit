@@ -33,6 +33,7 @@ import type { HcRunner } from "../herdr/hc";
 import { CHECKED_DIR, checkedCacheProblem } from "../hooks/checked-config";
 import { heavyJobChecks } from "../jobs/doctor";
 import type { LimitFacts } from "../jobs/limits";
+import { spawnableArgv } from "../machine/claude";
 import { claudeMemLeftoverCheck } from "../machine/claude-mem-retired";
 import { companionChecks, pluginEnabled } from "../machine/companions";
 import type { Machine } from "../machine/machine";
@@ -111,9 +112,9 @@ import {
   notChecked,
   SETUP_FIX,
 } from "./check";
-import { checkGitBash } from "./git-bash";
+import { checkGitBash, checkGitForWindows } from "./git-bash";
 import { installedClaudeVersion, type LiveDeps, readLiveRecord, runLiveCheck } from "./live-check";
-import { type CliPaths, tildify } from "./paths";
+import { type CliPaths, tildify, tildifyFolder } from "./paths";
 import {
   oldWorkflowNamesCheck,
   PROJECT_MEMORY_FILES,
@@ -172,7 +173,13 @@ function readSettings(file: string): Record<string, unknown> | null {
  */
 const syncRead: CommandRunner = (argv) => {
   try {
-    const result = Bun.spawnSync(argv, { stdout: "pipe", stderr: "pipe", timeout: 20_000 });
+    const command = spawnableArgv(argv);
+    const result = Bun.spawnSync(command.argv, {
+      windowsVerbatimArguments: command.verbatim,
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 20_000,
+    });
     const output = `${result.stdout.toString()}${result.stderr.toString()}`.trim();
     return { exitCode: result.exitCode ?? 1, output };
   } catch (error) {
@@ -817,7 +824,7 @@ async function checkOldPlugin(
  */
 function checkInstructions(paths: CliPaths, source: string): Check {
   const where = instructionsPaths(paths, source);
-  const copy = `${tildify(where.target, paths.home)}/`;
+  const copy = tildifyFolder(where.target, paths.home);
   const claudeMd = tildify(where.claudeMd, paths.home);
   if (instructionsOptedOut(paths.stateDir)) {
     return {
@@ -1377,6 +1384,7 @@ function doctorGroups(paths: CliPaths, env: Env, options: DoctorOptions): GroupR
           ...(portal == null ? [] : [checkPortal(await portal())]),
           ...(await checkLauncher(paths, machine.platform, readCommand)),
           checkGitBash(machine.platform, env, machine),
+          await checkGitForWindows(machine.platform, machine.which, readCommand),
           checkInstructions(paths, local.instructionsSource),
           checkedCacheCheck(paths),
           ...autoMemoryChecks(paths, env, await projectFiles()),

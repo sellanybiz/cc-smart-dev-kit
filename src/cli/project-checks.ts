@@ -57,7 +57,7 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { COMMAND, PLUGIN_UPDATE_COMMAND } from "../build-info";
 import { PLUGIN } from "../build-info/names";
 import { messageOf } from "../error-message";
@@ -315,7 +315,7 @@ function oldNameLines(projectDir: string, sources: string[], home: string): Proj
     lines.push({
       ok: true,
       warn: true,
-      text: `project: ${shown(addons, projectDir, home)}/ is the old name of .claude/cc-smart-dev-kit/, where a skill reads the project's own add-ons: rename the folder`,
+      text: `project: ${shown(addons, projectDir, home)}${sep} is the old name of .claude/cc-smart-dev-kit/, where a skill reads the project's own add-ons: rename the folder`,
     });
   }
   for (const file of sources) {

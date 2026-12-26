@@ -2,8 +2,9 @@
  * `atomicWrite`'s rename (`write.ts`): tried again on Windows while the target is held open.
  * The rename and the platform are faked, so the cases run on any system.
  */
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -12,6 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { TEST_HOST_VAR } from "../machine/host";
 import { tempDir } from "../testing/temp";
 import {
   atomicWrite,
@@ -217,5 +219,31 @@ describe("a write for a process that serves requests", () => {
     const held = writing(Number.POSITIVE_INFINITY, code);
     expect(String((await settled(held.write, platform))?.error)).toContain(code);
     expect(held.calls()).toBe(tries);
+  });
+});
+
+describe("a mode where the system keeps none", () => {
+  afterEach(() => {
+    delete process.env[TEST_HOST_VAR];
+  });
+
+  /** A file with the wanted text already, and a mode that is not the wanted one. */
+  function written(platform: NodeJS.Platform) {
+    const { dir, file } = folder();
+    process.env[TEST_HOST_VAR] = JSON.stringify({ platform });
+    const stateDir = join(dir, "state");
+    const result = writeManagedFile(file, "old", { stateDir, kind: "whole-file", mode: 0o755 });
+    return { result, stateDir };
+  }
+
+  // Windows makes a mode up, so comparing one rewrote the launcher on every setup.
+  test("on Windows the same text is no change: no write and no backup", () => {
+    const { result, stateDir } = written("win32");
+    expect(result).toEqual({ outcome: "unchanged", backup: null });
+    expect(existsSync(stateDir)).toBe(false);
+  });
+
+  test("elsewhere another mode is a change", () => {
+    expect(written("linux").result.outcome).toBe("updated");
   });
 });

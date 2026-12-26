@@ -18,9 +18,10 @@
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
 import { COMMAND } from "../build-info";
-import { type CliPaths, tildify } from "../cli/paths";
+import { type CliPaths, tildify, tildifyFolder } from "../cli/paths";
 import { type Mark, type Out, plural } from "../cli/ui/out";
 import { INTERRUPTED_EXIT, type Prompts } from "../cli/ui/prompt";
 import type { Terminal } from "../cli/ui/terminal";
@@ -33,7 +34,7 @@ import {
 } from "../omniroute/service-windows";
 import { withLock } from "../setup/lock";
 import { getKey, readJsonObject, samePath } from "../setup/managed-json";
-import { atomicWrite, backupDir, backupFile } from "../setup/write";
+import { atomicWrite, BACKUPS_DIR, backupDir, backupFile } from "../setup/write";
 import { shellWord } from "../shell/quote";
 import { checkBackendKey, listModels } from "./backends";
 import { breakerStatusLines } from "./breaker";
@@ -2582,7 +2583,7 @@ async function commandOn(ctx: GatewayContext): Promise<number> {
     printChanges(out, result, paths.home);
     out.verdict(
       "ok",
-      `Done. The changed file has a backup in ${tildify(paths.stateDir, paths.home)}/backups/.`,
+      `Done. The changed file has a backup in ${tildifyFolder(join(paths.stateDir, BACKUPS_DIR), paths.home)}.`,
     );
     out.say(
       "Every Claude Code session on this machine, in every folder, uses the gateway from now on: each Claude model's work (background titles and summaries too) goes to the slot of its family when that slot has a chain, and to Anthropic unchanged when it has none.",

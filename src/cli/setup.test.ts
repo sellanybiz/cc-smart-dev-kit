@@ -243,8 +243,43 @@ describe("every question comes first", () => {
     ]);
     // Both accepted settings are written.
     const settings = readJson(w.paths.settingsFile);
-    expect(settings.statusLine.command).toEndWith("/.local/bin/cc-smart-dev-kit statusline");
+    // Forward slashes on every system, quoted where the path needs it (a Windows drive).
+    expect(settings.statusLine.command).toContain("/.local/bin/cc-smart-dev-kit");
+    expect(settings.statusLine.command).not.toContain("\\");
+    expect(settings.statusLine.command).toEndWith(" statusline");
     expect(settings.autoMode).toEqual({ environment: ["$defaults", RULE] });
+  });
+});
+
+describe("the status line setup wrote", () => {
+  /** What an older setup wrote: an owned key, its path with backslashes on Windows. */
+  const OLDER = { command: "'C:\\Users\\me\\bin\\cc-smart-dev-kit' statusline", type: "command" };
+
+  function olderStatusline() {
+    const w = world();
+    applyManagedJson({
+      file: w.paths.settingsFile,
+      stateDir: w.paths.stateDir,
+      set: [[["statusLine"], OLDER]],
+    });
+    return w;
+  }
+
+  test("is written again in today's form, without a question", async () => {
+    const w = olderStatusline();
+    expect(await w.setup()).toBe(0);
+    const { command } = readJson(w.paths.settingsFile).statusLine;
+    expect(command).toContain("/.local/bin/cc-smart-dev-kit");
+    expect(command).not.toContain("\\");
+  });
+
+  test("stays as the person changed it", async () => {
+    const w = olderStatusline();
+    const settings = readJson(w.paths.settingsFile);
+    settings.statusLine = { command: "my-own-status", type: "command" };
+    writeFileSync(w.paths.settingsFile, JSON.stringify(settings));
+    expect(await w.setup()).toBe(0);
+    expect(readJson(w.paths.settingsFile).statusLine).toEqual(settings.statusLine);
   });
 });
 

@@ -38,6 +38,11 @@ const PS_FLAGS = ["-NoProfile", "-NonInteractive", "-Command"];
 /** PowerShell writes a pipe in the console's code page by default, which loses other letters. */
 const UTF8_OUTPUT = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8";
 
+/** `%SystemRoot%`, where `conhost.exe` and `cmd.exe` are. */
+export function systemRootOf(env: Record<string, string | undefined>): string {
+  return env.SystemRoot ?? "C:\\Windows";
+}
+
 /** What the task runs: the program, its arguments and its folder. */
 export interface TaskAction {
   arguments: string;

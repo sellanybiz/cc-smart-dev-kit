@@ -42,6 +42,7 @@ import {
 import { liveSessions } from "../hooks/sessions";
 import { realLimitFacts } from "../jobs/limits";
 import { type JobContext, readJobs, statusLines } from "../jobs/status";
+import { spawnableArgv } from "../machine/claude";
 import { companions } from "../machine/companions";
 import { type OmnirouteContext, runOmniroute } from "../omniroute/commands";
 import { locateCheckoutAsync } from "../project/resolve";
@@ -595,7 +596,9 @@ function stepRunner(action: ActionContext, lines: string[], name: string) {
   };
   return async (argv: string[]): Promise<{ exitCode: number; output: string }> => {
     try {
-      const child = Bun.spawn(argv, {
+      const command = spawnableArgv(argv);
+      const child = Bun.spawn(command.argv, {
+        windowsVerbatimArguments: command.verbatim,
         ...context,
         stdin: "ignore",
         stderr: "pipe",

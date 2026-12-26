@@ -34,6 +34,7 @@ import { loopbackFetch, realProbe } from "../gateway/health";
 import { routerServiceKind } from "../gateway/service";
 import { startDetached } from "../hooks/detached";
 import { realLimitFacts } from "../jobs/limits";
+import { spawnableArgv } from "../machine/claude";
 import { type Machine, realMachine } from "../machine/machine";
 import { openUrlOnDesktop } from "../machine/open-url";
 import { realMcpDoctorDeps } from "../mcp/doctor";
@@ -64,7 +65,9 @@ const SIGINT_EXIT = 130;
 
 const runner: InstallRunner = (cmd, timeoutMs = RUN_TIMEOUT_MS) => {
   try {
-    const result = Bun.spawnSync(cmd, {
+    const command = spawnableArgv(cmd);
+    const result = Bun.spawnSync(command.argv, {
+      windowsVerbatimArguments: command.verbatim,
       stderr: "pipe",
       stdout: "pipe",
       timeout: timeoutMs,
@@ -88,7 +91,9 @@ const runner: InstallRunner = (cmd, timeoutMs = RUN_TIMEOUT_MS) => {
  */
 const runRead: ReadRunner = async (cmd, extraEnv) => {
   try {
-    const child = Bun.spawn(cmd, {
+    const command = spawnableArgv(cmd);
+    const child = Bun.spawn(command.argv, {
+      windowsVerbatimArguments: command.verbatim,
       // A read that needs its own variable (`MCP_TIMEOUT` for `claude mcp get`) adds it over
       // this process's own environment.
       env: extraEnv === undefined ? process.env : { ...process.env, ...extraEnv },
