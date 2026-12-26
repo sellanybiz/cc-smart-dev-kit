@@ -150,3 +150,15 @@ export function runnableScript(dir: string, file: string): string {
   const body = `unset MSYS_NO_PATHCONV\nexec ${shellQuote(file)} "$@"`;
   return writeFakeProgram(dir, `run-${basename(file)}`, body);
 }
+
+/**
+ * `writeFakeProgram` for a fake written in JavaScript: this test's own Bun runs `js`. A
+ * `#!<bun>` file would not start on Windows.
+ */
+export function writeFakeBunProgram(dir: string, name: string, js: string): string {
+  const script = join(dir, `${name}.js`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(script, js);
+  const body = `exec ${shellQuote(process.execPath)} ${shellQuote(script)} "$@"`;
+  return writeFakeProgram(dir, name, body);
+}

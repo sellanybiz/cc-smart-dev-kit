@@ -7,10 +7,9 @@
  * every `gh` answer is an injected runner: no test reaches GitHub, the real `~/.claude`, or a
  * blocking child. The one deadline and the one-minute cache move on the portal's own clock.
  */
-import { beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -22,6 +21,8 @@ import {
 import { dirname, join } from "node:path";
 import { type CliPaths, cliPaths } from "../../cli/paths";
 import { projectFolderName } from "../../sessions/saved-sessions";
+import { shellQuote } from "../../shell/quote";
+import { writeFakeProgram } from "../../testing/fake-program";
 import { type FakeWorkflow, fakeDefaults, fakeWorkflow } from "../../testing/fake-workflow";
 import {
   commitConfig,
@@ -29,7 +30,8 @@ import {
   writeClaudeFile,
   writePersonalWorkflow,
 } from "../../testing/hooks";
-import { cleanGitEnv, git, tempDir } from "../../testing/temp";
+import { cleanGitEnv, git, linkProgram, tempDir } from "../../testing/temp";
+import { PROCESS_TEST_TIMEOUT_MS } from "../../testing/timeouts";
 import type { GhRunner } from "../../workflow/merge-check";
 import { ACTION_NAMES, type ActionContext, portalOmnirouteContext, runAction } from "../actions";
 import type { PageDataDeps } from "../page-data";
@@ -54,6 +56,9 @@ import { answerApi } from "./routes";
 import { testPortalContext } from "./test-context";
 import type { ProjectSummary } from "./types";
 
+// Real git in many repos: on Windows each new process takes long.
+setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
+
 /** One session's time: every list assertion names a hand-written time, never `Date.now()`. */
 const T0 = Date.UTC(2026, 0, 5, 9, 0, 0);
 const HOUR = 3_600_000;
@@ -73,21 +78,16 @@ function binPath(withGh: boolean, gitLog?: string, gitHold?: string): string {
   mkdirSync(bin);
   const gitPath = Bun.which("git") ?? "/usr/bin/git";
   if (gitLog === undefined && gitHold === undefined) {
-    symlinkSync(gitPath, join(bin, "git"));
+    linkProgram(bin, "git", gitPath);
   } else {
-    const script = join(bin, "git");
-    const log = gitLog === undefined ? "" : `printf '%s\\n' "$*" >> "${gitLog}"\n`;
-    const hold = gitHold === undefined ? "" : `while [ ! -f "${gitHold}" ]; do sleep 0.05; done\n`;
-    writeFileSync(script, `#!/bin/sh\n${log}${hold}exec "${gitPath}" "$@"\n`);
-    chmodSync(script, 0o755);
+    const log = gitLog === undefined ? "" : `printf '%s\\n' "$*" >> ${shellQuote(gitLog)}\n`;
+    const hold =
+      gitHold === undefined ? "" : `while [ ! -f ${shellQuote(gitHold)} ]; do sleep 0.05; done\n`;
+    writeFakeProgram(bin, "git", `${log}${hold}exec ${shellQuote(gitPath)} "$@"`);
   }
   if (withGh) {
     // `repo view` answers the repository, as a logged-in gh does; every other call prints nothing.
-    writeFileSync(
-      join(bin, "gh"),
-      '#!/bin/sh\nif [ "$1" = "repo" ]; then echo "example-org/app"; fi\nexit 0\n',
-    );
-    chmodSync(join(bin, "gh"), 0o755);
+    writeFakeProgram(bin, "gh", 'if [ "$1" = "repo" ]; then echo "example-org/app"; fi\nexit 0');
   }
   return bin;
 }
@@ -493,7 +493,8 @@ describe("the projects list folds one repository (B8)", () => {
     const w = testWorld({ clock: () => T0 });
     const repo = committedRepo("alpha");
     const link = join(tempDir("projects-link"), "alpha-link");
-    symlinkSync(repo, link);
+    // On Windows a junction: a symlink needs a right this account may not have.
+    symlinkSync(repo, link, "junction");
     sessionRecord(w.paths.projectsDir, repo, "s-real", T0);
     sessionRecord(w.paths.projectsDir, link, "s-link", T0 + HOUR);
 

@@ -14,8 +14,10 @@
  * sees no global config and no real repository.
  */
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
+import { shellQuote } from "../shell/quote";
+import { writeFakeProgram } from "../testing/fake-program";
 import { git, tempDir } from "../testing/temp";
 import { DEFAULT_ANTHROPIC_BASE_URL, DEFAULT_PORT, type GatewayConfig, saveConfig } from "./config";
 import {
@@ -130,12 +132,12 @@ function crlfWorktreeListGit(): string {
   const realGit = Bun.which("git");
   if (!realGit) throw new Error("git is not on PATH");
   const dir = tempDir("gf1-crlf-git");
-  const real = JSON.stringify(realGit);
-  writeFileSync(
-    join(dir, "git"),
-    `#!/bin/sh\ncase "$1" in\n  worktree) ${real} "$@" | awk '{ printf "%s\\r\\n", $0 }' ;;\n  *) exec ${real} "$@" ;;\nesac\n`,
+  const real = shellQuote(realGit);
+  writeFakeProgram(
+    dir,
+    "git",
+    `case "$1" in\n  worktree) ${real} "$@" | awk '{ printf "%s\\r\\n", $0 }' ;;\n  *) exec ${real} "$@" ;;\nesac`,
   );
-  chmodSync(join(dir, "git"), 0o755);
   return dir;
 }
 
@@ -512,39 +514,36 @@ for (const twin of TWINS) {
       expect((await stateOf(plain, files)).worktreeFiles).toEqual([]);
     });
 
-    // The fake git is a shell script, so the case runs where `sh` does.
-    test.skipIf(process.platform === "win32")(
-      "a worktree listing with CRLF line ends finds the same files",
-      async () => {
-        const files = machine();
-        const root = repo("gf1-wtcrlf");
-        const one = join(tempDir("gf1-wtcrlf-one"), "one");
-        git(root, "worktree", "add", "-q", one, "-b", "feat/one");
-        writeSettings(join(one, ".claude", "settings.local.json"), withUrl(ROUTER));
-        const before = process.env.PATH;
-        process.env.PATH = `${crlfWorktreeListGit()}:${before ?? ""}`;
-        try {
-          const state = await stateOf(root, files);
-          expect(state.checkoutProblem).toBeNull();
-          expect(state.worktreeFiles.map((file) => file.path)).toEqual([
-            join(one, ".claude", "settings.local.json"),
-          ]);
-          // Asked from the worktree, the main checkout is read from the same listing.
-          const fromOne = await stateOf(one, files);
-          expect(fromOne.checkoutProblem).toBeNull();
-          expect(fromOne.checkout?.mainCheckout).toBe(realpathSync(root));
-        } finally {
-          if (before === undefined) delete process.env.PATH;
-          else process.env.PATH = before;
-        }
-      },
-    );
+    test("a worktree listing with CRLF line ends finds the same files", async () => {
+      const files = machine();
+      const root = repo("gf1-wtcrlf");
+      const one = join(tempDir("gf1-wtcrlf-one"), "one");
+      git(root, "worktree", "add", "-q", one, "-b", "feat/one");
+      writeSettings(join(one, ".claude", "settings.local.json"), withUrl(ROUTER));
+      const before = process.env.PATH;
+      process.env.PATH = `${crlfWorktreeListGit()}${delimiter}${before ?? ""}`;
+      try {
+        const state = await stateOf(root, files);
+        expect(state.checkoutProblem).toBeNull();
+        expect(state.worktreeFiles.map((file) => file.path)).toEqual([
+          join(one, ".claude", "settings.local.json"),
+        ]);
+        // Asked from the worktree, the main checkout is read from the same listing.
+        const fromOne = await stateOf(one, files);
+        expect(fromOne.checkoutProblem).toBeNull();
+        expect(fromOne.checkout?.mainCheckout).toBe(realpathSync(root));
+      } finally {
+        if (before === undefined) delete process.env.PATH;
+        else process.env.PATH = before;
+      }
+    });
 
     test("a folder reached through a symlink to the main root does not list the root's file twice", async () => {
       const files = machine();
       const root = repo("gf1-symlink");
       const link = join(tempDir("gf1-symlink-link"), "app-link");
-      symlinkSync(root, link);
+      // On Windows a junction: a symlink needs a right this account may not have.
+      symlinkSync(root, link, "junction");
       writeSettings(join(root, ".claude", "settings.local.json"), withUrl(ROUTER));
       const state = await stateOf(link, files);
       expect(state.files.filter((file) => file.kind === "personal")).toHaveLength(1);

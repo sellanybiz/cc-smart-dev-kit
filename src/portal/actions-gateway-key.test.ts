@@ -17,6 +17,7 @@ import { cliPaths } from "../cli/paths";
 import { saveConfig } from "../gateway/config";
 import { backupDir } from "../setup/write";
 import { fakeDefaults, fakeWorkflow } from "../testing/fake-workflow";
+import { nativePath } from "../testing/native-path";
 import { tempDir } from "../testing/temp";
 import { type ActionContext, portalOmnirouteContext, runAction } from "./actions";
 import { testPortalContext } from "./api/test-context";
@@ -183,7 +184,10 @@ describe("gateway.key.save: a key the person pastes", () => {
         backends: { omniroute: { apiKey: string } };
       };
       expect(saved.backends.omniroute.apiKey).toBe(GOOD_KEY);
-      expect(statSync(w.paths.gatewayConfigFile).mode & 0o777).toBe(0o600);
+      // Windows has no file modes: the user profile's own permissions keep the file.
+      if (process.platform !== "win32") {
+        expect(statSync(w.paths.gatewayConfigFile).mode & 0o777).toBe(0o600);
+      }
       // The old key is kept in a backup, and the answer says where.
       expect(w.backups().length).toBe(1);
       const backup = readFileSync(
@@ -243,7 +247,7 @@ describe("gateway.key.save: a key the person pastes", () => {
       'Start omniroute and run again: paste it on the Machine page\'s OmniRoute card again, or tick "Save it even if OmniRoute does not answer now" there',
     );
     expect(refused.lines.join("\n")).toContain(
-      "the key in ~/.config/cc-smart-dev-kit/gateway.json is kept",
+      `the key in ${nativePath("~/.config/cc-smart-dev-kit/gateway.json")} is kept`,
     );
     expect(refused.lines.join("\n")).not.toContain(w.home);
     expect(w.configText()).toBe(before);
@@ -350,7 +354,7 @@ describe("the config changing while the key is checked", () => {
       );
       expect(result.ok).toBe(false);
       expect(result.lines[0]).toBe(
-        "OmniRoute's address in ~/.config/cc-smart-dev-kit/gateway.json changed while the key was checked. Nothing was saved: try again.",
+        `OmniRoute's address in ${nativePath("~/.config/cc-smart-dev-kit/gateway.json")} changed while the key was checked. Nothing was saved: try again.`,
       );
       expect(w.configText()).toContain(OLD_KEY);
       expect(w.configText()).not.toContain(GOOD_KEY);

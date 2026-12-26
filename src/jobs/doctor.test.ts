@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, sep } from "node:path";
+import { dirname, join } from "node:path";
 import { cliPaths } from "../cli/paths";
 import {
   type FakeLimitOptions,
@@ -8,6 +8,7 @@ import {
   fakeLimitFacts,
   fakeSliceDir,
 } from "../testing/limit-facts";
+import { nativePath } from "../testing/native-path";
 import { tempDir } from "../testing/temp";
 import { jobsPaths, setHeavyLimit } from "./config";
 import { gitHooksCheck, heavyJobChecks, limitsChecks } from "./doctor";
@@ -182,7 +183,7 @@ describe("the CPU and memory caps' lines", () => {
 describe("the git hooks folder's line", () => {
   const WINDOWS = process.platform === "win32";
   /** The folder as the line shows it, with this platform's separator. */
-  const WHERE = "~/.local/share/cc-smart-dev-kit/git-hooks".replaceAll("/", sep);
+  const WHERE = nativePath("~/.local/share/cc-smart-dev-kit/git-hooks");
   test("a machine that never ran setup: a warning that names the fix, never a failure", () => {
     const paths = cliPaths({ HOME: tempDir("jobs-doctor-hooks") });
     // `update` does not run setup, and the route adds nothing without the folder: nothing is broken.

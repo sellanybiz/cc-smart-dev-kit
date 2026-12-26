@@ -23,6 +23,13 @@ import { DEFAULT_KINDS, mergeKinds } from "./kinds";
 
 const kindOf = (command: string) => classifyHeavyCommand(command, DEFAULT_KINDS);
 
+/**
+ * The fake folders are all named `/repo/…`. On Windows the classifier answers with `\` and the
+ * drive of this checkout: the same folder, under the name the fakes know.
+ */
+const fakePath = (path: string): string =>
+  process.platform === "win32" ? path.replaceAll("\\", "/").replace(/^[A-Za-z]:/, "") : path;
+
 function expectKind(kind: string, commands: string[]): void {
   for (const command of commands) {
     expect({ command, kind: kindOf(command) }).toEqual({ command, kind });
@@ -347,8 +354,8 @@ describe("a package script is a script, not the tool of the same name", () => {
       source: {
         folder: "/repo",
         scriptsIn: (folder) => {
-          asked.push(folder);
-          const scripts = folders[folder];
+          asked.push(fakePath(folder));
+          const scripts = folders[fakePath(folder)];
           if (scripts === undefined || scripts === null) return null;
           const bodies = Array.isArray(scripts)
             ? Object.fromEntries(scripts.map((name) => [name, "echo built"]))
@@ -423,6 +430,20 @@ describe("a package script is a script, not the tool of the same name", () => {
     expect(classifyHeavyCommand("cd $DIR && bun run tsc", DEFAULT_KINDS, source)).toBe("tsc");
     expect(classifyHeavyCommand("cd - && bun run tsc", DEFAULT_KINDS, source)).toBe("tsc");
   });
+
+  // Windows only: Git Bash names the drive `C:` as `/c`, in a `cd` and in a runner's folder.
+  test.skipIf(process.platform !== "win32")(
+    "on Windows, a folder named /c/… is on drive C:",
+    () => {
+      const { source } = readerOf({ "/repo": [], "/repo/app": ["tsc"] });
+      for (const line of ["cd /c/repo/app && bun run tsc", "bun --cwd /c/repo/app run tsc"]) {
+        expect([line, classifyHeavyCommand(line, DEFAULT_KINDS, source)]).toEqual([line, null]);
+      }
+      // PowerShell maps no drive: `/c/repo/app` is a folder named `c`, with no script in it.
+      const line = "cd /c/repo/app; bun run tsc";
+      expect(classifyHeavyCommand(line, DEFAULT_KINDS, source, "powershell")).toBe("tsc");
+    },
+  );
 
   test("a nested shell's cd stays inside it, and does not move the line after it", () => {
     const { source } = readerOf({ "/repo": ["tsc"], "/repo/app": [] });
@@ -1130,15 +1151,15 @@ function weightSourceOf(
   } = {},
 ): WeightSource & { asked: string[] } {
   const asked: string[] = [];
-  const present = new Set(files);
+  const present = new Set(files.map(fakePath));
   return {
     asked,
     folder: options.folder ?? "/repo",
     scriptText: (folder, path) =>
-      options.texts?.[resolve(folder, path)] ?? options.defaultText ?? null,
+      options.texts?.[fakePath(resolve(folder, path))] ?? options.defaultText ?? null,
     scriptsIn: (folder) => {
-      asked.push(folder);
-      const home = options.packageAt?.[folder] ?? folder;
+      asked.push(fakePath(folder));
+      const home = options.packageAt?.[fakePath(folder)] ?? fakePath(folder);
       const scripts = packages[home];
       if (scripts === undefined || scripts === null) return null;
       const bodies: ScriptBodies = Object.assign(new Map(Object.entries(scripts)), {
@@ -1147,7 +1168,7 @@ function weightSourceOf(
       });
       return bodies;
     },
-    isFile: (folder, word) => present.has(resolve(folder, word)),
+    isFile: (folder, word) => present.has(fakePath(resolve(folder, word))),
   };
 }
 

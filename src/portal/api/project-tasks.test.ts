@@ -7,7 +7,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { cliPaths } from "../../cli/paths";
 import { projectKey } from "../../tasks/context";
 import { openWorkDb, type WorkDb, workDbFile, writeWork } from "../../tasks/work/db";
@@ -15,6 +15,7 @@ import { addNote, type LaidPhase, layPhase, updateTask } from "../../tasks/work/
 import type { Result, Who } from "../../tasks/work/types";
 import { fakeDefaults, fakeWorkflow } from "../../testing/fake-workflow";
 import { legacyCreateTask as createTask } from "../../testing/legacy-tasks";
+import { nativePath } from "../../testing/native-path";
 import { cleanGitEnv, git, tempDir } from "../../testing/temp";
 import { type ActionContext, portalOmnirouteContext, runAction } from "../actions";
 import type { PageDataDeps } from "../page-data";
@@ -288,7 +289,7 @@ describe("a project's tasks answer (D75)", () => {
     expect(body.files).toEqual({
       broken: 1,
       closed: 1,
-      dir: ".claude/tasks",
+      dir: nativePath(".claude/tasks"),
       duplicateIds: [],
       envs: ["staging", "prod"],
       old: 0,
@@ -300,7 +301,7 @@ describe("a project's tasks answer (D75)", () => {
           created: "2026-02-25T10:00:00Z",
           deploy: "after",
           env: "staging",
-          file: ".claude/tasks/staging/staging-20260225-100000-task.md",
+          file: nativePath(".claude/tasks/staging/staging-20260225-100000-task.md"),
           flags: [],
           id: "staging-20260225-100000",
           stale: false,
@@ -312,7 +313,7 @@ describe("a project's tasks answer (D75)", () => {
           created: "2026-01-02T10:00:00Z",
           deploy: "before",
           env: "prod",
-          file: ".claude/tasks/prod/prod-20260102-100000-task.md",
+          file: nativePath(".claude/tasks/prod/prod-20260102-100000-task.md"),
           flags: ["twice-safe"],
           id: "prod-20260102-100000",
           stale: true,
@@ -332,7 +333,7 @@ describe("a project's tasks answer (D75)", () => {
       files: {
         broken: 0,
         closed: 0,
-        dir: ".claude/tasks",
+        dir: nativePath(".claude/tasks"),
         duplicateIds: [],
         envs: ["staging", "prod"],
         old: 0,
@@ -440,7 +441,7 @@ describe("a project's tasks answer (D75)", () => {
     expect(body.files.closed).toBe(1);
     expect(body.files.duplicateIds).toEqual(["staging-20260115-100000"]);
     expect(
-      body.files.tasks.map((row) => [row.file.split("/").pop(), row.deploy, row.type, row.twin]),
+      body.files.tasks.map((row) => [basename(row.file), row.deploy, row.type, row.twin]),
     ).toEqual([
       // Staging: before (blocking, then the oldest file name first), then after.
       ["staging-20260115-100000-one.md", "before", "blocking", null],
@@ -492,7 +493,7 @@ describe("a project's tasks answer (D75)", () => {
     const body = (await answerOf(deps, idOf(root)))?.body as ProjectTasksAnswer;
     if (body.files.state !== "ready") throw new Error("the files should read");
     expect(body.files.duplicateIds).toEqual(["staging-20260115-100000"]);
-    expect(body.files.tasks.map((row) => [row.file.split("/").pop(), row.stale])).toEqual([
+    expect(body.files.tasks.map((row) => [basename(row.file), row.stale])).toEqual([
       ["staging-20260115-100000-old.md", true],
       ["staging-20260115-100000-new.md", false],
     ]);

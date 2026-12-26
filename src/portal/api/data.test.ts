@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type CliPaths, cliPaths } from "../../cli/paths";
 import { createHistoryWriter } from "../../gateway/history";
 import { renderSocket, SOCKET_NAME } from "../../gateway/service";
+import { writeFakeProgram } from "../../testing/fake-program";
 import { fakeDefaults, fakeWorkflow } from "../../testing/fake-workflow";
-import { cleanGitEnv, tempDir } from "../../testing/temp";
+import { nativePath } from "../../testing/native-path";
+import { cleanGitEnv, linkProgram, tempDir } from "../../testing/temp";
 import { type ActionContext, portalOmnirouteContext } from "../actions";
 import type { PortalContext } from "../context";
 import { bunFacts, claudeCodeFacts, mcpRows, planWindows, portHolder } from "../facts";
@@ -28,11 +30,8 @@ function world(
   const home = tempDir("data-home");
   const bin = join(home, "bin");
   mkdirSync(bin);
-  for (const [name, body] of Object.entries(scripts)) {
-    writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
-    chmodSync(join(bin, name), 0o755);
-  }
-  if (withGit) symlinkSync(Bun.which("git") ?? "/usr/bin/git", join(bin, "git"));
+  for (const [name, body] of Object.entries(scripts)) writeFakeProgram(bin, name, body);
+  if (withGit) linkProgram(bin, "git", Bun.which("git") ?? "/usr/bin/git");
   const env = {
     ...cleanGitEnv(),
     CLAUDE_CONFIG_DIR: join(home, ".claude"),
@@ -147,7 +146,7 @@ describe("what holds the router's port", () => {
     expect(holder?.state).toBe("other");
     expect(holder?.check.ok).toBe(false);
     expect(holder?.check.text).toBe(
-      "no socket unit at ~/.config/systemd/user/cc-smart-dev-kit-router.socket: a router restart makes new requests fail while the old router drains",
+      `no socket unit at ${nativePath("~/.config/systemd/user/cc-smart-dev-kit-router.socket")}: a router restart makes new requests fail while the old router drains`,
     );
   });
 

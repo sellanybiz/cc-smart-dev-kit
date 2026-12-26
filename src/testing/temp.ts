@@ -163,6 +163,16 @@ function runTestGit(cwd: string, args: string[], env: Record<string, string>): s
 }
 
 /**
+ * Puts the real `program` into `dir` as `name`, for a test's own PATH: a link to it, or on
+ * Windows, where a link needs a right an account may not have, a fake that runs it.
+ */
+export function linkProgram(dir: string, name: string, program: string): void {
+  if (process.platform === "win32") {
+    writeFakeProgram(dir, name, `exec ${shellQuote(program)} "$@"`);
+  } else symlinkSync(program, join(dir, name));
+}
+
+/**
  * The environment with a `git` first on PATH that says it is `version` (`git --version`) and
  * runs the real git for everything else: how a check for an older git is tested on a new one.
  */

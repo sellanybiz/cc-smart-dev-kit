@@ -51,6 +51,7 @@
  */
 
 import { isAbsolute, join, normalize } from "node:path";
+import { shellTargetPath } from "../shell/change-dir";
 import {
   anyFill,
   CHANGE_DIR,
@@ -223,12 +224,18 @@ function folderWord(args: readonly string[]): string | undefined {
 
 /**
  * The folder `target` names from `folder`; null when the target is not written out (a variable,
- * a glob, `-`) or `folder` is not known and the target is relative.
+ * a glob, `-`) or `folder` is not known and the target is relative. A Bash line on Windows names
+ * a drive as Git Bash does (`/c/app`), and is read as `C:/app`.
  */
-function resolveFolder(folder: string | null, target: string | undefined): string | null {
+function resolveFolder(
+  folder: string | null,
+  target: string | undefined,
+  dialect: Dialect,
+): string | null {
   if (target === undefined || target === "-" || COMPUTED_FOLDER.test(target)) return null;
-  if (isAbsolute(target)) return normalize(target);
-  return folder === null ? null : normalize(join(folder, target));
+  const path = shellTargetPath(target, process.platform, dialect);
+  if (isAbsolute(path)) return normalize(path);
+  return folder === null ? null : normalize(join(folder, path));
 }
 
 /**
@@ -241,10 +248,11 @@ function folderAfter(
   program: string,
   args: readonly string[],
   folder: string | null,
+  dialect: Dialect,
 ): string | null {
   if (folder === null) return null;
   if (program !== "cd" && program !== "chdir" && program !== "pushd") return null;
-  return resolveFolder(folder, folderWord(args));
+  return resolveFolder(folder, folderWord(args), dialect);
 }
 
 /** The kind a call matched, and how: by a tool rule (`tool`: its name) or by a script rule. */
@@ -508,12 +516,14 @@ function matchCall(
   asked: ToolCall,
   runner: string,
   kinds: Kinds,
+  dialect: Dialect,
   depth: number,
   run: Run,
   all: boolean,
   out: Scan,
 ): boolean {
-  const lookedUpIn = asked.dir === undefined ? run.folder : resolveFolder(run.folder, asked.dir);
+  const lookedUpIn =
+    asked.dir === undefined ? run.folder : resolveFolder(run.folder, asked.dir, dialect);
   const bodies = asked.script === undefined ? null : scriptsAt(run, lookedUpIn);
   const isScript = asked.script !== undefined && bodies?.has(asked.script) === true;
   // A script gets its arguments from the runner, which drops its own `--`.
@@ -748,7 +758,7 @@ function scan(
     const plain = withoutRedirections(args);
     // A `cd` moves the rest of the line: the script lookup reads the folder it moves to.
     if (CHANGE_DIR.has(program)) {
-      run.folder = folderAfter(program, plain, run.folder);
+      run.folder = folderAfter(program, plain, run.folder, dialect);
       continue;
     }
     // Heavy work as another user (`sudo bun test`, `su -c 'bun test'`) is never queued: the
@@ -812,7 +822,8 @@ function scan(
     const call = toolOf(program, run.extra === undefined ? plain : [...plain, ...run.extra]);
     const before = out.found.length;
     const queuesBefore = out.queues;
-    const heavy = call !== undefined && matchCall(call, program, kinds, depth, run, all, out);
+    const heavy =
+      call !== undefined && matchCall(call, program, kinds, dialect, depth, run, all, out);
     // A package script whose body queues anything is queued as a whole: its call is one command,
     // which cannot be split. So every heavy run its body holds counts as queued, the ones beside
     // a literal `job run` too (`job run -- tsc && bun test` in a body: `bun test` then waits for
@@ -835,7 +846,9 @@ function scan(
       // body instead.
       if (out.opaque && run.reading.length === 0) {
         const body = newScan();
-        if (call !== undefined) matchCall(call, program, kinds, depth, { ...run }, false, body);
+        if (call !== undefined) {
+          matchCall(call, program, kinds, dialect, depth, { ...run }, false, body);
+        }
         if (!takesSlot(body, kinds, run.source)) {
           if (out.found.length === before) out.opaque = false;
         } else if (out.unread === "not-heavy" && body.unread === null && !body.background) {

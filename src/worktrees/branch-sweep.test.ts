@@ -2,7 +2,7 @@
  * The sweep of finished builders' branches: only `worktree-agent-*`, only when no worktree has
  * the branch checked out, only when the base holds the work, and only on `--clean`.
  */
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -22,11 +22,15 @@ import { createTask } from "../tasks/work/store";
 import type { WorkStatus } from "../tasks/work/types";
 import { NO_TASK_RECORDS } from "../testing/task-records";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
+import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import { recordedBranches, sweepBuilderBranches, unusedBuilderBranches } from "./branch-sweep";
 import { cleanWithStrays } from "./clean";
 import { runWorktrees } from "./command";
 import * as machineFacts from "./machine-facts";
 import { scanWorktrees } from "./scan";
+
+// Real git, many calls to a case: on Windows each new process takes long.
+setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
 
 const freeLock = async (): Promise<{ close(): void }> => ({ close: () => undefined });
 

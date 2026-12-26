@@ -62,9 +62,10 @@ export async function withProxyEnv<T>(
   const saved = new Map<string, string | undefined>();
   for (const name of PROXY_VARIABLES) saved.set(name, process.env[name]);
   try {
-    for (const name of PROXY_VARIABLES) {
-      setVariable(name, names.includes(name) ? proxyUrl : undefined);
-    }
+    // Every name goes first, and only then are the wanted ones set: Windows reads `ALL_PROXY`
+    // and `all_proxy` as one variable, so removing the other case would remove the one set.
+    for (const name of PROXY_VARIABLES) setVariable(name, undefined);
+    for (const name of names) setVariable(name, proxyUrl);
     return await body();
   } finally {
     for (const [name, value] of saved) setVariable(name, value);
