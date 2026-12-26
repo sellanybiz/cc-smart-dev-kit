@@ -113,9 +113,9 @@ function startsDiffer(recorded: string, actual: string, platform: NodeJS.Platfor
  * Whether the process a holder names is proved gone: the one rule for a task claim, a running
  * session's record and an open-session record. No process has its pid, or the one that has it
  * started at another time. When that start cannot be read, Linux and macOS say nothing. Windows:
+ * - The holder was written (`at`) before this boot: gone, whatever has its pid now.
  * - It will not open the process, and the holder recorded a start: gone, unless the program is one
  *   that can be Claude. A system program that took the pid is the usual case.
- * - It cannot be asked at all: gone when the holder was written (`at`) before this boot.
  * Anything else is unknown, never gone: a wrong "gone" opens a second copy of a running session.
  */
 export function processGone(
@@ -129,12 +129,12 @@ export function processGone(
     return holder.procStart !== null && startsDiffer(holder.procStart, start, platform);
   }
   if (platform !== "win32") return false;
-  const program = (facts.refusedProgram ?? refusedProgram)(holder.pid);
-  if (program !== null) {
-    return holder.procStart !== null && !CLAUDE_PROGRAMS.has(programName(program));
-  }
   const bootedAt = Date.now() - (facts.uptimeSeconds ?? uptime()) * 1000;
-  return holder.at !== undefined && holder.at < bootedAt;
+  if (holder.at !== undefined && holder.at < bootedAt) return true;
+  const program = (facts.refusedProgram ?? refusedProgram)(holder.pid);
+  return (
+    program !== null && holder.procStart !== null && !CLAUDE_PROGRAMS.has(programName(program))
+  );
 }
 
 /**
