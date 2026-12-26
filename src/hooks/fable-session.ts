@@ -64,10 +64,11 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { COMMAND, PLUGIN } from "../build-info/names";
 import type { CliPaths } from "../cli/paths";
-import { CLAUDE_FAMILIES, familyEnv, familyLabel, withoutContextSuffix } from "../gateway/targets";
+import { CLAUDE_FAMILIES, familyLabel } from "../gateway/targets";
 import {
   answeringFamily,
   type LaunchModel,
+  overrideNames,
   resolveSessionModel,
   type SessionModel,
 } from "../models/launch-policy";
@@ -171,10 +172,7 @@ export function leadVerdict(real: LaunchModel): LeadVerdict {
  * (the owner, 2026-11-11), as the answer in the transcript is read.
  */
 function stoppedOn(model: string, env: Env): string {
-  const opus = stringField(env[familyEnv("opus")]);
-  return opus !== null && withoutContextSuffix(opus) === withoutContextSuffix(model)
-    ? "opus"
-    : model;
+  return overrideNames(model, "opus", env) ? "opus" : model;
 }
 
 /** The current model per event; null when the event names none. */

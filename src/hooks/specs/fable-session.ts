@@ -13,7 +13,8 @@ import type { HookSpec } from "../run";
  * **Not UserPromptSubmit** (a live bug, 2026-10-17): the model read there is the transcript's
  * last answer — the PREVIOUS turn's model — so it missed the switch to Fable and then warned
  * while the person was back on Opus. PostModelSwitch names the model the session moved TO
- * (`to_model`), and Stop judges the answer that just finished. See `fable-session.ts`.
+ * (`to_model`), and Stop judges the model its input names (2.1.345 and newer), or the one that
+ * answered in the transcript before that. See `fable-session.ts`.
  */
 export const fableSessionHook: HookSpec = {
   name: "fable-session",
