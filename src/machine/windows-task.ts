@@ -31,12 +31,10 @@ import { win32 } from "node:path";
 import { oneLine } from "../gateway/plain-text";
 import type { Runner } from "../gateway/service";
 import { powershellLiteral } from "../shell/powershell";
-import { startTicks } from "./windows-process";
+import { processListCommand, startTicks, UTF8_OUTPUT } from "./windows-process";
 
 const POWERSHELL = "powershell";
 const PS_FLAGS = ["-NoProfile", "-NonInteractive", "-Command"];
-/** PowerShell writes a pipe in the console's code page by default, which loses other letters. */
-const UTF8_OUTPUT = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8";
 
 /** `%SystemRoot%`, where `conhost.exe` and `cmd.exe` are. */
 export function systemRootOf(env: Record<string, string | undefined>): string {
@@ -429,15 +427,7 @@ export interface ProgramProcess {
  * (a filter or a pipeline step); `what` names it in the error.
  */
 function queryProcesses(runner: Runner, select: string, fields: string, what: string): string[] {
-  // Similar to src/browser/legacy.ts:WINDOWS_LIST; not shared yet: this one asks for each
-  // process's creation time too, which proves a process before it is ended (code-structure § 5).
-  const result = runner([
-    POWERSHELL,
-    ...PS_FLAGS,
-    [UTF8_OUTPUT, `Get-CimInstance Win32_Process ${select} | ForEach-Object { "${fields}" }`].join(
-      ";",
-    ),
-  ]);
+  const result = runner(processListCommand(select, fields));
   if (result.exitCode !== 0) {
     throw new Error(
       `could not ask Windows which ${what} run (exit ${result.exitCode}): ${oneLine(result.output, 300)}`,
