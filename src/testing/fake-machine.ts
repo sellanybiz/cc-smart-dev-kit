@@ -6,15 +6,15 @@
  * manager, a real `claude`, the network, or the real home folder.
  */
 import { afterEach, beforeEach, spyOn } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { cliPaths } from "../cli/paths";
 import { runSetup, type SetupOptions, statuslineDeclinedFile } from "../cli/setup";
 import type { Machine } from "../machine/machine";
 import { retryWatchdogDeclinedFile } from "../setup/retry-watchdog";
-import { shellQuote } from "../shell/quote";
 import { FAKE_CLAUDE_MCP_JS } from "./fake-claude-mcp";
 import { systemPath, writeFakeProgram } from "./fake-program";
+import { linkProgram } from "./real-program";
 import { tempDir } from "./temp";
 
 export const UBUNTU = 'NAME="Ubuntu"\nID=ubuntu\nID_LIKE=debian\n';
@@ -152,10 +152,7 @@ export function world(options: WorldOptions = {}) {
   if (options.git) {
     const realGit = Bun.which("git");
     if (realGit === null) throw new Error("this test needs git");
-    // A symlink needs a right Windows does not give by default.
-    if (process.platform === "win32") {
-      writeFakeProgram(bin, "git", `exec ${shellQuote(realGit)} "$@"`);
-    } else symlinkSync(realGit, join(bin, "git"));
+    linkProgram(bin, "git", realGit);
   }
   if (options.statuslineAnswered !== false) {
     mkdirSync(paths.stateDir, { recursive: true, mode: 0o700 });

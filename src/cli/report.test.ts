@@ -7,6 +7,7 @@ import { describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { FlowReport, SessionFlow } from "../sessions/flow";
+import { nativeHomePaths } from "../testing/native-path";
 import { tempDir } from "../testing/temp";
 import { cliPaths } from "./paths";
 import { duration, formatFlow, reportOptions, runReport } from "./report";
@@ -310,9 +311,11 @@ describe("cc-smart-dev-kit report", () => {
     expect(result.code).toBe(0);
     expect(result.err).toBe("");
     expect(result.out.split("\n").slice(0, 4)).toEqual([
-      "cc-smart-dev-kit report: the last 1 h, from ~/.claude/projects (read only; no message text)",
+      nativeHomePaths(
+        "cc-smart-dev-kit report: the last 1 h, from ~/.claude/projects (read only; no message text)",
+      ),
       "",
-      "~/my-app  session aaaaaaaa  (last active 2026-10-21 17:30)",
+      nativeHomePaths("~/my-app  session aaaaaaaa  (last active 2026-10-21 17:30)"),
       "  active time: not recorded by this version",
     ]);
     expect(result.out).not.toContain(SECRET);

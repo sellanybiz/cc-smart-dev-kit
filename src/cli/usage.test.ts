@@ -7,6 +7,7 @@ import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SafetyCheckState } from "../gateway/safety-checks";
 import { type AgentUsage, agentUsageFile, parseAgentUsage } from "../hooks/agent-usage";
+import { nativeHomePaths } from "../testing/native-path";
 import { tempDir } from "../testing/temp";
 import { cliPaths } from "./paths";
 import {
@@ -19,6 +20,9 @@ import {
   usdText,
 } from "./usage";
 
+/** The home and the session's folder, as Claude Code writes a `cwd` on this system. */
+const HOME = process.platform === "win32" ? "C:\\home\\user" : "/home/user";
+const MY_APP = process.platform === "win32" ? "C:\\home\\user\\my-app" : "/home/user/my-app";
 const NOW = Date.UTC(2026, 9, 15, 12, 0, 0);
 const SINCE = NOW - 6 * 3_600_000;
 const SECRET_TEXT = "the private plan for the launch";
@@ -27,7 +31,7 @@ const SECRET_TEXT = "the private plan for the launch";
 function reply(id: string, model: string, at: number, blocks = 1): string[] {
   return Array.from({ length: blocks }, (_, index) =>
     JSON.stringify({
-      cwd: "/home/user/my-app",
+      cwd: MY_APP,
       message: { content: [{ text: SECRET_TEXT, type: "text" }], id, model },
       timestamp: new Date(at).toISOString(),
       type: "assistant",
@@ -62,7 +66,7 @@ function projects(): string {
     "agent-a1",
     { agentType: "general-purpose", description: SECRET_TEXT, model: "opus" },
     [
-      JSON.stringify({ content: SECRET_TEXT, cwd: "/home/user/my-app", type: "user" }),
+      JSON.stringify({ content: SECRET_TEXT, cwd: MY_APP, type: "user" }),
       ...reply("msg_1", "claude-opus-5-5", NOW - 3_600_000, 3),
       ...reply("msg_2", "claude-opus-5-5", NOW - 3_000_000),
       // Before the window: not counted.
@@ -82,7 +86,7 @@ function projects(): string {
   writeFileSync(
     join(project, "11111111-aaaa-bbbb-cccc-000000000001.jsonl"),
     `${[
-      JSON.stringify({ content: SECRET_TEXT, cwd: "/home/user/my-app", type: "user" }),
+      JSON.stringify({ content: SECRET_TEXT, cwd: MY_APP, type: "user" }),
       ...reply("main_1", "claude-opus-5-5", NOW - 3_500_000, 2),
       ...reply("main_2", "glm-5.3-flash", NOW - 1_000_000),
       // A subagent's line in an older version's main file: not the main session's.
@@ -117,7 +121,7 @@ describe("usage", () => {
     const sessions = collectUsage(root, { project: null, sinceMs: SINCE });
     expect(sessions).toEqual([
       {
-        cwd: "/home/user/my-app",
+        cwd: MY_APP,
         launched: { inherited: 1, opus: 1, sonnet: 1 },
         main: { "claude-opus-5-5": 1, "glm-5.3-flash": 1 },
         project: "-home-user-my-app",
@@ -126,12 +130,12 @@ describe("usage", () => {
         subagents: 3,
       },
     ]);
-    const text = formatUsage(sessions, 6, root, "/home/user");
+    const text = formatUsage(sessions, 6, root, HOME);
     expect(text).toBe(
       [
         `Claude Code replies in the last 6 h, main sessions and subagents apart, from ${root} (read only; no message text)`,
         "",
-        "~/my-app  session 11111111",
+        nativeHomePaths("~/my-app  session 11111111"),
         "  main session, replies by model: claude-opus-5-5 1, glm-5.3-flash 1",
         "  3 subagents, launched as: inherited 1, opus 1, sonnet 1",
         "  subagent replies by model: claude-opus-5-5 3, glm-5.3-flash 1",
@@ -152,8 +156,8 @@ describe("usage", () => {
       `${reply("m1", "claude-fable-5-1", NOW - 60_000).join("\n")}\n`,
     );
     const sessions = collectUsage(root, { project: null, sinceMs: SINCE });
-    expect(formatUsage(sessions, 6, root, "/home/user").split("\n").slice(2)).toEqual([
-      "~/my-app  session 44444444",
+    expect(formatUsage(sessions, 6, root, HOME).split("\n").slice(2)).toEqual([
+      nativeHomePaths("~/my-app  session 44444444"),
       "  main session, replies by model: claude-fable-5-1 1",
       "  subagents: none in the window",
       "",
@@ -172,9 +176,9 @@ describe("usage", () => {
       "-home-user-other 22222222",
     ]);
     expect(collectUsage(root, { project: "my-app", sinceMs: SINCE })).toHaveLength(1);
-    expect(collectUsage(root, { project: "/home/user/my-app", sinceMs: SINCE })).toHaveLength(1);
+    expect(collectUsage(root, { project: MY_APP, sinceMs: SINCE })).toHaveLength(1);
     expect(collectUsage(root, { project: "other", sinceMs: SINCE })).toEqual([]);
-    expect(formatUsage([], 2, root, "/home/user")).toBe(
+    expect(formatUsage([], 2, root, HOME)).toBe(
       `Claude Code replies in the last 2 h, main sessions and subagents apart, from ${root} (read only; no message text)\n\nNo session answered in that time.`,
     );
   });
@@ -260,7 +264,7 @@ describe("MD-7: the subagents' own records", () => {
   it("shows each session's agents by type and model, their tokens and their cost", () => {
     const root = projects();
     const sessions = collectUsage(root, { project: null, sinceMs: SINCE });
-    const lines = formatUsage(sessions, 6, root, "/home/user", [GENERAL, EXPLORE]).split("\n");
+    const lines = formatUsage(sessions, 6, root, HOME, [GENERAL, EXPLORE]).split("\n");
     expect(lines.slice(7, 10)).toEqual([
       "  agents on record: 2 — by type: Explore 1, general-purpose 1",
       "  agents' replies by model: claude-opus-5-5 3, glm-5.3-flash 1; on Opus: 3 of 4 (75%)",
@@ -274,7 +278,7 @@ describe("MD-7: the subagents' own records", () => {
 
   it("a record whose session answered nothing yet is still counted in the totals", () => {
     const root = projects();
-    const text = formatUsage([], 6, root, "/home/user", [GENERAL]);
+    const text = formatUsage([], 6, root, HOME, [GENERAL]);
     expect(text.split("\n").slice(-2)).toEqual([
       "",
       "Agents on record: 1 agent in 1 session; by type: general-purpose 1; replies by model: claude-opus-5-5 2, glm-5.3-flash 1; on Opus: 2 of 3 replies (67%); cost $0.0149 estimated (1 reply has no price)",

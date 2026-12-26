@@ -9,6 +9,7 @@ import { applyTaskPermissions } from "../setup/task-tools";
 import { TODO_TOOLS_KEY } from "../tasks/words";
 import { world as fakeWorld } from "../testing/fake-machine";
 import { hookEnv } from "../testing/hooks";
+import { nativePath } from "../testing/native-path";
 import { git, tempDir } from "../testing/temp";
 import {
   autoMemoryChecks,
@@ -36,7 +37,7 @@ import { projectSettingsOf } from "./project-checks";
 
 describe("doctor: plan folder", () => {
   test.each([
-    [undefined, "· plan folder: ~/.claude/plans (Claude Code default)"],
+    [undefined, `· plan folder: ${nativePath("~/.claude/plans")} (Claude Code default)`],
     [
       ".claude/plans",
       "· plan folder: .claude/plans (user setting; project settings may override it)",
@@ -55,7 +56,8 @@ describe("doctor: the hooks' checked folder", () => {
     expect(checkedCacheCheck(cliPaths(hookEnv()))).toBeNull();
   });
 
-  // Root writes anywhere, so a folder without write permission is no problem for it.
+  // Root writes anywhere, so a folder without write permission is no problem for it. Windows
+  // has no POSIX modes: chmod cannot make a folder that refuses a write there.
   test.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
     "a read-only folder is a warning with its fix",
     () => {
@@ -72,7 +74,7 @@ describe("doctor: the hooks' checked folder", () => {
 });
 
 describe("doctor: Claude Code's auto memory", () => {
-  const FILE = "~/.claude/settings.json";
+  const FILE = nativePath("~/.claude/settings.json");
   function bare() {
     const home = tempDir("doctor-auto-memory");
     const configDir = join(home, ".claude");
@@ -259,7 +261,9 @@ describe("doctor: Claude Code's auto memory", () => {
     expect(checks).toHaveLength(1);
     const line = checkLine(checks[0] as Check);
     expect(line).toStartWith("· auto memory: not checked, Invalid ");
-    expect(line).toContain("Invalid ~/.claude/cc-smart-dev-kit/owned.json: expected an object");
+    expect(line).toContain(
+      `Invalid ${nativePath("~/.claude/cc-smart-dev-kit/owned.json")}: expected an object`,
+    );
     expect(line).not.toContain(paths.home);
     expect(line).not.toContain(`${FILE} cannot be read`);
   });
@@ -298,7 +302,7 @@ describe("doctor: personal review agent migration", () => {
     expect(result).not.toBeNull();
     if (result === null) throw new Error("missing migration check");
     expect(checkLine(result)).toBe(
-      "✗ ~/.config/cc-smart-dev-kit/workflow.json names the retired cc-smart-dev-kit:reviewer in reviewAgents Fix: replace the old id cc-smart-dev-kit:reviewer with the new one cc-smart-dev-kit:senior-engineer: run cc-smart-dev-kit workflow set reviewAgents cc-smart-dev-kit:senior-engineer, or cc-smart-dev-kit workflow unset reviewAgents to use the default; personal changes count at once",
+      `✗ ${nativePath("~/.config/cc-smart-dev-kit/workflow.json")} names the retired cc-smart-dev-kit:reviewer in reviewAgents Fix: replace the old id cc-smart-dev-kit:reviewer with the new one cc-smart-dev-kit:senior-engineer: run cc-smart-dev-kit workflow set reviewAgents cc-smart-dev-kit:senior-engineer, or cc-smart-dev-kit workflow unset reviewAgents to use the default; personal changes count at once`,
     );
   });
 });
@@ -321,7 +325,7 @@ describe("doctor: the old workflow setting names", () => {
     if (result === null) throw new Error("missing rename line");
     expect(result.ok).toBe(true);
     expect(checkLine(result)).toBe(
-      "! ~/.config/cc-smart-dev-kit/workflow.json uses the old setting name autoPush (now allowPush) Fix: run cc-smart-dev-kit workflow set allowPush true; the old name keeps working until then",
+      `! ${nativePath("~/.config/cc-smart-dev-kit/workflow.json")} uses the old setting name autoPush (now allowPush) Fix: run cc-smart-dev-kit workflow set allowPush true; the old name keeps working until then`,
     );
   });
 
@@ -329,7 +333,7 @@ describe("doctor: the old workflow setting names", () => {
     const result = checkWorkflowNames(personalFile({ autoPush: true, allowPush: false }));
     if (result === null) throw new Error("missing rename line");
     expect(checkLine(result)).toBe(
-      "! ~/.config/cc-smart-dev-kit/workflow.json uses the old setting name autoPush (now allowPush) Fix: remove autoPush from this file: allowPush is set there and wins",
+      `! ${nativePath("~/.config/cc-smart-dev-kit/workflow.json")} uses the old setting name autoPush (now allowPush) Fix: remove autoPush from this file: allowPush is set there and wins`,
     );
   });
 
@@ -337,7 +341,7 @@ describe("doctor: the old workflow setting names", () => {
     const result = checkWorkflowNames(personalFile({ autoCommit: false, autoMerge: true }));
     if (result === null) throw new Error("missing rename line");
     expect(checkLine(result)).toBe(
-      "! ~/.config/cc-smart-dev-kit/workflow.json uses the old setting names autoCommit (now allowCommit), autoMerge (now allowMerge) Fix: run cc-smart-dev-kit workflow set allowCommit false; run cc-smart-dev-kit workflow set allowMerge true; the old names keep working until then",
+      `! ${nativePath("~/.config/cc-smart-dev-kit/workflow.json")} uses the old setting names autoCommit (now allowCommit), autoMerge (now allowMerge) Fix: run cc-smart-dev-kit workflow set allowCommit false; run cc-smart-dev-kit workflow set allowMerge true; the old names keep working until then`,
     );
   });
 });
@@ -415,7 +419,7 @@ describe("doctor: the task tools (D68, D75)", () => {
     );
     const oldKey = oldTodoToolsKeyCheck(paths);
     expect(oldKey === null ? null : checkLine(oldKey)).toBe(
-      "· ~/.claude/settings.json: env.CLAUDE_CODE_ENABLE_TODO_TOOLS is yours and no longer used; it can go, the kit's own task list replaced Claude Code's",
+      `· ${nativePath("~/.claude/settings.json")}: env.CLAUDE_CODE_ENABLE_TODO_TOOLS is yours and no longer used; it can go, the kit's own task list replaced Claude Code's`,
     );
     writeFileSync(paths.settingsFile, "{}");
     expect(oldTodoToolsKeyCheck(paths)).toBeNull();
@@ -487,7 +491,7 @@ describe("doctor's line for this plugin", () => {
     const check = checkPlugin(paths);
     expect(check.ok).toBe(true);
     expect(check.text).toBe(
-      `${PLUGIN_ID} 0.5.0 is installed at ~/.claude/plugins/cache/${PLUGIN_ID}/0.5.0`,
+      `${PLUGIN_ID} 0.5.0 is installed at ${nativePath(`~/.claude/plugins/cache/${PLUGIN_ID}/0.5.0`)}`,
     );
   });
 
