@@ -329,7 +329,8 @@ describe("sessions --open with open-session records", () => {
     w.saved(ID, NOW - 72 * HOUR);
     await w.record({ procStart: null });
     const { opened, text } = await w.run(true, {
-      processes: { running: () => true, startTicks: () => null },
+      // On since 1970: the record is not from before the machine started.
+      processes: { running: () => true, startTicks: () => null, uptimeSeconds: Date.now() / 1000 },
     });
     expect(text).toContain("· open now");
     expect(text).not.toContain("Left alone");

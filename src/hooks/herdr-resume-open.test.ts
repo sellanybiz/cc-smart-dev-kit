@@ -150,7 +150,8 @@ describe("the open-session record of a plain terminal", () => {
       baseUrl: null,
       end: null,
     });
-    expect(realpathSync(record?.mainCheckout ?? "")).toBe(realpathSync(w.repo));
+    // `native`: Windows may give a temp folder by its short name (`RUNNER~1`).
+    expect(realpathSync.native(record?.mainCheckout ?? "")).toBe(realpathSync.native(w.repo));
   });
 
   test("a prompt starts a turn and its Stop ends it, with the mode and the work", async () => {
