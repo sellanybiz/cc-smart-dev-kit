@@ -1,12 +1,14 @@
 /**
- * Where OmniRoute is installed on this machine, and the systemd user unit that runs it.
+ * Where OmniRoute is installed on this machine, the systemd user unit that runs it (on Windows
+ * the kit's own task does, `service-windows.ts`), and the gateway backend that talks to it.
  *
  * OmniRoute is not part of the plugin. A person installs it themselves, globally, and runs
  * it as a user service; the gateway talks to it as an ordinary backend. So nothing about one
  * machine is written here: the unit is found by looking for the user unit whose `ExecStart`
  * runs it, and the install is found from that unit's own command line — walking up from the
  * script systemd runs until a folder holds the package's manifest. With no unit, the global
- * install folders of Bun and npm are looked in, and the `omniroute` on PATH.
+ * install folders of Bun and npm are looked in, and the `omniroute` on PATH. npm on Windows has
+ * no `lib` folder: its global packages are in `%APPDATA%\npm\node_modules` by default.
  *
  * Read only. Nothing here writes, restarts or installs anything.
  */
@@ -20,7 +22,9 @@ import {
   realpathSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import type { CliPaths } from "../cli/paths";
+import { type CliPaths, tildify } from "../cli/paths";
+import { type GatewayConfig, loadConfigFile } from "../gateway/config";
+import { isLoopbackHost } from "../gateway/hosts";
 
 /** The npm package name of the router the gateway's `omniroute` backend talks to. */
 export const PACKAGE = "omniroute";
@@ -123,7 +127,7 @@ export function unitExecStart(text: string): string[] | null {
 
 /** True when an `ExecStart` word names a file inside the OmniRoute package. */
 function namesOmniroute(word: string): boolean {
-  return word.split("/").includes(PACKAGE) && /\.(mjs|cjs|js|ts)$/.test(word);
+  return word.split(/[\\/]/).includes(PACKAGE) && /\.(mjs|cjs|js|ts)$/.test(word);
 }
 
 /** Every systemd user unit in `dir`, read; unreadable ones are skipped. */
@@ -167,7 +171,8 @@ function versionOf(folder: string, name: string): null | string {
 export function packageFolderOf(script: string, name: string): null | string {
   let dir = dirname(script);
   for (let step = 0; step < 8; step += 1) {
-    if (versionOf(dir, name) !== null) return dir;
+    // `join` writes the folder with this system's own slashes.
+    if (versionOf(dir, name) !== null) return join(dir);
     const up = dirname(dir);
     if (up === dir) break;
     dir = up;
@@ -176,12 +181,15 @@ export function packageFolderOf(script: string, name: string): null | string {
 }
 
 /**
- * Which package manager owns a global install folder, and the program that updates it.
+ * Which package manager owns a global install folder, and the program that updates it. Either
+ * slash is read.
  *
  *   - `<prefix>/install/global/node_modules/<name>` — Bun's global folder; the bun is
- *     `<prefix>/bin/bun`.
+ *     `<prefix>/bin/bun` (`bun.exe` on Windows).
  *   - `<prefix>/lib/node_modules/<name>` — npm's global folder; the npm is
  *     `<prefix>/bin/npm`.
+ *   - `<prefix>\node_modules\<name>` with `<prefix>\<name>.cmd` beside it — npm's global folder
+ *     on Windows, where the commands sit in the prefix itself; the npm is `<prefix>\npm.cmd`.
  *
  * Null for any other shape: a package under a project's own `node_modules` is not a global
  * install, and updating it would change the wrong thing.
@@ -190,16 +198,21 @@ export function globalRootOf(
   folder: string,
   which: (command: string) => null | string,
 ): { kind: "bun" | "npm"; manager: string } | null {
-  const bun = /^(.*)\/install\/global\/node_modules\/[^/]+$/.exec(folder);
+  const bun = /^(.*)[\\/]install[\\/]global[\\/]node_modules[\\/][^\\/]+$/.exec(folder);
   if (bun !== null) {
     const prefix = bun[1] ?? "";
-    const own = join(prefix, "bin", "bun");
-    return { kind: "bun", manager: existsSync(own) ? own : (which("bun") ?? "bun") };
+    const own = ["bun", "bun.exe"].map((name) => join(prefix, "bin", name)).find(existsSync);
+    return { kind: "bun", manager: own ?? which("bun") ?? "bun" };
   }
-  const npm = /^(.*)\/lib\/node_modules\/[^/]+$/.exec(folder);
+  const npm = /^(.*)[\\/]lib[\\/]node_modules[\\/][^\\/]+$/.exec(folder);
   if (npm !== null) {
     const prefix = npm[1] ?? "";
     const own = join(prefix, "bin", "npm");
+    return { kind: "npm", manager: existsSync(own) ? own : (which("npm") ?? "npm") };
+  }
+  const [, prefix, name] = /^(.*)[\\/]node_modules[\\/]([^\\/]+)$/.exec(folder) ?? [];
+  if (prefix !== undefined && name !== undefined && existsSync(join(prefix, `${name}.cmd`))) {
+    const own = join(prefix, "npm.cmd");
     return { kind: "npm", manager: existsSync(own) ? own : (which("npm") ?? "npm") };
   }
   return null;
@@ -221,20 +234,24 @@ function guessFolders(
   return [
     join(bunInstall, "install", "global", "node_modules", PACKAGE),
     join(home, ".local", "share", "bun", "install", "global", "node_modules", PACKAGE),
+    // npm's global folder on Windows; only Windows sets `APPDATA`.
+    ...(env.APPDATA ? [join(env.APPDATA, "npm", "node_modules", PACKAGE)] : []),
     ...systemFolders.map((folder) => join(folder, PACKAGE)),
   ];
 }
 
 /**
  * The folder the `omniroute` on PATH belongs to, when there is one: its link target's own
- * folder (a Bun global install links into `…/install/global/node_modules/omniroute`).
+ * folder (a Bun global install links into `…/install/global/node_modules/omniroute`), or the
+ * package beside it (npm on Windows puts `omniroute.cmd` next to `node_modules`).
  */
 function fromPath(which: (command: string) => null | string): null | string {
   const found = which(PACKAGE);
   if (found === null) return null;
   try {
     const real = realpathSync(found);
-    return packageFolderOf(real, PACKAGE);
+    const beside = join(dirname(real), "node_modules", PACKAGE);
+    return versionOf(beside, PACKAGE) === null ? packageFolderOf(real, PACKAGE) : beside;
   } catch {
     return null;
   }
@@ -277,6 +294,18 @@ export function findOmniroute(options: {
   return { install: null, unit };
 }
 
+/** The port of an address on this machine; null for an address elsewhere, or none at all. */
+export function localPort(baseUrl: string): null | number {
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return null;
+  }
+  if (!isLoopbackHost(url.hostname)) return null;
+  return url.port === "" ? 80 : Number(url.port);
+}
+
 /**
  * The gateway backend that talks to this OmniRoute: the one whose name is the package name,
  * else one on this machine whose port the unit mentions (`PORT=` in its own text or in an
@@ -309,25 +338,41 @@ export function omnirouteBackend(
   for (const [name, backend] of Object.entries(config.backends).sort(([a], [b]) =>
     a < b ? -1 : 1,
   )) {
-    let url: URL;
-    try {
-      url = new URL(backend.baseUrl);
-    } catch {
-      continue;
-    }
-    if (!["127.0.0.1", "localhost", "::1", "[::1]"].includes(url.hostname)) continue;
-    const port = url.port === "" ? 80 : Number(url.port);
-    if (ports.has(port)) return { ...backend, name };
+    const port = localPort(backend.baseUrl);
+    if (port !== null && ports.has(port)) return { ...backend, name };
   }
   return null;
 }
 
+/** A file's text, or null: used for the unit and its `EnvironmentFile`, which may be gone. */
+function readOrNull(path: string): null | string {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The gateway's config and the backend in it that talks to OmniRoute. Null with no config, and
+ * with one that cannot be read: that is `gateway status`'s to report.
+ */
+export function configuredBackend(
+  paths: CliPaths,
+  unit: null | UserUnit,
+): null | { backend: ReturnType<typeof omnirouteBackend>; config: GatewayConfig } {
+  if (!existsSync(paths.gatewayConfigFile)) return null;
+  try {
+    const config = loadConfigFile(paths.gatewayConfigFile);
+    return { backend: omnirouteBackend(config, unit, readOrNull), config };
+  } catch {
+    return null;
+  }
+}
+
 /** One line describing where it is, for `status` and the portal. */
 export function installLine(install: GlobalInstall, home: string): string {
-  const where = install.folder.startsWith(`${home}/`)
-    ? `~${install.folder.slice(home.length)}`
-    : install.folder;
-  return `${PACKAGE} ${install.version} installed at ${where} (a global ${install.kind} install)`;
+  return `${PACKAGE} ${install.version} installed at ${tildify(install.folder, home)} (a global ${install.kind} install)`;
 }
 
 /** True when this user may write in `dir`. */
