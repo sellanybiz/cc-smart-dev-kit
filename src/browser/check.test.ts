@@ -22,7 +22,8 @@ describe("browserCheckCommand", () => {
     ).toEqual([
       "/opt/bun/bin/bun",
       "--no-env-file",
-      "--config=/plugins/cc-smart-dev-kit/bunfig.toml",
+      // The config file is joined with the system's separator.
+      `--config=${join("/plugins/cc-smart-dev-kit", "bunfig.toml")}`,
       "/plugins/cc-smart-dev-kit/dist/cli.js",
     ]);
   });

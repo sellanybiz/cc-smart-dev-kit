@@ -63,6 +63,10 @@ function stillThere(world: LegacyWorld): void {
   }
 }
 
+/** 0.3.0's two paths as the lines show them, with the separator of the system the test runs on. */
+const SHOWN_PROFILE = join("~", ".local", "share", "cc-smart-dev-kit", "playwright");
+const SHOWN_PICKER = join("~", ".local", "share", "cc-smart-dev-kit", "playwright-picker.js");
+
 const chromeCommand = (profile: string, extra = "") =>
   `/opt/google/chrome/chrome --user-data-dir=${profile} --remote-debugging-port=0${extra} about:blank`;
 
@@ -92,18 +96,11 @@ describe("legacyBrowserFacts", () => {
     expect(facts).toHaveLength(1);
     expect(facts[0]?.kind).toBe("warn");
     const text = facts[0]?.text ?? "";
-    expect(text).toContain(
-      "the 0.3.0 shared browser's profile is still at ~/.local/share/cc-smart-dev-kit/playwright",
-    );
+    expect(text).toContain(`the 0.3.0 shared browser's profile is still at ${SHOWN_PROFILE}`);
     expect(text).toContain("may hold sign-ins");
-    expect(text).toContain(
-      "its file picker is at ~/.local/share/cc-smart-dev-kit/playwright-picker.js",
-    );
+    expect(text).toContain(`its file picker is at ${SHOWN_PICKER}`);
     // The command removes both paths, spelled as this platform's shell takes them.
-    expect(text).toContain(
-      "rm -rf ~/.local/share/cc-smart-dev-kit/playwright " +
-        "~/.local/share/cc-smart-dev-kit/playwright-picker.js",
-    );
+    expect(text).toContain(`rm -rf ${SHOWN_PROFILE} ${SHOWN_PICKER}`);
     expect(text).toContain("Delete them yourself when you no longer need the sign-ins");
     stillThere(world);
   });
@@ -114,7 +111,7 @@ describe("legacyBrowserFacts", () => {
     const facts = legacyBrowserFacts(world.paths, { ...world.deps, processes: () => [] });
     const text = facts[0]?.text ?? "";
     expect(text).not.toContain("picker");
-    expect(text).toContain("rm -rf ~/.local/share/cc-smart-dev-kit/playwright");
+    expect(text).toContain(`rm -rf ${SHOWN_PROFILE}`);
     stillThere(world);
   });
 
@@ -220,7 +217,7 @@ describe("legacyBrowserFacts", () => {
     expect(facts.map((fact) => fact.kind)).toEqual(["warn", "info"]);
     const unknown = facts[1]?.text ?? "";
     expect(unknown).toContain("cannot read this machine's process list");
-    expect(unknown).toContain(`--user-data-dir=~/.local/share/cc-smart-dev-kit/playwright`);
+    expect(unknown).toContain(`--user-data-dir=${SHOWN_PROFILE}`);
     expect(unknown).toContain("unknown");
     expect(unknown).not.toContain("nothing is running");
     stillThere(world);
@@ -336,11 +333,15 @@ describe("processCommandLines", () => {
     expect(processCommandLines("win32")).toBeNull();
   });
 
-  test("Linux reads /proc, and this very test process is in it", () => {
-    const lines = processCommandLines("linux");
-    expect(lines).not.toBeNull();
-    const ours = (lines ?? []).filter((process) => process.pid === globalThis.process.pid);
-    expect(ours).toHaveLength(1);
-    expect(ours[0]?.command.toLowerCase()).toContain("bun");
-  });
+  // Windows has no `/proc`.
+  test.skipIf(process.platform === "win32")(
+    "Linux reads /proc, and this very test process is in it",
+    () => {
+      const lines = processCommandLines("linux");
+      expect(lines).not.toBeNull();
+      const ours = (lines ?? []).filter((process) => process.pid === globalThis.process.pid);
+      expect(ours).toHaveLength(1);
+      expect(ours[0]?.command.toLowerCase()).toContain("bun");
+    },
+  );
 });
