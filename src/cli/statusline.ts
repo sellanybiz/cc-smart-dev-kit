@@ -397,7 +397,7 @@ function contextFactsOf(
       id,
     );
     // Claude Code's order: the variable, then the keys, then the model's own window. With
-    // auto-compact off, its own share counts against the full window, whatever window is set.
+    // auto-compact off, Claude Code's share counts against the full window, whatever is set.
     compactWindow =
       use.percent !== null && windows.autoCompactOff
         ? use.size
