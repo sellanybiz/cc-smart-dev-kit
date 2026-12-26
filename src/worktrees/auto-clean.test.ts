@@ -292,7 +292,7 @@ describe("the background clean removes what is finished, and keeps the rest", ()
     writeFakeProgram(
       dir,
       "git",
-      `if [ "$1" = "worktree" ] && [ "$2" = "remove" ]; then echo "the folder is in use" >&2; exit 1; fi\nexec ${shellQuote(real)} "$@"`,
+      `case "$*" in *"worktree remove"*) echo "the folder is in use" >&2; exit 1;; esac\nexec ${shellQuote(real)} "$@"`,
     );
     const failing = { ...env, PATH: `${dir}${delimiter}${env.PATH ?? ""}` };
 
