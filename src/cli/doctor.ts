@@ -878,15 +878,15 @@ export function autoModeMachineChecks(options: {
   version: string | null;
 }): Check[] {
   const { config, env, nowMs, paths, version } = options;
-  const has = `auto mode: ${claudeSessionWords(nowMs)}.`;
+  const needs = `auto mode: ${claudeSessionWords(nowMs)}.`;
   let line: Check;
   if (version === null) {
-    line = { ok: true, info: true, text: `${has} Claude Code did not say which version it is` };
+    line = { ok: true, info: true, text: `${needs} Claude Code did not say which version it is` };
   } else if (isOlder(version, SERVER_CHECK_MIN_VERSION)) {
     line = {
       ok: true,
       warn: true,
-      text: `${has} This machine has Claude Code ${version}`,
+      text: `${needs} This machine has Claude Code ${version}`,
       fix: "claude update",
     };
   } else {
