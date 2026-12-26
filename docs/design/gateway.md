@@ -26,6 +26,10 @@ An optional local router between Claude Code and the model providers
   file holding only `env.ANTHROPIC_BASE_URL` and starts `claude` with it, attached to the
   terminal — plain Claude, the machine's gateway, or one profile — for that session alone,
   whatever the project and the machine say. `docs/gateway.md` § One session.
+- **The paths under `/v1/messages/` are sorted in one place** (`message-paths.ts`): a message
+  thread's turn is a model call (a backend's one is refused by its path, so Claude Code resends
+  it whole), and `evaluate_safeguards` and unknown paths go to Anthropic as sent. No request
+  passes a slot by because of its path. `docs/gateway.md` § The paths under /v1/messages/.
 - **A backend target can keep one effort in its slot (D64).** `gateway effort` sends a test
   before saving the pin; `effortPinForBackend` applies it after the thinking-off translation.
   A Claude target is never pinned. Details: `docs/gateway.md` § A backend target's effort pin.
@@ -76,7 +80,7 @@ An optional local router between Claude Code and the model providers
   the Claude ids Claude Code sent (`seenClaude`) to a small state file that the status line
   and the portal read. The health answer also lists the last 200 routed
   requests (`recent`: metadata only), which the portal's activity feed reads (B6b).
-- **The request history (D51): one row per routed `/v1/messages` request** — time, session
+- **The request history (D51): one row per routed model call** — time, session
   id, model, slot, target, status, latency, tokens, an estimated cost — and never a prompt,
   a system text, a tool, an answer or a key. `bun:sqlite` in the state folder: WAL, written
   in the background and batched, kept 90 days by default (`history.retentionDays`; 0 turns

@@ -15,12 +15,19 @@
  *     every request, so this is the one place the prefix is known.
  *   - An old model name in the config's `aliases` is replaced by its slot or target
  *     first (`resolveAlias`), logged once per name.
- *   - `POST /v1/messages` (and `/count_tokens`) with a `claude-…` model whose family's slot
+ *   - `POST /v1/messages` (and `/count_tokens`, and a message thread's turn,
+ *     `/v1/messages/threads/{id}/messages`) with a `claude-…` model whose family's slot
  *     is off, a model it does not know, and EVERY other path → Anthropic: method, path,
  *     query, body bytes and headers unchanged (only hop-by-hop headers, `host` and
  *     `content-length` are dropped). The answer streams back unbuffered, compressed bytes
  *     and all (`decompress: false`); one that goes silent for `timeouts.streamIdleMs` is
  *     ended (`endIfSilent`), and nothing else is done to it.
+ *   - The paths under `/v1/messages/` are sorted in one place (`message-paths.ts`). A
+ *     thread's turn that a backend would answer gets the thread refusal (`threads.ts`), by
+ *     its path, so Claude Code resends it to `/v1/messages`; `evaluate_safeguards` and any
+ *     path there that the router does not know go to Anthropic, each logged once.
+ *   - A slot name whose slot is off, or that no slot has, gets the router's own
+ *     `REFUSAL_STATUS` (424, `refusal.ts`), never a 400 Claude Code sends again.
  *   - A `claude-…` model whose family's slot has a chain (`familySlotFor`: haiku → scout,
  *     sonnet → worker, opus → opus, fable → fable), and a slot key (`cc-smart-dev-kit-worker`)
  *     → the slot's targets in order (`targets.ts`), the same way for every slot. An
@@ -172,6 +179,7 @@ import {
   stateKeyFor,
 } from "./limit-state";
 import { inheritedListenFd, innerSocketPath, LISTEN_VARS, listenOnFd, serveUnix } from "./listen";
+import { isModelCall, messagePathKind } from "./message-paths";
 import type { RouterPaths } from "./paths";
 import { maskedLine, oneLine } from "./plain-text";
 import { backendCost, claudeCost, type ModelPrice, priceFromModels } from "./prices";
@@ -223,7 +231,11 @@ import {
   versionAtLeast,
   withoutContextSuffix,
 } from "./targets";
-import { THREAD_UNSUPPORTED_CODE, threadContinueRefusal } from "./threads";
+import {
+  THREAD_UNSUPPORTED_CODE,
+  threadContinueRefusal,
+  threadUnsupportedRefusal,
+} from "./threads";
 
 /** What the router hands to `fetch` for one upstream call. */
 export interface UpstreamInit {
@@ -269,7 +281,7 @@ export interface RouterDeps {
   fetch: FetchLike;
   getConfig: () => GatewayConfig;
   /**
-   * Where each routed `/v1/messages` request's row goes (D51): `history.ts`'s writer in use,
+   * Where each routed model call's row goes (D51): `history.ts`'s writer in use,
    * a collector in a test. Absent: no history. `enabled()` false (the log is off) skips the
    * row and the reading of the answer's usage.
    */
@@ -350,9 +362,14 @@ export const HEALTH_PATH = "/__cc-smart-dev-kit/health";
  * `…/p/<profile>` path names its own chains (owner D29, `docs/gateway.md` § Profiles).
  * `claude-slot-aliases`: the config may hold an alias that points at a slot in Claude mode (a
  * slot not in `slots`); a 1.1.x router refuses such a file, keeps its last good config and
- * ignores every later change (`aliasesAtClaudeSlots`, `gateway slot`).
+ * ignores every later change (`aliasesAtClaudeSlots`, `gateway slot`). `message-paths`: it
+ * sorts the paths under `/v1/messages/` (`message-paths.ts`); an older copy sends a thread's
+ * turn to Anthropic whatever slot its model has.
  */
-export const ROUTER_FEATURES = ["profiles", "claude-slot-aliases"] as const;
+export const ROUTER_FEATURES = ["profiles", "claude-slot-aliases", "message-paths"] as const;
+
+/** How many different new paths the log names once each, so a client cannot grow the set. */
+const NAMED_PATHS_MAX = 50;
 
 /** How many routed requests the health answer lists (`recent`), the last ones first in. */
 export const RECENT_MAX = 200;
@@ -394,9 +411,6 @@ export interface RecentRequest {
   /** Who answered, as the log names it: a target, `anthropic`, `none`, `refused`. */
   target: string;
 }
-
-const MESSAGES_PATH = "/v1/messages";
-const COUNT_TOKENS_PATH = "/v1/messages/count_tokens";
 
 /**
  * Headers that belong to one connection, not to the message (RFC 9110 § 7.6.1).
@@ -1274,8 +1288,10 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
   const markedLogged = new Set<string>();
   /** Backend targets whose request got the router's thinking blocks' own signatures back. */
   const restoredLogged = new Set<string>();
-  /** Backend targets that refused a thread continue (`threadContinueRefusal`): once each. */
+  /** Backend targets that refused a thread's turn (`threads.ts`): once each. */
   const threadRefusedLogged = new Set<string>();
+  /** Paths under `/v1/messages/` that no slot takes, named in the log: once each. */
+  const slotlessPathsLogged = new Set<string>();
   /** The config the fallback records were last checked against (`dropRemovedFallbacks`). */
   let checkedConfig: GatewayConfig | null = null;
   /** Slots whose breaker is open now. In memory: a restart starts closed, the record stays. */
@@ -1375,13 +1391,13 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
   /**
    * Read a Claude answer's headers (never its body): a plan usage limit is noted for the
    * status line and the hook; an answer below 400 ends the records `recordsEndedBy` proves
-   * recovered, and the fallback of any model slot that used them. Only a `/v1/messages`
-   * answer counts: `count_tokens` is not
+   * recovered, and the fallback of any model slot that used them. Only a model call's answer
+   * counts (`isModelCall`): `count_tokens` is not
    * a model's answer, and a 200 to it during a rest says nothing about the limit. The answer
    * itself is not touched. Returns the limit, or null.
    */
   function observeClaude(model: string, response: Response, path: string): null | PlanLimit {
-    if (path !== MESSAGES_PATH) return null;
+    if (!isModelCall(path)) return null;
     const id = withoutContextSuffix(model);
     const limit = planUsageLimit(response.status, (name) => response.headers.get(name));
     if (limit !== null) {
@@ -1936,8 +1952,8 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
 
   /**
    * A model call's answer from any target, as Claude Code gets it: a 2xx event stream of
-   * `/v1/messages` is bounded by `endIfSilent` (Anthropic's too: the owner, 2026-10-25); every
-   * other answer — an error status, JSON, another path — passes as it is.
+   * a model call (`isModelCall`) is bounded by `endIfSilent` (Anthropic's too: the owner,
+   * 2026-10-25); every other answer — an error status, JSON, another path — passes as it is.
    */
   function relayAnswer(
     upstream: Response,
@@ -1947,7 +1963,7 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
     url: URL,
   ): Response {
     const bounded =
-      url.pathname === MESSAGES_PATH &&
+      isModelCall(url.pathname) &&
       upstream.ok &&
       (upstream.headers.get("content-type") ?? "").includes("text/event-stream")
         ? endIfSilent(upstream, label, streamIdleMs(config), restsAfterStall(target))
@@ -1970,9 +1986,9 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
 
   /**
    * The call to Anthropic: the one way every request reaches a Claude target (an off slot's
-   * model, a chain's `claude-…` target, a safety check Claude judges). A model call's body
-   * loses the router's own marked thinking blocks on the way (`forClaude`); every other
-   * byte goes as it is.
+   * model, a chain's `claude-…` target, a safety check Claude judges). The body of a request
+   * to a message path loses the router's own marked thinking blocks on the way (`forClaude`);
+   * every other byte goes as it is.
    */
   function anthropicUpstream(
     req: Request,
@@ -1989,7 +2005,7 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
   }
 
   /**
-   * A model call's body for a Claude target, without the thinking blocks a backend wrote
+   * A message path's body for a Claude target, without the thinking blocks a backend wrote
    * (the owner's D6, 2026-10-17): exactly the blocks whose signature carries the router's
    * mark (`withoutRouterThinking`), which Anthropic would refuse with a 400. The one change a
    * request to Claude ever gets beyond the named translations. The same bytes when there is
@@ -2000,9 +2016,7 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
     url: URL,
     body: null | Uint8Array<ArrayBuffer>,
   ): null | Uint8Array<ArrayBuffer> {
-    if (body === null || (url.pathname !== MESSAGES_PATH && url.pathname !== COUNT_TOKENS_PATH)) {
-      return body;
-    }
+    if (body === null || messagePathKind(url.pathname) === "other") return body;
     if (!holdsRouterMark(body)) return body;
     const parsed = parseBody(body);
     if (parsed === null) return body;
@@ -2361,11 +2375,17 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
       /** The hold's end, not the target, set this wait: a timeout then says nothing of it. */
       const holdCutShort =
         hold?.holding === true && target.kind === "backend" && hold.leftMs < budgetMs;
-      // A backend keeps no message thread: a continue is answered here, whether this is the
-      // chain's first target or the one a Claude target's failure moved on to, and no later
-      // target is tried in its place. The router's own answer rests nothing and is never held
-      // (a 400 is no capacity failure); Claude Code resends the turn whole.
-      const threadRefusal = target.kind === "backend" ? threadContinueRefusal(body) : null;
+      // A backend keeps no message thread: a thread's turn (by its path, or a body that
+      // continues one) is answered here, whether this is the chain's first target or the one a
+      // Claude target's failure moved on to, and no later target is tried in its place. The
+      // router's own answer rests nothing and is never held (a 400 is no capacity failure);
+      // Claude Code resends the turn whole.
+      const threadRefusal =
+        target.kind !== "backend"
+          ? null
+          : messagePathKind(url.pathname) === "thread-messages"
+            ? threadUnsupportedRefusal()
+            : threadContinueRefusal(body);
       if (threadRefusal !== null) {
         if (!threadRefusedLogged.has(label)) {
           threadRefusedLogged.add(label);
@@ -2433,7 +2453,7 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
         holdCutShort &&
         "failure" in result &&
         (result.failure === NO_HEADERS_IN_TIME || result.failure === NO_EVENT_IN_TIME);
-      if (url.pathname === MESSAGES_PATH && !timeoutCutShort) noteCooldown(label, result);
+      if (isModelCall(url.pathname) && !timeoutCutShort) noteCooldown(label, result);
       if ("failure" in result) {
         lastTimedOut =
           last && (result.failure === NO_HEADERS_IN_TIME || result.failure === NO_EVENT_IN_TIME);
@@ -2518,7 +2538,7 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
           if (
             target.kind === "backend" &&
             !guard &&
-            url.pathname === MESSAGES_PATH &&
+            isModelCall(url.pathname) &&
             isRefusalStatus(status)
           ) {
             // Claude Code sends a 400 or 422 it does not know again without its deferred
@@ -2927,7 +2947,7 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
   ): Promise<Outcome> {
     const startMs = deps.now();
     let targets = guard ? chained : targetsInUse(chained, fallbackOn(config, slot));
-    if (url.pathname === COUNT_TOKENS_PATH) {
+    if (messagePathKind(url.pathname) === "count-tokens") {
       const first = targets[0];
       // Token counting has no fallback: the first target answers, or no one does.
       if (first === undefined || first.kind === "backend") {
@@ -2946,8 +2966,10 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
     }
     // The breaker applies to a model call of a slot whose switch is on, never to a safety
     // check (it has a deadline on every target and a 504; a held check would freeze every
-    // action). An explicit `<backend>:<model>` does not come through here at all.
-    const breaks = !guard && url.pathname === MESSAGES_PATH && breakerOn(config, slot);
+    // action), and never to a thread's turn (no backend can answer it, so a hold would only
+    // delay the resend). An explicit `<backend>:<model>` does not come through here at all.
+    const breaks =
+      !guard && messagePathKind(url.pathname) === "messages" && breakerOn(config, slot);
     const probes = { count: 0 };
     let outcome = await chain(
       req,
@@ -3240,10 +3262,14 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
   ): Promise<Outcome> {
     const config = configFor(profile);
     dropRemovedFallbacks(deps.getConfig());
+    const kind = messagePathKind(url.pathname);
+    // The requests routed by their model; every other one goes to Anthropic as sent.
     const isMessages =
-      req.method === "POST" &&
-      (url.pathname === MESSAGES_PATH || url.pathname === COUNT_TOKENS_PATH);
-    if (isMessages) {
+      req.method === "POST" && (isModelCall(url.pathname) || kind === "count-tokens");
+    if (kind === "safeguards" || kind === "other-messages") noteSlotlessPath(url.pathname);
+    // A thread's turn is not asked for these headers: no backend ever gets it, and a request
+    // there with no JSON body goes to Anthropic as sent.
+    if (isMessages && kind !== "thread-messages") {
       const type = (req.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
       if (type !== "application/json" || !req.headers.has("anthropic-version")) {
         return refusal(
@@ -3295,6 +3321,7 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
 
     const parsed = bytes === null ? null : parseBody(bytes);
     if (parsed === null) {
+      if (kind === "thread-messages") return direct();
       return {
         fallbacks: 0,
         response: anthropicError(
@@ -3355,11 +3382,11 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
       judgeTargets.length > 0
         ? slotRequest(req, url, config, body, JUDGE_SLOT, judgeTargets, true, null, profile)
         : (standIn ?? claudeRoute());
-    // Auto mode's safety check, counted (`countedCheck`). A check is a `/v1/messages`
-    // request: a `count_tokens` for one counts tokens, it judges nothing. Its outcome also
+    // Auto mode's safety check, counted (`countedCheck`). A check is a model call: a
+    // `count_tokens` for one counts tokens, it judges nothing. Its outcome also
     // says whether the checks fail for want of capacity with nothing to stand in
     // (`noteChecksDown`): `why` is what applied to this one.
-    if (!guard || url.pathname !== MESSAGES_PATH) return answered;
+    if (!guard || !isModelCall(url.pathname)) return answered;
     const claudeModel =
       typeof body.model === "string" && body.model.startsWith("claude-")
         ? withoutContextSuffix(body.model)
@@ -3382,7 +3409,7 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
      * gets it with the bytes Claude Code sent, on the person's own login, and its answer
      * goes back unchanged. The log line says why this request did not follow its model's slot.
      *
-     * When Claude cannot answer a `/v1/messages` call (D44: a capacity failure, 429, 5xx or
+     * When Claude cannot answer a model call (D44: a capacity failure, 429, 5xx or
      * no answer at all), the router answers instead, in Anthropic's message format with one
      * plain text block that says it is the router's, names the server tool that failed, and
      * points to the Tavily MCP server. Claude Code takes such an answer as the tool's result
@@ -3396,7 +3423,7 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
       const result = await send(req, anthropicUpstream(req, url, config, sent), null);
       if (req.signal.aborted) return closed(result, serverToolTarget(tool));
       const status = "response" in result ? result.response.status : null;
-      if (url.pathname !== MESSAGES_PATH || (status !== null && !capacityFailureStatus(status))) {
+      if (!isModelCall(url.pathname) || (status !== null && !capacityFailureStatus(status))) {
         return { ...answerDirect(result, named), target: serverToolTarget(tool) };
       }
       let limit: null | PlanLimit = null;
@@ -3451,7 +3478,7 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
      * retries on a real Claude model).
      */
     function claudeFirstJudge(): null | Promise<Outcome> {
-      if (url.pathname !== MESSAGES_PATH || judgeStandInState(config) !== "ready") return null;
+      if (!isModelCall(url.pathname) || judgeStandInState(config) !== "ready") return null;
       const standIns = workerJudgeTargets(config);
       const decided = resolveRequestRoute(body, config, true);
       if (decided.kind === "anthropic" && typeof body.model === "string") {
@@ -3520,7 +3547,7 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
             : `cc-smart-dev-kit-router: ${decided.slot} is off (no chain in ${deps.configPath}), and this request names the slot, not a Claude model: Claude Code's settings still send ${family} work to it. Run: ${COMMAND} gateway on (it stops that), or give the slot a chain: ${COMMAND} gateway slot ${decided.slot.replace(/^cc-smart-dev-kit-/, "")} <targets>`;
         return Promise.resolve({
           fallbacks: 0,
-          response: anthropicError(400, "invalid_request_error", message),
+          response: anthropicError(REFUSAL_STATUS, "invalid_request_error", message),
           skipped: 0,
           target: "none",
         });
@@ -3541,7 +3568,7 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
       }
       // An explicit `<backend>:<model>`: that backend alone.
       const target = decided.target;
-      if (url.pathname === COUNT_TOKENS_PATH) {
+      if (kind === "count-tokens") {
         return Promise.resolve({
           fallbacks: 0,
           response: anthropicError(
@@ -3614,6 +3641,16 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
       return price === null ? null : backendCost(price, tokens);
     }
     return null;
+  }
+
+  /** A path under `/v1/messages/` that no slot takes: one log line each, for the first ones. */
+  function noteSlotlessPath(pathname: string): void {
+    const path = printable(pathname);
+    if (slotlessPathsLogged.has(path) || slotlessPathsLogged.size >= NAMED_PATHS_MAX) return;
+    slotlessPathsLogged.add(path);
+    deps.log(
+      `${path} goes to Anthropic as sent, on your Claude login: no slot takes this path (logged once per path)`,
+    );
   }
 
   return async function handle(req: Request): Promise<Response> {
@@ -3703,13 +3740,13 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
       target: printable(outcome.target),
     });
     if (recent.length > RECENT_MAX) recent.shift();
-    // The request history (D51): one row per routed `/v1/messages` request, never a safety
+    // The request history (D51): one row per routed model call, never a safety
     // check (those are counted by day in `safety-checks.json`), never `count_tokens` or
     // another path. The answer's `usage` is read from the bytes on their way to Claude Code,
     // which are neither changed nor waited for; the row is written when they are through.
     if (
       req.method === "POST" &&
-      url.pathname === MESSAGES_PATH &&
+      isModelCall(url.pathname) &&
       !model.guard &&
       deps.history?.enabled() === true
     ) {

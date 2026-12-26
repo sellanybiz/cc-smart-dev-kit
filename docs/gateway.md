@@ -82,12 +82,16 @@ flowchart TD
   id Claude Code sends (`[1m]` ignored; a cloud provider's dot-separated prefix such as
   `us.anthropic.claude-…` too, never a `<backend>:` one). With no chain there, and for any **unknown** model
   name, the request goes to Anthropic as it came. So does every path that is not
-  `/v1/messages` or `/v1/messages/count_tokens`. The router never guesses an affordable backend.
+  `/v1/messages`, `/v1/messages/count_tokens` or a message thread's turn (§ The paths under
+  /v1/messages/). The router never guesses an affordable backend.
 - A **slot key** is a model name the router owns: `cc-smart-dev-kit-<name>`. Up to 0.4.3,
   `gateway on` pointed Claude Code's `haiku` and `sonnet` at `cc-smart-dev-kit-scout[1m]` and
   `cc-smart-dev-kit-worker[1m]`; it pins no model since 0.5.0 (§ What `gateway on` writes). A
   request that still names a slot reaches its chain; one that names a slot with no chain gets
-  a 400 that says to run `gateway on` again (the router never picks a Claude model for it).
+  a 424 that says to run `gateway on` again (the router never picks a Claude model for it).
+  A name no slot has gets a 424 too. It is a 424, not a 400: since 2.1.335 Claude Code sends
+  an unknown 400 again, then without its earlier thinking, and ends with "start a new
+  session", which is the wrong advice.
 - A **target** is `claude-<id>` (Anthropic, on the person's own login) or `<backend>:<model>`
   (an affordable backend, with its own key). A `claude-…` target that is the very model the
   request named gets the bytes Claude Code sent; another `claude-…` target gets `model`
@@ -95,6 +99,31 @@ flowchart TD
   `<backend>:<model>` as the model name itself is an ad-hoc try: that backend only, no
   fallback.
 - The safety check is never routed by its model's family (§ The judge slot).
+
+### The paths under /v1/messages/
+
+Claude Code 2.1.352 and later can send some model requests to other paths under
+`/v1/messages/` (all plans behind a gateway, from 5 January 2027 or later). One function sorts
+a path (`messagePathKind`, `src/gateway/message-paths.ts`): whole path parts, the query
+ignored, so `/v1/messagesx` is no message path and a trailing slash makes another path.
+
+| Path | What the router does |
+|---|---|
+| `/v1/messages` | a model call: routed by its model |
+| `/v1/messages/count_tokens` | routed by its model; no model answers, so it starts no rest and notes no limit |
+| `/v1/messages/threads/{id}/messages` | a turn of a message thread. With a model a Claude target answers: to Anthropic on the same path, watched like any model call (limits, rests, the history, the error log, the safety-check count), and never held by the breaker. With a model a backend answers: the thread refusal (§ What an affordable backend sees), by the path alone, so Claude Code resends the turn to `/v1/messages`. A body with no `model`, or no JSON at all, goes to Anthropic as sent |
+| `/v1/messages/evaluate_safeguards` | Anthropic's own safety check: to Anthropic, byte for byte, on your login |
+| any other path under `/v1/messages/` | to Anthropic, byte for byte, on your login |
+| `/v1/messages/batches` | as every other path (the batches API, not a model call) |
+
+The router names the safeguards path and each unknown path in its log, once per path, so a
+new path is seen.
+On every path under `/v1/messages/` but batches, a request to a Claude target loses the
+thinking blocks the router marked (§ Model slots), and nothing else.
+
+Not proved on a live session yet: on 2.1.358 no session behind this router used the thread
+or safeguards paths, and nothing shows that Claude Code resends a refused thread turn to
+`/v1/messages` from that path. The rules above are for the day it does.
 
 ## Profiles: a project's own chains (D29)
 
@@ -151,7 +180,8 @@ http://127.0.0.1:20100/p/my-project
   keeps every row, and those rows read as null. The history's reader filters by it
   (`HistoryFilters.profile`).
 - **The health page names what this router knows**: `features: ["profiles",
-  "claude-slot-aliases"]` (the second: § Aliases), and `profiles`
+  "claude-slot-aliases", "message-paths"]` (the second: § Aliases; the third: § The paths under
+  /v1/messages/), and `profiles`
   lists the configured names. A command or the portal reads it to tell a running router that
   knows profiles from an older one, which carries no version. One reader asks it
   (`routerFeature`, `src/gateway/health.ts`): after the background self-update the CLI is new
@@ -681,8 +711,8 @@ switches `--fallback-model` (a 529 does after three).
 
 **When it applies.** All of these:
 
-- the slot's breaker is on (`breakerOn`) and the request is a model call (`/v1/messages`, never
-  `count_tokens`), not a safety check, and not an explicit `<backend>:<model>` (which has no
+- the slot's breaker is on (`breakerOn`) and the request is a `/v1/messages` call (never
+  `count_tokens`, never a thread's turn: no backend can answer one), not a safety check, and not an explicit `<backend>:<model>` (which has no
   slot);
 - every target in use failed with a **capacity kind** (`isCapacityFailure`: 408, 429, 500,
   502, 503, 504, 529, a network error, no response headers in time, or no real event in time),
@@ -1017,6 +1047,7 @@ cc-smart-dev-kit gateway slot opus claude                        # Opus answers 
 - **Opus rests** after its 429 like any target: its `retry-after`, at most 10 minutes
   (`COOLDOWN_MAX_SEC`); during the rest it is skipped unless it is last; after it, one
   request asks it again. A `count_tokens` answer neither starts nor ends a rest.
+  A turn of a message thread does, like a `/v1/messages` call.
 - **One WARN when a fallback starts:** when a slot's first target is a Claude model at its
   plan limit and a next target answers, `WARN cc-smart-dev-kit-opus: <model> is at its plan
   usage limit (five_hour, resets …); answering from <target> until <model> answers again`.
@@ -1260,8 +1291,8 @@ transcript holds it and no report showed it. So the router counts it
   limit. Anthropic's docs say they do for Enterprise and API accounts; for the others it is
   not confirmed, and `usage` prints that caveat under the numbers
   (`README.md` § The usage limit).
-- Only a `/v1/messages` request is counted. A `count_tokens` for a check counts tokens, it
-  judges nothing.
+- Only a model call is counted (`/v1/messages`, or a thread's turn). A `count_tokens` for a
+  check counts tokens, it judges nothing.
 - **This changed the router**, so a machine updates the copy it runs: after an update, run
   `cc-smart-dev-kit gateway setup` (it asks before it restarts the router).
 
@@ -1272,7 +1303,7 @@ Every model call the router routes is logged — **never the conversation** (own
 charts the same data and lists the recent requests (`src/gateway/history-read.ts`; its HTTP
 routes come with the portal's pages).
 
-- **One row per routed `/v1/messages` request**, in
+- **One row per routed model call** (`/v1/messages`, or a thread's turn), in
   `~/.local/state/cc-smart-dev-kit/history.db` (`bun:sqlite`, Bun's built-in SQLite: no
   dependency; mode 600 in the owner-only state folder). A row holds the time; the Claude
   Code session id the request carried (`x-claude-code-session-id`, the header Claude Code
@@ -1379,7 +1410,7 @@ A config may map old model names to new ones:
   which exist with no chain, or a machine's own slot whose chain is saved in `kept`. So
   `gateway slot <slot> claude` leaves the slot's aliases alone, and so does `custom`. A
   request under such an alias while the slot is Claude gets the answer a slot-named request
-  gets: the 400 that says what to do (the router never picks a Claude model for it). A
+  gets: the 424 that says what to do (the router never picks a Claude model for it). A
   machine's own slot that is cleared is no slot any more: its alias goes first.
 - **A 1.1.x router refuses such a file.** Its schema wants an alias's slot in `slots`, so it
   logs the error, keeps its last good config and ignores every later change; restarted, it
@@ -1449,7 +1480,7 @@ reaches Claude Code**.
   no stalled stream by itself in the 179 s a probe watched (`docs/claude-code-contract.md` §
   The gateway). So
   `"timeouts": {"streamIdleMs": <ms>}` is how long **any streaming answer the router relays**
-  (a `/v1/messages` 2xx event stream: an affordable backend's, a Claude target's in a chain,
+  (a model call's 2xx event stream: an affordable backend's, a Claude target's in a chain,
   and one sent straight to Anthropic; the owner, 2026-10-25) may send **no byte**, counted from
   its headers. Any byte resets it: an event, a `ping`, OmniRoute's `: keepalive` comment line,
   so a slow but live first token is never cut. A held stream's wait for its first real event
@@ -1509,8 +1540,8 @@ reaches Claude Code**.
   no reset time, or one whose reset has passed, is never skipped this way. A target that gives no headers or no
   real event by its deadline rests like any failure, 30 s: a second request skips it at once. The router does not wait for the stalled stream to close (`holdFirstEvent` cancels it in the background): an upstream whose cancel never settled used to hold the request, and so the rest, for ever.
   Requests that were already waiting on it when it failed each wait their own deadline.
-  Only a `/v1/messages` answer starts or ends a rest: a `count_tokens` answer says nothing
-  about whether a target can answer.
+  Only a model call's answer (`/v1/messages`, or a thread's turn) starts or ends a rest: a
+  `count_tokens` answer says nothing about whether a target can answer.
 - **`count_tokens`** has no fallback. When the first target is an affordable backend the answer
   is 404, and Claude Code estimates instead.
 - Errors the router makes use Anthropic's error shape. An affordable backend's `retry-after` is
@@ -1679,6 +1710,8 @@ The router builds a **new** request for an affordable backend:
   logs "resending this turn stateless; this thread stays stateless on this model for the
   session", and sends the same turn whole, with no `thread`. That costs **one resend per model
   per session**; the whole turn is then answered by the backend as any request is.
+  - A turn on a thread's own path (`/v1/messages/threads/{id}/messages`) is refused the same
+    way, whatever its body holds (§ The paths under /v1/messages/).
   - It holds when the backend is the slot's first target, when it is a fallback after a Claude
     target failed, and for an explicit `<backend>:<model>`. The router never skips on to a
     later target instead: that would keep the slot's backend from ever answering a threaded
@@ -1733,7 +1766,7 @@ cannot send those cross-site without a CORS preflight, which the router never an
 | Health | `GET http://127.0.0.1:<port>/__cc-smart-dev-kit/health`: counts, resting targets (a Claude model at its plan limit among them), slots (the chain in use — a slot absent from it answers as Claude), the last 200 routed requests (`recent`: time, slot, target, status, ms, whether a next target answered — metadata only, never a prompt or an answer), and the Claude model ids seen (`seenClaude`); never a key |
 | The limit state | `~/.local/state/cc-smart-dev-kit/gateway-state.json`, mode 600, written by the router: plan limits seen, slots on a fallback, the breakers open, the Claude ids Claude Code sent. Read by `cc-smart-dev-kit statusline` and the portal |
 | The safety-check counts | `~/.local/state/cc-smart-dev-kit/safety-checks.json`, mode 600, written by the router: auto mode's checks by local day, who answered each (Anthropic or the judge), and the tokens their answers reported. Read by `cc-smart-dev-kit usage`; the newest 30 days are kept (§ The safety-check counts) |
-| The request history | `~/.local/state/cc-smart-dev-kit/history.db` (with its `-wal`), mode 600, written by the router in the background: one row per routed `/v1/messages` request, never a prompt or an answer, kept 90 days by default (`history.retentionDays`, 0 turns it off). Read by `gateway history`, `doctor`, `gateway status` and the portal (§ The request history) |
+| The request history | `~/.local/state/cc-smart-dev-kit/history.db` (with its `-wal`), mode 600, written by the router in the background: one row per routed model call, never a prompt or an answer, kept 90 days by default (`history.retentionDays`, 0 turns it off). Read by `gateway history`, `doctor`, `gateway status` and the portal (§ The request history) |
 
 With no good config the router still starts with every slot off: each Claude model's request
 goes to Anthropic as Claude Code sent it, on the own login, and one error line names the
@@ -1884,7 +1917,7 @@ Last, setup takes 0.4.3's `ANTHROPIC_DEFAULT_HAIKU_MODEL` / `…_SONNET_MODEL` k
 `…_NAME` / `…_DESCRIPTION`) out of Claude Code's `settings.json` where `cc-smart-dev-kit` still
 owns them with the value it wrote (`retireOldModelKeys`; one the person set or changed stays),
 as `gateway on` does. With them, a session sends `haiku` / `sonnet` work by the slot's name,
-and a slot with no chain refuses that with a 400 (the router never picks a Claude model for
+and a slot with no chain refuses that with a 424 (the router never picks a Claude model for
 it). It then says to restart every open Claude session: a running session may keep the
 removed keys until it restarts (`docs/claude-code-contract.md`: a removed key was not
 watched). Under the same lock, gateway setup also runs normal setup's model-menu step
@@ -2191,7 +2224,7 @@ Start with `cc-smart-dev-kit gateway status`, then `cc-smart-dev-kit doctor`.
 | A request ends with `every target of cc-smart-dev-kit-… is limited or down` (a 429, "not your usage limit") | `gateway status`: the breaker line names each target and when its rest ends; the log's `WARN … every target limited or down` and `breaker(…) 429` lines | the limit or outage is the backends'. `cc-smart-dev-kit gateway slot <slot> <targets>` puts another target in (served within a second), or wait: Claude Code retries by itself. `gateway breaker <slot> off` gives the old behaviour |
 | Subagents are slow, or answer from a later target | the log's `fallbacks=` and `skipped=`; the health page's `cooling` | the backend is down or busy; wait out the cooldown |
 | A slot's request fails at once though it has more targets | `gateway status`: "fallback off" | `cc-smart-dev-kit gateway fallback <slot> on` |
-| `cc-smart-dev-kit-… is off …, and this request names the slot` (a 400) | `settings.json` still holds 0.4.3's `ANTHROPIC_DEFAULT_HAIKU_MODEL` / `…_SONNET_MODEL` | `cc-smart-dev-kit gateway on` takes them out; or give the slot a chain |
+| `cc-smart-dev-kit-… is off …, and this request names the slot` (a 424) | `settings.json` still holds 0.4.3's `ANTHROPIC_DEFAULT_HAIKU_MODEL` / `…_SONNET_MODEL` | `cc-smart-dev-kit gateway on` takes them out; or give the slot a chain |
 | A request ends `API Error: 424 … refused this request` | the `WARN … returned as a 424` line: the backend's own status and reason | the backend refused this request (a field, a kind of content): pick a target that takes it. A long conversation shows "prompt is too long" instead: `/compact`, or a target with a larger window first |
 | A slot request ends `→ claude-… 400` | the `WARN claude-… answered 400` line next to it (written just after it): Anthropic's reason | a field outside `messages`, `system` and `tools` that the Claude target refuses: add it to `requestForClaudeFallback`'s table (with a test and a contract row). A reason inside the messages (a prefill, an affordable model's thinking blocks) is not translated: § What a Claude target sees |
 | `403 … accepts requests from this machine only` | the caller sends `Origin` or a foreign `Host` | use `http://127.0.0.1:<port>` from a local program |

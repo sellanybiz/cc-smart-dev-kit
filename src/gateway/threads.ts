@@ -14,7 +14,9 @@
  * sent a continue: the router answers the request itself with the 400 Claude Code's own
  * recovery reads (`error.details.error_code`), and Claude Code resends the turn whole, with no
  * `thread`, once for the model and the session. A `create` body is a whole request: it goes
- * on as it is, and so does every request to an Anthropic target.
+ * on as it is, and so does every request to an Anthropic target. A request on a thread's own
+ * path, `/v1/messages/threads/{id}/messages`, is refused to a backend the same way, whatever
+ * its body holds.
  *
  * Pure.
  */
@@ -26,15 +28,8 @@ export const THREAD_UNSUPPORTED_CODE = "thread_unsupported_request";
 const THREAD_REFUSAL_MESSAGE =
   "cc-smart-dev-kit-router: this gateway target keeps no thread: resend the whole conversation";
 
-/**
- * The router's own answer to a request that is a thread continue, or null when the body is
- * not one (no `thread`, a `create`, a `thread` that is no object). The router asks it only
- * for a backend target; an Anthropic target gets the request as it is.
- */
-export function threadContinueRefusal(body: Record<string, unknown>): Response | null {
-  const thread = body.thread;
-  if (typeof thread !== "object" || thread === null || Array.isArray(thread)) return null;
-  if ((thread as { type?: unknown }).type !== "continue") return null;
+/** The 400 that says a target keeps no thread, a fresh one each time. */
+export function threadUnsupportedRefusal(): Response {
   return Response.json(
     {
       error: {
@@ -46,4 +41,17 @@ export function threadContinueRefusal(body: Record<string, unknown>): Response |
     },
     { status: 400 },
   );
+}
+
+/**
+ * The router's own answer to a request that is a thread continue, or null when the body is
+ * not one (no `thread`, a `create`, a `thread` that is no object). The router asks it only
+ * for a backend target; an Anthropic target gets the request as it is. A request on a
+ * thread's own path (`message-paths.ts`) needs no look at its body: the path says it.
+ */
+export function threadContinueRefusal(body: Record<string, unknown>): Response | null {
+  const thread = body.thread;
+  if (typeof thread !== "object" || thread === null || Array.isArray(thread)) return null;
+  if ((thread as { type?: unknown }).type !== "continue") return null;
+  return threadUnsupportedRefusal();
 }
