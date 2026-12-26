@@ -702,7 +702,7 @@ export function profileView(config: GatewayConfig, name: string): GatewayConfig 
 /**
  * What a request under a name the config does not hold answers as (owner D29): plain Claude.
  * Every slot is off, so each Claude model's request goes to Anthropic as Claude Code sent it,
- * on the person's own login; a slot-named request gets the usual "this slot is off" 400, and
+ * on the person's own login; a slot-named request gets the usual "this slot is off" 424, and
  * the judge is Claude. Never an error a session cannot read.
  *
  * The aliases go too: a name in `aliases` may point at a slot, and plain Claude must not reach
