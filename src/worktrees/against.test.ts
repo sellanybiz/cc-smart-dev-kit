@@ -1,5 +1,5 @@
 /** Local-ref comparisons also work for ordinary and subagent worktrees before a push. */
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPaths } from "../cli/paths";
@@ -7,6 +7,7 @@ import * as gitTools from "../hooks/git";
 import { pathForm } from "../path-compare";
 import { NO_TASK_RECORDS } from "../testing/task-records";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
+import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import { runWorktrees } from "./command";
 import * as scan from "./scan";
 import {
@@ -20,6 +21,9 @@ import {
   scanWorktrees,
   tryDeleteBranch,
 } from "./scan";
+
+// Real git, many calls to a case: on Windows each new process takes long.
+setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
 
 const env = cleanGitEnv();
 const quiet = { containers: [], programs: [], sessions: [] };
