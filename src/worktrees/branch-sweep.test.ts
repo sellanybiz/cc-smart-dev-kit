@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { cliPaths } from "../cli/paths";
+import { pathForm } from "../path-compare";
 import { projectKey } from "../tasks/context";
 import { openWorkDb, workDbFile } from "../tasks/work/db";
 import * as workRead from "../tasks/work/read";
@@ -160,7 +161,7 @@ describe("the builder branch sweep", () => {
 
   test("--remove of one worktree never sweeps branches", async () => {
     const { branches, main, root, run } = world();
-    const other = join(root, "app-wt-done");
+    const other = pathForm(join(root, "app-wt-done"), false);
     git(main, "worktree", "add", "-q", "-b", "fix/done", other);
     const before = branches();
     const { code } = await run({ clean: false, remove: other });
@@ -272,7 +273,7 @@ function leftAlone(worktree: string): void {
 describe("every branch delete keeps a branch an open task records", () => {
   /** A finished worktree on its own branch at the base's commit: the folder and the branch may go. */
   function finished(w: ReturnType<typeof world>, branch: string) {
-    const folder = join(w.root, `app-wt-${branch.replace("/", "-")}`);
+    const folder = pathForm(join(w.root, `app-wt-${branch.replace("/", "-")}`), false);
     git(w.main, "worktree", "add", "-q", "-b", branch, folder);
     leftAlone(folder);
     return folder;
@@ -379,7 +380,7 @@ describe("every branch delete keeps a branch an open task records", () => {
    * paused in the middle of a bisect: its HEAD is detached, and git has left it alone for hours.
    */
   function bisecting(w: ReturnType<typeof world>, branch: string) {
-    const folder = join(w.root, `app-wt-${branch}`);
+    const folder = pathForm(join(w.root, `app-wt-${branch}`), false);
     git(w.main, "worktree", "add", "-q", "-b", branch, folder);
     git(folder, "commit", "--allow-empty", "-m", "two");
     git(folder, "commit", "--allow-empty", "-m", "three");

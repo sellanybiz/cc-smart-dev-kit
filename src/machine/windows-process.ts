@@ -94,6 +94,14 @@ const OPEN_EXISTING = 3;
 const ENABLE_PROCESSED_OUTPUT = 0x1;
 const ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x4;
 
+/** Milliseconds from 1601, where a Windows FILETIME starts, to 1970. */
+const FILETIME_EPOCH_MS = 11_644_473_600_000n;
+
+/** A decimal FILETIME (`startTicks`) as milliseconds since 1970; null for any other text. */
+export function filetimeMs(filetime: string): number | null {
+  return /^\d+$/.test(filetime) ? Number(BigInt(filetime) / 10_000n - FILETIME_EPOCH_MS) : null;
+}
+
 const utf16 = (text: string): Uint8Array => Buffer.from(text, "utf16le");
 
 /**

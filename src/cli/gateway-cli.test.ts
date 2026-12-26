@@ -229,6 +229,11 @@ function machine(
       task.state = "Ready";
       return { exitCode: 0, output: "" };
     }
+    // Which processes run a task's program: none is left once the task has stopped.
+    if (script.includes("Get-CimInstance Win32_Process")) {
+      taskCalls.push("processes");
+      return { exitCode: 0, output: "" };
+    }
     taskCalls.push(`unknown: ${script}`);
     return { exitCode: 0, output: "" };
   };
@@ -3343,15 +3348,26 @@ describe("cc-smart-dev-kit gateway on Windows: the router as a Scheduled Task", 
       ].join("\n"),
     );
     expect(readFileSync(m.paths.copy).equals(readFileSync(BUILT_ROUTER))).toBe(true);
-    // The definition runs the copy, at logon, as this person, without elevation.
+    // The definition runs the copy with no window, at logon, as this person, without elevation.
     const definition = readFileSync(m.taskPath, "utf8");
     expect(definition).toContain("<UserId>MACHINE\\user</UserId>");
     expect(definition).toContain("<LogonType>InteractiveToken</LogonType>");
     expect(definition).toContain("<RunLevel>LeastPrivilege</RunLevel>");
-    expect(definition).toContain(`<Arguments>--no-env-file "${m.paths.copy}"</Arguments>`);
-    expect(definition).toContain(`<Command>${process.execPath}</Command>`);
-    // The read-only pass asks the task twice, the writing pass twice, then registers and starts.
-    expect(m.taskCalls).toEqual(["query", "query", "query", "query", "register", "start"]);
+    expect(definition).toContain(
+      `<Arguments>--headless "${process.execPath}" --no-env-file "${m.paths.copy}"</Arguments>`,
+    );
+    expect(definition).toMatch(/<Command>[^<]*\\System32\\conhost\.exe<\/Command>/);
+    // The read-only pass asks the task twice, the writing pass twice; then it registers, ends a
+    // router an older task left, and starts.
+    expect(m.taskCalls).toEqual([
+      "query",
+      "query",
+      "query",
+      "query",
+      "register",
+      "processes",
+      "start",
+    ]);
     expect(m.task.registered).toBe(true);
     expect(m.task.state).toBe("Running");
     // Not one systemctl call: this machine has no units.
@@ -3367,7 +3383,7 @@ describe("cc-smart-dev-kit gateway on Windows: the router as a Scheduled Task", 
     expect(again.stdout).toContain("router already up to date (no restart)\n");
     // Two more passes: both ask the task's state, whether it runs what setup writes, and
     // its state again. Nothing changed, so nothing is registered or started.
-    expect(m.taskCalls.slice(6)).toEqual(["query", "query", "query", "query", "query"]);
+    expect(m.taskCalls.slice(7)).toEqual(["query", "query", "query", "query", "query"]);
   });
 
   test("restore stops the task, removes it, and waits for its port to close", async () => {
@@ -3392,7 +3408,8 @@ describe("cc-smart-dev-kit gateway on Windows: the router as a Scheduled Task", 
     expect(existsSync(m.paths.copy)).toBe(false);
     expect(existsSync(m.paths.config)).toBe(true);
     expect(m.task.registered).toBe(false);
-    expect(m.taskCalls.slice(-3)).toEqual(["query", "stop", "unregister"]);
+    // The router's task, then a program it left; last, whether OmniRoute has a task (it has none).
+    expect(m.taskCalls.slice(-5)).toEqual(["query", "stop", "unregister", "processes", "query"]);
   });
 
   test("doctor: the task's state, its definition, and the router's answer", async () => {

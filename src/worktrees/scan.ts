@@ -6,7 +6,16 @@
  * there why it leaves the machine's facts out.
  */
 
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  readdirSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { COMMAND } from "../build-info";
@@ -26,24 +35,32 @@ import type { Env } from "../hooks/run";
 import { liveSessions, type SessionRecord } from "../hooks/sessions";
 import { folderFingerprint, hasUnsavedChanges, savedFingerprint } from "../hooks/unsaved-changes";
 import { idleMinutesOrNull } from "../hooks/worktree-leftovers";
-import { ancestorsBy } from "../jobs/ancestry";
+import { ancestorsBy, type ParentReader } from "../jobs/ancestry";
 import { processIsGone } from "../jobs/windows";
 import { loadCcSmartDevKitConfig } from "../project/config";
 import { CONFIG_PATH } from "../project/config-facts";
 import { ownPidNamespace, processStartTime } from "../setup/lock";
 import { parseGitVersion } from "../workflow/review-cover";
 import { COMMIT_SHA } from "../workflow/reviews";
-import { agentFinished, ownsClaudeLock, parentOf, parseClaudeLock } from "./agent-lock";
+import {
+  agentFinished,
+  callerParentOf,
+  lockerIs,
+  lockWrittenAt,
+  ownsClaudeLock,
+  parseClaudeLock,
+} from "./agent-lock";
 import { branchInProgressWhy, inProgressWhy } from "./in-progress";
 import {
-  CLAUDE_NAME,
   type ContainerMounts,
+  commandLinePrograms,
   containersUsing,
   dockerMounts,
+  isClaude,
+  type Mounts,
   mountKeptWhy,
   mountPoints,
   type OwnerSession,
-  programName,
   programsInside,
   type RunningProgram,
   runningPrograms,
@@ -221,10 +238,12 @@ export interface ScanOptions {
   /** A test hands in fakes; the default reads this machine. */
   facts?: {
     containers?: "unknown" | ContainerMounts[];
-    mounts?: "unknown" | string[];
+    mounts?: Mounts;
     programs?: "unknown" | RunningProgram[];
+    /** The programs by their command lines, asked only when git could not move a folder. */
+    commandLines?: "unknown" | RunningProgram[];
     sessions?: SessionRecord[];
-    parentOf?: typeof parentOf;
+    parentOf?: ParentReader;
     agentFinished?: typeof agentFinished;
     processStartTime?: typeof processStartTime;
     processIsGone?: typeof processIsGone;
@@ -472,7 +491,7 @@ export function workOnRef(
 
 /** What one look at this machine gives every worktree of the scan. */
 interface MachineLook {
-  mounts: "unknown" | string[];
+  mounts: Mounts;
   containers: "unknown" | ContainerMounts[];
   env: Env;
   idleLimit: number | undefined;
@@ -483,7 +502,7 @@ interface MachineLook {
   /** Reads the start time of a process named by a Claude Code worktree lock. */
   processStartTime: typeof processStartTime;
   processIsGone: typeof processIsGone;
-  parentOf: typeof parentOf;
+  parentOf: ParentReader;
   agentFinished: typeof agentFinished;
   ownerMode: boolean;
   platform: NodeJS.Platform;
@@ -506,24 +525,47 @@ function staleClaudeLock(listed: ListedWorktree, look: MachineLook): boolean {
   const lock = parseClaudeLock(listed.lockReason ?? "");
   if (!listed.locked || lock === null || !lockPlatform(look)) return false;
   return (
-    lockerGone(listed.lockReason ?? "", look) &&
+    lockerGone(listed, look) &&
     (lock.kind === "session" || finishedAgent(lock.name, listed.path, look))
   );
 }
 
-/** A numeric identity is required for sessions; agents also allow a dead pid alone. */
-function lockerGone(reason: string, look: MachineLook): boolean {
-  const lock = parseClaudeLock(reason);
+/**
+ * The lock's process is proved gone: its pid does not run, or another process has it. On Linux
+ * a session's lock also needs its numeric start; agents also allow a dead pid alone. Windows
+ * locks record no start, so a session's there is proved like an agent's (`lockerIs`).
+ */
+function lockerGone(listed: ListedWorktree, look: MachineLook): boolean {
+  const lock = parseClaudeLock(listed.lockReason ?? "");
   if (lock === null || !lockPlatform(look)) return false;
-  const expected = lock.start !== null && /^\d+$/.test(lock.start) ? `proc:${lock.start}` : null;
-  if (lock.kind === "session" && expected === null) return false;
+  const numeric = lock.start !== null && /^\d+$/.test(lock.start);
+  if (look.platform !== "win32" && lock.kind === "session" && !numeric) return false;
   if (look.processIsGone(lock.pid)) return true;
-  const actual = expected === null ? null : look.processStartTime(lock.pid, expected);
-  return actual !== null && actual !== expected;
+  const writtenAt = () => lockWrittenAt(listed.path);
+  return lockerIs(lock, look.processStartTime, writtenAt, look.platform) === false;
 }
 
+/** Where a lock's process can be judged: Windows, and Linux in its own pid namespace. */
 function lockPlatform(look: MachineLook): boolean {
-  return look.platform === "linux" && look.pidNamespace === INITIAL_PID_NAMESPACE;
+  return (
+    look.platform === "win32" ||
+    (look.platform === "linux" && look.pidNamespace === INITIAL_PID_NAMESPACE)
+  );
+}
+
+function ownsLock(listed: ListedWorktree, look: MachineLook): boolean {
+  const lock = parseClaudeLock(listed.lockReason ?? "");
+  return (
+    lock !== null &&
+    ownsClaudeLock(
+      lock,
+      process.pid,
+      look.parentOf,
+      look.processStartTime,
+      () => lockWrittenAt(listed.path),
+      look.platform,
+    )
+  );
 }
 
 function finishedAgent(name: string, path: string, look: MachineLook): boolean {
@@ -536,7 +578,7 @@ function releasableClaudeLock(listed: ListedWorktree, look: MachineLook): boolea
   const lock = parseClaudeLock(listed.lockReason ?? "");
   return (
     lock !== null &&
-    ownsClaudeLock(lock, process.pid, look.parentOf, look.processStartTime) &&
+    ownsLock(listed, look) &&
     (lock.kind === "session" || finishedAgent(lock.name, listed.path, look))
   );
 }
@@ -550,18 +592,16 @@ function releasableClaudeLock(listed: ListedWorktree, look: MachineLook): boolea
  * process above this command that the listing names `claude`. That claims nothing about the
  * worktree: only the children of THIS command's own session are skipped, and the verdict still
  * holds the folder for any other session, shell or program. The name is argv[0] as `ps` prints
- * it: `claude` on a normal install. A launch as `node …/cli.js` does not match, and the folder
- * is kept — the safe side.
+ * it: `claude` on a normal install, `claude.exe` on Windows. A launch as `node …/cli.js` does
+ * not match, and the folder is kept — the safe side.
  */
 function ownerSession(listed: ListedWorktree, look: MachineLook): OwnerSession | undefined {
   if (!look.ownerMode || !lockPlatform(look) || look.programs === "unknown") return undefined;
   const lock = parseClaudeLock(listed.lockReason ?? "");
-  if (lock !== null && ownsClaudeLock(lock, process.pid, look.parentOf, look.processStartTime)) {
-    return { claudePid: lock.pid };
-  }
+  if (lock !== null && ownsLock(listed, look)) return { claudePid: lock.pid };
   for (const pid of ancestorsBy(process.pid, look.parentOf)) {
     const program = look.programs.find((one) => one.pid === pid);
-    if (program !== undefined && programName(program) === CLAUDE_NAME) return { claudePid: pid };
+    if (program !== undefined && isClaude(program)) return { claudePid: pid };
   }
   return undefined;
 }
@@ -655,9 +695,10 @@ function judgeOne(
   // (below, in `contentsOf`'s call). Never one test for both: a detached folder with commits
   // of its own would be removed.
   const parked = isParkedWorktree(listed.path) && listed.branch !== null;
+  const mountWhy = () => mountKeptWhy(listed.path, look.mounts);
   if (parked) {
-    const mountWhy = mountKeptWhy(listed.path, look.mounts);
-    if (mountWhy !== null) return { finished: false, held: false, why: mountWhy };
+    const why = mountWhy();
+    if (why !== null) return { finished: false, held: false, why };
   }
   const mergedBy =
     aheadOfBase > 0
@@ -688,7 +729,7 @@ function judgeOne(
         : programsInside(look.programs, listed.path, undefined, undefined, owner),
     sessionName: session?.name ?? null,
   };
-  return verdict(
+  const judged = verdict(
     facts,
     // The removal's own deletions are known by the folder's name alone, as `removeWorktree`
     // reads them: a detached folder holds no commit a branch keeps (so `parked` is false for it),
@@ -696,11 +737,18 @@ function judgeOne(
     () => contentsOf(listed.path, repo, look.ref, look.env, isParkedWorktree(listed.path)),
     look.idleLimit,
   );
+  // Windows shows a mount only in the folder's own links, a walk: asked last, of a folder that
+  // would otherwise go.
+  if (judged.finished && !parked && look.platform === "win32") {
+    const why = mountWhy();
+    if (why !== null) return { finished: false, held: false, why };
+  }
+  return judged;
 }
 
 /** What this machine says about the Docker containers, the programs and the sessions at work. */
 export interface MachineFacts {
-  mounts: "unknown" | string[];
+  mounts: Mounts;
   containers: "unknown" | ContainerMounts[];
   programs: "unknown" | RunningProgram[];
   sessions: SessionRecord[];
@@ -716,14 +764,15 @@ export function machineFactsOf(options: ScanOptions): MachineFacts & {
   platform: NodeJS.Platform;
   pidNamespace: string | null;
 } {
+  const platform = options.facts?.platform ?? process.platform;
   return {
     containers: options.facts?.containers ?? dockerMounts(),
-    mounts: options.facts?.mounts ?? mountPoints(),
+    mounts: options.facts?.mounts ?? mountPoints(platform),
     programs: options.facts?.programs ?? runningPrograms(),
     sessions: options.facts?.sessions ?? liveSessions(options.claudeConfigDir),
     processStartTime: options.facts?.processStartTime ?? processStartTime,
     processIsGone: options.facts?.processIsGone ?? processIsGone,
-    platform: options.facts?.platform ?? process.platform,
+    platform,
     pidNamespace:
       options.facts?.pidNamespace === undefined ? ownPidNamespace() : options.facts.pidNamespace,
   };
@@ -756,7 +805,8 @@ export function comparedWith(options: Pick<ScanOptions, "against" | "base">): st
 function lookAt(repo: string, options: ScanOptions): MachineLook {
   return {
     ...machineFactsOf(options),
-    parentOf: options.facts?.parentOf ?? parentOf,
+    parentOf:
+      options.facts?.parentOf ?? callerParentOf(options.claudeConfigDir, options.facts?.platform),
     agentFinished:
       options.facts?.agentFinished ??
       ((agentId: string, worktreePath: string) =>
@@ -776,11 +826,12 @@ function lockLine(listed: ListedWorktree, look: MachineLook, onBase = false): st
   const lock = parseClaudeLock(reason);
   if (lock === null) return `locked: ${reason} (locker cannot be proved gone)`;
   if (lock.kind === "agent") {
-    const gone = lockerGone(reason, look);
+    const gone = lockerGone(listed, look);
     if (gone)
       return `the session that locked it has ended, but builder ${lock.name} could not be proved finished; check its work, then \`git worktree unlock "${listed.path}"\` and \`${COMMAND} worktrees --remove "${listed.path}"\``;
-    // Ownership needs the lock's start time (`ownsClaudeLock`); without one no session can claim it.
-    if (lock.start === null || !/^\d+$/.test(lock.start))
+    // Outside Windows, ownership needs the lock's start time (`lockerIs`); without one no session
+    // can claim it.
+    if (look.platform !== "win32" && (lock.start === null || !/^\d+$/.test(lock.start)))
       return `locked by live or unprovable Claude session's builder ${lock.name}; its lock has no start time, so no one can prove they own it — it goes when that session ends and the builder is proved finished`;
     return `locked by live or unprovable Claude session's builder ${lock.name}; its lead removes it after the merge, or it goes when that session ends and it is proved finished`;
   }
@@ -957,10 +1008,17 @@ export function removeWorktree(
           status: "kept",
         });
       }
+      // Windows refuses to move a folder a program holds open: the one time worth asking who.
+      const naming =
+        look.platform === "win32"
+          ? (options.facts?.commandLines ?? commandLinePrograms())
+          : "unknown";
+      const holders = naming === "unknown" ? [] : programsInside(naming, listed.path);
+      const named = holders.length === 0 ? "" : `; these name it: ${holders.join(", ")}`;
       return keptAfterUnlock({
         said: [
           `kept ${listed.path}: a program may still work in it — a terminal, a background command, ` +
-            `or an MCP server restarted while a session was in it (${moved.err})`,
+            `or an MCP server restarted while a session was in it${named} (${moved.err})`,
         ],
         status: "held",
       });
@@ -1000,6 +1058,10 @@ export function removeWorktree(
       ? `unlocked stale Claude lock and removed ${listed.path}`
       : `removed ${listed.path}`,
   ];
+  // Git for Windows leaves a junction where it is, and so the folders above it.
+  if (look.platform === "win32" && existsSync(parked) && !removeLinks(parked)) {
+    said.push(`${parked} stays: something in it is neither a link nor an empty folder`);
+  }
   if (listed.branch !== null) {
     const outcome = tryDeleteBranch(
       repo,
@@ -1018,6 +1080,28 @@ export function removeWorktree(
     );
   }
   return { said, status: "removed" };
+}
+
+/**
+ * Removes every link in `folder`, never its target, then each folder that is left empty. No
+ * file is deleted. True when `folder` itself is gone.
+ */
+function removeLinks(folder: string): boolean {
+  try {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const path = join(folder, entry.name);
+      if (entry.isSymbolicLink()) {
+        if (lstatSync(path).isSymbolicLink()) unlinkSync(path);
+      } else if (entry.isDirectory()) {
+        removeLinks(path);
+      }
+    }
+    rmdirSync(folder);
+    return true;
+  } catch {
+    // Not empty, or in use: it stays, and the caller says so.
+    return false;
+  }
 }
 
 /**

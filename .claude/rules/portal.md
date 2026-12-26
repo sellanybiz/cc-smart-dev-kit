@@ -200,7 +200,7 @@ in this turn.
   OmniRoute, the real npm registry, systemd or Task Scheduler.
 - **On Windows only the kit's own OmniRoute is ever ended**, told by the mark in its command line and
   proved by its start time; one started another way is left alone, and an update refuses beside it
-  (`docs/design/omniroute.md` § On Windows).
+  (`docs/design/omniroute.md` § On Windows). The Machine card names the task while it is on.
 
 ## Checking the UI
 

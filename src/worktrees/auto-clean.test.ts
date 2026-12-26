@@ -7,7 +7,6 @@
  */
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -16,17 +15,19 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { COMMAND } from "../build-info/names";
 import { type CliPaths, cliPaths } from "../cli/paths";
 import { detachedArgv } from "../hooks/detached";
 import { worktreeLeftoversHook } from "../hooks/specs";
 import { samePath } from "../path-compare";
 import { locateCheckout } from "../project/resolve";
+import { shellQuote } from "../shell/quote";
 import { projectKey } from "../tasks/context";
 import { openWorkDb, workDbFile } from "../tasks/work/db";
 import { createTask } from "../tasks/work/store";
 import type { WorkStatus } from "../tasks/work/types";
+import { writeFakeProgram } from "../testing/fake-program";
 import {
   hookEnv,
   makeClone,
@@ -64,8 +65,7 @@ const HOUR = 60 * MINUTE;
 // (`src/testing/timeouts.ts`). A Windows CI run had two tests at 4.3-4.9 s of Bun's 5 s.
 setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
 
-/** True on native Windows, where a `#!/bin/sh` fake program is no program at all. */
-const NO_POSIX_MODES = process.platform === "win32";
+const ON_WINDOWS = process.platform === "win32";
 
 /** A lock that is free: closing it is counted. */
 function freeLock() {
@@ -281,40 +281,35 @@ describe("the background clean removes what is finished, and keeps the rest", ()
     expect(git(repo, "branch", "--list", "feature")).toBe("");
   });
 
-  test.skipIf(NO_POSIX_MODES)(
-    "a removal git could not finish is named in the log, never counted as removed",
-    async () => {
-      const { add, env, repo, squash } = project();
-      const done = add("done");
-      squash(done);
-      // A git that does everything but delete a folder it moved aside: the one failure a clean
-      // cannot see coming, and the one a person must be able to find in the log. A shell
-      // script is a fake program only where there is a POSIX shell to run it.
-      const real = Bun.which("git") ?? "/usr/bin/git";
-      const dir = tempDir("git-remove-fails");
-      const fake = join(dir, "git");
-      writeFileSync(
-        fake,
-        `#!/bin/sh\nif [ "$1" = "worktree" ] && [ "$2" = "remove" ]; then echo "the folder is in use" >&2; exit 1; fi\nexec "${real}" "$@"\n`,
-      );
-      chmodSync(fake, 0o755);
-      const failing = { ...env, PATH: `${dir}:${env.PATH ?? ""}` };
+  test("a removal git could not finish is named in the log, never counted as removed", async () => {
+    const { add, env, repo, squash } = project();
+    const done = add("done");
+    squash(done);
+    // A git that does everything but delete a folder it moved aside: the one failure a clean
+    // cannot see coming, and the one a person must be able to find in the log.
+    const real = Bun.which("git") ?? "/usr/bin/git";
+    const dir = tempDir("git-remove-fails");
+    writeFakeProgram(
+      dir,
+      "git",
+      `if [ "$1" = "worktree" ] && [ "$2" = "remove" ]; then echo "the folder is in use" >&2; exit 1; fi\nexec ${shellQuote(real)} "$@"`,
+    );
+    const failing = { ...env, PATH: `${dir}${delimiter}${env.PATH ?? ""}` };
 
-      expect(await runAutoClean(repo, "merge", deps(failing))).toBe("cleaned");
+    expect(await runAutoClean(repo, "merge", deps(failing))).toBe("cleaned");
 
-      // The folder was moved aside, and the log names where it is now; it is not counted as
-      // removed, nor as a worktree the verdict kept.
-      expect(existsSync(done)).toBe(false);
-      const record = recorded(failing, repo);
-      expect(record.removed).toEqual([]);
-      expect(record.kept).toEqual([]);
-      const [line] = logLines(failing);
-      expect(line).toContain("could not finish removing 1 (moved ");
-      expect(line).toContain("app-wt-done-removing-");
-      expect(line).toContain("then could not remove it");
-      expect(line).toEndWith("kept 0");
-    },
-  );
+    // The folder was moved aside, and the log names where it is now; it is not counted as
+    // removed, nor as a worktree the verdict kept.
+    expect(existsSync(done)).toBe(false);
+    const record = recorded(failing, repo);
+    expect(record.removed).toEqual([]);
+    expect(record.kept).toEqual([]);
+    const [line] = logLines(failing);
+    expect(line).toContain("could not finish removing 1 (moved ");
+    expect(line).toContain("app-wt-done-removing-");
+    expect(line).toContain("then could not remove it");
+    expect(line).toEndWith("kept 0");
+  });
 
   test("D62: a leftover folder git no longer lists is finished, and the log says so", async () => {
     const { add, env, repo } = project();
@@ -466,28 +461,23 @@ describe("the background clean removes what is finished, and keeps the rest", ()
     expect(existsSync(done)).toBe(false);
   });
 
-  test.skipIf(NO_POSIX_MODES)(
-    "a git too old to replay the branch onto the base keeps the worktree",
-    async () => {
-      // A `#!/bin/sh` fake git is a fake program only where there is a POSIX shell to run it
-      // (Windows has none, and cannot spawn an extensionless script as a program).
-      const { add, env, repo, squash } = project();
-      const done = add("done");
-      squash(done);
-      const at = Date.now() + 2 * HOUR;
+  test("a git too old to replay the branch onto the base keeps the worktree", async () => {
+    const { add, env, repo, squash } = project();
+    const done = add("done");
+    squash(done);
+    const at = Date.now() + 2 * HOUR;
 
-      // A git too old to replay the branch onto the base cannot see a squash merge.
-      expect(
-        await runAutoClean(repo, "merge", deps(env, { env: withGitVersion(env, "2.30.0") }, at)),
-      ).toBe("cleaned");
-      expect(recorded(env, repo).kept[0]?.why).toContain("git 2.30.0 is too old");
-      expect(existsSync(done)).toBe(true);
+    // A git too old to replay the branch onto the base cannot see a squash merge.
+    expect(
+      await runAutoClean(repo, "merge", deps(env, { env: withGitVersion(env, "2.30.0") }, at)),
+    ).toBe("cleaned");
+    expect(recorded(env, repo).kept[0]?.why).toContain("git 2.30.0 is too old");
+    expect(existsSync(done)).toBe(true);
 
-      // The real git answers the replay: now it goes.
-      expect(await runAutoClean(repo, "merge", deps(env, {}, at + MINUTE))).toBe("cleaned");
-      expect(existsSync(done)).toBe(false);
-    },
-  );
+    // The real git answers the replay: now it goes.
+    expect(await runAutoClean(repo, "merge", deps(env, {}, at + MINUTE))).toBe("cleaned");
+    expect(existsSync(done)).toBe(false);
+  });
 
   test("with the lock busy, nothing happens: no removal, no record, no log", async () => {
     const { add, env, repo, squash } = project();
@@ -760,7 +750,7 @@ describe("how the hooks start it", () => {
     ]);
   });
 
-  test.skipIf(!NO_POSIX_MODES)(
+  test.skipIf(!ON_WINDOWS)(
     "on Windows the clean starts behind cmd /c start, every argument quoted",
     () => {
       // The background clean is a detached start from a hook (D48). On Windows a plain

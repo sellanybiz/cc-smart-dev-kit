@@ -94,6 +94,15 @@ and a restart is a short outage, not a wait in a queue.
 **A task you switched off stays off.** Only `gateway setup` switches it on again, and `gateway off`
 never touches it: a session that started with the gateway on keeps its address.
 
+## OmniRoute's task
+
+When `gateway.json` names an OmniRoute on this PC, `gateway setup` asks (yes by default) whether to
+make a second task, `cc-smart-dev-kit-omniroute`. It has the router task's shape: no window, at
+sign-in, and every minute. `--yes` takes the yes; with no terminal and no `--yes` it is not made, and
+one line says so. `doctor` shows its state, and `restore` removes it together with the router, never
+earlier: until then sessions may still get answers from it. What it runs, and when the kit leaves an
+OmniRoute alone: `docs/design/omniroute.md` § On Windows.
+
 ## Commands
 
 `gateway setup`, `on`, `off`, `status`, `serve`, `slot`, `models` are the same commands and
