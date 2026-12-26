@@ -3,7 +3,7 @@
  * fact is a fake (the terminal device, the write to it), and the session record, the resume
  * record and the env file are real files in temp folders: no test touches a terminal.
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPaths } from "../cli/paths";
@@ -27,6 +27,7 @@ import { hookEnv, makeRepo, writeClaudeFile } from "../testing/hooks";
 import { subprocessGuard } from "../testing/port-guard";
 import { writeResumeRecord } from "../testing/resume-record";
 import { tempDir } from "../testing/temp";
+import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import { GUARD_BUDGET_ENV } from "./budget";
 import {
   ENV_FILE_LINES,
@@ -180,6 +181,9 @@ function world(options: WorldOptions = {}): World {
       ),
   };
 }
+
+// Hooks run as real processes, which are slow to start on Windows.
+setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
 
 /** A control character a folder name can hold: Windows refuses C0 there, not DEL. */
 const CONTROL = process.platform === "win32" ? "\u007f" : "\u0001";
