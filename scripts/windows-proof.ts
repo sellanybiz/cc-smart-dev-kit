@@ -1,9 +1,9 @@
 /**
- * What the two proofs of the kit's Scheduled Tasks share (`windows-router-proof.ts` and
- * `windows-omniroute-proof.ts`): the built CLI, PowerShell, the windows on the screen, and the
- * lines that say what was proved.
+ * What the proofs of the kit's Scheduled Tasks share (`windows-router-proof.ts`,
+ * `windows-omniroute-proof.ts` and `windows-signin-proof.ts`): the built CLI, PowerShell, the
+ * windows on the screen, and the lines that say what was proved.
  *
- * **A proof changes the machine**: it runs `gateway setup` and `restore` for the user it runs as.
+ * **A proof changes the machine**: it registers tasks and writes files for the user it runs as.
  * So importing this file fails anywhere but on GitHub's Windows, which is thrown away after the job.
  */
 import { join } from "node:path";
@@ -13,7 +13,7 @@ import { readGatewayConfig } from "../src/gateway/project-state";
 
 if (process.env.GITHUB_ACTIONS !== "true" || process.platform !== "win32") {
   throw new Error(
-    "This script sets the gateway up and restores: it runs on GitHub's Windows only.",
+    "This script changes this user's tasks and files: it runs on GitHub's Windows only.",
   );
 }
 
