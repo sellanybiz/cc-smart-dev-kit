@@ -1,5 +1,6 @@
 import { dlopen } from "bun:ffi";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import * as childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -810,6 +811,24 @@ describe("spawnAndWait on Windows", () => {
           : { code: 137, signal: "SIGKILL" as const };
       expect(await running).toEqual({ ...forced, leftovers: false, sentOn: false });
       expect(killed).toEqual([pid]);
+    }
+  });
+
+  test("the job is started hidden, and never detached", async () => {
+    const spawned = spyOn(childProcess, "spawn");
+    try {
+      const end = await spawnAndWait(
+        [process.execPath, "-e", "0"],
+        new EventEmitter(),
+        () => undefined,
+        { platform: "win32", windows: windows().facts, leftoverGraceMs: 100 },
+      );
+      expect(end.code).toBe(0);
+      expect(spawned.mock.calls.map((call) => call[2])).toEqual([
+        { detached: false, stdio: "inherit", windowsHide: true },
+      ]);
+    } finally {
+      spawned.mockRestore();
     }
   });
 

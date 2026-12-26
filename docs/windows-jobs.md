@@ -81,6 +81,8 @@ never hangs `job status`, a job's wait, or a stop.
   own. On Windows a detached process has no console, and Windows then opens a new window for each
   console program the job starts: an empty window that takes the keyboard focus (measured on
   Windows 11, 2026-12-26). So a job is never detached there (`spawnAndWait` in `src/jobs/launch.ts`).
+  It also starts with `windowsHide`, which hides the window it would get when `job run` itself has no
+  console; in a console, the job prints there.
 - **When `job run` itself is killed, the job's first process ends with it**: the runtime puts a child
   that is not detached in a Windows job object that ends with its parent. What a Git Bash `sh` in
   the job started can live on.
