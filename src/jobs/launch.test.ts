@@ -706,18 +706,17 @@ function isRunning(pid: number): boolean {
 
 /**
  * Windows: no signals and no process groups to signal, so a stop ends the job's tree with
- * `taskkill` (`windows.ts`). That is what makes a Ctrl+C at `job run` end the job too: the
- * job is in a process group of its own and never sees the terminal's own Ctrl+C.
+ * `taskkill` (`windows.ts`). The job shares the console of `job run`, so it is never detached.
  */
 describe("spawnAndWait on Windows", () => {
-  /** A fake Windows whose `taskkill` ends the job's tree the way `taskkill /T /F` does. */
+  /** A fake Windows whose `taskkill` ends the job's one process. */
   function windows() {
     const killed: number[] = [];
     const facts: WindowsFacts = {
       powershell: () => null,
       taskkill: (pid) => {
         killed.push(pid);
-        process.kill(-pid, "SIGKILL"); // the job's process group: its first process, its workers
+        process.kill(pid, "SIGKILL");
         return 0;
       },
     };
@@ -731,7 +730,7 @@ describe("spawnAndWait on Windows", () => {
       const signals = new EventEmitter();
       const { killed, facts } = windows();
       const running = spawnAndWait(
-        ["sh", "-c", `echo $$ > "${pidFile}"; sleep 30`],
+        ["sh", "-c", `echo $$ > "${pidFile}"; exec sleep 30`],
         signals,
         () => undefined,
         { platform: "win32", windows: facts, leftoverGraceMs: 100, killWaitMs: 2_000 },

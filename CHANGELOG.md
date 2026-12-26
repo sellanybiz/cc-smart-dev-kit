@@ -8,8 +8,8 @@ in your own terminal after the update; the user guide is [README.md](README.md).
 - **No more empty windows during heavy jobs on Windows.** While a heavy command ran through the kit's
   queue, empty console windows could open and close by themselves and take your keyboard focus. The kit
   started the job without a console, so Windows opened a new window for each console program the job
-  started. The job now shares the console of `job run`. Ctrl+C still ends the job and everything it
-  started. Linux and macOS are unchanged.
+  started. The job now shares the console of `job run`, so Ctrl+C reaches the job directly too. Linux
+  and macOS are unchanged.
 - **What to run:** on Windows, `cc-smart-dev-kit update`, then restart Claude Code. Elsewhere, nothing.
 
 ## 7.3.0

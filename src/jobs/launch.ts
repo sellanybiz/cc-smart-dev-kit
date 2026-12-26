@@ -138,12 +138,12 @@ export function escapeLine(one: EscapedProcess, slice: string): string {
 }
 
 /**
- * Starts `argv` with this process's stdin, stdout, stderr and environment, in a process
- * group of its own. SIGINT, SIGTERM and SIGHUP are sent on to the whole group. On Windows the
- * job shares this process's console, its tree is ended with `taskkill` instead, and only the
- * job's first process is watched. It resolves with how the job ended (`JobEnd`): the exit code of the first process (a signal
- * death: 128 + n; a command that cannot start: 127, as a shell says), the signal when one ended
- * it, and this wrapper's own stop when it made one — and only once the group and the scope are
+ * Starts `argv` with this process's stdin, stdout, stderr and environment. On Linux and macOS it
+ * gets a process group of its own, and SIGINT, SIGTERM and SIGHUP are sent on to the whole group.
+ * On Windows it shares this process's console, its tree is ended with `taskkill` instead, and
+ * only its first process is watched. It resolves with how the job ended (`JobEnd`): the exit code
+ * of the first process (a signal death: 128 + n; a command that cannot start: 127, as a shell
+ * says), the signal when one ended it, and this wrapper's own stop when it made one — and only once the group and the scope are
  * empty: leftovers are stopped, in the group and in the scope.
  *
  * On Linux with a scope, or with no scope when this wrapper itself runs in the heavy jobs' slice (a
