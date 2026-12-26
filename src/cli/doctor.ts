@@ -39,6 +39,7 @@ import type { Machine } from "../machine/machine";
 import { type McpDoctorDeps, mcpChecks } from "../mcp/doctor";
 import { omnirouteDoctorLine } from "../omniroute/commands";
 import type { RegistryFetch } from "../omniroute/registry";
+import { omnirouteTaskDoctorLine } from "../omniroute/service-windows";
 import type { PortalState } from "../portal/health";
 import { DEFAULT_PORTAL_PORT } from "../ports";
 import {
@@ -1175,6 +1176,22 @@ async function omnirouteCheck(paths: CliPaths, env: Env, gateway: DoctorGateway)
   return line === null ? [] : [{ info: true, ok: true, text: line.text }];
 }
 
+/**
+ * Windows: the line about OmniRoute's task. Not where `read` is passed, the portal: asking about
+ * the task and the processes blocks until PowerShell answers.
+ */
+function omnirouteTaskCheck(paths: CliPaths, env: Env, gateway: DoctorGateway): Check[] {
+  if (gateway.service !== "scheduled-task" || gateway.read !== undefined) return [];
+  const line = omnirouteTaskDoctorLine({
+    env,
+    paths,
+    runner: gateway.runner,
+    systemFolders: gateway.systemFolders,
+    which: gateway.machine.which,
+  });
+  return line === null ? [] : [line];
+}
+
 /** What the gateway checks need: the plugin's router bundle, a runner, and this machine's service. */
 export interface DoctorGateway {
   bundle: string;
@@ -1430,6 +1447,7 @@ function doctorGroups(paths: CliPaths, env: Env, options: DoctorOptions): GroupR
               } satisfies Check,
             ]),
         ...(await omnirouteCheck(paths, env, gateway)),
+        ...omnirouteTaskCheck(paths, env, gateway),
       ],
     },
     {

@@ -24,6 +24,13 @@ import { type CliPaths, tildify } from "../cli/paths";
 import { type Mark, type Out, plural } from "../cli/ui/out";
 import { INTERRUPTED_EXIT, type Prompts } from "../cli/ui/prompt";
 import type { Terminal } from "../cli/ui/terminal";
+import {
+  askForOmnirouteTask,
+  OMNIROUTE_TASK_LABEL,
+  type OmnirouteMachine,
+  setUpOmnirouteTask,
+  type WindowsOmniroute,
+} from "../omniroute/service-windows";
 import { withLock } from "../setup/lock";
 import { getKey, readJsonObject, samePath } from "../setup/managed-json";
 import { atomicWrite, backupDir, backupFile } from "../setup/write";
@@ -262,6 +269,11 @@ export interface GatewayContext {
   service: RouterServiceKind;
   /** Windows: the account the Scheduled Task runs as (`MACHINE\user`). */
   account: null | string;
+  /**
+   * Windows: what `setup` makes OmniRoute's Scheduled Task with
+   * (`src/omniroute/service-windows.ts`); left out, it makes none.
+   */
+  omniroute?: OmnirouteMachine;
   /** This machine's platform (`process.platform`): the words of a refusal, nothing else. */
   platform: NodeJS.Platform;
   /**
@@ -2218,6 +2230,20 @@ async function commandSetup(ctx: GatewayContext, args: string[]): Promise<number
   // The port question comes before the backend is called at all: a port another program holds
   // refuses the setup, and no key is made or checked for nothing.
   if ((await installRouter(install({ dryRun: true }))) === "declined") return 1;
+  // The last question, still before any change: whether OmniRoute starts at sign-in (Windows).
+  const task = omnirouteTaskContext(ctx);
+  const { prompts } = ctx;
+  const setsUpTask =
+    task !== null &&
+    askForOmnirouteTask(task, {
+      // The address the run saves with a key, else the one the config keeps.
+      baseUrl:
+        key?.backend === OMNIROUTE || password !== null
+          ? (key?.baseUrl ?? backendBaseUrl(configPath, OMNIROUTE))
+          : (savedOmniroute(configPath)?.baseUrl ?? null),
+      confirm: prompts ? (question) => prompts.confirm(question, true) : null,
+      yes: options.yes,
+    });
 
   // A key the person gave, or one setup makes in OmniRoute with the dashboard password. Either
   // way it is TESTED before it is saved: a wrong key must never replace a working one.
@@ -2317,7 +2343,40 @@ async function commandSetup(ctx: GatewayContext, args: string[]): Promise<number
   // After the try, never inside it: the key is saved by now, and a failure here must not
   // delete it again. This step catches its own.
   if (code === 0) await proveWorkerTargets(ctx);
+  if (code === 0 && task !== null && setsUpTask) code = await startOmnirouteAtSignIn(ctx, task);
   return code;
+}
+
+/** What OmniRoute's task is made with; null where `setup` makes none. */
+function omnirouteTaskContext(ctx: GatewayContext): null | WindowsOmniroute {
+  if (ctx.service !== "scheduled-task" || ctx.omniroute === undefined) return null;
+  return {
+    ...ctx.omniroute,
+    now: () => ctx.probe.now(),
+    paths: ctx.paths,
+    runner: ctx.runner,
+    say: ctx.print,
+    sleep: (ms) => ctx.probe.sleep(ms),
+  };
+}
+
+/**
+ * OmniRoute's task, once the router is in place. Outside the router's try: the key is saved by
+ * now, so a task Windows refuses is said and fails the command, and nothing is taken back.
+ */
+async function startOmnirouteAtSignIn(
+  ctx: GatewayContext,
+  task: WindowsOmniroute,
+): Promise<number> {
+  try {
+    await withLock(ctx.paths.stateDir, () => setUpOmnirouteTask(task), { waitMs: 10_000 });
+    return 0;
+  } catch (error) {
+    ctx.error(
+      `! ${messageOf(error)}: the router is set up, ${OMNIROUTE_TASK_LABEL} is not. Fix that, then run: ${COMMAND} gateway setup`,
+    );
+    return 1;
+  }
 }
 
 /** How to try setup's questions again: the stdin flag would check the key at the old address. */
