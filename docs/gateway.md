@@ -89,9 +89,10 @@ flowchart TD
   `cc-smart-dev-kit-worker[1m]`; it pins no model since 0.5.0 (§ What `gateway on` writes). A
   request that still names a slot reaches its chain; one that names a slot with no chain gets
   a 424 that says to run `gateway on` again (the router never picks a Claude model for it).
-  A name no slot has gets a 424 too. It is a 424, not a 400: since 2.1.335 Claude Code sends
+  A name no slot has gets a 424 too. It is a 424, not a 400: since 2.1.334 Claude Code sends
   an unknown 400 again, then without its earlier thinking, and ends with "start a new
-  session", which is the wrong advice.
+  session", which is the wrong advice. A safety check under such a name keeps the 400: it has
+  no earlier thinking to drop, and Claude Code retries it on another Claude model.
 - A **target** is `claude-<id>` (Anthropic, on the person's own login) or `<backend>:<model>`
   (an affordable backend, with its own key). A `claude-…` target that is the very model the
   request named gets the bytes Claude Code sent; another `claude-…` target gets `model`

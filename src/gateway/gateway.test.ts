@@ -5562,6 +5562,22 @@ describe("model slots (opus, fable) and every slot by its family", () => {
     expect(calls).toEqual([]);
   });
 
+  it("a safety check under an off slot's name, or one no slot has, keeps its 400: Claude Code retries it on another model", async () => {
+    const { calls, handle } = router([], { config: emptyConfig() });
+    for (const model of ["cc-smart-dev-kit-worker", "cc-smart-dev-kit-nothing"]) {
+      const res = await handle(
+        clientRequest({
+          body: JSON.stringify({
+            ...message(model),
+            system: "You are a security monitor for autonomous AI coding agents.",
+          }),
+        }),
+      );
+      expect(res.status).toBe(400);
+    }
+    expect(calls).toEqual([]);
+  });
+
   it("planUsageLimit: only a 429 that says rejected, with no paid extra usage taking over", () => {
     const headers = (values: Record<string, string>) => (name: string) => values[name] ?? null;
     const rejected = {

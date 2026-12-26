@@ -3545,9 +3545,10 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
           family === undefined
             ? `cc-smart-dev-kit-router: "${decided.slot}" is not a slot in ${deps.configPath} (slots: ${slots.length > 0 ? slots.join(", ") : `none — run ${COMMAND} gateway setup`})`
             : `cc-smart-dev-kit-router: ${decided.slot} is off (no chain in ${deps.configPath}), and this request names the slot, not a Claude model: Claude Code's settings still send ${family} work to it. Run: ${COMMAND} gateway on (it stops that), or give the slot a chain: ${COMMAND} gateway slot ${decided.slot.replace(/^cc-smart-dev-kit-/, "")} <targets>`;
+        // A check has nothing to be resent without: it keeps its 400, which Claude Code retries.
         return Promise.resolve({
           fallbacks: 0,
-          response: anthropicError(REFUSAL_STATUS, "invalid_request_error", message),
+          response: anthropicError(guard ? 400 : REFUSAL_STATUS, "invalid_request_error", message),
           skipped: 0,
           target: "none",
         });
