@@ -1296,7 +1296,7 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
   const restoredLogged = new Set<string>();
   /** Targets a thread's turn was refused for (`threads.ts`): once each. */
   const threadRefusedLogged = new Set<string>();
-  /** The Claude model that answered each thread's `create` (`threadKey`). */
+  /** The target that answered each thread's `create` (`threadKey`). */
   const threadMadeBy = threadModels();
   /** Paths under `/v1/messages/` that no slot takes, named in the log: once each. */
   const slotlessPathsLogged = new Set<string>();
@@ -1998,12 +1998,23 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
   }
 
   /**
+   * The target that made the thread of a turn: the one seen to answer its `create`. With none
+   * seen (the gateway was off, or the router restarted), it is the Claude model the request
+   * names; a slot's name is only this router's, so there it is the chain's `first` target.
+   * A wrong refusal costs one resend of the whole turn. A wrong pass (a thread made on a
+   * fallback, then a restart) brings Anthropic's own 400 to Claude Code.
+   */
+  function threadMaker(req: Request, requested: string, first: Target): string {
+    return (
+      threadMadeBy.madeOn(threadKey(req, requested)) ??
+      (requested.startsWith("claude-") ? requested : formatTarget(first))
+    );
+  }
+
+  /**
    * The answer in a thread turn's place when `target` does not keep its thread
    * (`threads.ts`), or null when the request may go there: no turn of a thread, or the
-   * Claude model that made it. That is the one seen to answer its `create`. With none seen
-   * (the gateway was off, or the router restarted), it is the Claude model the request
-   * names; a slot's name is only this router's, so there it is the chain's `first` target.
-   * A wrong guess costs one resend of the whole turn.
+   * Claude model that made it (`threadMaker`).
    */
   function threadTurnRefusal(
     req: Request,
@@ -2017,9 +2028,7 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
     if (!isThreadTurn(url.pathname, body)) return null;
     let why = "keeps no message thread";
     if (target.kind === "anthropic") {
-      const madeBy =
-        threadMadeBy.madeOn(threadKey(req, requested)) ??
-        (requested.startsWith("claude-") ? requested : formatTarget(first));
+      const madeBy = threadMaker(req, requested, first);
       if (sameModel(target.model, madeBy)) return null;
       why = `did not make this message thread (${printable(madeBy)} did)`;
     }
@@ -2033,17 +2042,17 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
     return threadUnsupportedRefusal();
   }
 
-  /** A `create` that a Claude model answered: the thread is that model's. */
+  /** A `create` that a target answered: the thread is that target's. */
   function noteThreadMade(
     req: Request,
     url: URL,
     body: Record<string, unknown>,
     requested: string,
-    model: string,
+    madeBy: string,
     response: Response,
   ): void {
     if (!response.ok || !isModelCall(url.pathname) || !isThreadCreate(body)) return;
-    threadMadeBy.record(threadKey(req, requested), model);
+    threadMadeBy.record(threadKey(req, requested), madeBy);
   }
 
   /**
@@ -2474,7 +2483,6 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
         if (req.signal.aborted) return closed(result, label);
         if (target.kind === "anthropic" && "response" in result) {
           observeClaude(target.model, result.response, url.pathname);
-          noteThreadMade(req, url, body, requested, target.model, result.response);
         }
         // A backend's stream is held until its first real event while another target can
         // still answer, and for a safety check on every target, the last too: its deadline
@@ -2532,6 +2540,7 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
         }
         continue;
       }
+      noteThreadMade(req, url, body, requested, label, result.response);
       const status = result.response.status;
       const decision = fallbackKind(status, target);
       if (decision === "stay" || last) {
@@ -3027,10 +3036,18 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
     }
     // The breaker applies to a model call of a slot whose switch is on, never to a safety
     // check (it has a deadline on every target and a 504; a held check would freeze every
-    // action), and never to a thread's turn (no backend can answer it, so a hold would only
-    // delay the resend). An explicit `<backend>:<model>` does not come through here at all.
-    const breaks =
-      !guard && messagePathKind(url.pathname) === "messages" && breakerOn(config, slot);
+    // action). A thread's turn is held only while a target that keeps the thread is in the
+    // chain: without one a hold would only delay the resend. An explicit
+    // `<backend>:<model>` does not come through here at all.
+    const [firstTarget] = targets;
+    const maker =
+      firstTarget !== undefined && isThreadTurn(url.pathname, body)
+        ? threadMaker(req, asked?.model ?? String(body.model), firstTarget)
+        : null;
+    const canAnswer =
+      maker === null ||
+      targets.some((target) => target.kind === "anthropic" && sameModel(target.model, maker));
+    const breaks = !guard && isModelCall(url.pathname) && canAnswer && breakerOn(config, slot);
     const probes = { count: 0 };
     let outcome = await chain(
       req,
@@ -3653,7 +3670,12 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
       const target: Target = { kind: "anthropic", model: name };
       const refused = threadTurnRefusal(req, url, body, target, name, target, name);
       if (refused !== null) {
-        return Promise.resolve({ fallbacks: 0, response: refused, skipped: 0, target: name });
+        return Promise.resolve({
+          fallbacks: 0,
+          response: refused,
+          skipped: 0,
+          target: printable(name),
+        });
       }
       const answered = direct(bytes, name);
       // No step more for any other request: the log lines keep their order.

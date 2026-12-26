@@ -20,7 +20,7 @@
  */
 import { readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { withoutContextSuffix } from "../gateway/targets";
+import { claudeFamily, claudeVersion, withoutContextSuffix } from "../gateway/targets";
 import { readUserJson } from "../setup/user-json";
 import { isSet } from "../update/opt-out";
 
@@ -162,22 +162,24 @@ function envFrom(decided: (key: string) => string | undefined): CompactEnv {
   };
 }
 
-/** A model's id as Claude Code keys `modelSettings` by it: lower case, without `[1m]`. */
+/**
+ * A model's id as Claude Code keys `modelSettings` by it: one key for a Claude model's dated,
+ * `[1m]` and provider spellings; any other id in lower case, without `[1m]`.
+ */
 function settingsKeyOf(model: string): string {
-  return withoutContextSuffix(model.trim().toLowerCase());
+  const id = withoutContextSuffix(model.trim().toLowerCase());
+  const version = claudeVersion(id);
+  return version === null ? id : `claude-${claudeFamily(id)}-${version.major}-${version.minor}`;
 }
 
 /**
- * A window the settings give: a whole number of tokens in Claude Code's range, or `"auto"`
- * (`modelSettings` only: the model's own window). Anything else is no value, as Claude Code's
+ * A window the settings give: a whole number of tokens, 100 000 or more, or `"auto"`
+ * (`modelSettings` only: the model's own window). Whoever shows it holds it to the model's window. Anything else is no value, as Claude Code's
  * schema drops it.
  */
 function windowValue(value: unknown, allowAuto: boolean): "auto" | number | undefined {
   if (allowAuto && value === "auto") return "auto";
-  return typeof value === "number" &&
-    Number.isInteger(value) &&
-    value >= AUTOCOMPACT_MIN_TOKENS &&
-    value <= AUTOCOMPACT_MAX_TOKENS
+  return typeof value === "number" && Number.isInteger(value) && value >= AUTOCOMPACT_MIN_TOKENS
     ? value
     : undefined;
 }
@@ -188,7 +190,7 @@ function windowValue(value: unknown, allowAuto: boolean): "auto" | number | unde
  * person's file up to the project's local one, each file's `modelSettings.<id>.autoCompactWindow`
  * adds to the per-model entries, and a file with a top-level `autoCompactWindow` makes that the
  * default and drops the entries of the files below it. The model's own entry wins over the default
- * (`"auto"` included: it ends the search). Keys are matched by lower-case id without `[1m]`.
+ * (`"auto"` included: it ends the search). Keys are matched by `settingsKeyOf`.
  */
 function settingsWindowFrom(
   files: readonly Record<string, unknown>[],
@@ -198,14 +200,18 @@ function settingsWindowFrom(
   let byModel = new Map<string, "auto" | number>();
   for (const file of files.toReversed()) {
     const own = new Map<string, "auto" | number>();
+    const spelled = new Map<string, string>();
     const models = file.modelSettings;
     if (isObject(models)) {
       for (const [id, entry] of Object.entries(models)) {
         const value = isObject(entry) ? windowValue(entry.autoCompactWindow, true) : undefined;
         if (value === undefined) continue;
         const key = settingsKeyOf(id);
-        // An id spelled exactly as its key wins over a longer spelling of it.
-        if (id === key || !own.has(key)) own.set(key, value);
+        // The canonical name, the shortest spelling, wins over a longer one.
+        const other = spelled.get(key);
+        if (other !== undefined && other.length <= id.length) continue;
+        spelled.set(key, id);
+        own.set(key, value);
       }
     }
     const top = windowValue(file.autoCompactWindow, false);

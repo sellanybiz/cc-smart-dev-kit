@@ -3318,10 +3318,11 @@ var UPDATE_BLOCKING_VARS = [
   "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
 ];
 var FORCE_PLUGIN_UPDATES_VAR = "FORCE_AUTOUPDATE_PLUGINS";
+var OFF_WORDS = ["0", "false", "no", "off"];
 function isSet(value) {
   if (typeof value !== "string")
     return false;
-  return !["", "0", "false", "no", "off"].includes(value.trim().toLowerCase());
+  return !["", ...OFF_WORDS].includes(value.trim().toLowerCase());
 }
 function settingsEnv(settingsFile) {
   try {

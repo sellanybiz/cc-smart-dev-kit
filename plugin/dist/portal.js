@@ -18315,12 +18315,15 @@ function createRouter(deps) {
       withoutContextSuffix(requested)
     ]);
   }
+  function threadMaker(req, requested, first) {
+    return threadMadeBy.madeOn(threadKey(req, requested)) ?? (requested.startsWith("claude-") ? requested : formatTarget(first));
+  }
   function threadTurnRefusal(req, url, body, target, requested, first, name) {
     if (!isThreadTurn(url.pathname, body))
       return null;
     let why = "keeps no message thread";
     if (target.kind === "anthropic") {
-      const madeBy = threadMadeBy.madeOn(threadKey(req, requested)) ?? (requested.startsWith("claude-") ? requested : formatTarget(first));
+      const madeBy = threadMaker(req, requested, first);
       if (sameModel(target.model, madeBy))
         return null;
       why = `did not make this message thread (${printable(madeBy)} did)`;
@@ -18332,10 +18335,10 @@ function createRouter(deps) {
     }
     return threadUnsupportedRefusal();
   }
-  function noteThreadMade(req, url, body, requested, model, response) {
+  function noteThreadMade(req, url, body, requested, madeBy, response) {
     if (!response.ok || !isModelCall(url.pathname) || !isThreadCreate(body))
       return;
-    threadMadeBy.record(threadKey(req, requested), model);
+    threadMadeBy.record(threadKey(req, requested), madeBy);
   }
   function anthropicUpstream(req, url, config, body) {
     return {
@@ -18559,7 +18562,6 @@ function createRouter(deps) {
           return closed(result, label);
         if (target.kind === "anthropic" && "response" in result) {
           observeClaude(target.model, result.response, url.pathname);
-          noteThreadMade(req, url, body, requested, target.model, result.response);
         }
         if ("response" in result && (!last || guard || lastWaitMs !== null) && target.kind === "backend" && result.response.ok && (result.response.headers.get("content-type") ?? "").includes("text/event-stream")) {
           result = await holdFirstEvent(result.response, deadlineAt, {
@@ -18590,6 +18592,7 @@ function createRouter(deps) {
         }
         continue;
       }
+      noteThreadMade(req, url, body, requested, label, result.response);
       const status = result.response.status;
       const decision = fallbackKind(status, target);
       if (decision === "stay" || last) {
@@ -18874,7 +18877,10 @@ function createRouter(deps) {
       }
       return chain(req, url, config, body, [first], slot, guard, asked);
     }
-    const breaks = !guard && messagePathKind(url.pathname) === "messages" && breakerOn(config, slot);
+    const [firstTarget] = targets;
+    const maker = firstTarget !== undefined && isThreadTurn(url.pathname, body) ? threadMaker(req, asked?.model ?? String(body.model), firstTarget) : null;
+    const canAnswer = maker === null || targets.some((target) => target.kind === "anthropic" && sameModel(target.model, maker));
+    const breaks = !guard && isModelCall(url.pathname) && canAnswer && breakerOn(config, slot);
     const probes = { count: 0 };
     let outcome = await chain(req, url, config, body, targets, slot, guard, asked, breaks ? holdMode(config, body, startMs, openBreakers.has(stateKeyFor(slot, profile)), probes) : null);
     if (breaks && outcome.capacity !== undefined && !req.signal.aborted) {
@@ -19233,7 +19239,12 @@ function createRouter(deps) {
       const target = { kind: "anthropic", model: name };
       const refused = threadTurnRefusal(req, url, body, target, name, target, name);
       if (refused !== null) {
-        return Promise.resolve({ fallbacks: 0, response: refused, skipped: 0, target: name });
+        return Promise.resolve({
+          fallbacks: 0,
+          response: refused,
+          skipped: 0,
+          target: printable(name)
+        });
       }
       const answered = direct(bytes, name);
       if (!isThreadCreate(body))
@@ -25400,7 +25411,8 @@ function parseClaudeVersion(output) {
 }
 async function installedClaudeVersion(read) {
   try {
-    return parseClaudeVersion((await read(["claude", "--version"])).output);
+    const { exitCode, output } = await read(["claude", "--version"]);
+    return exitCode === 0 ? parseClaudeVersion(output) : null;
   } catch {
     return null;
   }
@@ -25680,7 +25692,7 @@ import { existsSync as existsSync31 } from "fs";
 init_lock();
 init_managed_json();
 function missingProfile(config, name) {
-  const names = Object.keys(config.profiles ?? {}).sort();
+  const names = profileNames(config);
   return `gateway.json has no profile "${name}" (profiles: ${names.length > 0 ? names.join(", ") : "none"}). Make it: ${COMMAND} gateway profile ${name} slot <slot> <targets>`;
 }
 function targetsToCheck(text) {
@@ -28308,7 +28320,7 @@ function printSlots(config, out, print) {
       const saved = keptChain(config, key);
       if (saved !== null)
         print(`    ${keptWords(config, key, saved)}`);
-      if (key === JUDGE_SLOT && fallbackOn(config, key) && workerJudgeTargets(config).length > 0) {
+      if (key === JUDGE_SLOT && standInTradeOff(config)) {
         out.line("warn", JUDGE_WARNING, { indent: 4 });
       }
       continue;
@@ -29620,10 +29632,8 @@ async function gatewayChecks(options) {
       info: true,
       text: `slot ${JUDGE_SLOT}: ${judgeDefaultWords(config)}${saved(JUDGE_SLOT)}`
     });
-    if (fallbackOn(config, JUDGE_SLOT) && workerJudgeTargets(config).length > 0) {
-      checks.push({ ok: true, warn: true, text: `slot ${JUDGE_SLOT}: ${JUDGE_WARNING}` });
-    }
-  } else {
+  }
+  if (judgeOtherThanClaude(config)) {
     checks.push({ ok: true, warn: true, text: `slot ${JUDGE_SLOT}: ${JUDGE_WARNING}` });
   }
   for (const target of config.slots[JUDGE_SLOT] ?? []) {
@@ -36899,13 +36909,14 @@ var UPDATE_BLOCKING_VARS = [
   "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
 ];
 var FORCE_PLUGIN_UPDATES_VAR = "FORCE_AUTOUPDATE_PLUGINS";
+var OFF_WORDS = ["0", "false", "no", "off"];
 function isSet(value) {
   if (typeof value !== "string")
     return false;
-  return !["", "0", "false", "no", "off"].includes(value.trim().toLowerCase());
+  return !["", ...OFF_WORDS].includes(value.trim().toLowerCase());
 }
 function isTurnedOff(value) {
-  return typeof value === "string" && value.trim() !== "" && !isSet(value);
+  return typeof value === "string" && OFF_WORDS.includes(value.toLowerCase());
 }
 function settingsEnv(settingsFile) {
   try {
@@ -36931,6 +36942,28 @@ function updateOptOuts(env, fromSettings) {
 
 // src/setup/auto-memory.ts
 init_managed_json();
+
+// src/setup/switch-variable.ts
+init_build_info();
+var PROCESS_ENV_PLACE = "the environment this command runs in";
+var PROCESS_ENV_REMOVE_FROM = "your shell, or from the settings file whose env sets it (a Claude Code session puts those there too)";
+function switchVariable(name, options) {
+  const fromFile = strongestSetting([options.userFile, ...options.projectFiles], (file) => {
+    const value = settingsEnv(file)[name];
+    return typeof value === "string" ? value : undefined;
+  });
+  if (fromFile !== null) {
+    const place = `the env of ${options.shown(fromFile.file)}`;
+    return { value: fromFile.value, place, removeFrom: place };
+  }
+  const value = options.env[name];
+  if (value === undefined)
+    return null;
+  const searched = options.projectFiles.length === 0 ? `${COMMAND} doctor in the project's folder names that file` : `${COMMAND} does not read managed settings, so check there too`;
+  return { value, place: PROCESS_ENV_PLACE, removeFrom: `${PROCESS_ENV_REMOVE_FROM}; ${searched}` };
+}
+
+// src/setup/auto-memory.ts
 init_write();
 var AUTO_MEMORY_KEY = ["autoMemoryEnabled"];
 var AUTO_MEMORY_OFF_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
@@ -36977,33 +37010,14 @@ function autoMemoryLine(state, settingsFile) {
       };
   }
 }
-var PROCESS_ENV_PLACE = "the environment this command runs in";
-var PROCESS_ENV_REMOVE_FROM = "your shell, or from the settings file whose env sets it (a Claude Code session puts those there too)";
 var SWITCH_TURNS_OFF = ["1", "true", "yes", "on"];
-var SWITCH_FORCES_ON = ["0", "false", "no", "off"];
 function readSwitch(value) {
-  const word = value.toLowerCase();
-  if (SWITCH_TURNS_OFF.includes(word))
+  if (SWITCH_TURNS_OFF.includes(value.toLowerCase()))
     return "turnsOff";
-  return SWITCH_FORCES_ON.includes(word) ? "forcesOn" : null;
-}
-function switchValue2(options) {
-  const fromFile = strongestSetting([options.userFile, ...options.projectFiles], (file) => {
-    const value = settingsEnv(file)[AUTO_MEMORY_OFF_ENV];
-    return typeof value === "string" ? value : undefined;
-  });
-  if (fromFile !== null) {
-    const place = `the env of ${options.shown(fromFile.file)}`;
-    return { value: fromFile.value, place, removeFrom: place };
-  }
-  const value = options.env[AUTO_MEMORY_OFF_ENV];
-  if (value === undefined)
-    return null;
-  const searched = options.projectFiles.length === 0 ? `${COMMAND} doctor in the project's folder names that file` : `${COMMAND} does not read managed settings, so check there too`;
-  return { value, place: PROCESS_ENV_PLACE, removeFrom: `${PROCESS_ENV_REMOVE_FROM}; ${searched}` };
+  return isTurnedOff(value) ? "forcesOn" : null;
 }
 function autoMemoryOff(options) {
-  const used = switchValue2(options);
+  const used = switchVariable(AUTO_MEMORY_OFF_ENV, options);
   const reading = used === null ? null : readSwitch(used.value);
   if (used !== null && reading === "forcesOn") {
     return { forcedOn: { value: used.value, place: used.place }, switches: [], turnedOnBy: null };
@@ -39498,20 +39512,20 @@ function leadVerdict(real) {
     return "none";
   return "lead";
 }
-function stoppedOn(model, env) {
+function mappedName(model, env) {
   return overrideNames(model, "opus", env) ? "opus" : model;
 }
 function currentModel(event, input, env) {
   const asked = (model) => model === null ? null : { model, served: false };
-  if (event === "SessionStart")
-    return asked(stringField(input.model));
   if (event === "PostModelSwitch") {
     const alias = stringField(input.requested_model);
     const family = alias === null ? undefined : CLAUDE_FAMILIES.find((one) => one === alias);
     return asked(family ?? stringField(input.to_model));
   }
   const model = stringField(input.model);
-  return model === null ? sessionModelOf(input, env) : asked(stoppedOn(model, env));
+  if (model !== null)
+    return asked(mappedName(model, env));
+  return event === "SessionStart" ? null : sessionModelOf(input, env);
 }
 function fableSession(input, env, paths) {
   const event = stringField(input.hook_event_name);
@@ -43284,7 +43298,7 @@ function checkInstructions(paths, source) {
   };
 }
 function autoModeMachineChecks(options) {
-  const { config, env, nowMs, paths, version } = options;
+  const { config, env, nowMs, paths, projectFiles, version } = options;
   const needs = `auto mode: ${claudeSessionWords(nowMs)}.`;
   let line;
   if (version === null) {
@@ -43303,22 +43317,21 @@ function autoModeMachineChecks(options) {
       text: `auto mode: ${checkEndWords(nowMs)}. This machine's Claude Code ${version} is new enough`
     };
   }
-  const off = [
-    { value: env[SERVER_CHECK_ENV], where: "this environment" },
-    {
-      value: settingsEnv(paths.settingsFile)[SERVER_CHECK_ENV],
-      where: tildify(paths.settingsFile, paths.home)
-    }
-  ].filter(({ value }) => isTurnedOff(value));
-  if (off.length === 0)
+  const used = switchVariable(SERVER_CHECK_ENV, {
+    env,
+    projectFiles,
+    shown: (file) => tildify(file, paths.home),
+    userFile: paths.settingsFile
+  });
+  if (used === null || !isTurnedOff(used.value))
     return [line];
-  const set = off.map(({ value, where }) => `${SERVER_CHECK_ENV}=${value} is set in ${where}`).join(", and ");
+  const set = `${SERVER_CHECK_ENV}=${used.value} is set in ${used.place}`;
   if (clientCheckEnded(nowMs)) {
     const text = `${set}: ${checkEndWords(nowMs)}, and Claude Code ignores it since then, so you can remove it`;
     return [line, { ok: true, info: true, text }];
   }
   if (config !== null && backendCheckWarning(config, nowMs) !== null) {
-    const text = `${set}: it keeps Claude Code's own safety check for the sessions on your backend slots. ${checkEndWords(nowMs)}; you can remove it after that`;
+    const text = `${set}: it keeps Claude Code's own safety check for sessions on the gateway's backend slots. ${checkEndWords(nowMs)}; you can remove it after that, or now if no session uses the gateway`;
     return [line, { ok: true, info: true, text }];
   }
   return [
@@ -43327,7 +43340,7 @@ function autoModeMachineChecks(options) {
       ok: true,
       warn: true,
       text: `${set}: it keeps Claude Code on its own safety check. ${checkEndWords(nowMs)}`,
-      fix: `remove ${SERVER_CHECK_ENV} from ${off.map(({ where }) => where).join(" and ")}`
+      fix: `remove ${SERVER_CHECK_ENV} from ${used.removeFrom}`
     }
   ];
 }
@@ -43594,6 +43607,7 @@ function doctorGroups(paths, env, options) {
           env,
           nowMs,
           paths,
+          projectFiles: project === null ? [] : await projectSettingsOf(project.cwd, env),
           version: await claudeVersion()
         }),
         checkNameClash(settings),

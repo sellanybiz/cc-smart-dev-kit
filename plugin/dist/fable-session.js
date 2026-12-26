@@ -9446,20 +9446,20 @@ function leadVerdict(real) {
     return "none";
   return "lead";
 }
-function stoppedOn(model, env) {
+function mappedName(model, env) {
   return overrideNames(model, "opus", env) ? "opus" : model;
 }
 function currentModel(event, input, env) {
   const asked = (model) => model === null ? null : { model, served: false };
-  if (event === "SessionStart")
-    return asked(stringField(input.model));
   if (event === "PostModelSwitch") {
     const alias = stringField(input.requested_model);
     const family = alias === null ? undefined : CLAUDE_FAMILIES.find((one) => one === alias);
     return asked(family ?? stringField(input.to_model));
   }
   const model = stringField(input.model);
-  return model === null ? sessionModelOf(input, env) : asked(stoppedOn(model, env));
+  if (model !== null)
+    return asked(mappedName(model, env));
+  return event === "SessionStart" ? null : sessionModelOf(input, env);
 }
 function fableSession(input, env, paths) {
   const event = stringField(input.hook_event_name);

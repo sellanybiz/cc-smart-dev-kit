@@ -27,8 +27,8 @@ An optional local router between Claude Code and the model providers
   terminal — plain Claude, the machine's gateway, or one profile — for that session alone,
   whatever the project and the machine say. `docs/gateway.md` § One session.
 - **The paths under `/v1/messages/` are sorted in one place** (`message-paths.ts`): a message
-  thread's turn is a model call (a backend's one is refused by its path, so Claude Code resends
-  it whole), and `evaluate_safeguards` and unknown paths go to Anthropic as sent. No request
+  thread's turn is a model call, and it goes only to the Claude model that made the thread (for any
+  other target the router refuses it, and Claude Code resends it whole); `evaluate_safeguards` and unknown paths go to Anthropic as sent. No request
   passes a slot by because of its path. `docs/gateway.md` § The paths under /v1/messages/.
 - **The date Claude Code's own safety check ends has one home** (`checks-end.ts`, never in the
   router's bundle): `doctor`, `gateway status`, `gateway slot judge` and the portal take its

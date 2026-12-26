@@ -201,6 +201,38 @@ describe("the autoCompactWindow keys of a session (SL1)", () => {
     expect(w.read("claude-sonnet-5-5").settings).toBeNull();
   });
 
+  test.each([
+    ["claude-haiku-4-5", "claude-haiku-4-5-20251001"],
+    ["claude-opus-4-8", "us.anthropic.claude-opus-4-8-v1:0"],
+    ["claude-opus-5-5", "claude-opus-5-5@20261001"],
+    ["claude-haiku-4-5-20251001", "claude-haiku-4-5"],
+  ])("the entry %s is found for the id %s", (entry, id) => {
+    const w = world();
+    write(w.config, {
+      autoCompactWindow: 500_000,
+      modelSettings: { [entry]: { autoCompactWindow: 120_000 } },
+    });
+    expect(w.read(id).settings).toBe(120_000);
+    // Another version of the family is another model.
+    expect(w.read("claude-opus-4-1").settings).toBe(500_000);
+  });
+
+  test("the canonical name wins over a dated spelling, in either order", () => {
+    const dated = "claude-haiku-4-5-20251001";
+    for (const ids of [
+      ["claude-haiku-4-5", dated],
+      [dated, "claude-haiku-4-5"],
+    ]) {
+      const w = world();
+      write(w.config, {
+        modelSettings: Object.fromEntries(
+          ids.map((id) => [id, { autoCompactWindow: id === dated ? 150_000 : 120_000 }]),
+        ),
+      });
+      expect(w.read(dated).settings).toBe(120_000);
+    }
+  });
+
   test("an id with the [1m] suffix, or in capitals, finds the same entry", () => {
     const w = world();
     write(w.config, { modelSettings: { [OPUS]: { autoCompactWindow: 400_000 } } });
@@ -249,7 +281,7 @@ describe("the autoCompactWindow keys of a session (SL1)", () => {
 
   test("a value out of range, not a whole number, or a text other than auto is no value", () => {
     const w = world();
-    for (const bad of [99_999, 1_000_001, 400_000.5, "400k", true, null]) {
+    for (const bad of [99_999, 400_000.5, "400k", true, null]) {
       write(w.config, {
         autoCompactWindow: bad,
         modelSettings: { [OPUS]: { autoCompactWindow: bad } },
@@ -258,8 +290,9 @@ describe("the autoCompactWindow keys of a session (SL1)", () => {
     }
     write(w.config, { autoCompactWindow: AUTOCOMPACT_MIN_TOKENS });
     expect(w.read(OPUS).settings).toBe(AUTOCOMPACT_MIN_TOKENS);
-    write(w.config, { autoCompactWindow: AUTOCOMPACT_MAX_TOKENS });
-    expect(w.read(OPUS).settings).toBe(AUTOCOMPACT_MAX_TOKENS);
+    // No upper end: Claude Code holds it to the model's window.
+    write(w.config, { autoCompactWindow: 2_000_000 });
+    expect(w.read(OPUS).settings).toBe(2_000_000);
   });
 
   test("a file that is not valid JSON, or has the wrong shape, sets nothing", () => {

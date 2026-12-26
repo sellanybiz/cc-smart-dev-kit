@@ -583,6 +583,7 @@ describe("doctor: what the end of Claude Code's own safety check asks of this ma
       config?: GatewayConfig | null;
       env?: Record<string, string>;
       nowMs?: number;
+      projectFiles?: string[];
       settings?: string;
     } = {},
   ): string[] {
@@ -599,6 +600,7 @@ describe("doctor: what the end of Claude Code's own safety check asks of this ma
       env: more.env ?? {},
       nowMs: more.nowMs ?? BEFORE_END,
       paths,
+      projectFiles: more.projectFiles ?? [],
       version: "2.1.345",
     })
       .map(checkLine)
@@ -611,6 +613,7 @@ describe("doctor: what the end of Claude Code's own safety check asks of this ma
       env: {},
       nowMs,
       paths: cliPaths(hookEnv()),
+      projectFiles: [],
       version,
     }).map(checkLine);
 
@@ -636,28 +639,45 @@ describe("doctor: what the end of Claude Code's own safety check asks of this ma
     "CLAUDE_CODE_AUTO_MODE_SERVER=%s, every slot on Claude: a warning that removes it",
     (value) => {
       expect(variableLines({ env: { CLAUDE_CODE_AUTO_MODE_SERVER: value } })).toEqual([
-        `! CLAUDE_CODE_AUTO_MODE_SERVER=${value} is set in this environment: it keeps Claude Code on its own safety check. ${ENDS} Fix: remove CLAUDE_CODE_AUTO_MODE_SERVER from this environment`,
+        `! CLAUDE_CODE_AUTO_MODE_SERVER=${value} is set in the environment this command runs in: it keeps Claude Code on its own safety check. ${ENDS} Fix: remove CLAUDE_CODE_AUTO_MODE_SERVER from your shell, or from the settings file whose env sets it (a Claude Code session puts those there too); cc-smart-dev-kit doctor in the project's folder names that file`,
       ]);
     },
   );
 
-  test("the user settings' env counts too, and both places are named", () => {
-    const [line] = variableLines({ env: { CLAUDE_CODE_AUTO_MODE_SERVER: "0" }, settings: "false" });
-    expect(line).toContain("CLAUDE_CODE_AUTO_MODE_SERVER=0 is set in this environment, and ");
-    expect(line).toContain("CLAUDE_CODE_AUTO_MODE_SERVER=false is set in ");
-    expect(line).toContain("settings.json");
+  test("the user settings' env wins over the shell's value, as Claude Code reads it", () => {
+    // In force is 1: the shell's 0 decides nothing.
+    expect(variableLines({ env: { CLAUDE_CODE_AUTO_MODE_SERVER: "0" }, settings: "1" })).toEqual(
+      [],
+    );
+    const [line, ...others] = variableLines({
+      env: { CLAUDE_CODE_AUTO_MODE_SERVER: "1" },
+      settings: "false",
+    });
+    expect(others).toEqual([]);
+    expect(line).toContain("CLAUDE_CODE_AUTO_MODE_SERVER=false is set in the env of ");
+    expect(line).toMatch(/remove CLAUDE_CODE_AUTO_MODE_SERVER from the env of .*settings\.json$/);
+  });
+
+  test("a project's settings file wins over the user's, and is named", () => {
+    const file = join(tempDir("auto-mode-project"), "settings.local.json");
+    writeFileSync(file, JSON.stringify({ env: { CLAUDE_CODE_AUTO_MODE_SERVER: "0" } }));
+    const [line] = variableLines({ projectFiles: [file], settings: "1" });
+    expect(line).toContain("CLAUDE_CODE_AUTO_MODE_SERVER=0 is set in the env of ");
+    expect(line).toContain("settings.local.json");
   });
 
   test("any other value says nothing", () => {
     expect(variableLines({ env: { CLAUDE_CODE_AUTO_MODE_SERVER: "1" } })).toEqual([]);
     expect(variableLines({ env: { CLAUDE_CODE_AUTO_MODE_SERVER: "" } })).toEqual([]);
+    // A padded value is none, as for every switch variable the kit reads.
+    expect(variableLines({ env: { CLAUDE_CODE_AUTO_MODE_SERVER: " 0" } })).toEqual([]);
   });
 
   test("a slot on a backend, before the date: it keeps the check, and nothing removes it", () => {
     expect(
       variableLines({ config: ON_A_BACKEND, env: { CLAUDE_CODE_AUTO_MODE_SERVER: "0" } }),
     ).toEqual([
-      `· CLAUDE_CODE_AUTO_MODE_SERVER=0 is set in this environment: it keeps Claude Code's own safety check for the sessions on your backend slots. ${ENDS}; you can remove it after that`,
+      `· CLAUDE_CODE_AUTO_MODE_SERVER=0 is set in the environment this command runs in: it keeps Claude Code's own safety check for sessions on the gateway's backend slots. ${ENDS}; you can remove it after that, or now if no session uses the gateway`,
     ]);
   });
 
@@ -666,7 +686,7 @@ describe("doctor: what the end of Claude Code's own safety check asks of this ma
       expect(
         variableLines({ config, env: { CLAUDE_CODE_AUTO_MODE_SERVER: "0" }, nowMs: AFTER_END }),
       ).toEqual([
-        `· CLAUDE_CODE_AUTO_MODE_SERVER=0 is set in this environment: ${ENDED}, and Claude Code ignores it since then, so you can remove it`,
+        `· CLAUDE_CODE_AUTO_MODE_SERVER=0 is set in the environment this command runs in: ${ENDED}, and Claude Code ignores it since then, so you can remove it`,
       ]);
     }
   });

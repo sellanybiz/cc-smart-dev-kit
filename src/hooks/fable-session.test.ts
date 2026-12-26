@@ -177,6 +177,12 @@ describe("a session on the fable tier", () => {
     expect(existsSync(fableSessionMark(env, SESSION))).toBe(false);
   });
 
+  it("a start naming the Fable id the person put behind `opus` is the opus tier", async () => {
+    const env = { ...hookEnv(), ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-fable-5-2" };
+    expect(await runHook(fableSessionHook, start("claude-fable-5-2"), env)).toEqual({});
+    expect(existsSync(fableSessionMark(env, SESSION))).toBe(false);
+  });
+
   it("a Stop compares the `opus` override trimmed, as the launch reading does", async () => {
     const env = { ...hookEnv(), ANTHROPIC_DEFAULT_OPUS_MODEL: " claude-fable-5-2 " };
     const input = { ...stop(null), model: "claude-fable-5-2" };

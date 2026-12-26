@@ -21,6 +21,7 @@ import {
   NEEDS_SYSTEMD,
   routerService,
 } from "./commands";
+import { judgeOtherThanClaude } from "./commands-chains";
 import { type KnownProjects, projectSourceWords, projectStateOfAsync } from "./commands-project";
 import {
   emptyConfig,
@@ -31,7 +32,6 @@ import {
   keptChain,
   loadConfigFile,
   messageOf,
-  workerJudgeTargets,
 } from "./config";
 import {
   type HealthFetch,
@@ -407,10 +407,8 @@ export async function gatewayChecks(options: {
       info: true,
       text: `slot ${JUDGE_SLOT}: ${judgeDefaultWords(config)}${saved(JUDGE_SLOT)}`,
     });
-    if (fallbackOn(config, JUDGE_SLOT) && workerJudgeTargets(config).length > 0) {
-      checks.push({ ok: true, warn: true, text: `slot ${JUDGE_SLOT}: ${JUDGE_WARNING}` });
-    }
-  } else {
+  }
+  if (judgeOtherThanClaude(config)) {
     checks.push({ ok: true, warn: true, text: `slot ${JUDGE_SLOT}: ${JUDGE_WARNING}` });
   }
   // A judge target counts only once `gateway slot judge` tested it (a `claude-…` target needs

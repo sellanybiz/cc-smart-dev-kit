@@ -167,11 +167,11 @@ export function leadVerdict(real: LaunchModel): LeadVerdict {
 }
 
 /**
- * A Stop's `model` as a name to judge. It is the id, never the alias the person picked, so the id
+ * A start's or a Stop's `model` as a name to judge. It is the id, never the alias the person picked, so the id
  * their `ANTHROPIC_DEFAULT_OPUS_MODEL` names is read as `opus`: the tier they mapped it behind
  * (the owner, 2026-11-11), as the answer in the transcript is read.
  */
-function stoppedOn(model: string, env: Env): string {
+function mappedName(model: string, env: Env): string {
   return overrideNames(model, "opus", env) ? "opus" : model;
 }
 
@@ -182,7 +182,6 @@ function currentModel(event: string, input: HookInput, env: Env): null | Session
   // already left. All three are what Claude Code asks for; only a stop that names none (before
   // 2.1.345) reads what answered.
   const asked = (model: null | string) => (model === null ? null : { model, served: false });
-  if (event === "SessionStart") return asked(stringField(input.model));
   if (event === "PostModelSwitch") {
     // The alias the person picked (`requested_model`: `opus`, `fable`, or null) names the tier
     // they asked for; `to_model` is only the id an override resolved it to. A family alias wins,
@@ -192,7 +191,8 @@ function currentModel(event: string, input: HookInput, env: Env): null | Session
     return asked(family ?? stringField(input.to_model));
   }
   const model = stringField(input.model);
-  return model === null ? sessionModelOf(input, env) : asked(stoppedOn(model, env));
+  if (model !== null) return asked(mappedName(model, env));
+  return event === "SessionStart" ? null : sessionModelOf(input, env);
 }
 
 /** One `systemMessage` when this session's model calls for a line not said yet. Else silent. */

@@ -9385,12 +9385,15 @@ function createRouter(deps) {
       withoutContextSuffix(requested)
     ]);
   }
+  function threadMaker(req, requested, first) {
+    return threadMadeBy.madeOn(threadKey(req, requested)) ?? (requested.startsWith("claude-") ? requested : formatTarget(first));
+  }
   function threadTurnRefusal(req, url, body, target, requested, first, name) {
     if (!isThreadTurn(url.pathname, body))
       return null;
     let why = "keeps no message thread";
     if (target.kind === "anthropic") {
-      const madeBy = threadMadeBy.madeOn(threadKey(req, requested)) ?? (requested.startsWith("claude-") ? requested : formatTarget(first));
+      const madeBy = threadMaker(req, requested, first);
       if (sameModel(target.model, madeBy))
         return null;
       why = `did not make this message thread (${printable(madeBy)} did)`;
@@ -9402,10 +9405,10 @@ function createRouter(deps) {
     }
     return threadUnsupportedRefusal();
   }
-  function noteThreadMade(req, url, body, requested, model, response) {
+  function noteThreadMade(req, url, body, requested, madeBy, response) {
     if (!response.ok || !isModelCall(url.pathname) || !isThreadCreate(body))
       return;
-    threadMadeBy.record(threadKey(req, requested), model);
+    threadMadeBy.record(threadKey(req, requested), madeBy);
   }
   function anthropicUpstream(req, url, config, body) {
     return {
@@ -9629,7 +9632,6 @@ function createRouter(deps) {
           return closed(result, label);
         if (target.kind === "anthropic" && "response" in result) {
           observeClaude(target.model, result.response, url.pathname);
-          noteThreadMade(req, url, body, requested, target.model, result.response);
         }
         if ("response" in result && (!last || guard || lastWaitMs !== null) && target.kind === "backend" && result.response.ok && (result.response.headers.get("content-type") ?? "").includes("text/event-stream")) {
           result = await holdFirstEvent(result.response, deadlineAt, {
@@ -9660,6 +9662,7 @@ function createRouter(deps) {
         }
         continue;
       }
+      noteThreadMade(req, url, body, requested, label, result.response);
       const status = result.response.status;
       const decision = fallbackKind(status, target);
       if (decision === "stay" || last) {
@@ -9944,7 +9947,10 @@ function createRouter(deps) {
       }
       return chain(req, url, config, body, [first], slot, guard, asked);
     }
-    const breaks = !guard && messagePathKind(url.pathname) === "messages" && breakerOn(config, slot);
+    const [firstTarget] = targets;
+    const maker = firstTarget !== undefined && isThreadTurn(url.pathname, body) ? threadMaker(req, asked?.model ?? String(body.model), firstTarget) : null;
+    const canAnswer = maker === null || targets.some((target) => target.kind === "anthropic" && sameModel(target.model, maker));
+    const breaks = !guard && isModelCall(url.pathname) && canAnswer && breakerOn(config, slot);
     const probes = { count: 0 };
     let outcome = await chain(req, url, config, body, targets, slot, guard, asked, breaks ? holdMode(config, body, startMs, openBreakers.has(stateKeyFor(slot, profile)), probes) : null);
     if (breaks && outcome.capacity !== undefined && !req.signal.aborted) {
@@ -10303,7 +10309,12 @@ function createRouter(deps) {
       const target = { kind: "anthropic", model: name };
       const refused = threadTurnRefusal(req, url, body, target, name, target, name);
       if (refused !== null) {
-        return Promise.resolve({ fallbacks: 0, response: refused, skipped: 0, target: name });
+        return Promise.resolve({
+          fallbacks: 0,
+          response: refused,
+          skipped: 0,
+          target: printable(name)
+        });
       }
       const answered = direct(bytes, name);
       if (!isThreadCreate(body))

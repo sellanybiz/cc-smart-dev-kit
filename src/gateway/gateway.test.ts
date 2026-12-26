@@ -5348,6 +5348,22 @@ describe("model slots (opus, fable) and every slot by its family", () => {
       expect(calls).toHaveLength(2);
     });
 
+    it("a thread whose `create` a backend answered is no Claude model's: Claude, back again, gets the 400", async () => {
+      let now = T0;
+      const { calls, handle } = router([ok, down, ok, ok], {
+        config: withOpus(["claude-opus-5-5", BACKEND], true),
+        now: () => now,
+      });
+      // An older thread of the same loop, on Opus; then Opus is down for the next one's `create`.
+      expect(await turn(handle, createBody())).toBe(200);
+      expect(await turn(handle, createBody())).toBe(200);
+      now += 600_000;
+      expect(await turn(handle, continueBody())).toBe(400);
+      // Opus was asked for the two creates alone.
+      expect(calls.filter((c) => c.url === ANTHROPIC_URL)).toHaveLength(2);
+      expect(calls).toHaveLength(3);
+    });
+
     it("a slot's name has no model of its own: its thread is the first target's", async () => {
       const chain = ["claude-sonnet-5-5", "claude-haiku-4-5"];
       const { calls, handle } = router([ok, down], { config: withOpus(chain, true) });
@@ -9010,22 +9026,37 @@ describe("paths under /v1/messages/", () => {
     expect(plain.calls.every((c) => c.url === `https://anthropic.test${THREAD}`)).toBe(true);
   });
 
-  it("the breaker never holds a thread turn: the refusal comes at once", async () => {
+  it("the breaker holds a thread turn, in either form, only while its maker can come back", async () => {
     const busy = () => new Response("busy", { status: 503 });
-    const cfg = opusChain(["claude-opus-5-5", BACKEND], { fallback: { [OPUS]: true } });
-    const { calls, handle } = router([busy, busy], {
-      breaker: true,
-      config: { ...cfg, timeouts: { breakerHoldMs: 0, firstByteMs: 1000 } },
-    });
-    // Both fail on /v1/messages: the slot's breaker opens, and both rest.
-    const held = await handle(clientRequest({ body: JSON.stringify(message("claude-opus-5-5")) }));
-    expect(held.status).toBe(429);
-    const turn = await handle(
-      clientRequest({ body: JSON.stringify(message("claude-opus-5-5")), path: THREAD }),
-    );
-    expect(turn.status).toBe(400);
-    expect(await turn.json()).toEqual(refused);
-    expect(calls).toHaveLength(2);
+    const whole = message("claude-opus-5-5");
+    const continued = { ...whole, thread: { previous_message_id: "msg_01", type: "continue" } };
+    const turns = [
+      { body: JSON.stringify(whole), path: THREAD },
+      { body: JSON.stringify(continued) },
+    ];
+    for (const [chain, status] of [
+      // No target keeps the thread: the refusal at once, and the backend is not asked.
+      [[BACKEND, "omniroute:b"], 400],
+      // Opus made it and rests: the turn waits as any other, and is asked to come again.
+      [["claude-opus-5-5", BACKEND], 429],
+    ] as const) {
+      const { calls, handle } = router([busy, busy], {
+        breaker: true,
+        config: {
+          ...opusChain([...chain], { fallback: { [OPUS]: true } }),
+          timeouts: { breakerHoldMs: 0, firstByteMs: 1000 },
+        },
+      });
+      // Both fail: the slot's breaker opens, and both rest.
+      const held = await handle(clientRequest({ body: JSON.stringify(whole) }));
+      expect(held.status).toBe(429);
+      for (const sent of turns) {
+        const turn = await handle(clientRequest(sent));
+        expect(turn.status).toBe(status);
+        if (status === 400) expect(await turn.json()).toEqual(refused);
+      }
+      expect(calls).toHaveLength(2);
+    }
   });
 
   it("safeguards and other new paths go to Anthropic byte for byte with the login, each named in the log once", async () => {

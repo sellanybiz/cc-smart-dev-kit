@@ -6,12 +6,13 @@ in your own terminal after the update; the user guide is [README.md](README.md).
 ## 7.5.0
 
 The kit is now tested on Claude Code 2.1.358 (it was 2.1.310), and ready for two changes that come on
-a date: new request paths (5 January 2027 or later) and the end of auto mode's own safety check
-(16 February 2027).
+a date: new request paths (in use already with a custom certificate, more widely from 5 January 2027)
+and the end of auto mode's own safety check (16 February 2027 at the latest).
 
 - **The status line shows the real share of your context.** From Claude Code 2.1.336 the percentage is
   Claude Code's own, against the point where it compacts. Before, with no limit of your own set, the
-  line could say 31% right before a compaction. The window is named beside it only when it is known:
+  line could say 31% right before a compaction. The window is named beside it only when it is known,
+  and a window you saved for a model is found for its dated, Bedrock and Vertex ids too:
   `ctx 312k · 62% of 500k`, or `ctx 312k · 85%`.
 - **A heavy command cannot skip the queue through Monitor.** The kit's hook could not see that a
   command came from Monitor, and its change had no effect there, so such a command ran at once. It is

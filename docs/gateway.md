@@ -719,8 +719,9 @@ switches `--fallback-model` (a 529 does after three).
 **When it applies.** All of these:
 
 - the slot's breaker is on (`breakerOn`) and the request is a `/v1/messages` call (never
-  `count_tokens`, never a thread's turn: no backend can answer one), not a safety check, and not an explicit `<backend>:<model>` (which has no
-  slot);
+  `count_tokens`) or a message thread's turn while the Claude model that made the thread is in the
+  chain (with none, a hold would only delay the resend), not a safety check, and not an explicit
+  `<backend>:<model>` (which has no slot);
 - every target in use failed with a **capacity kind** (`isCapacityFailure`: 408, 429, 500,
   502, 503, 504, 529, a network error, no response headers in time, or no real event in time),
   or rests, or is being probed by another request;
@@ -991,7 +992,8 @@ What that means:
 - **The judge slot and its stand-ins** judge nothing without it.
 
 `src/gateway/checks-end.ts` is the one home of the date and its words. `doctor` checks the
-machine's Claude Code version and that variable (in its environment and your user settings),
+machine's Claude Code version and that variable (the one value in force: the project's settings
+files, your user settings, then its environment; `src/setup/switch-variable.ts`),
 whether or not the gateway is set up. While a slot is on a backend and the date has not come, it
 does not ask you to remove the variable. With the gateway installed it also warns about the slots
 on a backend. `gateway status` and the portal's Gateway warnings name the slots too, and
@@ -1753,8 +1755,8 @@ The router builds a **new** request for an affordable backend:
   per session**; the whole turn is then answered as any request is.
   - A turn on a thread's own path (`/v1/messages/threads/{id}/messages`) is judged the same
     way, whatever its body holds (§ The paths under /v1/messages/).
-  - **Which Claude model made a thread.** The router remembers, in memory, the Claude model
-    that answered each `create`, by the session, its agent and the model the request names
+  - **Which model made a thread.** The router remembers, in memory, the target that answered
+    each `create` (a backend too: Anthropic does not have that thread), by the session, its agent and the model the request names
     (the newest 1000). With none remembered (the thread was made with the gateway off, or the
     router restarted) it is the Claude model the request names; for a slot's name, the chain's
     first target. A chain whose first target is another Claude model therefore keeps its own
@@ -1768,7 +1770,8 @@ The router builds a **new** request for an affordable backend:
   - The refusal is an outcome like the router's other own answers: the request line in the log
     (the target is the one refused, the status 400), the `recent` view, and the history row (the
     same outcome makes all three). One `WARN` per target says why. It rests no target and the
-    breaker never holds it (a 400 is no capacity failure).
+    breaker never holds it (a 400 is no capacity failure); a turn itself is held only while the
+    model that made its thread may come back (§ The breaker).
   - A body with `thread.type: "create"` is a whole request: it goes to a backend as before.
     A turn for the Claude model that made the thread goes to Anthropic with `thread` and the
     beta header as sent (byte for byte when it is the model the request names). Nothing in a

@@ -46,6 +46,7 @@ import {
   PROFILE_NAME_RULE,
   type ProfileConfig,
   parseConfig,
+  profileNames,
   profileSlotChain,
   profileView,
   saveConfig,
@@ -74,7 +75,7 @@ export interface ProfileSwitchPlan {
 
 /** Why the profile cannot be used, in one line with the fix. */
 function missingProfile(config: GatewayConfig, name: string): string {
-  const names = Object.keys(config.profiles ?? {}).sort();
+  const names = profileNames(config);
   return `gateway.json has no profile "${name}" (profiles: ${names.length > 0 ? names.join(", ") : "none"}). Make it: ${COMMAND} gateway profile ${name} slot <slot> <targets>`;
 }
 

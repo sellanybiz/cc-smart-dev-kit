@@ -77,7 +77,6 @@ import {
   messageOf,
   parseConfig,
   saveConfig,
-  workerJudgeTargets,
 } from "./config";
 import {
   type HealthFetch,
@@ -1191,7 +1190,7 @@ function printSlots(config: GatewayConfig, out: Out, print: (line: string) => vo
       const saved = keptChain(config, key);
       if (saved !== null) print(`    ${keptWords(config, key, saved)}`);
       // The worker's tested targets are judges while Claude cannot: the trade-off is shown.
-      if (key === JUDGE_SLOT && fallbackOn(config, key) && workerJudgeTargets(config).length > 0) {
+      if (key === JUDGE_SLOT && standInTradeOff(config)) {
         out.line("warn", JUDGE_WARNING, { indent: 4 });
       }
       continue;

@@ -83,6 +83,7 @@ import {
 } from "../setup/marketplace-access";
 import { maxSubagentsLine, maxSubagentsState } from "../setup/max-subagents";
 import { retryWatchdogLine, retryWatchdogState } from "../setup/retry-watchdog";
+import { switchVariable } from "../setup/switch-variable";
 import { TASK_ALLOW_PATH, TASK_DENY_PATH } from "../setup/task-tools";
 import { readUserJson } from "../setup/user-json";
 import { type SigninDoctorDeps, signinChecks } from "../signin/doctor";
@@ -90,12 +91,7 @@ import { RETIRED_TASK_TOOLS, TASK_TOOLS_ALLOW_RULE, TODO_TOOLS_KEY } from "../ta
 import { openWorkDb, WORK_SCHEMA_VERSION, workDbFile } from "../tasks/work/db";
 import type { CommandRunner } from "../update/apply";
 import { isNewMajor, majorHeldDetail, readMajorNotes } from "../update/major";
-import {
-  FORCE_PLUGIN_UPDATES_VAR,
-  isTurnedOff,
-  settingsEnv,
-  updateOptOuts,
-} from "../update/opt-out";
+import { FORCE_PLUGIN_UPDATES_VAR, isTurnedOff, updateOptOuts } from "../update/opt-out";
 import {
   heldSince,
   readLastCheck,
@@ -866,18 +862,22 @@ function checkInstructions(paths: CliPaths, source: string): Check {
 
 /**
  * What the end of Claude Code's own safety check asks of this machine, with or without a gateway
- * (`checks-end.ts`): its Claude Code's version, and `CLAUDE_CODE_AUTO_MODE_SERVER` turned off.
+ * (`checks-end.ts`): its Claude Code's version, and `CLAUDE_CODE_AUTO_MODE_SERVER` turned off, by
+ * the one value Claude Code uses (`switchVariable`).
  * `config` is the gateway's, null with none: while a slot of it is on a backend and the date has
- * not come, the variable is what keeps that slot's safety check, so no fix removes it.
+ * not come, the variable is what keeps that slot's safety check, so no fix removes it. Whether a
+ * session goes through the gateway is not known here, so that line says when it can go.
  */
 export function autoModeMachineChecks(options: {
   config: GatewayConfig | null;
   env: Env;
   nowMs: number;
   paths: CliPaths;
+  /** The current project's settings files (`projectSettingsOf`). */
+  projectFiles: readonly string[];
   version: string | null;
 }): Check[] {
-  const { config, env, nowMs, paths, version } = options;
+  const { config, env, nowMs, paths, projectFiles, version } = options;
   const needs = `auto mode: ${claudeSessionWords(nowMs)}.`;
   let line: Check;
   if (version === null) {
@@ -896,23 +896,20 @@ export function autoModeMachineChecks(options: {
       text: `auto mode: ${checkEndWords(nowMs)}. This machine's Claude Code ${version} is new enough`,
     };
   }
-  const off = [
-    { value: env[SERVER_CHECK_ENV], where: "this environment" },
-    {
-      value: settingsEnv(paths.settingsFile)[SERVER_CHECK_ENV],
-      where: tildify(paths.settingsFile, paths.home),
-    },
-  ].filter(({ value }) => isTurnedOff(value));
-  if (off.length === 0) return [line];
-  const set = off
-    .map(({ value, where }) => `${SERVER_CHECK_ENV}=${value} is set in ${where}`)
-    .join(", and ");
+  const used = switchVariable(SERVER_CHECK_ENV, {
+    env,
+    projectFiles,
+    shown: (file) => tildify(file, paths.home),
+    userFile: paths.settingsFile,
+  });
+  if (used === null || !isTurnedOff(used.value)) return [line];
+  const set = `${SERVER_CHECK_ENV}=${used.value} is set in ${used.place}`;
   if (clientCheckEnded(nowMs)) {
     const text = `${set}: ${checkEndWords(nowMs)}, and Claude Code ignores it since then, so you can remove it`;
     return [line, { ok: true, info: true, text }];
   }
   if (config !== null && backendCheckWarning(config, nowMs) !== null) {
-    const text = `${set}: it keeps Claude Code's own safety check for the sessions on your backend slots. ${checkEndWords(nowMs)}; you can remove it after that`;
+    const text = `${set}: it keeps Claude Code's own safety check for sessions on the gateway's backend slots. ${checkEndWords(nowMs)}; you can remove it after that, or now if no session uses the gateway`;
     return [line, { ok: true, info: true, text }];
   }
   return [
@@ -921,7 +918,7 @@ export function autoModeMachineChecks(options: {
       ok: true,
       warn: true,
       text: `${set}: it keeps Claude Code on its own safety check. ${checkEndWords(nowMs)}`,
-      fix: `remove ${SERVER_CHECK_ENV} from ${off.map(({ where }) => where).join(" and ")}`,
+      fix: `remove ${SERVER_CHECK_ENV} from ${used.removeFrom}`,
     },
   ];
 }
@@ -1369,6 +1366,7 @@ function doctorGroups(paths: CliPaths, env: Env, options: DoctorOptions): GroupR
             env,
             nowMs,
             paths,
+            projectFiles: project === null ? [] : await projectSettingsOf(project.cwd, env),
             version: await claudeVersion(),
           }),
           checkNameClash(settings),

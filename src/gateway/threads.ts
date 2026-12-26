@@ -14,8 +14,8 @@
  * itself, with the 400 Claude Code's own recovery reads (`error.details.error_code`), and
  * Claude Code resends the turn whole, with no `thread`, once for the model and the session.
  *
- * Which model made a thread: the router remembers the Claude model that answered each
- * `create` (`threadModels`). It sees none for a thread made with the gateway off (Claude
+ * Which model made a thread: the router remembers the target that answered each `create`
+ * (`threadModels`), a backend too: Anthropic does not have that thread. It sees none for a thread made with the gateway off (Claude
  * Code decides once, at a session's first main request, whether to use threads) or before a
  * restart; what it assumes then is the router's to say (`threadTurnRefusal`, `router.ts`).
  *
@@ -68,10 +68,15 @@ export function isThreadTurn(path: string, body: Record<string, unknown>): boole
   return messagePathKind(path) === "thread-messages" || threadType(body) === "continue";
 }
 
-/** How many threads' models are remembered: the one made longest ago is forgotten first. */
+/** How many threads' makers are remembered: the one made longest ago is forgotten first. */
 const THREAD_MODELS_MAX = 1000;
 
-/** The model that made each thread, by the caller's key for the thread. In memory only. */
+/**
+ * The target that made each thread, by the caller's key for the thread. In memory only.
+ *
+ * Similar to `src/user-away/state.ts:recordOnce`; not shared yet: that one trims a saved record
+ * under a lock, this one a Map in memory (code-structure § 5).
+ */
 export function threadModels(max: number = THREAD_MODELS_MAX): {
   madeOn(thread: string): string | undefined;
   record(thread: string, model: string): void;

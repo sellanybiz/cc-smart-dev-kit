@@ -14,6 +14,7 @@ import { cleanGitEnv, tempDir } from "../testing/temp";
 import { cacheMissRecordFile } from "./cache-miss";
 import {
   cacheMissLine,
+  installedClaudeVersion,
   LIVE_NAME,
   type LiveDeps,
   type LiveRunner,
@@ -205,6 +206,13 @@ describe("doctor --live", () => {
   test("parseClaudeVersion", () => {
     expect(parseClaudeVersion("2.1.300 (Claude Code)\n")).toBe("2.1.300");
     expect(parseClaudeVersion("nope")).toBeNull();
+  });
+
+  test("installedClaudeVersion: a start that failed names no version, whatever its error says", async () => {
+    const read = (exitCode: number, output: string) =>
+      installedClaudeVersion(async () => ({ exitCode, output }));
+    expect(await read(0, "2.1.358 (Claude Code)\n")).toBe("2.1.358");
+    expect(await read(1, "error: claude requires Node.js 18.0.0 or newer\n")).toBeNull();
   });
 
   test("a broken record reads as none", () => {
