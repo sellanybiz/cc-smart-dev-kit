@@ -14,6 +14,7 @@ import { refusedProgram, startTicks } from "../machine/windows-process";
 import { holderIsGone, processStartTime, WINDOWS_START_PREFIX } from "../setup/lock";
 import { testGitBash } from "../testing/fake-program";
 import { slashPath, tempDir } from "../testing/temp";
+import { until } from "../testing/until";
 import {
   endJobTree,
   isInsideWindowsJob,
@@ -66,15 +67,6 @@ async function deadPid(): Promise<number> {
   const child = Bun.spawn(["true"]);
   await child.exited;
   return child.pid;
-}
-
-/** Waits until `pid` is gone, or gives up: a killed process ends in its own time. */
-async function waitForGone(pid: number): Promise<boolean> {
-  for (let i = 0; i < 200; i++) {
-    if (processIsGone(pid)) return true;
-    await Bun.sleep(10);
-  }
-  return false;
 }
 
 describe("a process's start time on Windows", () => {
@@ -255,7 +247,7 @@ describe("ending a job's process tree", () => {
     endJobTree(child.pid, windows);
     expect(killed).toEqual([child.pid]);
     await child.ended;
-    expect(await waitForGone(child.pid)).toBe(true);
+    await until(() => processIsGone(child.pid), 2_000);
   });
 
   test("a pid that is already gone is not an error", async () => {
@@ -288,7 +280,7 @@ describe("whether a process is gone", () => {
     expect(processIsGone(child.pid)).toBe(false);
     child.stop();
     await child.ended;
-    expect(await waitForGone(child.pid)).toBe(true);
+    await until(() => processIsGone(child.pid), 2_000);
   });
 
   test("this process is there", () => {
