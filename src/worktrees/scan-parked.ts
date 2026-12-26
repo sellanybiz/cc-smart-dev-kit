@@ -16,7 +16,7 @@
  *   nothing runs from it, it is no repository and has no registration of its own, it crosses no
  *   mount, and no file in it is newer than its move. Anything else stays, with the reason.
  */
-import { existsSync, lstatSync, readdirSync, rmSync, type Stats } from "node:fs";
+import { type Dirent, existsSync, lstatSync, readdirSync, rmSync, type Stats } from "node:fs";
 import { join, relative } from "node:path";
 import {
   isInside,
@@ -142,10 +142,11 @@ export function strayParkedFolders(
   } catch {
     return [];
   }
-  const folders = new Set<string>([
-    ...worktreeFolders(repo, all),
-    ...worktreeFolders(repo, earlier),
-  ]);
+  // `join` gives each folder one spelling: git lists with `/` on Windows too, and a folder
+  // named twice would give each leftover in it twice.
+  const folders = new Set<string>(
+    [...worktreeFolders(repo, all), ...worktreeFolders(repo, earlier)].map((one) => join(one)),
+  );
   const found: StrayFolder[] = [];
   for (const folder of folders) {
     let names: string[];
@@ -207,20 +208,20 @@ function walkLeftover(root: string, limitMs: number): Walk {
   const folders = [root];
   let seen = 0;
   for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
-    let names: string[];
+    let entries: Dirent[];
     try {
-      names = readdirSync(folder);
+      entries = readdirSync(folder, { withFileTypes: true });
     } catch {
       walk.unreadable = true;
       continue;
     }
-    for (const name of names) {
+    for (const entry of entries) {
       seen += 1;
       if (seen > MAX_ENTRIES) {
         walk.tooMany = true;
         return walk;
       }
-      const path = join(folder, name);
+      const path = join(folder, entry.name);
       let stat: Stats;
       try {
         stat = lstatSync(path);
@@ -232,7 +233,9 @@ function walkLeftover(root: string, limitMs: number): Walk {
         walk.crossesMount = true;
         continue;
       }
-      if (stat.isDirectory()) {
+      // A volume mounted on a folder is a link to Windows, and a folder to `lstat`: the
+      // listing's own answer keeps the walk out of it.
+      if (stat.isDirectory() && !entry.isSymbolicLink()) {
         folders.push(path);
       } else if (stat.mtimeMs > limitMs) {
         walk.newer.count += 1;

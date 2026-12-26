@@ -7,6 +7,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathForm } from "../path-compare";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
 import { programsInside, type RunningProgram, runningPrograms } from "./machine-facts";
 import { scanWorktrees } from "./scan";
@@ -31,7 +32,7 @@ function repo(): { main: string; worktree: string } {
   git(main, "remote", "add", "origin", origin);
   git(main, "push", "-u", "origin", "main");
   git(main, "remote", "set-head", "origin", "--auto");
-  const worktree = join(root, "app-wt-fix-login");
+  const worktree = pathForm(join(root, "app-wt-fix-login"), false);
   git(main, "worktree", "add", "-b", "fix/login", worktree);
   return { main, worktree };
 }

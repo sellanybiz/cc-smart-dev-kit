@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPaths } from "../cli/paths";
 import * as gitTools from "../hooks/git";
+import { pathForm } from "../path-compare";
 import { NO_TASK_RECORDS } from "../testing/task-records";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
 import { runWorktrees } from "./command";
@@ -54,7 +55,7 @@ function withBuilder(): { main: string; worktree: string; claudeConfigDir: strin
 
 function withHolder(squash = false) {
   const fixture = withBuilder();
-  const holder = join(tempDir("holding-worktree"), "plan");
+  const holder = pathForm(join(tempDir("holding-worktree"), "plan"), false);
   git(fixture.main, "worktree", "add", "-b", "plan", holder, "main");
   git(holder, "merge", squash ? "--squash" : "--no-ff", "fix/login", "-m", "merge work");
   if (squash) git(holder, "commit", "-m", "squashed work");
@@ -112,7 +113,7 @@ describe("the held rule counts only for a finished builder", () => {
   // The lead's plan worktree, one commit that is not on main, and a builder cut from its head.
   function planWithBuilder(planFolder: string) {
     const { main, worktree: plan } = withWork(planFolder);
-    const builder = join(tempDir("builder-root"), "agent-x");
+    const builder = pathForm(join(tempDir("builder-root"), "agent-x"), false);
     git(main, "worktree", "add", "-b", "builder", builder, "fix/login");
     const claudeConfigDir = tempDir("against-config");
     markFinished(claudeConfigDir, builder);
@@ -173,7 +174,7 @@ describe("the held rule counts only for a finished builder", () => {
 
   test("a locked builder whose session ended, finished, with its work in a plan branch, goes", () => {
     const { main, worktree } = withWork("app-wt-fix-login");
-    const holder = join(tempDir("holding-worktree"), "plan");
+    const holder = pathForm(join(tempDir("holding-worktree"), "plan"), false);
     git(main, "worktree", "add", "-b", "plan", holder, "main");
     git(holder, "merge", "--no-ff", "fix/login", "-m", "merge work");
     git(
@@ -195,7 +196,7 @@ describe("the held rule counts only for a finished builder", () => {
 
   test("a session lock that is stale does not count the held rule", () => {
     const { main, worktree } = withWork("app-wt-fix-login");
-    const holder = join(tempDir("holding-worktree"), "plan");
+    const holder = pathForm(join(tempDir("holding-worktree"), "plan"), false);
     git(main, "worktree", "add", "-b", "plan", holder, "main");
     git(holder, "merge", "--no-ff", "fix/login", "-m", "merge work");
     git(
@@ -244,7 +245,7 @@ test("--clean finishes new strays in the same run and retains the before-list", 
     CLAUDE_CONFIG_DIR: tempDir("clean-config"),
   });
   // A folder an earlier removal left beside the worktree, outside `.claude/worktrees`.
-  const before = `${worktree}-removing-1761300000000`;
+  const before = join(`${worktree}-removing-1761300000000`);
   mkdirSync(before);
   // The folder THIS clean parks: `removeWorktree` names it, and the fake remove recreates it.
   const parked: string[] = [];
@@ -288,7 +289,8 @@ test("--clean finishes new strays in the same run and retains the before-list", 
     expect(out.join("\n")).toContain("simulated interrupted deletion");
     expect(parked).toHaveLength(1);
     expect(parked[0]).toStartWith(`${worktree}-removing-`);
-    expect(out.join("\n")).toContain(`removed ${parked[0]} (left by a removal`);
+    // A leftover is named in the host's own spelling, git's move with `/`.
+    expect(out.join("\n")).toContain(`removed ${join(parked[0] ?? "")} (left by a removal`);
     expect(out.join("\n")).toContain(`removed ${before} (left by a removal`);
     expect(existsSync(parked[0] ?? "")).toBe(false);
     expect(existsSync(before)).toBe(false);
@@ -313,7 +315,7 @@ function withWork(folder = "app-wt-fix-login"): { main: string; worktree: string
   git(main, "commit", "-m", "first");
   git(main, "remote", "add", "origin", origin);
   git(main, "push", "-u", "origin", "main");
-  const worktree = join(root, folder);
+  const worktree = pathForm(join(root, folder), false);
   git(main, "worktree", "add", "-b", "fix/login", worktree);
   writeFileSync(join(worktree, "work.ts"), "export const x = 1;\n");
   git(worktree, "add", ".");
@@ -672,7 +674,7 @@ describe("the outcome of a branch deletion, as data", () => {
     // Merged, so the branch may go — but a second worktree still stands on it.
     git(main, "merge", "--ff-only", "fix/login");
     git(main, "push", "origin", "main");
-    const second = join(tempDir("second-checkout"), "again");
+    const second = pathForm(join(tempDir("second-checkout"), "again"), false);
     git(main, "worktree", "add", "--force", second, "fix/login");
     const options = scanOptions();
     const found = scanWorktrees(main, options).find((one) => one.listed.path === worktree);
@@ -686,7 +688,7 @@ describe("the outcome of a branch deletion, as data", () => {
 
 test("a worktree on the same branch is not its holder", () => {
   const { main, worktree } = withWork();
-  const second = join(tempDir("second-checkout"), "again");
+  const second = pathForm(join(tempDir("second-checkout"), "again"), false);
   git(main, "worktree", "add", "--force", second, "fix/login");
   const found = scanWorktrees(main, scanOptions()).find((one) => one.listed.path === worktree);
   expect(found?.state).toEqual({ finished: false, held: false, why: "1 commit not on main" });
