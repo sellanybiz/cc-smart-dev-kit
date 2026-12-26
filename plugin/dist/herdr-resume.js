@@ -893,7 +893,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "30efc882109eecdd57b51bb22354de7741b84e3f7b3974f6e031b7d261b03225";
+var PARSER_FINGERPRINT = "efd75613c77fbe7ebf2d6d056d9bb9cafb0a201e49592dc9388920c5dce57242";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -1083,6 +1083,9 @@ async function answer(spec, input, context, observed) {
     if (named === null || !spec.events.includes(named))
       return SILENT;
     event = named;
+    const early = await spec.beforeProject?.(input, event, context);
+    if (early)
+      return early;
     const cwd = stringField(input.cwd);
     const outside = spec.outsideGit ?? (() => SILENT);
     if (cwd === null)
@@ -1309,7 +1312,7 @@ function modelToken(value) {
   return typeof value === "string" && MODEL_TOKEN.test(value) ? value : null;
 }
 function resumeArgv(platform, sessionId, child, command, restart) {
-  const noted = !command.background && restart === undefined;
+  const noted = !command.idle && !command.background && restart === undefined;
   const mode = restorableMode(command.mode);
   const kit = child === null ? null : childClaudeFlags(child);
   const model = command.model === null ? [] : ["--model", command.model];
@@ -1333,19 +1336,21 @@ function recordWorking(record) {
   return record.agents.length > 0 || record.tasks > 0;
 }
 function resumeCommandOf(state) {
+  const idle = state.continued === true;
   return {
-    background: recordWorking(state),
+    ...idle ? { idle } : {},
+    background: !idle && recordWorking(state),
     mode: state.mode ?? state.child?.mode ?? null,
     model: state.child !== null || state.finished ? null : state.model
   };
 }
 function reportedCommand(command) {
-  const kind = command.background ? "background" : "plain";
+  const kind = command.idle ? "idle" : command.background ? "background" : "plain";
   const mode = restorableMode(command.mode);
   const named = mode === null ? kind : `${kind}:${mode}`;
   return command.model === null ? named : `${named}+model`;
 }
-var REPORTED_COMMAND = new RegExp(`^(plain|background)(:(${RESTORABLE_MODES.join("|")}))?(\\+model)?$`);
+var REPORTED_COMMAND = new RegExp(`^(plain|background|idle)(:(${RESTORABLE_MODES.join("|")}))?(\\+model)?$`);
 function isReportedCommand(value) {
   return typeof value === "string" && REPORTED_COMMAND.test(value);
 }
@@ -1385,8 +1390,9 @@ function resumeRecordOf(text) {
   const mode = fields.mode ?? null;
   const model = fields.model ?? null;
   const finished = fields.finished ?? true;
+  const { turn = false, continued = false } = fields;
   const launch = child === null ? null : childLaunchOf(child);
-  if (sessionId === null || cwd === null || typeof at !== "number" || typeof pid !== "number" || socket === null || address === null || name !== null && typeof name !== "string" || !isTextMap(labels) || child !== null && launch === null || !Array.isArray(agents) || !agents.every((one) => typeof one === "string") || typeof tasks !== "number" || mode !== null && typeof mode !== "string" || model !== null && typeof model !== "string" || typeof finished !== "boolean")
+  if (sessionId === null || cwd === null || typeof at !== "number" || typeof pid !== "number" || socket === null || address === null || name !== null && typeof name !== "string" || !isTextMap(labels) || child !== null && launch === null || !Array.isArray(agents) || !agents.every((one) => typeof one === "string") || typeof tasks !== "number" || mode !== null && typeof mode !== "string" || model !== null && typeof model !== "string" || typeof finished !== "boolean" || typeof turn !== "boolean" || typeof continued !== "boolean")
     return null;
   return {
     sessionId,
@@ -1403,6 +1409,8 @@ function resumeRecordOf(text) {
     mode,
     model: modelToken(model),
     finished,
+    ...turn ? { turn } : {},
+    ...continued ? { continued } : {},
     reported
   };
 }
@@ -1611,9 +1619,10 @@ function openRecordOf(text) {
     return null;
   const fields = parsed;
   const { sessionId, pid, procStart, at, cwd, mainCheckout, name, mode, model } = fields;
-  const { finished, turn, agents, tasks, baseUrl, configDir } = fields;
+  const { finished, turn, agents, tasks, baseUrl } = fields;
+  const used = fields.used ?? (finished === true || turn === true);
   const end = fields.end === null ? null : openEndOf(fields.end);
-  if (typeof sessionId !== "string" || !isSessionId(sessionId) || typeof pid !== "number" || !isText(procStart) || typeof at !== "number" || typeof cwd !== "string" || !isText(mainCheckout) || typeof name !== "string" || !isText(mode) || !isText(model) || typeof finished !== "boolean" || typeof turn !== "boolean" || !Array.isArray(agents) || !agents.every((one) => typeof one === "string") || typeof tasks !== "number" || !isText(baseUrl) || typeof configDir !== "string" || fields.end !== null && end === null)
+  if (typeof sessionId !== "string" || !isSessionId(sessionId) || typeof pid !== "number" || !isText(procStart) || typeof at !== "number" || typeof cwd !== "string" || !isText(mainCheckout) || typeof name !== "string" || !isText(mode) || !isText(model) || typeof finished !== "boolean" || typeof turn !== "boolean" || typeof used !== "boolean" || !Array.isArray(agents) || !agents.every((one) => typeof one === "string") || typeof tasks !== "number" || !isText(baseUrl) || fields.end !== null && end === null)
     return null;
   return {
     sessionId,
@@ -1627,10 +1636,10 @@ function openRecordOf(text) {
     model,
     finished,
     turn,
+    used,
     agents,
     tasks,
     baseUrl,
-    configDir,
     end
   };
 }
@@ -1731,7 +1740,8 @@ function sweepChanges(records, facts) {
       const seen = { at: facts.now, reason: "gone", shutdown: null };
       return [{ sessionId, next: { ...record, end: seen } }];
     }
-    if (end.reason !== "gone" || end.shutdown !== null || facts.now - end.at < GONE_CONFIRM_MS)
+    const unanswered = facts.platform === "win32" || end.reason === "gone";
+    if (!unanswered || end.shutdown !== null || facts.now - end.at < GONE_CONFIRM_MS)
       return [];
     return [{ sessionId, next: { ...record, end: { ...end, shutdown: false } } }];
   });
@@ -1983,6 +1993,34 @@ function finishedAfter(event, input, before) {
     return before ?? true;
   return false;
 }
+function turnAfter(event, input, before) {
+  if (stringField(input.agent_id) === null) {
+    if (event === "UserPromptSubmit")
+      return true;
+    if (event === "Stop")
+      return false;
+  }
+  if (event === "SessionStart" && stringField(input.source) !== "compact")
+    return false;
+  return before;
+}
+function continuedAfter(event, input, known) {
+  if (event === "Stop" && stringField(input.agent_id) === null)
+    return false;
+  const source = event === "SessionStart" ? stringField(input.source) : null;
+  if (source === null || source === "compact")
+    return known?.continued ?? false;
+  if (source !== "resume" || known === null)
+    return false;
+  return known.continued === true || known.turn === true || recordWorking(known);
+}
+function eventFolders(input, session, sessionId) {
+  return [
+    session.sessionId === sessionId ? session.cwd : null,
+    stringField(input.new_cwd),
+    stringField(input.cwd)
+  ].filter((folder) => !!folder);
+}
 function stateAfter(event, input, prior, sameSession) {
   const known = sameSession ? prior : null;
   return {
@@ -2024,11 +2062,9 @@ async function recordAndReport(input, event, context, terminal, facts) {
   if (sessionId === null)
     return "the hook input names no session";
   const named = [
-    child?.worktree,
-    session.sessionId === sessionId ? session.cwd : null,
-    stringField(input.new_cwd),
-    stringField(input.cwd)
-  ].filter((folder) => !!folder);
+    ...child?.worktree ? [child.worktree] : [],
+    ...eventFolders(input, session, sessionId)
+  ];
   const [first] = named;
   if (first === undefined)
     return noFolderToReport("none named");
@@ -2039,10 +2075,14 @@ async function recordAndReport(input, event, context, terminal, facts) {
     const state = stateAfter(event, input, sameTerminal ? before : null, sameSession);
     const { agents, tasks, model, finished } = state;
     const mode = state.mode ?? child?.mode ?? null;
-    const command = resumeCommandOf({ agents, tasks, mode, model, finished, child });
+    const known = sameSession ? before : null;
+    const windows = facts.platform === "win32";
+    const turn = windows && turnAfter(event, input, known?.turn ?? false);
+    const continued = windows && continuedAfter(event, input, known);
+    const command = resumeCommandOf({ agents, tasks, mode, model, finished, child, continued });
     const wanted = reportedCommand(command);
     const report = cwd !== undefined && (event === "SessionStart" || !sameSession || before.reported !== wanted || before.cwd !== cwd);
-    if (!report && event !== "SessionStart" && sameSession && agents.length === before.agents.length && tasks === before.tasks && mode === before.mode && model === before.model && finished === before.finished)
+    if (!report && event !== "SessionStart" && sameSession && agents.length === before.agents.length && tasks === before.tasks && mode === before.mode && model === before.model && finished === before.finished && turn === (before.turn ?? false) && continued === (before.continued ?? false))
       return { record: null };
     const record = {
       sessionId,
@@ -2059,6 +2099,8 @@ async function recordAndReport(input, event, context, terminal, facts) {
       mode,
       model,
       finished,
+      ...turn ? { turn } : {},
+      ...continued ? { continued } : {},
       reported: report || !sameSession ? null : before.reported
     };
     if (!report || cwd === undefined)
@@ -2098,17 +2140,6 @@ async function recordAndReport(input, event, context, terminal, facts) {
     return `the resume record cannot be written (${messageOf(error)}): no report is sent`;
   }
 }
-function turnAfter(event, input, before) {
-  if (stringField(input.agent_id) === null) {
-    if (event === "UserPromptSubmit")
-      return true;
-    if (event === "Stop")
-      return false;
-  }
-  if (event === "SessionStart" && stringField(input.source) !== "compact")
-    return false;
-  return before;
-}
 async function keepOpenRecord(input, event, context, facts, plain, waitMs) {
   const { env, paths } = context;
   const { sessionId, pid, session, checkout } = plain;
@@ -2121,11 +2152,7 @@ async function keepOpenRecord(input, event, context, facts, plain, waitMs) {
     const before = records.find((one) => one.sessionId === sessionId) ?? null;
     const replaced = records.filter((one) => one.sessionId !== sessionId && sameProcess(one, pid, procStart, since));
     const prior = before ?? replaced.sort((a, b) => b.at - a.at)[0] ?? null;
-    const named = [
-      session.sessionId === sessionId ? session.cwd : null,
-      stringField(input.new_cwd),
-      stringField(input.cwd)
-    ].filter((folder) => !!folder);
+    const named = eventFolders(input, session, sessionId);
     const cwd = named.find((folder) => existsSync7(folder)) ?? before?.cwd ?? named[0];
     if (cwd === undefined)
       return;
@@ -2139,8 +2166,8 @@ async function keepOpenRecord(input, event, context, facts, plain, waitMs) {
       name: session.sessionId === sessionId ? session.name : before?.name ?? sessionId.slice(0, 8),
       ...stateAfter(event, input, prior, before !== null),
       turn: turnAfter(event, input, before?.turn ?? false),
+      used: (before?.used ?? false) || event === "UserPromptSubmit" || event === "SessionStart" && stringField(input.source) === "resume",
       baseUrl: keptBaseUrl(env.ANTHROPIC_BASE_URL),
-      configDir: paths.claudeConfigDir,
       end: event === "SessionStart" || before?.pid !== pid ? null : before.end
     });
     for (const one of replaced)
@@ -2265,6 +2292,7 @@ function herdrResumeSpec(facts) {
       "CwdChanged",
       "SessionEnd"
     ],
+    beforeProject: (input, event, context) => event === "SessionEnd" ? resumeReport(input, event, context, facts) : null,
     onConfigProblem: (_message, input, event, checkout, context) => resumeReport(input, event, context, facts, checkout),
     outsideGit: (input, event, _why, context) => resumeReport(input, event, context, facts),
     run: ({ input, event, project, ...context }) => resumeReport(input, event, context, facts, project)

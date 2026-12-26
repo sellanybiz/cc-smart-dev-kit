@@ -570,7 +570,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "30efc882109eecdd57b51bb22354de7741b84e3f7b3974f6e031b7d261b03225";
+var PARSER_FINGERPRINT = "efd75613c77fbe7ebf2d6d056d9bb9cafb0a201e49592dc9388920c5dce57242";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -778,6 +778,9 @@ async function answer(spec, input, context, observed) {
     if (named === null || !spec.events.includes(named))
       return SILENT;
     event = named;
+    const early = await spec.beforeProject?.(input, event, context);
+    if (early)
+      return early;
     const cwd = stringField(input.cwd);
     const outside = spec.outsideGit ?? (() => SILENT);
     if (cwd === null)

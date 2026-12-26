@@ -43,6 +43,14 @@ child sessions through Herdr. Linux and macOS get the better `sessions --open`.
   about sign-in. Then restart Claude Code, in Herdr terminals too, so each session gets its record. On a
   machine that uses the gateway, `cc-smart-dev-kit gateway setup`: the router's code changed (how it
   saves its files), so it asks before it restarts the router. Elsewhere, nothing.
+## 7.3.1
+
+- **No more empty windows during heavy jobs on Windows.** While a heavy command ran through the kit's
+  queue, empty console windows could open and close by themselves and take your keyboard focus. The kit
+  started the job without a console, so Windows opened a new window for each console program the job
+  started. The job now shares the console of `job run`, so Ctrl+C reaches the job directly too. Linux
+  and macOS are unchanged.
+- **What to run:** on Windows, `cc-smart-dev-kit update`, then restart Claude Code. Elsewhere, nothing.
 
 ## 7.3.0
 
