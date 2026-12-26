@@ -12,12 +12,14 @@
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { windowsTaskFacts } from "../src/machine/windows-task";
+import { isRunning } from "../src/hooks/sessions";
+import { switchedOff, windowsTaskFacts } from "../src/machine/windows-task";
 import { lookAtOmniroute, OMNIROUTE_TASK_NAME } from "../src/omniroute/service-windows";
 import {
   check,
   kit,
   NEXT_MINUTE_MS,
+  paths,
   powershell,
   run,
   visibleWindows,
@@ -68,19 +70,10 @@ console.log("stand-in installed " + version);
   writeFileSync(join(prefix, "npm.cmd"), '@node "%~dp0stand-in-npm.mjs" %*\r\n');
 }
 
-const look = () => lookAtOmniroute(run, folder, PORT);
+const look = () => lookAtOmniroute(run, folder, PORT, paths.stateDir);
 const own = () => look().own.map((one) => one.pid);
 const installed = () => String(JSON.parse(readFileSync(manifest, "utf8")).version);
 const task = () => windowsTaskFacts(run, OMNIROUTE_TASK_NAME);
-
-function isRunning(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 async function answers(): Promise<boolean> {
   try {
@@ -141,18 +134,25 @@ const newest = installed();
 check("the update installed a newer version", newest !== OLD_VERSION, newest);
 const updated = await pair("the new version answers", 30_000);
 check("the old processes are gone", !replaced.some(isRunning), replaced);
-check("the task is on again", task().state !== "Disabled", task());
+check("the task is on again", task().registered && !switchedOff(task()), task());
 check("another Node program was left alone", bystander.exitCode === null, bystander.exitCode);
 bystander.kill();
 
 powershell(`Disable-ScheduledTask -TaskName '${OMNIROUTE_TASK_NAME}' | Out-Null`);
+const off = task();
+console.log(`after a disable Windows reports: state ${off.state}, enabled ${off.enabled}`);
+check(
+  "a disable ends nothing, and the kit reads the running task as switched off",
+  own().length === 2 && switchedOff(off),
+  off,
+);
 end(updated);
 await Bun.sleep(NEXT_MINUTE_MS);
 check("a task the person switched off starts nothing", own().length === 0, own());
 check("status says so", kit(["omniroute", "status"]).includes("switched off"), "");
 kit(["omniroute", "rollback", "--yes"]);
 check("a rollback installs the version before", installed() === OLD_VERSION, installed());
-check("and starts nothing", own().length === 0 && task().state === "Disabled", task());
+check("and starts nothing", own().length === 0 && switchedOff(task()), task());
 kit(["gateway", "setup", "--yes"]);
 end(await pair("setup switches it on again", 30_000));
 

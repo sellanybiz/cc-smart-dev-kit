@@ -14,6 +14,7 @@ import { TASK_NAME, taskAction, taskFacts } from "../src/gateway/service-windows
 import {
   headlessProgram,
   type ProgramProcess,
+  switchedOff,
   type TaskProgram,
   taskProgramProcesses,
 } from "../src/machine/windows-task";
@@ -89,10 +90,17 @@ await waitFor("a changed router is replaced and answers", routerAnswers, 15_000)
 check("the old router is gone", only() !== old, old);
 
 powershell(`Disable-ScheduledTask -TaskName '${TASK_NAME}' | Out-Null`);
+const off = taskFacts(run);
+console.log(`after a disable Windows reports: state ${off.state}, enabled ${off.enabled}`);
+check(
+  "a disable ends nothing, and the kit reads the running task as switched off",
+  routers().length === 1 && switchedOff(off),
+  off,
+);
 endRouters();
 await Bun.sleep(NEXT_MINUTE_MS);
 check("a task the person switched off starts nothing", routers().length === 0, routers());
-check("it stays switched off", taskFacts(run).state === "Disabled", taskFacts(run));
+check("it stays switched off", switchedOff(taskFacts(run)), taskFacts(run));
 
 const holder = Bun.serve({
   fetch: () => new Response("another program"),

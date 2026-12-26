@@ -17,9 +17,11 @@ import {
   actionMatches,
   checkTaskPath,
   currentAccount,
+  headlessAction,
   registerWindowsTask,
   removeWindowsTask,
   renderTaskXml,
+  switchedOff,
   systemRootOf,
   type TaskAction,
   type TaskFacts,
@@ -62,14 +64,16 @@ export function signinTaskAction(input: {
   const system = win32.join(input.systemRoot, "System32");
   const cmd = win32.join(system, "cmd.exe");
   const launcher = win32.join(input.binDir, LAUNCHER_CMD_NAME);
-  checkTaskPath(cmd);
   checkTaskPath(launcher);
-  return {
-    execute: win32.join(system, "conhost.exe"),
-    // `call`, so cmd does not strip the quotes around the launcher's path.
-    arguments: `--headless "${cmd}" /d /c call "${launcher}" signin run`,
-    workingDirectory: input.home,
-  };
+  return headlessAction(
+    {
+      execute: cmd,
+      // `call`, so cmd does not strip the quotes around the launcher's path.
+      arguments: `/d /c call "${launcher}" signin run`,
+      workingDirectory: input.home,
+    },
+    input.systemRoot,
+  );
 }
 
 /** The task's definition for this account. */
@@ -151,7 +155,7 @@ export function taskProblem(
       ? { text: "its task is gone, though it was on", fix: on }
       : null;
   }
-  if (facts.state === "Disabled") return { text: "its task is disabled", fix: on };
+  if (switchedOff(facts)) return { text: "its task is disabled", fix: on };
   const wanted = signinTaskAction({
     binDir: paths.binDir,
     home: paths.home,

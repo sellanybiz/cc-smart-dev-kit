@@ -69,11 +69,23 @@ kit is made, and why it needs no window: `docs/windows-gateway.md` § The task.
 - **Only the kit's own copy is ever ended.** Its command line carries a Node option nobody types by
   hand (`--title=…`). An OmniRoute started another way, or another program on its port, is named and
   left alone: `gateway setup` then makes no task, and `update` and `rollback` refuse, since Windows
-  cannot replace files in use.
-- **An update stops it first**: switch the task off (so no minute starts it), stop it, wait for the
-  port, install, switch it on, start, check. The task comes back on after a failed install too.
-- **A task the person switched off stays off.** An update then installs and starts nothing; only
-  `gateway setup` switches it on.
+  cannot replace files in use. For setup, `status` and `doctor`, "started another way" is a program
+  that serves (its command line runs `serve`, or it holds the port); `update` and `rollback` count
+  every program that uses the install's files, and show what each one runs.
+- **The task runs the real `node.exe`.** A `node` on PATH that is a shim is asked for its
+  `process.execPath`, so the task and the proof of its processes name one program.
+- **An update stops it first**: switch the task off (so no minute starts it), stop it, end its
+  processes, wait for the port, install, switch it on, start, check. The task comes back on after a
+  failed install too. When a process is left running or the port stays held, nothing is installed.
+- **An update that did not finish is said and finished.** Before the kit switches the task off, it
+  writes a note, `omniroute-task-off`, in its state folder, and removes it once the task is on and
+  started. While the note is there, the task is the kit's to switch on: `update`, `rollback` and
+  `gateway setup` do it, `status` and `doctor` fail with that fix, and `restore` removes the note.
+- **A task the person switched off stays off** (`Settings.Enabled`, `docs/windows-gateway.md`
+  § The task). An update then installs, starts nothing, and says "installed; it was not started";
+  only `gateway setup` switches it on. Linux with no unit says the same.
+- **`restore` names what it ends.** When the task runs OmniRoute, the question says so, and after
+  it, that OmniRoute was ended and how to start it (`omniroute serve`).
 
 
 

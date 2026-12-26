@@ -37,6 +37,7 @@ import { backendFetch } from "../gateway/hosts";
 import { maskedLine } from "../gateway/plain-text";
 import { type Runner, routerServiceKind } from "../gateway/service";
 import { shownBackendUrl } from "../gateway/settings";
+import { cmdArgument } from "../hooks/detached";
 import { withLock } from "../setup/lock";
 import { atomicWrite } from "../setup/write";
 import {
@@ -58,6 +59,7 @@ import {
   releaseIsNewer,
 } from "./registry";
 import {
+  finishUnfinishedUpdate,
   lookAtOmniroute,
   OMNIROUTE_TASK_LABEL,
   restartAround,
@@ -263,9 +265,12 @@ async function commandStatus(ctx: OmnirouteContext): Promise<number> {
     return 1;
   }
   ctx.say(installLine(facts.install, ctx.paths.home));
+  /** 1 when an earlier update did not finish: the one failure `status` finds itself. */
+  let code = 0;
   if (serviceKind(ctx) === "task") {
     const port = backendPort(facts.backend);
-    const look = lookAtOmniroute(ctx.runner, facts.install.folder, port);
+    const look = lookAtOmniroute(ctx.runner, facts.install.folder, port, ctx.paths.stateDir);
+    if (look.unfinished) code = 1;
     for (const line of taskStatusLines(look, facts.install.folder, port)) ctx.say(line);
   } else if (facts.unit === null) {
     ctx.say(
@@ -298,7 +303,7 @@ async function commandStatus(ctx: OmnirouteContext): Promise<number> {
       `  the last update here replaced ${previous.version} (${previous.at.slice(0, 19)}Z): ${COMMAND} omniroute rollback`,
     );
   }
-  return 0;
+  return code;
 }
 
 /** The command that installs one version, through the manager that owns the install. */
@@ -339,9 +344,22 @@ function step(ctx: OmnirouteContext, line: string): void {
   ctx.say(line);
 }
 
+/** How an install that no restart followed is said, after "is". */
+const NOT_STARTED = "installed; it was not started";
+
+/** What one install did. */
+interface Installed {
+  /** The failure in words, or null. */
+  failure: null | string;
+  /** The package manager ran. */
+  tried: boolean;
+  /** What runs OmniRoute was started again. */
+  started: boolean;
+}
+
 /**
- * Installs one version, restarts what runs it, and checks the model path. Returns the failure in
- * words, or null. Writes nothing but the package and the state file.
+ * Installs one version, restarts what runs it, and checks the model path. Writes nothing but the
+ * package and the state file.
  */
 async function installAndCheck(
   ctx: OmnirouteContext,
@@ -350,9 +368,11 @@ async function installAndCheck(
   unit: null | UserUnit,
   backend: OmnirouteFacts["backend"],
   model: null | string,
-): Promise<null | string> {
+): Promise<Installed> {
   const argv = installArgv(install, version);
+  let tried = false;
   const installIt = (): null | string => {
+    tried = true;
     step(ctx, `$ ${argv.join(" ")}`);
     step(ctx, "  installing can take some minutes: nothing more is shown until it ends");
     const result = ctx.runner(argv, INSTALL_TIMEOUT_MS);
@@ -367,27 +387,36 @@ async function installAndCheck(
   if (serviceKind(ctx) === "task") {
     try {
       const { failure, started } = await restartAround(ctx, backendPort(backend), installIt);
-      if (failure !== null || !started) return failure;
+      if (failure !== null || !started) return { failure, started, tried };
     } catch (error) {
       // Windows refused a step: said as this install's failure, so the old version goes back.
-      return messageOf(error);
+      const failure = messageOf(error);
+      return {
+        failure: tried ? failure : `${failure}: nothing was installed`,
+        started: false,
+        tried,
+      };
     }
-    return checkModelPath(ctx, backend, model);
+    return { failure: await checkModelPath(ctx, backend, model), started: true, tried };
   }
 
   const failure = installIt();
-  if (failure !== null) return failure;
+  if (failure !== null) return { failure, started: false, tried };
   if (unit === null) {
     step(ctx, "  no user unit to restart: start it the way this machine runs it");
-    return null;
+    return { failure: null, started: false, tried };
   }
   step(ctx, `$ systemctl --user restart ${unit.name}`);
   const restart = ctx.runner(["systemctl", "--user", "restart", unit.name]);
   if (restart.exitCode !== 0) {
     const why = lastLine(restart.output);
-    return `systemctl --user restart ${unit.name} failed (exit ${restart.exitCode})${why === "" ? "" : `: ${why}`}`;
+    return {
+      failure: `systemctl --user restart ${unit.name} failed (exit ${restart.exitCode})${why === "" ? "" : `: ${why}`}`,
+      started: false,
+      tried,
+    };
   }
-  return checkModelPath(ctx, backend, model);
+  return { failure: await checkModelPath(ctx, backend, model), started: true, tried };
 }
 
 /** Waits for the restarted OmniRoute, then sends one tiny chat; the failure in words, or null. */
@@ -477,6 +506,26 @@ function askToRestart(ctx: OmnirouteContext, yes: boolean, question: string): bo
   return ctx.confirm(question);
 }
 
+/**
+ * A command line for Command Prompt, which splits an unquoted word at a space, `&`, `|` and the
+ * like. A word it cannot quote at all is left as it is, and said.
+ */
+export function commandPromptLine(argv: readonly string[]): string {
+  let odd: null | string = null;
+  const words = argv.map((word) => {
+    if (/^[\w.@\\/:-]+$/.test(word)) return word;
+    const quoted = cmdArgument(word);
+    if (quoted.ok) return quoted.text;
+    odd ??= /["%]/.exec(word)?.[0] ?? "a line break";
+    return word;
+  });
+  const note =
+    odd === null
+      ? ""
+      : `   (Command Prompt reads ${odd} in this path its own way: type it with care)`;
+  return `${words.join(" ")}${note}`;
+}
+
 /** Says why this user cannot replace the package, with the command for the person to run. */
 function sayNotWritable(ctx: OmnirouteContext, install: GlobalInstall, version: string): void {
   ctx.say(
@@ -487,8 +536,7 @@ function sayNotWritable(ctx: OmnirouteContext, install: GlobalInstall, version: 
     ctx.say(`  sudo ${argv.join(" ")}`);
     return;
   }
-  const words = argv.map((word) => (word.includes(" ") ? `"${word}"` : word));
-  ctx.say(`  ${words.join(" ")}   (in a Command Prompt opened as administrator)`);
+  ctx.say(`  ${commandPromptLine(argv)}   (in a Command Prompt opened as administrator)`);
 }
 
 /**
@@ -502,7 +550,7 @@ function restartPlan(
 ): { refusal: string } | { restarts: null | string } {
   if (serviceKind(ctx) !== "task") return { restarts: facts.unit?.name ?? null };
   const port = backendPort(facts.backend);
-  const look = lookAtOmniroute(ctx.runner, install.folder, port);
+  const look = lookAtOmniroute(ctx.runner, install.folder, port, ctx.paths.stateDir);
   const refusal = updateRefusal(look, install.folder, port);
   if (refusal !== null) return { refusal };
   return { restarts: taskRestarts(look) ? OMNIROUTE_TASK_LABEL : null };
@@ -557,6 +605,8 @@ async function commandUpdate(ctx: OmnirouteContext, rest: string[]): Promise<num
       return 1;
     }
     if (!releaseIsNewer(install.version, facts.newest.version)) {
+      // An earlier update left the task off: nothing to install, and it is switched on.
+      if (serviceKind(ctx) === "task") finishUnfinishedUpdate(ctx);
       ctx.say(
         `${NAME} ${install.version} is the newest release at least ${MIN_RELEASE_AGE_MS / 86_400_000} days old.`,
       );
@@ -594,7 +644,7 @@ async function commandUpdate(ctx: OmnirouteContext, rest: string[]): Promise<num
         previous: { at: new Date(ctx.now()).toISOString(), version: install.version },
         version: 1,
       });
-      const failure = await installAndCheck(
+      const done = await installAndCheck(
         ctx,
         install,
         target,
@@ -602,11 +652,12 @@ async function commandUpdate(ctx: OmnirouteContext, rest: string[]): Promise<num
         facts.backend,
         facts.model,
       );
-      if (failure === null) {
-        step(ctx, `${NAME} ${target} is running.`);
+      if (done.failure === null) {
+        step(ctx, `${NAME} ${target} is ${done.started ? "running" : NOT_STARTED}.`);
         return 0;
       }
-      step(ctx, `✗ ${failure}`);
+      step(ctx, `✗ ${done.failure}`);
+      if (!done.tried) return 1;
       step(ctx, `Putting ${install.version} back.`);
       const back = await installAndCheck(
         ctx,
@@ -618,9 +669,9 @@ async function commandUpdate(ctx: OmnirouteContext, rest: string[]): Promise<num
       );
       step(
         ctx,
-        back === null
-          ? `${NAME} ${install.version} is running again.`
-          : `✗ putting ${install.version} back failed too: ${back}. Look at: ${serviceKind(ctx) === "task" ? `${COMMAND} omniroute status` : `systemctl --user status ${facts.unit?.name ?? PACKAGE}`}`,
+        back.failure === null
+          ? `${NAME} ${install.version} is ${back.started ? "running again" : NOT_STARTED}.`
+          : `✗ putting ${install.version} back failed too: ${back.failure}. Look at: ${serviceKind(ctx) === "task" ? `${COMMAND} omniroute status` : `systemctl --user status ${facts.unit?.name ?? PACKAGE}`}`,
       );
       return 1;
     },
@@ -681,7 +732,7 @@ async function commandRollback(ctx: OmnirouteContext, rest: string[]): Promise<n
   return await withLock(
     ctx.paths.stateDir,
     async () => {
-      const failure = await installAndCheck(
+      const { failure, started } = await installAndCheck(
         ctx,
         install,
         previous.version,
@@ -699,7 +750,7 @@ async function commandRollback(ctx: OmnirouteContext, rest: string[]): Promise<n
       }
       step(
         ctx,
-        `${NAME} ${previous.version} is running. The record of it is kept, so this is now a no-op.`,
+        `${NAME} ${previous.version} is ${started ? "running" : NOT_STARTED}. The record of it is kept, so this is now a no-op.`,
       );
       return 0;
     },

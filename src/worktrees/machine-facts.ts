@@ -38,6 +38,7 @@ import { platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { IGNORE_CASE, isInside, realPath } from "../hooks/git";
 import { procPids } from "../machine/proc";
+import { processListCommand } from "../machine/windows-process";
 import { isInsideOnDisk } from "../path-compare";
 import { programName as shellName } from "../shell/program-name";
 
@@ -468,25 +469,20 @@ export function dockerMounts(call: DockerCall = docker): "unknown" | ContainerMo
  */
 const LIST_PROGRAMS = listScript("ExecutablePath");
 
-/**
- * The same lines with each program's whole command line in place of its file. Similar to
- * `src/browser/legacy.ts:WINDOWS_LIST`; not shared yet: that one prints no parent pid
- * (code-structure § 5).
- */
+/** The same lines with each program's whole command line in place of its file. */
 const LIST_COMMAND_LINES = listScript("CommandLine");
 
-function listScript(property: "CommandLine" | "ExecutablePath"): string {
-  return (
-    "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " +
-    `Get-CimInstance Win32_Process | Where-Object ${property} | ` +
-    `ForEach-Object { "$($_.ProcessId)\`t$($_.ParentProcessId)\`t$($_.${property})" }`
+function listScript(property: "CommandLine" | "ExecutablePath"): string[] {
+  return processListCommand(
+    `| Where-Object ${property}`,
+    `$($_.ProcessId)\`t$($_.ParentProcessId)\`t$($_.${property})`,
   );
 }
 
 /** One PowerShell listing, parsed; "unknown" when it cannot be read. */
-function listedByPowerShell(script: string): "unknown" | RunningProgram[] {
+function listedByPowerShell(command: string[]): "unknown" | RunningProgram[] {
   try {
-    const run = Bun.spawnSync(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], {
+    const run = Bun.spawnSync(command, {
       stderr: "pipe",
       stdout: "pipe",
       timeout: PROGRAMS_TIMEOUT_MS,

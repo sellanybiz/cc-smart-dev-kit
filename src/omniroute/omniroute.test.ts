@@ -5,7 +5,7 @@
  * real global install.
  */
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPaths } from "../cli/paths";
 import { probeModel } from "../gateway/backends";
@@ -631,6 +631,16 @@ describe("cc-smart-dev-kit omniroute", () => {
     );
     expect(world.said.join("\n")).toContain("OmniRoute 3.8.51 is running.");
     expect(readState(stateFile(world.paths)).previous?.version).toBe("3.8.51");
+  });
+
+  test("with no unit to restart, update and rollback never say it runs", async () => {
+    const world = machine({ behind: true });
+    rmSync(join(world.home, ".config", "systemd", "user", "omniroute.service"));
+    expect(await runOmniroute(["update", "--yes"], world.ctx)).toBe(0);
+    expect(world.said.join("\n")).toContain("OmniRoute 3.9.0 is installed; it was not started.");
+    expect(await runOmniroute(["rollback", "--yes"], world.ctx)).toBe(0);
+    expect(world.said.join("\n")).toContain("OmniRoute 3.8.51 is installed; it was not started.");
+    expect(world.said.join("\n")).not.toContain("is running");
   });
 
   test("rollback with nothing recorded says where the record comes from", async () => {

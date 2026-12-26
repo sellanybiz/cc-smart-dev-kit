@@ -28,6 +28,7 @@ function world(platform: NodeJS.Platform = "win32") {
     registered: false,
     arguments: wanted.arguments,
     state: "Ready",
+    enabled: "True",
     last: 0,
     ran: "",
   };
@@ -40,7 +41,7 @@ function world(platform: NodeJS.Platform = "win32") {
     if (script.includes("WindowsIdentity")) return { exitCode: 0, output: "PC\\asked\n" };
     if (!script.includes("'registered=false'")) return { exitCode: 0, output: "" };
     const output = task.registered
-      ? `registered=true\nstate=${task.state}\nlast=${task.last}\nran=${task.ran}\nexecute=${wanted.execute}\narguments=${task.arguments}\nworking=${wanted.workingDirectory}`
+      ? `registered=true\nstate=${task.state}\nenabled=${task.enabled}\nlast=${task.last}\nran=${task.ran}\nexecute=${wanted.execute}\narguments=${task.arguments}\nworking=${wanted.workingDirectory}`
       : "registered=false";
     return { exitCode: 0, output };
   };
@@ -102,11 +103,14 @@ describe("signin", () => {
   test("status shows no tick for a disabled task or one that failed to run", async () => {
     const w = world();
     await w.run("on");
-    w.task.state = "Disabled";
+    // Disabled while its run works: Windows still says Running.
+    w.task.state = "Running";
+    w.task.enabled = "False";
     const disabled = await w.run("status");
     expect(disabled.text).toContain("! Signin is on, but its task is disabled.");
     expect(disabled.text).not.toContain("✓");
     w.task.state = "Ready";
+    w.task.enabled = "True";
     w.task.last = 2147942402;
     const failed = await w.run("status");
     expect(failed.text).toContain("! Signin is on, but its last run failed (result 0x80070002).");

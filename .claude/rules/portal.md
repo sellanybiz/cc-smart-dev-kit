@@ -100,7 +100,10 @@ in this turn.
 - **The router's service is `routerServiceKind`'s answer**, as on the command line (systemd, or a
   Windows Scheduled Task): "Restart the router" and the doctor pass never choose it from
   `ctx.systemd`, which only says whether there is a journal and a systemd unit to read. On
-  Windows the portal has no console, so its `runner` hides each command's window.
+  Windows the portal has no console, so its `runner` hides each command's window. "Restart the
+  router" touches the router only: the portal's gateway context has no `omniroute`.
+- **The server's pages and the app say the same sentences** about a restart, though `portal/`
+  imports nothing from `src/`: `src/portal/views-words.test.ts` reads both sources.
 
 - **An action never blocks the server.** Every command it starts with a child is spawned
   asynchronously (`Bun.spawn`), never `Bun.spawnSync`: the pages, every other action and the

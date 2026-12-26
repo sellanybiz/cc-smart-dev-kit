@@ -2074,6 +2074,41 @@ describe("the actions", () => {
     }
   });
 
+  test("the portal's router restart touches the router only, never OmniRoute", async () => {
+    const backend = fakeBackend(["glm-5.3-flash"]);
+    const plugin = tempDir("portal-plugin");
+    mkdirSync(join(plugin, "dist"), { recursive: true });
+    writeFileSync(join(plugin, "dist", "router.js"), "// the resolved router bundle\n");
+    const scripts: string[] = [];
+    let registered = false;
+    const world = await open({
+      backendPort: backend.port,
+      omniroute: "3.9.9",
+      platform: "win32",
+      pluginFolder: () => ({ folder: plugin }),
+      powershell: (script) => {
+        scripts.push(script);
+        if (script.startsWith("Register-ScheduledTask")) registered = true;
+        if (script.includes("WindowsIdentity")) return "PC\\user";
+        if (!script.includes("Get-ScheduledTaskInfo")) return "";
+        return registered ? "registered=true\nstate=Running" : "registered=false";
+      },
+    });
+    try {
+      await world.call("/");
+      const csrf = await world.csrfOf();
+      const restarted = await world.post("router.restart", {}, csrf);
+      const answer = JSON.parse(restarted.body) as { lines: string[]; ok: boolean };
+      expect(answer.ok).toBe(true);
+      // Nothing about OmniRoute or its task: not asked, not made, not said.
+      expect(answer.lines.join("\n")).not.toMatch(/cc-smart-dev-kit-omniroute|Node\.js/);
+      expect(scripts.join("\n")).not.toContain("cc-smart-dev-kit-omniroute");
+    } finally {
+      world.portal.stop();
+      backend.stop();
+    }
+  });
+
   test("with no plugin folder left, the restart says so in words and runs nothing", async () => {
     const backend = fakeBackend(["glm-5.3-flash"]);
     const gone = "the plugin's own folder is gone, and Claude Code records no installed version.";
@@ -2221,7 +2256,7 @@ describe("the actions", () => {
       );
       expect(page.body).not.toContain("Claude answers, on your own login");
       // No unit runs it here: the card must not promise a restart and a check it cannot do.
-      expect(page.body).toContain("No user unit runs OmniRoute here");
+      expect(page.body).toContain("The kit found no service or task that runs OmniRoute here");
       expect(page.body).not.toContain("The update restarts");
     } finally {
       world.portal.stop();
@@ -2240,7 +2275,7 @@ describe("the actions", () => {
       await world.call("/");
       const page = await world.call("/machine");
       expect(page.body).toContain("The update restarts omniroute.service");
-      expect(page.body).not.toContain("No user unit runs OmniRoute here");
+      expect(page.body).not.toContain("The kit found no service or task");
     } finally {
       world.portal.stop();
       backend.stop();

@@ -32,13 +32,13 @@
  * the router on a moved port (on Linux the socket unit changes there).
  */
 
+import { existsSync } from "node:fs";
 import { COMMAND } from "../build-info";
 import { startTicks } from "../machine/windows-process";
 import {
   actionMatches,
   checkTaskPath,
   currentAccount,
-  disableWindowsTask,
   enableWindowsTask,
   endTaskProgram,
   headlessAction,
@@ -51,12 +51,16 @@ import {
   renderTaskXml,
   startWindowsTask,
   stopWindowsTask,
+  switchedOff,
   systemRootOf,
   type TaskAction,
   type TaskFacts,
   type TaskProgram,
   taskLabel,
   taskProgramProcesses,
+  taskProgramProcessesFrom,
+  taskProgramQuery,
+  whileTaskIsOff,
   windowsTaskFacts,
   windowsTaskFactsFrom,
   windowsTaskQuery,
@@ -202,10 +206,13 @@ export function taskRunsCopy(facts: TaskFacts, copyPath: string): boolean {
 /**
  * The Windows router service: a per-user Scheduled Task that runs the router copy at logon.
  * `taskPath` is where its definition lives (`paths.routerTaskFile`). It runs while the task
- * runs or the router's own process does: a task stopped by hand leaves that process behind.
+ * runs or the router's own process does: a task stopped by hand leaves that process behind,
+ * and so does one removed by hand, whose router is then found by `copyPath`.
  */
 export function scheduledTaskService(options: {
   taskPath: string;
+  /** The router copy the task runs (`paths.routerCopy`). */
+  copyPath: string;
   /** Used only to ask Windows which account this is when the environment has no answer. */
   runner: Runner;
   /** The account the task runs as (`MACHINE\user`); Windows' own answer when it is null. */
@@ -227,13 +234,29 @@ export function scheduledTaskService(options: {
     account ??= currentAccount(options.runner);
     return account;
   };
-  const logHint = `switch off ${TASK_LABEL} (\`Disable-ScheduledTask -TaskName ${TASK_NAME}\`) and run \`${COMMAND} gateway serve\` in a terminal: a task has no console, so the router's log goes nowhere else (\`gateway setup\` switches the task on again)`;
-  const runningNow = (runner: Runner): boolean => {
+  const logHint = `switch off ${TASK_LABEL} (\`Disable-ScheduledTask -TaskName ${TASK_NAME}\`), end the router's own process if it still runs (\`Stop-Process -Id <pid>\`, with the pid that holds the router's port), and run \`${COMMAND} gateway serve\` in a terminal: a task has no console, so the router's log goes nowhere else (\`gateway setup\` switches the task on again)`;
+  /**
+   * The router's program: what the task holds. With no task but its definition still here, a
+   * task was removed by hand, and its router may run on.
+   */
+  const routerOf = (facts: TaskFacts): TaskProgram | null => {
+    if (facts.registered) return registeredRouter(facts);
+    return existsSync(taskPath) ? routerProgram(process.execPath, options.copyPath) : null;
+  };
+  /** Set when the task was found switched off: registering it again switches it on. */
+  let foundOff = false;
+  const look = (runner: Runner): TaskFacts => {
     const facts = taskFacts(runner);
+    foundOff ||= switchedOff(facts);
+    return facts;
+  };
+  const runsWith = (runner: Runner, facts: TaskFacts): boolean => {
     if (taskRunningFrom(facts)) return true;
-    const router = registeredRouter(facts);
+    const router = routerOf(facts);
     return router !== null && taskProgramProcesses(runner, router).length > 0;
   };
+  const runningNow = (runner: Runner): boolean => runsWith(runner, look(runner));
+  const switchedOn = `~ ${TASK_LABEL}: was switched off; it is on again`;
   /** ` (held by …)`, or nothing when Windows names no program there. */
   const heldBy = (runner: Runner, port: number): string => {
     const holder = portHolderFrom(runner(portHolderQuery(port)));
@@ -256,48 +279,57 @@ export function scheduledTaskService(options: {
     async activate(runner, input, plan: RestartPlan): Promise<void> {
       if (plan.running) {
         input.say(`restarting ${TASK_LABEL} (new requests are refused until it answers)`);
-        // Off while the old router is ended, or the minute's trigger could start it again.
-        disableWindowsTask(runner, TASK_NAME);
       }
-      try {
-        if (plan.running) stopWindowsTask(runner, TASK_NAME);
+      /** Ends the old router and waits for its port; why the new one cannot start, or null. */
+      const free = async (): Promise<null | string> => {
         // Also a router that a task removed by hand left behind.
         const router = routerProgram(input.bunPath, input.copyPath);
         const { ended, left } = endTaskProgram(runner, router, ticksOf);
         if (left.length > 0) input.say(`! ${leftWords(left)}`);
-        if (plan.running || ended.length > 0) {
-          // The port of an ended process is free within milliseconds; wait for it to be
-          // really free, or the new router cannot bind it.
-          const waited = await waitWhileRouterAnswers(input.port, input.probe, TASK_STOP_WAIT_MS);
-          if (waited.state === "held") {
-            throw new Error(
-              `${TASK_LABEL} was stopped, but 127.0.0.1:${input.port} still answers after ${TASK_STOP_WAIT_MS / 1000} s${heldBy(runner, input.port)}, so the new router cannot bind it. Nothing was started. Stop what holds that port, then run: ${COMMAND} gateway setup`,
-            );
-          }
-          if (waited.state === "other") {
-            input.say(
-              `port ${input.port} answers, but not as this router (${waited.detail}); starting ${TASK_LABEL} all the same`,
-            );
-          }
+        if (!plan.running && ended.length === 0) return null;
+        // The port of an ended process is free within milliseconds; wait for it to be
+        // really free, or the new router cannot bind it.
+        const waited = await waitWhileRouterAnswers(input.port, input.probe, TASK_STOP_WAIT_MS);
+        if (waited.state === "held") {
+          return `${TASK_LABEL} was stopped, but 127.0.0.1:${input.port} still answers after ${TASK_STOP_WAIT_MS / 1000} s${heldBy(runner, input.port)}, so the new router cannot bind it. Nothing was started. Stop what holds that port, then run: ${COMMAND} gateway setup`;
         }
-      } finally {
-        if (plan.running) enableWindowsTask(runner, TASK_NAME);
-      }
-      startWindowsTask(runner, TASK_NAME);
+        if (waited.state === "other") {
+          input.say(
+            `port ${input.port} answers, but not as this router (${waited.detail}); starting ${TASK_LABEL} all the same`,
+          );
+        }
+        return null;
+      };
+      const failure = await whileTaskIsOff(runner, TASK_NAME, {
+        free,
+        start: () => startWindowsTask(runner, TASK_NAME),
+        startAfterFailure: false,
+        stop: plan.running,
+        switchOff: plan.running,
+        work: () => null,
+      });
+      if (failure !== null) throw new Error(failure);
     },
-    afterWrite(runner): void {
+    afterWrite(runner, input): void {
       registerWindowsTask(runner, TASK_NAME, taskPath);
+      if (foundOff) input.say(switchedOn);
     },
     current(runner, input): boolean {
-      const facts = taskFacts(runner);
+      const facts = look(runner);
       return facts.registered && actionMatches(facts, taskAction(input));
     },
     definitions(input): ServiceDefinition[] {
       return [definition(input)];
     },
     ensureRunning(runner): void {
-      // Nothing changed: start it if it is stopped; leave a running router alone.
-      if (!runningNow(runner)) startWindowsTask(runner, TASK_NAME);
+      // Nothing changed: switch it on if it is off (only `gateway setup` does), start it if it
+      // is stopped, and leave a running router alone.
+      const facts = taskFacts(runner);
+      if (switchedOff(facts)) {
+        enableWindowsTask(runner, TASK_NAME);
+        say(switchedOn);
+      }
+      if (!runsWith(runner, facts)) startWindowsTask(runner, TASK_NAME);
     },
     forget(): void {
       // `stop` unregisters the task: nothing of Task Scheduler's is left behind.
@@ -328,15 +360,22 @@ export function scheduledTaskService(options: {
     },
     async stop(runner, port, probe): Promise<StopResult> {
       const before = taskFacts(runner);
-      if (!before.registered) return { kind: "not-running", state: "not registered" };
       // The task must not start the router again after a restore: stop it, remove it.
       const wasRunning = taskRunningFrom(before);
       if (wasRunning) stopWindowsTask(runner, TASK_NAME);
-      removeWindowsTask(runner, TASK_NAME);
-      const router = registeredRouter(before);
+      if (before.registered) removeWindowsTask(runner, TASK_NAME);
+      const router = routerOf(before);
       const { ended, left } =
         router === null ? { ended: [], left: [] } : endTaskProgram(runner, router, ticksOf);
       if (left.length > 0) say(`! ${leftWords(left)}`);
+      if (!before.registered) {
+        if (ended.length === 0 && left.length === 0) {
+          return { kind: "not-running", state: "not registered" };
+        }
+        if (ended.length > 0) {
+          say(`  ${TASK_LABEL} was already gone; the router it left running is ended`);
+        }
+      }
       if (port === null) return { kind: "no-port" };
       if (!wasRunning && ended.length === 0 && left.length === 0) {
         return { kind: "not-running", state: before.state };
@@ -353,7 +392,14 @@ export function scheduledTaskService(options: {
     },
     async stateAsync(runner): Promise<ServiceState> {
       const facts = taskFactsFrom(await runner(taskQueryCommand()));
-      return { running: taskRunningFrom(facts), state: facts.state };
+      const { state } = facts;
+      if (taskRunningFrom(facts)) return { running: true, state };
+      // A task stopped by hand leaves its router running. With no task, none is looked for:
+      // there is no service then, which the caller says.
+      const router = registeredRouter(facts);
+      if (router === null) return { running: false, state };
+      const listed = await runner(taskProgramQuery(router));
+      return { running: taskProgramProcessesFrom(router, listed).length > 0, state };
     },
     started: `registered and (re)started ${TASK_LABEL}`,
     warnings: TASK_WARNINGS,
