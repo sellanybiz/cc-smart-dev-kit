@@ -29,7 +29,7 @@ import {
   writeFileIn,
 } from "../testing/git-hook-world";
 import { hookEnv, makeRepo, runHook, writeClaudeFile } from "../testing/hooks";
-import { cleanGitEnv, git, tempDir } from "../testing/temp";
+import { cleanGitEnv, git, slashPath, tempDir } from "../testing/temp";
 import { pullRequestMerges } from "./after-merge";
 import type { HookResult } from "./io";
 import {
@@ -784,9 +784,6 @@ const BASH =
     ? (findGitBash(process.env, { exists: existsSync, which: Bun.which }).path ?? "bash")
     : "bash";
 
-/** A path as `sh` and git write it: with `/`. */
-const forward = (path: string) => path.replaceAll("\\", "/");
-
 /** A hook that runs the tests: heavy. */
 const HEAVY_HOOK = "#!/bin/sh\nbun test\n";
 /** A hook that only checks the style: light. */
@@ -1192,7 +1189,7 @@ describe("the rewritten line, run by bash with real git", () => {
     const hook = join(world.repo, ".git", "hooks", "pre-commit");
     writeFileIn(
       hook,
-      `#!/bin/sh\necho ran >> '${forward(marker)}'\nif false; then bun test; fi\n`,
+      `#!/bin/sh\necho ran >> '${slashPath(marker)}'\nif false; then bun test; fi\n`,
       0o755,
     );
     world.fakeLauncher({ answer: "queue test:run", strict: true });
@@ -1205,7 +1202,7 @@ describe("the rewritten line, run by bash with real git", () => {
     expect(readFileSync(marker, "utf8")).toBe("ran\n");
     expect(world.calls()).toEqual([
       "job hook pre-commit",
-      `job run --hook --kind test:run -- ${forward(hook)}`,
+      `job run --hook --kind test:run -- ${slashPath(hook)}`,
     ]);
   });
 
@@ -1214,7 +1211,7 @@ describe("the rewritten line, run by bash with real git", () => {
     const seen = join(world.repo, "seen");
     writeFileIn(
       join(world.repo, ".git", "hooks", "pre-commit"),
-      `#!/bin/sh\necho "$GIT_CONFIG_COUNT $GIT_CONFIG_KEY_0=$GIT_CONFIG_VALUE_0" > '${forward(seen)}'\nif false; then bun test; fi\n`,
+      `#!/bin/sh\necho "$GIT_CONFIG_COUNT $GIT_CONFIG_KEY_0=$GIT_CONFIG_VALUE_0" > '${slashPath(seen)}'\nif false; then bun test; fi\n`,
       0o755,
     );
     world.fakeLauncher({ answer: "queue test:run", strict: true });
@@ -1240,7 +1237,7 @@ describe("the rewritten line, run by bash with real git", () => {
     const marker = join(world.repo, "marker");
     writeFileIn(
       join(world.repo, ".git", "hooks", "pre-commit"),
-      `#!/bin/sh\necho ran >> '${forward(marker)}'\nbunx biome check .\nexit 0\n`,
+      `#!/bin/sh\necho ran >> '${slashPath(marker)}'\nbunx biome check .\nexit 0\n`,
       0o755,
     );
     world.fakeLauncher({ answer: "queue test:run", strict: true });

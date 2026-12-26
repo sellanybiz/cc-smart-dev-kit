@@ -29,7 +29,7 @@ import {
   stageFile,
   writeFileIn,
 } from "../testing/git-hook-world";
-import { cleanGitEnv, git, tempDir } from "../testing/temp";
+import { cleanGitEnv, git, slashPath, tempDir } from "../testing/temp";
 import { HOOK_NAMES } from "./git-hooks";
 import {
   gitHooksState,
@@ -45,19 +45,16 @@ const WINDOWS = process.platform === "win32";
 // A script run there starts Git Bash and git several times, and each start is slow.
 if (WINDOWS) setDefaultTimeout(30_000);
 
-/** A path as `sh` and git write it: with `/`. */
-const forward = (path: string) => path.split(sep).join("/");
-
 /** How a test starts a script of the kit's folder by hand: Windows starts none by itself. */
 function scriptArgv(script: string, ...args: string[]): string[] {
   if (!WINDOWS) return [script, ...args];
   const bash = findGitBash(process.env, { exists: existsSync, which: Bun.which }).path;
-  return [bash ?? "sh", forward(script), ...args];
+  return [bash ?? "sh", slashPath(script), ...args];
 }
 
 /** A hook that writes `marker` into `<repo>/<file>` (and exits `code`). */
 function markerHook(file: string, code = 0): string {
-  return `#!/bin/sh\necho ran >> "${forward(file)}"\nexit ${code}\n`;
+  return `#!/bin/sh\necho ran >> "${slashPath(file)}"\nexit ${code}\n`;
 }
 
 /** A world with the kit's folder installed and a launcher that answers `answer`. */
@@ -226,7 +223,7 @@ describe("the script, run by real git", () => {
     expect(readFileSync(marker, "utf8")).toBe("ran\n");
     expect(world.calls()).toEqual([
       "job hook pre-commit",
-      `job run --hook --kind test:run -- ${forward(hook)}`,
+      `job run --hook --kind test:run -- ${slashPath(hook)}`,
     ]);
   });
 
@@ -357,7 +354,7 @@ describe("the script, run by real git", () => {
     world.fakeLauncher({ answer: "queue test:run", strict: true });
     const marker = join(world.repo, "marker");
     const hook = join(world.repo, ".git", "hooks", "pre-commit");
-    writeFileIn(hook, `echo ran >> "${forward(marker)}"\nexit 7\n`, 0o755);
+    writeFileIn(hook, `echo ran >> "${slashPath(marker)}"\nexit 7\n`, 0o755);
     const script = join(world.paths.gitHooksFolder, "pre-commit");
     const ran = runIn(world.repo, scriptArgv(script), world.routedEnv());
     expect(ran.code).toBe(7);
@@ -368,12 +365,12 @@ describe("the script, run by real git", () => {
     expect(asked).toBe("job hook pre-commit");
     const [options, command = ""] = queued.split(" -- ");
     expect(options).toBe("job run --hook --kind test:run");
-    expect(command.slice(0, -forward(hook).length - 1)).toMatch(sh);
-    expect(command.slice(-forward(hook).length)).toBe(forward(hook));
+    expect(command.slice(0, -slashPath(hook).length - 1)).toMatch(sh);
+    expect(command.slice(-slashPath(hook).length)).toBe(slashPath(hook));
     // With a #! line the file itself is the command.
     writeFileIn(hook, markerHook(marker, 5), 0o755);
     expect(runIn(world.repo, scriptArgv(script), world.routedEnv()).code).toBe(5);
-    expect(world.calls().at(-1)).toBe(`job run --hook --kind test:run -- ${forward(hook)}`);
+    expect(world.calls().at(-1)).toBe(`job run --hook --kind test:run -- ${slashPath(hook)}`);
   });
 
   // Windows has no execute bit, and `sh` there calls a file with no `#!` line not executable:
@@ -385,7 +382,7 @@ describe("the script, run by real git", () => {
         const world = installed(answer);
         const marker = join(world.repo, "marker");
         const hook = join(world.repo, ".git", "hooks", "pre-commit");
-        writeFileIn(hook, `echo ran >> "${forward(marker)}"\nexit 7\n`);
+        writeFileIn(hook, `echo ran >> "${slashPath(marker)}"\nexit 7\n`);
         const script = join(world.paths.gitHooksFolder, "pre-commit");
         const ran = runIn(world.repo, scriptArgv(script), world.routedEnv());
         expect([answer, ran.code, ran.err]).toEqual([answer, 7, ""]);
@@ -421,7 +418,7 @@ describe("the script, run by real git", () => {
     expect(readFileSync(marker, "utf8")).toBe("ran\n");
     expect(world.calls()).toEqual([
       "job hook pre-commit",
-      `job run --hook --kind test:run -- ${forward(hook)}`,
+      `job run --hook --kind test:run -- ${slashPath(hook)}`,
     ]);
   });
 
@@ -431,7 +428,7 @@ describe("the script, run by real git", () => {
     const marker = join(world.repo, "marker");
     // What husky v9 writes for each name: a stub that runs `.husky/<name>` through `sh`.
     const stub = (name: string) =>
-      `#!/usr/bin/env sh\necho "stub ${name}" >> "${forward(marker)}"\n[ -f ".husky/${name}" ] && sh -e ".husky/${name}"\nexit 0\n`;
+      `#!/usr/bin/env sh\necho "stub ${name}" >> "${slashPath(marker)}"\n[ -f ".husky/${name}" ] && sh -e ".husky/${name}"\nexit 0\n`;
     writeFileIn(join(world.repo, ".husky", "_", "pre-commit"), stub("pre-commit"), 0o755);
     writeFileIn(join(world.repo, ".husky", "_", "post-commit"), stub("post-commit"), 0o755);
     // The person's hook: not executable, as husky v9 leaves it.
@@ -442,7 +439,7 @@ describe("the script, run by real git", () => {
     // The queue ran the STUB (the file in the real hooks folder), never `.husky/pre-commit`.
     expect(world.calls()).toEqual([
       "job hook pre-commit",
-      `job run --hook --kind tsc -- ${forward(join(world.repo, ".husky", "_", "pre-commit"))}`,
+      `job run --hook --kind tsc -- ${slashPath(join(world.repo, ".husky", "_", "pre-commit"))}`,
     ]);
     // post-commit has a stub and no `.husky/post-commit`: no launcher call, no stub run.
     expect(world.calls().some((call) => call.includes("post-commit"))).toBe(false);
@@ -455,7 +452,7 @@ describe("the script, run by real git", () => {
     const marker = join(world.repo, "marker");
     writeFileIn(
       join(world.repo, ".husky", "_", "pre-commit"),
-      `#!/usr/bin/env sh\n[ "$HUSKY" = 0 ] && exit 0\necho "stub" >> "${forward(marker)}"\n`,
+      `#!/usr/bin/env sh\n[ "$HUSKY" = 0 ] && exit 0\necho "stub" >> "${slashPath(marker)}"\n`,
       0o755,
     );
     writeFileIn(join(world.repo, ".husky", "pre-commit"), "bun run typecheck\n", 0o644);
@@ -478,7 +475,7 @@ describe("the script, run by real git", () => {
       const seen = join(world.repo, "stdin.txt");
       writeFileIn(
         join(world.repo, ".git", "hooks", "pre-push"),
-        `#!/bin/sh\ncat > "${forward(seen)}"\necho "$1 $2" > "${forward(seen)}.args"\n`,
+        `#!/bin/sh\ncat > "${slashPath(seen)}"\necho "$1 $2" > "${slashPath(seen)}.args"\n`,
         0o755,
       );
       const branch = git(world.repo, "rev-parse", "--abbrev-ref", "HEAD").trim();
@@ -497,7 +494,7 @@ describe("the script, run by real git", () => {
     const seen = join(world.repo, "stdin.txt");
     writeFileIn(
       join(world.repo, ".git", "hooks", "pre-push"),
-      `#!/bin/sh\ncat > "${forward(seen)}"\n`,
+      `#!/bin/sh\ncat > "${slashPath(seen)}"\n`,
       0o755,
     );
     const result = runIn(
@@ -535,7 +532,7 @@ describe("the script takes its own pair out of the environment", () => {
   echo "count=\${GIT_CONFIG_COUNT-unset}"
   echo "key0=\${GIT_CONFIG_KEY_0-unset}"
   echo "key1=\${GIT_CONFIG_KEY_1-unset}"
-} > "${forward(seen)}"
+} > "${slashPath(seen)}"
 `,
       0o755,
     );
@@ -585,7 +582,7 @@ describe("the script takes its own pair out of the environment", () => {
     const marker = join(world.repo, "marker");
     writeFileIn(
       join(world.repo, ".git", "hooks", "pre-commit"),
-      `#!/bin/sh\necho ran > "${forward(marker)}"\nexit 1\n`,
+      `#!/bin/sh\necho ran > "${slashPath(marker)}"\nexit 1\n`,
       0o755,
     );
     stageFile(world.repo);
@@ -627,7 +624,7 @@ describe("the script takes its own pair out of the environment", () => {
     const real = join(world.repo, ".git", "hooks", "pre-commit");
     writeFileIn(
       real,
-      `#!/bin/sh\necho "\${GIT_CONFIG_COUNT-unset} \${GIT_CONFIG_VALUE_0-unset}" > "${forward(out)}"\n`,
+      `#!/bin/sh\necho "\${GIT_CONFIG_COUNT-unset} \${GIT_CONFIG_VALUE_0-unset}" > "${slashPath(out)}"\n`,
       0o755,
     );
     const env = {
@@ -646,7 +643,7 @@ describe("the script takes its own pair out of the environment", () => {
     const out = join(world.repo, "out");
     writeFileIn(
       join(world.repo, ".git", "hooks", "pre-commit"),
-      `#!/bin/sh\necho "\${GIT_CONFIG_COUNT-unset}" > "${forward(out)}"\n`,
+      `#!/bin/sh\necho "\${GIT_CONFIG_COUNT-unset}" > "${slashPath(out)}"\n`,
       0o755,
     );
     for (const count of [
@@ -766,17 +763,17 @@ describe.skipIf(!WINDOWS)("on this Windows machine, the queued hook", () => {
   test("holds the only slot, also for a hook with no #! line, and a job inside it runs at once", () => {
     const world = gitHookWorld();
     world.install();
-    const cli = forward(join(import.meta.dir, "..", "entries", "cli.ts"));
+    const cli = slashPath(join(import.meta.dir, "..", "entries", "cli.ts"));
     writeFakeProgram(
       world.paths.binDir,
       LAUNCHER_NAME,
-      `exec ${shellQuote(forward(process.execPath))} --no-env-file ${shellQuote(cli)} "$@"`,
+      `exec ${shellQuote(slashPath(process.execPath))} --no-env-file ${shellQuote(cli)} "$@"`,
     );
     writeFileIn(
       join(world.repo, "a.test.ts"),
       'import { test } from "bun:test";\ntest("x", () => {});\n',
     );
-    const seen = forward(join(world.repo, "seen"));
+    const seen = slashPath(join(world.repo, "seen"));
     // A script the hook names at run time, so `job hook` cannot read the `job run` inside it.
     const launcher = '"$HOME/.local/bin/cc-smart-dev-kit"';
     writeFileIn(

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { cliPaths } from "../cli/paths";
 import { writeFakeProgram } from "../testing/fake-program";
 import { type FakeLimitOptions, fakeControllersFile, fakeLimitFacts } from "../testing/limit-facts";
-import { tempDir } from "../testing/temp";
+import { slashPath, tempDir } from "../testing/temp";
 import { hookArgv, limitsFor, runJobCommand } from "./commands";
 import { jobsPaths, readLimitSettings } from "./config";
 import { holderText } from "./queue";
@@ -43,9 +43,6 @@ function fakeTool(folder: string, name: string): string {
 }
 const stateDirOf = (ctx: JobContext) => jobsPaths(ctx.paths.home).stateDir;
 
-/** A path as `sh` reads it, Git Bash's on Windows too: with `/`. */
-const forward = (path: string) => path.replaceAll("\\", "/");
-
 test("named files skip the queue entirely", async () => {
   const { ctx } = world();
   const vitest = fakeTool(ctx.cwd, "vitest");
@@ -63,7 +60,7 @@ test("named files in a shell string, after a cd, skip the queue", async () => {
   mkdirSync(app);
   const vitest = fakeTool(app, "vitest");
   writeFileSync(join(app, "a.test.ts"), "");
-  const line = `cd ${forward(app)} && ${forward(vitest)} run a.test.ts`;
+  const line = `cd ${slashPath(app)} && ${slashPath(vitest)} run a.test.ts`;
   expect(await runJobCommand(["run", "--kind", "test:run", "--", "sh", "-c", line], ctx)).toBe(0);
   expect(existsSync(stateDirOf(ctx))).toBe(false);
 });
@@ -75,7 +72,7 @@ test("a light run beside an unknown command in a shell string takes a slot", asy
   writeFileSync(join(ctx.cwd, "a.test.ts"), "");
   // `ls` is no glue and not a heavy kind: the reader does not know it, and it ends with 0 in any
   // folder (`git status` fails outside a repository). `true` is glue.
-  const line = `${forward(vitest)} run a.test.ts && ls`;
+  const line = `${slashPath(vitest)} run a.test.ts && ls`;
   expect(await runJobCommand(["run", "--kind", "build", "--", "sh", "-c", line], ctx)).toBe(0);
   expect(existsSync(stateDirOf(ctx))).toBe(true);
 });
@@ -435,7 +432,7 @@ describe("how a git hook is started", () => {
 describe.skipIf(process.platform !== "win32")("on this Windows machine", () => {
   test("job run --hook starts a sh script through Git Bash, its words as given", async () => {
     const { ctx } = world();
-    const seen = forward(join(ctx.cwd, "seen"));
+    const seen = slashPath(join(ctx.cwd, "seen"));
     const hook = join(ctx.cwd, "pre-commit");
     writeFileSync(
       hook,

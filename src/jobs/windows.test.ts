@@ -12,7 +12,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { refusedProgram, startTicks } from "../machine/windows-process";
 import { holderIsGone, processStartTime, WINDOWS_START_PREFIX } from "../setup/lock";
-import { tempDir } from "../testing/temp";
+import { slashPath, tempDir } from "../testing/temp";
 import {
   endJobTree,
   gitBash,
@@ -378,9 +378,6 @@ describe("a job inside a job on Windows", () => {
   });
 });
 
-/** A path as Git Bash's `sh` reads it: with `/`. */
-const forward = (path: string) => path.replaceAll("\\", "/");
-
 describe.skipIf(process.platform !== "win32")("a job inside a job, on this Windows machine", () => {
   /** Runs `argv` with no window of its own and answers what it printed. */
   async function printed(argv: string[]): Promise<string> {
@@ -397,18 +394,18 @@ describe.skipIf(process.platform !== "win32")("a job inside a job, on this Windo
    * whether it runs inside the job `holder`, with and without Git Bash's process list.
    */
   function askThroughGitBash(holder: number): Promise<string> {
-    const folder = forward(tempDir("jobs-nested"));
+    const folder = slashPath(tempDir("jobs-nested"));
     const leaf = `${folder}/leaf.ts`;
     writeFileSync(
       leaf,
-      `import { isInsideWindowsJob } from "${forward(join(import.meta.dir, "windows.ts"))}";
+      `import { isInsideWindowsJob } from "${slashPath(join(import.meta.dir, "windows.ts"))}";
 const ask = (more: object) =>
   isInsideWindowsJob({ pid: process.pid, holderPids: async () => new Set([${holder}]), ...more });
 console.log(\`\${await ask({})} \${await ask({ msysList: () => null })}\`);
 `,
     );
     const launcher = `${folder}/launcher`;
-    writeFileSync(launcher, `#!/bin/sh\nexec '${forward(process.execPath)}' '${leaf}'\n`);
+    writeFileSync(launcher, `#!/bin/sh\nexec '${slashPath(process.execPath)}' '${leaf}'\n`);
     return printed([gitBash() ?? "bash", "-c", `'${launcher}'; true`]);
   }
 
