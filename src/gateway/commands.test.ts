@@ -2452,6 +2452,8 @@ describe("the router as a Windows Scheduled Task", () => {
         execute: "C:\\bun\\bun.exe",
         workingDirectory: "C:\\Users\\me",
       },
+      // No `enabled` line: only a `False` from Windows is a task that is switched off.
+      enabled: true,
       lastResult: 0,
       registered: true,
       state: "Running",
@@ -2467,6 +2469,7 @@ describe("the router as a Windows Scheduled Task", () => {
     expect(parseTaskFacts("registered=true\nstate=Ready\nlast=267011\n").lastResult).toBe(267011);
     expect(parseTaskFacts("registered=false\n")).toEqual({
       action: null,
+      enabled: false,
       lastResult: null,
       registered: false,
       state: "not registered",

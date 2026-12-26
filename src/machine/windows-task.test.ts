@@ -26,8 +26,10 @@ import {
   renderTaskXml,
   startWindowsTask,
   stopWindowsTask,
+  switchedOff,
   type TaskDefinition,
   taskProgramProcesses,
+  whileTaskIsOff,
   windowsTaskFacts,
 } from "./windows-task";
 
@@ -288,6 +290,18 @@ describe("the commands on a task", () => {
     expect(ranAt("")).toBeUndefined();
   });
 
+  test("switched off is the task's own setting, whatever its state says", () => {
+    const facts = (output: string) => windowsTaskFacts(powershell(output).runner, "t");
+    const { runner, scripts } = powershell("registered=false\n");
+    windowsTaskFacts(runner, "t");
+    expect(scripts()[0]).toContain("'enabled='+$t.Settings.Enabled");
+    // A plain disable while the program runs: Windows still says Running.
+    expect(switchedOff(facts("registered=true\nstate=Running\nenabled=False\n"))).toBe(true);
+    expect(switchedOff(facts("registered=true\nstate=Disabled\nenabled=False\n"))).toBe(true);
+    expect(switchedOff(facts("registered=true\nstate=Ready\nenabled=True\n"))).toBe(false);
+    expect(switchedOff(facts("registered=false\n"))).toBe(false);
+  });
+
   test("Windows says who this is; no answer is an error", () => {
     expect(currentAccount(powershell("MACHINE\\me\r\n").runner)).toBe("MACHINE\\me");
     for (const { runner } of [powershell("", 0), powershell("denied", 1)]) {
@@ -299,6 +313,7 @@ describe("the commands on a task", () => {
 describe("comparing what Windows holds with what the kit writes", () => {
   const facts = (action: TaskDefinition["action"] | null) => ({
     action,
+    enabled: true,
     lastResult: null,
     registered: true,
     state: "Ready",
@@ -445,4 +460,81 @@ setTimeout(() => process.exit(), 60_000);`,
       server.stop(true);
     }
   }, 60_000);
+});
+
+describe("work done while a task is switched off", () => {
+  /** The order of everything the helper does, by name. */
+  function recorded(over: Partial<Parameters<typeof whileTaskIsOff>[2]> = {}) {
+    const events: string[] = [];
+    const runner = (cmd: string[]) => {
+      events.push(cmd.at(-1)?.split("-ScheduledTask")[0]?.toLowerCase() ?? "");
+      return { exitCode: 0, output: "" };
+    };
+    const run = () =>
+      whileTaskIsOff(runner, "t", {
+        free: async () => {
+          events.push("free");
+          return null;
+        },
+        note: { off: () => events.push("note off"), on: () => events.push("note on") },
+        start: () => events.push("start"),
+        startAfterFailure: false,
+        stop: true,
+        switchOff: true,
+        work: () => {
+          events.push("work");
+          return null;
+        },
+        ...over,
+      });
+    return { events, run };
+  }
+
+  test("off, stop, end the program and wait, work, on, start; noted around it", async () => {
+    const { events, run } = recorded();
+    expect(await run()).toBeNull();
+    expect(events).toEqual([
+      "note off",
+      "disable",
+      "stop",
+      "free",
+      "work",
+      "enable",
+      "start",
+      "note on",
+    ]);
+  });
+
+  test("no work when the program cannot be freed; the task is on again", async () => {
+    const { events, run } = recorded({ free: async () => "it still runs" });
+    expect(await run()).toBe("it still runs");
+    expect(events).toEqual(["note off", "disable", "stop", "enable", "note on"]);
+    const again = recorded({ free: async () => "it still runs", startAfterFailure: true });
+    await again.run();
+    expect(again.events.slice(-3)).toEqual(["enable", "start", "note on"]);
+  });
+
+  test("a work that throws: the task is on again, and the error goes on", async () => {
+    const { events, run } = recorded({
+      work: () => {
+        throw new Error("boom");
+      },
+    });
+    await expect(run()).rejects.toThrow("boom");
+    expect(events.slice(-2)).toEqual(["enable", "note on"]);
+  });
+
+  test("a work that never returns leaves the note, and the task off", async () => {
+    // As a killed process: nothing after the work runs.
+    const { events, run } = recorded({ work: () => new Promise(() => {}) });
+    void run();
+    await Bun.sleep(1);
+    expect(events).toEqual(["note off", "disable", "stop", "free"]);
+  });
+
+  test("a task that is not there, or does not run, is not switched or stopped", async () => {
+    const { events, run } = recorded({ note: undefined, stop: false, switchOff: false });
+    await run();
+    expect(events).toEqual(["free", "work", "start"]);
+  });
 });

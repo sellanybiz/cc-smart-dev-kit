@@ -53,6 +53,11 @@ export interface TaskFacts {
   registered: boolean;
   /** Its state in Task Scheduler's own words: `Running`, `Ready`, `Disabled`, `not registered`. */
   state: string;
+  /**
+   * The task's own setting: whether its triggers start it. Never read from `state`: a task switched
+   * off while its program runs says `Running` until that ends. False with no task.
+   */
+  enabled: boolean;
   /** The last run's result code (0: it ran and exited 0), or null when there is none. */
   lastResult: null | number;
   /** When Task Scheduler last started the task, in milliseconds; left out when it never did. */
@@ -232,6 +237,7 @@ function queryScript(name: string): string {
     UTF8_OUTPUT,
     `if($null -eq $t){'registered=false'}else{$a=@($t.Actions)[0];$i=Get-ScheduledTaskInfo -TaskName $n;'registered=true'`,
     `'state='+$t.State`,
+    `'enabled='+$t.Settings.Enabled`,
     `'last='+$i.LastTaskResult`,
     // UTC in the round-trip form, the same in every language of Windows.
     `'ran='+$(if($i.LastRunTime){$i.LastRunTime.ToUniversalTime().ToString('o')})`,
@@ -252,7 +258,13 @@ function fieldOf(lines: readonly string[], key: string): null | string {
 export function parseTaskFacts(output: string): TaskFacts {
   const lines = output.split(/\r?\n/).map((line) => line.trim());
   if (fieldOf(lines, "registered") !== "true") {
-    return { action: null, lastResult: null, registered: false, state: "not registered" };
+    return {
+      action: null,
+      enabled: false,
+      lastResult: null,
+      registered: false,
+      state: "not registered",
+    };
   }
   const state = fieldOf(lines, "state") ?? "unknown";
   const last = fieldOf(lines, "last");
@@ -268,6 +280,7 @@ export function parseTaskFacts(output: string): TaskFacts {
             execute,
             workingDirectory: fieldOf(lines, "working") ?? "",
           },
+    enabled: fieldOf(lines, "enabled") !== "False",
     lastResult,
     ...(ran >= NEVER_RAN_BEFORE ? { lastRunAt: ran } : {}),
     registered: true,
@@ -295,6 +308,11 @@ export function windowsTaskFactsFrom(
     );
   }
   return parseTaskFacts(result.output);
+}
+
+/** Switched off: the task is registered, and nothing starts it until it is switched on. */
+export function switchedOff(task: Pick<TaskFacts, "enabled" | "registered">): boolean {
+  return task.registered && !task.enabled;
 }
 
 /** The task's state, its last result and its action, from Task Scheduler. */
@@ -352,6 +370,52 @@ export function enableWindowsTask(runner: Runner, name: string): void {
   );
 }
 
+/** The steps around one piece of work that needs a task's program gone (`whileTaskIsOff`). */
+export interface TaskOffSteps {
+  /** Switch the task off first, so no trigger starts it, and on again after. */
+  switchOff: boolean;
+  /** End the task's own run: it runs now. */
+  stop: boolean;
+  /** Ends the program and waits for its port; why the work cannot be done, or null. */
+  free: () => Promise<null | string>;
+  /** The work; why it failed, or null. */
+  work: () => null | Promise<null | string> | string;
+  start: () => void;
+  /** Start it after a failure too: it ran before. */
+  startAfterFailure: boolean;
+  /**
+   * `off` runs before the task is switched off, `on` once it is on again and started. A process
+   * that is killed between them leaves what `off` noted.
+   */
+  note?: undefined | { off: () => void; on: () => void };
+}
+
+/**
+ * Off, stop, end the program, wait for the port, work, on, start: the one order in which the kit
+ * replaces what a task runs. The task is switched on again also when a step fails. Returns why the
+ * work was not done or failed, or null.
+ */
+export async function whileTaskIsOff(
+  runner: Runner,
+  name: string,
+  steps: TaskOffSteps,
+): Promise<null | string> {
+  steps.note?.off();
+  if (steps.switchOff) disableWindowsTask(runner, name);
+  let failure: null | string = null;
+  let worked = false;
+  try {
+    if (steps.stop) stopWindowsTask(runner, name);
+    failure = (await steps.free()) ?? (await steps.work());
+    worked = failure === null;
+  } finally {
+    if (steps.switchOff) enableWindowsTask(runner, name);
+    if (worked || steps.startAfterFailure) steps.start();
+    steps.note?.on();
+  }
+  return failure;
+}
+
 export function removeWindowsTask(runner: Runner, name: string): void {
   runTask(
     runner,
@@ -402,9 +466,22 @@ export function portHolderQuery(port: number): string[] {
 
 /** `node (pid 4)` from that answer; `null` when no program listens there, or Windows did not say. */
 export function portHolderFrom(result: { exitCode: number; output: string }): null | string {
+  const holder = listener(result);
+  return holder === null ? null : `${holder.name} (pid ${holder.pid})`;
+}
+
+/** The pid of that program, or null. */
+export function portHolderPidFrom(result: { exitCode: number; output: string }): null | number {
+  return listener(result)?.pid ?? null;
+}
+
+function listener(result: {
+  exitCode: number;
+  output: string;
+}): null | { name: string; pid: number } {
   const [, pid, name] = /^(\d+)\|(.*)$/m.exec(result.output.trim()) ?? [];
   if (result.exitCode !== 0 || pid === undefined) return null;
-  return `${name?.trim() || "a process"} (pid ${pid})`;
+  return { name: name?.trim() || "a process", pid: Number(pid) };
 }
 
 /**
@@ -422,12 +499,8 @@ export interface ProgramProcess {
   created: string;
 }
 
-/**
- * One line for each process Windows lists, in the shape of `fields`. `select` narrows the list
- * (a filter or a pipeline step); `what` names it in the error.
- */
-function queryProcesses(runner: Runner, select: string, fields: string, what: string): string[] {
-  const result = runner(processListCommand(select, fields));
+/** A process listing's lines; `what` names the processes in the error of a failed one. */
+function listedLines(result: { exitCode: number; output: string }, what: string): string[] {
   if (result.exitCode !== 0) {
     throw new Error(
       `could not ask Windows which ${what} run (exit ${result.exitCode}): ${oneLine(result.output, 300)}`,
@@ -436,25 +509,37 @@ function queryProcesses(runner: Runner, select: string, fields: string, what: st
   return result.output.split(/\r?\n/).map((line) => line.trim());
 }
 
-/**
- * The processes that run `program`: of the program's own file name, with a command line that
- * ends with its arguments. The program may sit in another folder than `program.execute` says
- * (an older Bun's). Another program is never in the answer.
- */
-export function taskProgramProcesses(runner: Runner, program: TaskProgram): ProgramProcess[] {
+/** The command that lists the processes of `program`'s file name: `taskProgramProcessesFrom` reads it. */
+export function taskProgramQuery(program: TaskProgram): string[] {
   const image = win32.basename(program.execute).replaceAll("'", "\\'");
-  const lines = queryProcesses(
-    runner,
+  return processListCommand(
     `-Filter ${powershellLiteral(`Name='${image}'`)}`,
     "$($_.ProcessId)|$($_.CreationDate.ToFileTimeUtc())|$($_.CommandLine)",
-    `${win32.basename(program.execute)} processes`,
   );
+}
+
+/**
+ * The processes that run `program`, from the answer to `taskProgramQuery(program)`: of the
+ * program's own file name, with a command line that ends with its arguments. The program may sit
+ * in another folder than `program.execute` says (an older Bun's). Another program is never in the
+ * answer.
+ */
+export function taskProgramProcessesFrom(
+  program: TaskProgram,
+  result: { exitCode: number; output: string },
+): ProgramProcess[] {
+  const lines = listedLines(result, `${win32.basename(program.execute)} processes`);
   const wanted = ` ${comparableLine(program.arguments)}`;
   return lines.flatMap((line) => {
     const [, pid, created, command] = /^(\d+)\|(\d+)\|(.*)$/.exec(line) ?? [];
     if (created === undefined || command === undefined) return [];
     return comparableLine(command).endsWith(wanted) ? [{ pid: Number(pid), created }] : [];
   });
+}
+
+/** `taskProgramProcessesFrom` for a caller whose runner waits. */
+export function taskProgramProcesses(runner: Runner, program: TaskProgram): ProgramProcess[] {
+  return taskProgramProcessesFrom(program, runner(taskProgramQuery(program)));
 }
 
 /** A process with its parent, its image name and its command line. */
@@ -468,10 +553,13 @@ export interface ProcessRow extends ProgramProcess {
 
 /** Every process Windows lists with a creation time. */
 export function processTable(runner: Runner): ProcessRow[] {
-  const lines = queryProcesses(
-    runner,
-    "| Where-Object CreationDate",
-    "$($_.ProcessId)|$($_.ParentProcessId)|$($_.CreationDate.ToFileTimeUtc())|$($_.Name)|$($_.CommandLine)",
+  const lines = listedLines(
+    runner(
+      processListCommand(
+        "| Where-Object CreationDate",
+        "$($_.ProcessId)|$($_.ParentProcessId)|$($_.CreationDate.ToFileTimeUtc())|$($_.Name)|$($_.CommandLine)",
+      ),
+    ),
     "processes",
   );
   return lines.flatMap((line) => {
