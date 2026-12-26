@@ -246,6 +246,7 @@ async function runAgainstTaken(answers: Array<boolean | "unknown">, exclusive?: 
   });
   let clock = 0;
   const stop = new AbortController();
+  const said: string[] = [];
   const { events, deps } = world({
     ...nesting,
     acquire: (job, onWaiting) =>
@@ -261,28 +262,38 @@ async function runAgainstTaken(answers: Array<boolean | "unknown">, exclusive?: 
           if (clock > 60_000) stop.abort();
         },
       }),
-    say: () => undefined,
+    say: (line) => said.push(line),
   });
   const code = await runJob({ ...request, exclusive }, deps).catch((error: Error) => error.name);
-  return { asked, code, events };
+  return { asked, code, events, said };
 }
 
 test("a look for the outer job that failed is made again while the job waits", async () => {
   const ran = await runAgainstTaken(["unknown", "unknown", true]);
-  expect(ran).toEqual({ asked: [undefined, undefined, undefined], code: 7, events: ["build"] });
+  expect(ran).toMatchObject({ asked: [undefined, undefined, undefined], code: 7 });
+  expect(ran.events).toEqual(["build"]);
+  // It said it waits, so it says how it ended: a pipe hides the exit status.
+  expect(ran.said.slice(-2)).toEqual([
+    "Heavy job starts after 1 s: build",
+    "Heavy job ended: build, exit 7 after 0 s",
+  ]);
 });
 
 test("a look that answers no is not made again", async () => {
   const ran = await runAgainstTaken(["unknown", false]);
-  expect(ran).toEqual({ asked: [undefined, undefined], code: "WaitStoppedError", events: [] });
+  expect(ran).toMatchObject({ asked: [undefined, undefined], code: "WaitStoppedError" });
+  expect(ran.events).toEqual([]);
 });
 
 test("a look that answered at once is never made again", async () => {
   const ran = await runAgainstTaken([false]);
-  expect(ran).toEqual({ asked: [undefined], code: "WaitStoppedError", events: [] });
+  expect(ran).toMatchObject({ asked: [undefined], code: "WaitStoppedError" });
+  expect(ran.events).toEqual([]);
 });
 
 test("a nested job's wait for its parent's name ends when the look answers", async () => {
   const ran = await runAgainstTaken([true, "unknown", true], "image");
-  expect(ran).toEqual({ asked: [undefined, "image", "image"], code: 7, events: ["build"] });
+  expect(ran).toMatchObject({ asked: [undefined, "image", "image"], code: 7 });
+  expect(ran.events).toEqual(["build"]);
+  expect(ran.said.at(-1)).toBe("Heavy job ended: build, exit 7 after 0 s");
 });
