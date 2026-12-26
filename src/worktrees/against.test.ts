@@ -227,7 +227,7 @@ test.each([false, true])("removal uses the long deadline (already parked: %s)", 
   const realRun = gitTools.runGit;
   const timeouts: Array<number | undefined> = [];
   const spy = spyOn(gitTools, "runGit").mockImplementation((cwd, args, givenEnv, timeout, own) => {
-    if (args.includes("worktree") && args.includes("remove")) timeouts.push(timeout);
+    if (args[0] === "worktree" && args[1] === "remove") timeouts.push(timeout);
     return realRun(cwd, args, givenEnv, timeout, own);
   });
   try {
@@ -260,7 +260,7 @@ test("--clean finishes new strays in the same run and retains the before-list", 
   const realRun = gitTools.runGit;
   const gitSpy = spyOn(gitTools, "runGit").mockImplementation(
     (cwd, args, givenEnv, timeout, own) => {
-      if (args.includes("worktree") && args.includes("remove")) {
+      if (args[0] === "worktree" && args[1] === "remove") {
         const result = realRun(cwd, args, givenEnv, timeout, own);
         if (!result.ok) return result;
         // Git forgot the worktree but could not finish deleting its folder.

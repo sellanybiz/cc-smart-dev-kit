@@ -798,6 +798,24 @@ export function comparedWith(options: Pick<ScanOptions, "against" | "base">): st
   return options.against?.label ?? `origin/${options.base}`;
 }
 
+/**
+ * Git for Windows stops at 260 characters unless told otherwise, and dependency folders go
+ * deeper. Past that it leaves a file out of its listings, so a folder reads as clean, and cannot
+ * delete it. So every git call that judges or removes a worktree gets `core.longpaths`, as one
+ * more pair of git's configuration variables.
+ */
+function seeingLongPaths<T extends ScanOptions>(options: T): T {
+  if ((options.facts?.platform ?? process.platform) !== "win32") return options;
+  const at = Number(options.env.GIT_CONFIG_COUNT ?? 0);
+  const env = {
+    ...options.env,
+    GIT_CONFIG_COUNT: String(at + 1),
+    [`GIT_CONFIG_KEY_${at}`]: "core.longpaths",
+    [`GIT_CONFIG_VALUE_${at}`]: "true",
+  };
+  return { ...options, env };
+}
+
 /** The machine's facts, read once for a whole scan (or one removal). */
 function lookAt(repo: string, options: ScanOptions): MachineLook {
   return {
@@ -843,7 +861,8 @@ function lockLine(listed: ListedWorktree, look: MachineLook, onBase = false): st
  *
  * Throws when that ref is not known here: nothing can be judged against it.
  */
-export function scanWorktrees(repo: string, options: ScanOptions): ScannedWorktree[] {
+export function scanWorktrees(repo: string, given: ScanOptions): ScannedWorktree[] {
+  const options = seeingLongPaths(given);
   const { env } = options;
   const { label: againstLabel, ref: againstRef } = baseRefOf(options);
   if (!runGit(repo, ["rev-parse", "--verify", "--quiet", againstRef], env).ok) {
@@ -941,8 +960,9 @@ function ownLinks(folder: string, env: Env): (path: string) => boolean {
 export function removeWorktree(
   repo: string,
   listed: ListedWorktree,
-  options: DeleteOptions,
+  given: DeleteOptions,
 ): Removal {
+  const options = seeingLongPaths(given);
   // The listing is read again too: a worktree's head moves when a session commits, and a
   // verdict on the head the scan saw would miss exactly that.
   let all: ListedWorktree[];
@@ -1071,12 +1091,9 @@ export function removeWorktree(
   const own = { ownDeletions: alreadyParked };
   const proof = savedFingerprint(parked, look.ref, options.env, own);
   const proved = proof !== null && folderFingerprint(parked, options.env, own) === proof;
-  // Git for Windows stops at 260 characters unless told otherwise, and dependency folders go
-  // deeper.
-  const longPaths = look.platform === "win32" ? ["-c", "core.longpaths=true"] : [];
   const removed = runGit(
     repo,
-    [...longPaths, "worktree", "remove", ...(proved ? ["--force"] : []), parked],
+    proved ? ["worktree", "remove", "--force", parked] : ["worktree", "remove", parked],
     options.env,
     REMOVAL_TIMEOUT_MS,
   );

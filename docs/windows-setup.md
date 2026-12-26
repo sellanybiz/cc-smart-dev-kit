@@ -220,8 +220,10 @@ The gateway and the heavy-job queue have Windows answers of their own (`windows-
     every link out before it runs git, those inside `node_modules` too, and never touches what a link
     points to. A link that cannot be taken out keeps the folder, and git is not run. A symbolic link
     that git tracks stays for git, which removes it as a link.
-  - **Long paths.** Git for Windows stops at 260 characters, so the removal runs git with
-    `core.longpaths=true`, and a deep dependency folder goes with the rest.
+  - **Long paths.** Git for Windows stops at 260 characters: past that it leaves a file out of its
+    listings and cannot delete it. So every git call that judges or removes a worktree runs with
+    `core.longpaths=true`. A deep dependency folder goes with the rest, and a deep file no commit
+    holds keeps the worktree.
   - **OneDrive.** Its folders are read as ordinary folders, from how Node reads them. This is not
     tested on a real OneDrive folder.
   - **Locks.** Claude Code writes no start time in its lock there, so the time of the lock file

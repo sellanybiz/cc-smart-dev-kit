@@ -2538,6 +2538,25 @@ describe("removing a worktree with folder links", () => {
     },
   );
 
+  // The removal reaches past 260 characters, so every look before it must reach there too.
+  test.skipIf(process.platform !== "win32").each(["", "notes\n"])(
+    "a file past 260 characters that no commit holds keeps the worktree (excluded: %p)",
+    (excluded) => {
+      const { main, worktree } = repo();
+      writeFileSync(join(main, ".git", "info", "exclude"), excluded);
+      const deep = join(worktree, "notes", ...Array<string>(6).fill("p".repeat(40)));
+      mkdirSync(deep, { recursive: true });
+      const file = join(deep, ".env.local");
+      writeFileSync(file, "SECRET=1\n");
+      expect(file.length).toBeGreaterThan(260);
+      const options = quietFacts();
+      const found = linked(main, options);
+      expect(found.state).toMatchObject({ finished: false });
+      expect(removeWorktree(main, found.listed, options).status).toBe("kept");
+      expect(existsSync(file)).toBe(true);
+    },
+  );
+
   /** A git that notes, when asked to remove a worktree, each of `links` still in the folder. */
   function watchingGit(links: readonly string[]) {
     const bin = tempDir("watching-git");
