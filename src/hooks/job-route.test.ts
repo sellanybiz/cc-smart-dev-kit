@@ -1758,8 +1758,11 @@ describe("a Monitor call: heavy work is refused, never rewritten", () => {
       {},
     );
   const decision = (answer: HookResult) => JSON.parse(answer.stdout ?? "{}").hookSpecificOutput;
-  const SEND_WITH_BASH =
-    "Send it with the Bash tool, not Monitor, with a timeout of 600000 ms (the Bash tool's longest): a Monitor ends at its deadline, and the job may wait for a free slot.";
+  const WHY_BASH =
+    "a Monitor is stopped at its deadline (5 minutes by default, 30 at most), and the wait for a slot counts against it.";
+  const SEND_WITH_BASH = `Send the heavy command with the Bash tool, not Monitor, with a timeout of 600000 ms (the Bash tool's longest): ${WHY_BASH}`;
+  /** The same sentence where the refusal names no line to run, so no timeout either. */
+  const USE_BASH = `Send the heavy command with the Bash tool, not Monitor: ${WHY_BASH}`;
 
   it("a heavy command is denied with the queued line and the Bash tool; light work is not", () => {
     const repo = repoWith({});
@@ -1788,6 +1791,32 @@ describe("a Monitor call: heavy work is refused, never rewritten", () => {
     const answer = decision(monitor(repo, "bash wrap.sh bunx tsc --noEmit"));
     expect(answer.permissionDecision).toBe("deny");
     expect(answer.permissionDecisionReason).toEndWith(`\n${SEND_WITH_BASH}`);
+  });
+
+  it("a loop or a mix around heavy work names the Bash tool in the first refusal", () => {
+    const repo = repoWith({});
+    for (const command of [
+      "while true; do bunx tsc --noEmit; sleep 60; done",
+      "until bunx tsc --noEmit; do sleep 5; done",
+      "bunx tsc --noEmit 2>&1 | tee out.log | grep --line-buffered error",
+    ]) {
+      const answer = decision(monitor(repo, command));
+      expect([command, answer.permissionDecision]).toEqual([command, "deny"]);
+      expect(answer.permissionDecisionReason).toContain("Run the heavy command on its own line");
+      expect(answer.permissionDecisionReason).toEndWith(`\n${USE_BASH}`);
+      // The same line from the Bash tool is told nothing about Monitor.
+      const bash = decision(jobRoute(contextFor(repo, command), {}));
+      expect(bash.permissionDecisionReason).not.toContain("Monitor");
+    }
+  });
+
+  it("a wrapped line that must first go on one line names the Bash tool too", () => {
+    const repo = repoWith({ "wrap.sh": 'exec "$@"\n' });
+    const answer = decision(monitor(repo, "bash -c './wrap.sh tsc' \\\n 2>&1"));
+    expect((answer.permissionDecisionReason as string).split("\n").slice(1)).toEqual([
+      "Write it on one line and send it again.",
+      USE_BASH,
+    ]);
   });
 
   it.skipIf(NATIVE_WINDOWS)("a git command with a heavy hook is denied with the prefix", () => {

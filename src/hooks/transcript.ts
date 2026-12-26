@@ -20,7 +20,7 @@
  */
 
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
-import { dialectOfTool } from "../shell/command";
+import { dialectOfTool, MONITOR_TOOL } from "../shell/command";
 
 /** How much of a transcript's end the hooks read. */
 export const TRANSCRIPT_TAIL_BYTES = 512 * 1024;
@@ -438,7 +438,7 @@ function isOwnTaskNotice(origin: unknown, text: unknown, ownCalls: OwnCalls): bo
   const monitor = MONITOR_NOTICE.exec(notice);
   if (monitor === null) return false;
   const tool = ownCalls.get(monitor[1] ?? "");
-  return tool === "Monitor" || dialectOfTool(tool) !== undefined;
+  return tool === MONITOR_TOOL || dialectOfTool(tool) !== undefined;
 }
 
 /**

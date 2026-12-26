@@ -394,9 +394,9 @@ the context stay whole, and when even those do not fit the context moves in fron
 It is a plugin setting, not a hook: Claude Code
 runs the command on each refresh tick with `columns` and one entry per visible subagent on
 stdin, and the command answers one `{"id","content"}` line per row (proved offline on
-2.1.308, `docs/claude-code-contract.md`). The command names the launcher, never
-`${CLAUDE_PLUGIN_ROOT}`: a plugin's settings file does not expand that variable (proved: the
-literal string ran, exit 127), and the launcher is the one path an update cannot break.
+2.1.308, `docs/claude-code-contract.md`). The command names the launcher: a plugin's settings
+file expands `${CLAUDE_PLUGIN_ROOT}` only from 2.1.319 (before it, the literal string ran and
+exited 127), and the launcher is the one path an update cannot break.
 
 ### The keep-going stop
 
@@ -841,11 +841,13 @@ PowerShell line is refused instead, with the exact Bash line to run (only where 
 can exist: on Windows, where Git Bash is found), because left raw it would not wait for a slot;
 a light or print-only line is left as it was written.
 
-**Monitor** runs a Bash line, and Claude Code ignores a hook's rewrite of it, so the hook reads
-the call's own `command` and, where it would rewrite, **refuses** in every mode with that line
-and the Bash tool to send it with (a Monitor ends at its deadline, which a wait for a slot can
-pass). The matcher names `Monitor`: under `Bash` alone a Monitor call arrives as a `Bash` call,
-with nothing that says so (2.1.358).
+**Monitor** runs a Bash line, so the hook reads the call's own `command` and, where it would
+rewrite, **refuses** in every mode with that line and the Bash tool to send it with: a Monitor is
+stopped at its deadline (5 minutes by default, 30 at most), and the wait for a slot counts against
+it, so a rewritten job could be killed while it waits. A loop or a mix around heavy work is told
+the same in its refusal. The matcher names `Monitor`: under `Bash` alone a Monitor call arrives as
+a `Bash` call, with nothing that says so (2.1.358), and only there does a rewrite of it have no
+effect.
 
 **The route** is the heavy-job queue's door, and an opt-in with two homes (the
 `switches.jobRoute` switch): the project's `"jobs": { "route": true }` (or `false`) in its

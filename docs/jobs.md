@@ -292,9 +292,11 @@ the hook does not rewrite**: Claude Code's server-side check gives no verdict fo
 changed, and voids its review of every other call in that response. So it denies, and the reason
 names this same line (and the Bash tool's longest `timeout`, when the call set none) for the
 session to send itself. Every other mode keeps the rewrite. **A Monitor call is never
-rewritten**: Claude Code ignores a hook's rewrite of it, so the hook denies it in every mode with
-the same line and asks for the Bash tool, because a Monitor ends at its deadline and a wait for a
-slot can pass it. The hook itself: `docs/design/hooks.md` § The job route.
+rewritten**: a Monitor is stopped at its deadline (5 minutes by default, 30 at most), and the wait
+for a slot counts against it, so a rewritten job could be killed while it waits. The hook denies it
+in every mode with the same line and asks for the Bash tool. (A rewrite of a Monitor call has no
+effect only under a `Bash` matcher that does not name `Monitor`; the plugin's matcher names it.)
+The hook itself: `docs/design/hooks.md` § The job route.
 
 **A line is queued whole only when every command in it is heavy, a `cd`, an assignment or
 glue** (`routableLine` in `src/jobs/classify.ts`; `classifyRoutableLine` gives its kind), and at
