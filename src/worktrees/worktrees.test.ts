@@ -2612,12 +2612,10 @@ describe("removing a worktree with folder links", () => {
       join(worktree, "node_modules", "alias"),
       "junction",
     );
-    symlinkSync(store, join(worktree, "web", "node_modules"), "junction");
-    const watched = watchingGit([
-      "node_modules/@app/pkg",
-      "node_modules/alias",
-      "web/node_modules",
-    ]);
+    // Off Windows git sees this link as a file nobody saved, which keeps the worktree.
+    const inTracked = process.platform === "win32" ? ["web/node_modules"] : [];
+    for (const link of inTracked) symlinkSync(store, join(worktree, link), "junction");
+    const watched = watchingGit(["node_modules/@app/pkg", "node_modules/alias", ...inTracked]);
     const options = windowsFacts(watched.env);
     const found = linked(main, options);
     expect(removeWorktree(main, found.listed, options).status).toBe("removed");
