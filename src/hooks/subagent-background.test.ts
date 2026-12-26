@@ -196,14 +196,14 @@ describe("the hook", () => {
     );
   });
 
-  test("a wording in the middle of a line of output is no launch: no block", async () => {
+  test("a wording quoted in the middle of a line of output is no launch: no block", async () => {
     const repo = repoWithConfig();
     expect(
       await runHook(
         subagentBackgroundHook,
         stop(repo, {
           agent_transcript_path: transcript(
-            'notes.md:12: "Command was moved to the background (ID: shell1234)"',
+            'notes.md:12: "Command running in background with ID: shell1234"',
           ),
           background_tasks: [SHELL_TASK],
         }),

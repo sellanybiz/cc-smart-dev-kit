@@ -1761,8 +1761,18 @@ describe("a Monitor call: heavy work is refused, never rewritten", () => {
   const SEND_WITH_BASH =
     "Send it with the Bash tool, not Monitor, with a timeout of 600000 ms (the Bash tool's longest): a Monitor ends at its deadline, and the job may wait for a free slot.";
 
-  it("one heavy command: a deny that names the queued line and the Bash tool", () => {
+  it("a heavy command is denied with the queued line and the Bash tool; light work is not", () => {
     const repo = repoWith({});
+    for (const command of [
+      "tail -f build.log | grep --line-buffered ERROR",
+      "bunx tsc --noEmit --watch",
+      `${LAUNCHER} job run --kind tsc -- bunx tsc --noEmit`,
+    ]) {
+      expect([command, monitor(repo, command)]).toEqual([command, {}]);
+    }
+    const socket = contextFor(repo, "", "Monitor");
+    socket.input.tool_input = { description: "a feed", ws: { url: "wss://example.com/feed" } };
+    expect(jobRoute(socket, {})).toEqual({});
     const answer = decision(monitor(repo, "bunx tsc --noEmit"));
     expect(answer.updatedInput).toBeUndefined();
     expect(answer.permissionDecision).toBe("deny");
@@ -1778,20 +1788,6 @@ describe("a Monitor call: heavy work is refused, never rewritten", () => {
     const answer = decision(monitor(repo, "bash wrap.sh bunx tsc --noEmit"));
     expect(answer.permissionDecision).toBe("deny");
     expect(answer.permissionDecisionReason).toEndWith(`\n${SEND_WITH_BASH}`);
-  });
-
-  it("a watch of light work, a queued line and a WebSocket watch are answered with nothing", () => {
-    const repo = repoWith({});
-    for (const command of [
-      "tail -f build.log | grep --line-buffered ERROR",
-      "bunx tsc --noEmit --watch",
-      `${LAUNCHER} job run --kind tsc -- bunx tsc --noEmit`,
-    ]) {
-      expect([command, monitor(repo, command)]).toEqual([command, {}]);
-    }
-    const socket = contextFor(repo, "", "Monitor");
-    socket.input.tool_input = { description: "a feed", ws: { url: "wss://example.com/feed" } };
-    expect(jobRoute(socket, {})).toEqual({});
   });
 
   it.skipIf(NATIVE_WINDOWS)("a git command with a heavy hook is denied with the prefix", () => {
