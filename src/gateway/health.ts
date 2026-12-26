@@ -116,7 +116,7 @@ export function routerLacksProfiles(port: number): string {
  * its fix, in its own form.
  */
 export function routerLacksMessagePaths(port: number): string {
-  return `the router running on 127.0.0.1:${port} is an older copy without the new message paths (/v1/messages/…), which Claude Code may use from 5 January 2027: they would pass your slots by`;
+  return `the router running on 127.0.0.1:${port} is an older copy without the new message paths (/v1/messages/…). Claude Code already uses them in some sessions with a custom certificate, and may use them on all paid plans behind a proxy or a custom certificate from 5 January 2027: they would pass your slots by`;
 }
 
 /**

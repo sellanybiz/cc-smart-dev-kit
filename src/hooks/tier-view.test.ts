@@ -469,7 +469,7 @@ describe("no plan usage reaches Claude (the owner, 2026-11-15)", () => {
 
 describe("one line at a start while the running router is older than the new message paths", () => {
   const LINE =
-    "the router running on 127.0.0.1:39999 is an older copy without the new message paths (/v1/messages/…), which Claude Code may use from 5 January 2027: they would pass your slots by. Tell the person once: run `cc-smart-dev-kit gateway setup`.";
+    "the router running on 127.0.0.1:39999 is an older copy without the new message paths (/v1/messages/…). Claude Code already uses them in some sessions with a custom certificate, and may use them on all paid plans behind a proxy or a custom certificate from 5 January 2027: they would pass your slots by. Tell the person once: run `cc-smart-dev-kit gateway setup`.";
   const SLOTS = { "cc-smart-dev-kit-worker": ["claude-sonnet-5-5"] };
 
   /** A health page that lists `features`, and the addresses asked. */

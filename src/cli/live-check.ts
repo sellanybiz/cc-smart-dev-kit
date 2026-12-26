@@ -37,6 +37,7 @@ import { COMMAND, VERSION } from "../build-info";
 import { formatClock } from "../gateway/limit-state";
 import { HOOK_LOG_ENV } from "../hooks/run";
 import { atomicWrite } from "../setup/write";
+import type { CommandRunner } from "../update/apply";
 import { worktreeBranch, worktreePath } from "../worktrees/paths";
 import { cacheMissCause, readCacheMissRecord } from "./cache-miss";
 import type { Check } from "./check";
@@ -100,6 +101,16 @@ export function readLiveRecord(stateDir: string): LiveRecord | null {
 /** `2.1.300 (Claude Code)` → `2.1.300`; null when it says no version. */
 export function parseClaudeVersion(output: string): string | null {
   return /(\d+\.\d+\.\d+)/.exec(output)?.[1] ?? null;
+}
+
+/** The Claude Code this machine runs, asked through `read`; null when it does not say. */
+export async function installedClaudeVersion(read: CommandRunner): Promise<string | null> {
+  try {
+    return parseClaudeVersion((await read(["claude", "--version"])).output);
+  } catch {
+    // A runner that throws: there is no `claude` to start.
+    return null;
+  }
 }
 
 /**

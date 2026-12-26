@@ -14,10 +14,19 @@ import {
   VERSION,
 } from "../build-info";
 import { isOlder } from "../build-info/semver";
+import {
+  backendCheckWarning,
+  checkEndWords,
+  claudeSessionWords,
+  clientCheckEnded,
+  SERVER_CHECK_ENV,
+  SERVER_CHECK_MIN_VERSION,
+} from "../gateway/checks-end";
 import type { KnownProjects } from "../gateway/commands-project";
-import { messageOf } from "../gateway/config";
+import { type GatewayConfig, messageOf } from "../gateway/config";
 import { gatewayChecks } from "../gateway/doctor";
 import { loopbackFetch } from "../gateway/health";
+import { readGatewayConfig } from "../gateway/project-state";
 import type { RouterServiceKind, Runner } from "../gateway/service";
 import { herdrChecks, resumeProofOf } from "../herdr/doctor";
 import type { HcRunner } from "../herdr/hc";
@@ -81,7 +90,12 @@ import { RETIRED_TASK_TOOLS, TASK_TOOLS_ALLOW_RULE, TODO_TOOLS_KEY } from "../ta
 import { openWorkDb, WORK_SCHEMA_VERSION, workDbFile } from "../tasks/work/db";
 import type { CommandRunner } from "../update/apply";
 import { isNewMajor, majorHeldDetail, readMajorNotes } from "../update/major";
-import { FORCE_PLUGIN_UPDATES_VAR, updateOptOuts } from "../update/opt-out";
+import {
+  FORCE_PLUGIN_UPDATES_VAR,
+  isTurnedOff,
+  settingsEnv,
+  updateOptOuts,
+} from "../update/opt-out";
 import {
   heldSince,
   readLastCheck,
@@ -101,7 +115,7 @@ import {
   SETUP_FIX,
 } from "./check";
 import { checkGitBash } from "./git-bash";
-import { type LiveDeps, parseClaudeVersion, readLiveRecord, runLiveCheck } from "./live-check";
+import { installedClaudeVersion, type LiveDeps, readLiveRecord, runLiveCheck } from "./live-check";
 import { type CliPaths, tildify } from "./paths";
 import {
   oldWorkflowNamesCheck,
@@ -851,14 +865,79 @@ function checkInstructions(paths: CliPaths, source: string): Check {
 }
 
 /**
+ * What the end of Claude Code's own safety check asks of this machine, with or without a gateway
+ * (`checks-end.ts`): its Claude Code's version, and `CLAUDE_CODE_AUTO_MODE_SERVER` turned off.
+ * `config` is the gateway's, null with none: while a slot of it is on a backend and the date has
+ * not come, the variable is what keeps that slot's safety check, so no fix removes it.
+ */
+export function autoModeMachineChecks(options: {
+  config: GatewayConfig | null;
+  env: Env;
+  nowMs: number;
+  paths: CliPaths;
+  version: string | null;
+}): Check[] {
+  const { config, env, nowMs, paths, version } = options;
+  const has = `auto mode: ${claudeSessionWords(nowMs)}.`;
+  let line: Check;
+  if (version === null) {
+    line = { ok: true, info: true, text: `${has} Claude Code did not say which version it is` };
+  } else if (isOlder(version, SERVER_CHECK_MIN_VERSION)) {
+    line = {
+      ok: true,
+      warn: true,
+      text: `${has} This machine has Claude Code ${version}`,
+      fix: "claude update",
+    };
+  } else {
+    line = {
+      ok: true,
+      info: true,
+      text: `auto mode: ${checkEndWords(nowMs)}. This machine's Claude Code ${version} is new enough`,
+    };
+  }
+  const off = [
+    { value: env[SERVER_CHECK_ENV], where: "this environment" },
+    {
+      value: settingsEnv(paths.settingsFile)[SERVER_CHECK_ENV],
+      where: tildify(paths.settingsFile, paths.home),
+    },
+  ].filter(({ value }) => isTurnedOff(value));
+  if (off.length === 0) return [line];
+  const set = off
+    .map(({ value, where }) => `${SERVER_CHECK_ENV}=${value} is set in ${where}`)
+    .join(", and ");
+  if (clientCheckEnded(nowMs)) {
+    const text = `${set}: ${checkEndWords(nowMs)}, and Claude Code ignores it since then, so you can remove it`;
+    return [line, { ok: true, info: true, text }];
+  }
+  if (config !== null && backendCheckWarning(config, nowMs) !== null) {
+    const text = `${set}: it keeps Claude Code's own safety check for the sessions on your backend slots. ${checkEndWords(nowMs)}; you can remove it after that`;
+    return [line, { ok: true, info: true, text }];
+  }
+  return [
+    line,
+    {
+      ok: true,
+      warn: true,
+      text: `${set}: it keeps Claude Code on its own safety check. ${checkEndWords(nowMs)}`,
+      fix: `remove ${SERVER_CHECK_ENV} from ${off.map(({ where }) => where).join(" and ")}`,
+    },
+  ];
+}
+
+/**
  * The last live check (`doctor --live`), as information. Nothing when it never ran, so a
  * machine that never asked for it sees no line. When the installed Claude Code is not the
  * one it passed on, the line says to run it again.
  */
-async function checkLiveRecord(paths: CliPaths, read: CommandRunner): Promise<Check | null> {
+async function checkLiveRecord(
+  paths: CliPaths,
+  claudeVersion: () => Promise<string | null>,
+): Promise<Check | null> {
   const record = readLiveRecord(paths.stateDir);
   if (record === null) return null;
-  const now = parseClaudeVersion((await read(["claude", "--version"])).output);
+  const now = await claudeVersion();
   if (now !== null && now !== record.claudeCode) {
     return {
       ok: true,
@@ -1230,6 +1309,8 @@ export interface DoctorOptions {
   read?: CommandRunner;
   /** Also run the live check (`doctor --live`), which starts real Claude Code sessions. */
   live: LiveDeps | null;
+  /** Milliseconds since the epoch, for the date auto mode's check ends; default `Date.now()`. */
+  nowMs?: number;
   /** The Windows sign-in task (`signin/doctor.ts`); left out, it is not checked. */
   signin?: SigninDoctorDeps | null;
 }
@@ -1256,6 +1337,13 @@ function doctorGroups(paths: CliPaths, env: Env, options: DoctorOptions): GroupR
   const machine = gateway.machine;
   /** How `doctor`'s own reads run: the command line's synchronous one, or the caller's. */
   const readCommand = read ?? syncRead;
+  const nowMs = options.nowMs ?? Date.now();
+  /** Asked once a run, by whichever check needs it first. */
+  let asked: Promise<string | null> | undefined;
+  const claudeVersion = () => {
+    asked ??= installedClaudeVersion(readCommand);
+    return asked;
+  };
   const present = (checks: (Check | null)[]) =>
     checks.filter((check): check is Check => check !== null);
   const groups: { group: CheckGroup; run: () => Check[] | Promise<Check[]> }[] = [
@@ -1276,6 +1364,13 @@ function doctorGroups(paths: CliPaths, env: Env, options: DoctorOptions): GroupR
           ...taskStoreChecks(paths),
           oldTodoToolsKeyCheck(paths),
           plansDirectoryCheck(paths),
+          ...autoModeMachineChecks({
+            config: readGatewayConfig(paths.gatewayConfigFile).config,
+            env,
+            nowMs,
+            paths,
+            version: await claudeVersion(),
+          }),
           checkNameClash(settings),
           checkReviewAgent(paths),
           checkWorkflowNames(paths),
@@ -1322,7 +1417,7 @@ function doctorGroups(paths: CliPaths, env: Env, options: DoctorOptions): GroupR
       group: "gateway",
       run: async () => [
         ...(runtime.ok
-          ? await gatewayChecks({ paths, folder: local.cwd, ...gateway })
+          ? await gatewayChecks({ paths, folder: local.cwd, nowMs, ...gateway })
           : [
               {
                 ok: true,
@@ -1344,7 +1439,7 @@ function doctorGroups(paths: CliPaths, env: Env, options: DoctorOptions): GroupR
       group: "live",
       run: async () =>
         live === null
-          ? present([await checkLiveRecord(paths, readCommand)])
+          ? present([await checkLiveRecord(paths, claudeVersion)])
           : runLiveCheck(paths, env, live),
     },
   ];
