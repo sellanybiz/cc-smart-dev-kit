@@ -15,7 +15,7 @@ import { instructionsFolder, instructionsPaths } from "../setup/instructions";
 import { capturingRunner, commandContext } from "../update/apply";
 import {
   backgroundCheck,
-  backgroundCheckArgv,
+  backgroundCommand,
   refreshGitHooksAtSessionStart,
   refreshInstructionsAtSessionStart,
   sessionSourceOf,
@@ -51,18 +51,13 @@ if (process.argv.includes("--background")) {
         // Detached with no pipe to this hook: it outlives the hook, and Claude Code never
         // waits for it. On Linux and macOS that is a session of its own (`setsid`); on
         // Windows it is the `cmd /c start` trampoline, because a detached child dies with
-        // its hook there (`backgroundCheckArgv`, `src/hooks/detached.ts`). In the home
+        // its hook there (`src/hooks/detached.ts`). In the home
         // folder, without the git variables of the session's repo (`commandContext`). The
         // child starts bun again with the same two flags the shim gave this hook, so it reads
         // neither that folder's `.env` files nor its `bunfig.toml`.
         startDetached(
           process.platform,
-          backgroundCheckArgv(
-            process.platform,
-            process.execPath,
-            Bun.main,
-            pluginFolderBeside(import.meta.dir),
-          ),
+          backgroundCommand(process.execPath, Bun.main, pluginFolderBeside(import.meta.dir)),
           {
             ...commandContext(env, paths.home),
             onError: (message) => console.error(`${PLUGIN} update check: ${message}`),

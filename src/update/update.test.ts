@@ -41,7 +41,6 @@ import {
 } from "./apply";
 import {
   backgroundCheck,
-  backgroundCheckArgv,
   backgroundCommand,
   refreshGitHooksAtSessionStart,
   refreshInstructionsAtSessionStart,
@@ -1260,41 +1259,6 @@ describe("update version comparison", () => {
     expect(isOlder("1.2.0", "1.1.0")).toBe(false);
     expect(isOlder(null, "1.1.0")).toBe(true);
     expect(isOlder("1.0.0", null)).toBe(false);
-  });
-});
-
-describe("the background check's argv", () => {
-  test("both bun flags everywhere; the cmd /c start trampoline on Windows only", () => {
-    // A detached child dies with its hook on Windows (oven-sh/bun#31603): the trampoline
-    // starts the check outside that job object (`src/hooks/detached.ts`). The flags keep
-    // the home folder's `.env` and `bunfig.toml` out of the child on every system.
-    //
-    // The trampoline hands cmd.exe **one line**, and cmd.exe reads it: `start "" /b` with
-    // every argument in double quotes (`&`, `^`, `%`, a space: cmd's own characters), the
-    // whole line in one pair of quotes that `/s` strips, and `/d` and `/v:off` so no AutoRun
-    // command and no `!` expansion can touch it. None of these arguments ends in a `\`, so
-    // none needs the doubled backslashes a path ending in one gets. Written out by hand:
-    expect(
-      backgroundCheckArgv(
-        "win32",
-        "C:\\Users\\u\\.bun\\bin\\bun.exe",
-        "C:\\p\\dist\\update-check.js",
-        "C:\\p",
-      ),
-    ).toEqual([
-      "cmd",
-      "/d",
-      "/s",
-      "/v:off",
-      "/c",
-      String.raw`"start "" /b "C:\Users\u\.bun\bin\bun.exe" "--no-env-file" "--config=${join("C:\\p", "bunfig.toml")}" "C:\p\dist\update-check.js" "--background""`,
-    ]);
-    for (const platform of ["linux", "darwin"] as const) {
-      const argv = backgroundCheckArgv(platform, "/usr/bin/bun", "/p/dist/update-check.js", "/p");
-      expect(argv).toEqual(backgroundCommand("/usr/bin/bun", "/p/dist/update-check.js", "/p"));
-      expect(argv).toContain("--no-env-file");
-      expect(argv).toContain(`--config=${join("/p", "bunfig.toml")}`);
-    }
   });
 });
 

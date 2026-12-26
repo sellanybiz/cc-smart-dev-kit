@@ -38,8 +38,9 @@ changes. No GUI is launched and no preferences are changed. See `README.md` § H
 consent, dry-run, preservation and download boundaries. Real Windows installation is unproved.
 
 The background self-update still uses the detached Windows trampoline
-(`src/hooks/detached.ts`); it records its result without sending a toast. Native proof that
-the child survives its hook, including odd paths and `.cmd` resolution, is still owed.
+(`src/hooks/detached.ts`); it records its result without sending a toast. Before 7.6.0 it never
+started on Windows: its command was wrapped twice, and refused. `src/update/update.test.ts` now runs
+the real hook there and waits for the check it starts.
 
 ## Where things live: one folder, three shells
 
