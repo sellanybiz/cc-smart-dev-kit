@@ -2508,9 +2508,7 @@ describe("removing a worktree with folder links", () => {
           },
         });
         expect(removal.status).toBe("held");
-        expect(removal.said[0]).toStartWith(
-          `kept ${worktree}: a program holds it open — a program runs from its files: edit.exe (`,
-        );
+        expect(removal.said[0]).toContain("while a session was in it; these name it: edit.exe (");
         expect(readFileSync(file, "utf8")).toBe("# app\n");
       } finally {
         closeSync(held);

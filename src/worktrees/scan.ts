@@ -69,7 +69,6 @@ import { worktreesFolder } from "./paths";
 import {
   type MergedBy,
   MIN_MERGE_TREE_GIT,
-  programsWhy,
   type Verdict,
   verdict,
   type WorktreeContents,
@@ -1015,13 +1014,12 @@ export function removeWorktree(
           ? (options.facts?.commandLines ?? commandLinePrograms())
           : "unknown";
       const holders = naming === "unknown" ? [] : programsInside(naming, listed.path);
-      const held =
-        holders.length === 0
-          ? "a program may still work in it — a terminal, a background command, or an MCP server " +
-            "restarted while a session was in it"
-          : `a program holds it open — ${programsWhy(holders)}`;
+      const named = holders.length === 0 ? "" : `; these name it: ${holders.join(", ")}`;
       return keptAfterUnlock({
-        said: [`kept ${listed.path}: ${held} (${moved.err})`],
+        said: [
+          `kept ${listed.path}: a program may still work in it — a terminal, a background command, ` +
+            `or an MCP server restarted while a session was in it${named} (${moved.err})`,
+        ],
         status: "held",
       });
     }

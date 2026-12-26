@@ -405,7 +405,7 @@ export function programsInside(
 }
 
 /** One `docker` call. Null when Docker is not installed; not ok when it fails or takes too long. */
-export type DockerCall = (args: string[]) => null | { err: string; ok: boolean; out: string };
+type DockerCall = (args: string[]) => null | { err: string; ok: boolean; out: string };
 
 const docker: DockerCall = (args) => {
   try {
