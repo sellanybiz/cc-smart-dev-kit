@@ -22,11 +22,13 @@ import { plural } from "../cli/ui/out";
 import { withLock } from "../setup/lock";
 import { formatKeyPath } from "../setup/managed-json";
 import { listModels } from "./backends";
+import { judgeEndWords } from "./checks-end";
 import type { GatewayContext } from "./commands";
 import {
   chainProblem,
   JUDGE_WARNING,
   judgeDefaultWords,
+  judgeOtherThanClaude,
   judgeSwitchWords,
   notSlotName,
   SLOT_WORDS,
@@ -44,6 +46,7 @@ import {
   PROFILE_NAME_RULE,
   type ProfileConfig,
   parseConfig,
+  profileNames,
   profileSlotChain,
   profileView,
   saveConfig,
@@ -72,7 +75,7 @@ export interface ProfileSwitchPlan {
 
 /** Why the profile cannot be used, in one line with the fix. */
 function missingProfile(config: GatewayConfig, name: string): string {
-  const names = Object.keys(config.profiles ?? {}).sort();
+  const names = profileNames(config);
   return `gateway.json has no profile "${name}" (profiles: ${names.length > 0 ? names.join(", ") : "none"}). Make it: ${COMMAND} gateway profile ${name} slot <slot> <targets>`;
 }
 
@@ -336,15 +339,6 @@ const SWITCH_WORDS = {
   },
 } as const;
 
-/**
- * Whether a judge other than Claude decides in `view` (a profile's view of the config): a judge
- * chain of its own, or the tested worker targets standing in while Claude cannot judge. The
- * judge's trade-off is said wherever one is set (D44), a profile's included.
- */
-function judgeOtherThanClaude(view: GatewayConfig): boolean {
-  return Object.hasOwn(view.slots, JUDGE_SLOT) || standInTradeOff(view);
-}
-
 /** The second line under a slot change: what the slot is in this profile now. */
 function slotNowWords(plan: ProfileSlotPlan, current: GatewayConfig): string {
   if (plan.next === "claude" && plan.key === JUDGE_SLOT) {
@@ -513,6 +507,7 @@ export async function commandProfile(
       : null;
   if (judgeView !== null && plan.key === JUDGE_SLOT) {
     if (judgeOtherThanClaude(judgeView)) out.line("warn", JUDGE_WARNING);
+    out.line("info", judgeEndWords(ctx.probe.now()));
   } else if (judgeView !== null && !Object.hasOwn(judgeView.slots, JUDGE_SLOT)) {
     // A worker change matters to who judges only while the profile has no judge chain.
     out.say(`Auto mode's checks in this profile: ${judgeDefaultWords(judgeView)}`, 2);

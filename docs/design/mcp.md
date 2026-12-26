@@ -13,8 +13,8 @@ which every session that works in a worktree does. Registered for the user, the 
   the file's header says why, and how to move one. Tavily is remote. A project's own servers
   stay in that project.
 - **The official shadcn server** runs the CLI as `bunx -y shadcn@<pin> mcp`, using
-  `MCP_VERSIONS.shadcn`. Like sequential-thinking, it uses the machine's absolute `bunx` path
-  when one is found, or the bare name otherwise. It needs no key and is registered at user
+  `MCP_VERSIONS.shadcn`. It uses the machine's absolute `bunx` path when one is found, or the
+  bare name otherwise. It needs no key and is registered at user
   scope even outside a UI project. An existing user-scope `shadcn` that setup did not register
   stays untouched and unrecorded; setup says how to hand the name back.
   **The session folder matters:** the pinned shadcn CLI reads `components.json` from its
@@ -26,18 +26,21 @@ which every session that works in a worktree does. Registered for the user, the 
   tells Claude to run the pinned version instead. A project's own `shadcn` server is a
   project-file server: whether it keeps running after the session moves into a worktree is
   not proved (`docs/claude-code-contract.md` § MCP servers).
-- **A retired server** (`RETIRED_SERVER_NAMES`; today `serena`, dropped in 0.6.0 — one server
-  per session at about 3 GB each in a large project, for tools sessions seldom called) is taken
-  back by the next setup, in `src/mcp/retired.ts`, the one home of that cleanup:
+- **A retired server** (`RETIRED_SERVER_NAMES`: `serena`, dropped in 0.6.0 — one server
+  per session at about 3 GB each in a large project, for tools sessions seldom called — and
+  `sequential-thinking`, dropped in 7.5.0) is taken back by the next setup, in
+  `src/mcp/retired.ts`, the one home of that cleanup and of each one's release:
   `planRetiredServers` plans a `remove` only while the record says setup registered it AND
   Claude Code still holds exactly that JSON — the rule a Tavily server without a key follows —
   so `applyMcpServers` runs `claude mcp remove`. A record marked `pending` (an older setup's pin
   update stopped after its `add-json`, so the record holds the old JSON and Claude Code the
-  newer) counts too when the live config has setup's own shape — `uvx`, `--from` Serena's
-  repository, `--context` setup's own context file — as `planMcpServers`' pending branch
-  reasons with the JSON it would write (`setupMadeIt`, which `doctor` asks too). Any other
-  `serena` stays (its record, if any, is forgotten), and the lines say only what is known:
-  setup has no record of registering it as it is. Then, in setup's locked pass, `planSerenaCleanup` and
+  newer) counts too when the live config has setup's own shape — for Serena `uvx`, `--from` its
+  repository and `--context` setup's own context file; for sequential-thinking only `bunx`,
+  `-y` and the package at some version — as `planMcpServers`' pending branch reasons with the
+  JSON it would write (`setupMadeIt`, which `doctor` asks too). Any other server under a
+  retired name stays (its record, if any, is forgotten), and the lines say only what is known:
+  setup has no record of registering it as it is. A record whose server is gone is forgotten
+  without a word. For Serena, in setup's locked pass, `planSerenaCleanup` and
   `applySerenaCleanup` remove what 0.5.x left beside it: the context file
   (`<dataDir>/serena/contexts/worktree.yml`, a whole file setup owned) through
   `removeManagedFile` (a backup first) and `forgetChange`, its folder only when nothing else is
@@ -48,8 +51,8 @@ which every session that works in a worktree does. Registered for the user, the 
   rest of the file (a prompt may quote the path). The dry pass counts the planned removals;
   the real pass counts only those that succeeded (`McpApplyResult.removed`), so a failed
   `claude mcp remove` keeps the file its registration names. `doctor` asks the same
-  functions (`retiredChecks`): one ✗ line while setup owes any of it, none after, and a `·`
-  line for a `serena` that is not setup's. `mcp status` lists only `SERVER_NAMES`, so the
+  functions (`retiredChecks`): one ✗ line for each retired server while setup owes any of it,
+  none after, and a `·` line for one that is not setup's. `mcp status` lists only `SERVER_NAMES`, so the
   installer never offers to replace a retired name. `restore` needs nothing new: it takes back
   a recorded registration and a tracked file the way it takes back any other.
 - **The settings' own `env` counts as a key** (`readTavilyKey`): `TAVILY_API_KEY` in the process

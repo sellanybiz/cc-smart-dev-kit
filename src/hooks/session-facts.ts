@@ -48,8 +48,10 @@ export function sessionModelOf(input: HookInput, env: Env): null | SessionModel 
   return started === null ? null : { model: started, served: false };
 }
 
-/** The gateway one session runs on: `GatewayFacts`, and the profile its URL names. */
+/** The gateway one session runs on: `GatewayFacts`, and what its URL says about the router. */
 export interface SessionGateway extends GatewayFacts {
+  /** The router's port when the session's URL is this machine's router; null for any other. */
+  ownRouterPort: null | number;
   /** The profile the session's URL names (`…/p/<name>`); null for none. */
   profile: null | string;
 }
@@ -73,12 +75,17 @@ export function sessionGatewayOf(paths: CliPaths, env: Env): SessionGateway {
   const raw = env.ANTHROPIC_BASE_URL;
   const url = raw === undefined || raw === "" ? null : raw;
   const config = gatewayConfigOf(paths);
-  if (!baseUrlPointsAtGateway(url)) return { config, gatewayOn: false, profile: null };
-  const profile = config === null ? null : urlMeaning(url, routerBaseUrl(config.port)).profile;
-  if (config === null || profile === null) return { config, gatewayOn: true, profile: null };
+  if (!baseUrlPointsAtGateway(url)) {
+    return { config, gatewayOn: false, ownRouterPort: null, profile: null };
+  }
+  if (config === null) return { config, gatewayOn: true, ownRouterPort: null, profile: null };
+  const { profile, state } = urlMeaning(url, routerBaseUrl(config.port));
+  const ownRouterPort = state === "on" ? config.port : null;
+  if (profile === null) return { config, gatewayOn: true, ownRouterPort, profile };
   return {
     config: profileView(config, profile) ?? plainClaudeView(config),
     gatewayOn: true,
+    ownRouterPort,
     profile,
   };
 }

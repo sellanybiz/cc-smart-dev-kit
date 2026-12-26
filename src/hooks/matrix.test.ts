@@ -751,6 +751,15 @@ describe("job-route: the one guard, the heavy-job queue; it never asks", () => {
     }
   });
 
+  test("a Monitor call with a heavy command is refused with the line to send", async () => {
+    const input = { ...heavy(FULL_CONFIG), tool_name: "Monitor" };
+    const answer = JSON.parse((await runHook(jobRouteHook, input, hookEnv())).stdout ?? "{}");
+    expect(answer.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(answer.hookSpecificOutput.permissionDecisionReason).toContain(
+      "job run --kind tsc -- bunx tsc --noEmit",
+    );
+  });
+
   test.each([
     "claude --bg 'do the phase'",
     "claude -p --model fable 'x'",

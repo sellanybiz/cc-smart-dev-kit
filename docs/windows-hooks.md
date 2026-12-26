@@ -70,8 +70,8 @@ never report success when it did not run. The Windows CI job runs that mode too.
 ## The PowerShell tool is judged too
 
 Claude Code has a PowerShell tool beside Bash on native Windows (`docs/claude-code-contract.md`
-§ Windows). The plugin's heavy-job hook, `job-route`, is therefore wired on `Bash|PowerShell`, and
-it reads each line in the dialect of the tool that runs it — the one shell reader every hook
+§ Windows). The plugin's heavy-job hook, `job-route`, is therefore wired on `Bash|PowerShell|Monitor`
+(a Monitor runs Bash, and its heavy call is refused, never rewritten), and it reads each line in the dialect of the tool that runs it — the one shell reader every hook
 uses (`src/shell/command.ts`). A heavy run is read the same in PowerShell; only the queue rewrite stays Bash-only, because the
 rewritten line is a `sh` line the PowerShell tool cannot run. `src/hooks/entries.test.ts` pins
 the matcher, and `src/hooks/job-route.test.ts` has the PowerShell cases, both run by the

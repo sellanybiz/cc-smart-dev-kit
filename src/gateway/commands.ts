@@ -31,6 +31,7 @@ import { shellWord } from "../shell/quote";
 import { checkBackendKey, listModels } from "./backends";
 import { breakerStatusLines } from "./breaker";
 import { checksDownFix, checksDownNow, checksDownText } from "./checks-down";
+import { backendCheckWarning, claudeSessionWords, judgeEndWords, judgeInUse } from "./checks-end";
 import {
   chainProblem,
   chainToCheck,
@@ -76,14 +77,15 @@ import {
   messageOf,
   parseConfig,
   saveConfig,
-  workerJudgeTargets,
 } from "./config";
 import {
   type HealthFetch,
   type HealthProbe,
+  healthHasFeature,
   routerFeature,
   routerHealth,
   routerLacksClaudeSlotAliases,
+  routerLacksMessagePaths,
 } from "./health";
 import { HISTORY_RETENTION_DAYS, historyDbBytes, historyDbExists } from "./history";
 import {
@@ -1188,7 +1190,7 @@ function printSlots(config: GatewayConfig, out: Out, print: (line: string) => vo
       const saved = keptChain(config, key);
       if (saved !== null) print(`    ${keptWords(config, key, saved)}`);
       // The worker's tested targets are judges while Claude cannot: the trade-off is shown.
-      if (key === JUDGE_SLOT && fallbackOn(config, key) && workerJudgeTargets(config).length > 0) {
+      if (key === JUDGE_SLOT && standInTradeOff(config)) {
         out.line("warn", JUDGE_WARNING, { indent: 4 });
       }
       continue;
@@ -1529,6 +1531,7 @@ async function commandSlot(ctx: GatewayContext, args: string[]): Promise<number>
     );
   }
   if (plan.key === JUDGE_SLOT && plan.next.length > 0) out.line("warn", JUDGE_WARNING);
+  if (plan.key === JUDGE_SLOT) out.line("info", judgeEndWords(ctx.probe.now()));
   // Where the judge is Claude first, the stand-ins it names are the ones that just changed.
   if (plan.key === WORKER_SLOT || (plan.key === JUDGE_SLOT && plan.next.length === 0)) {
     if (plan.key === WORKER_SLOT && !Object.hasOwn(plan.config.slots, JUDGE_SLOT)) {
@@ -1760,6 +1763,7 @@ async function commandStatus(ctx: GatewayContext): Promise<number> {
   // Without a good config the router runs on the default port.
   const port = config?.port ?? DEFAULT_PORT;
   const health = await routerHealth(port, ctx.probe.fetch);
+  const olderRouter = !("error" in health) && !healthHasFeature(health.body, "message-paths");
   if ("error" in health && !setUp) {
     // Nothing installed it yet: the verdict names setup, the one step.
     out.line("info", `router: DOWN on 127.0.0.1:${port} (${health.error})`);
@@ -1786,6 +1790,12 @@ async function commandStatus(ctx: GatewayContext): Promise<number> {
     for (const line of breakerStatusLines(body.breakers, ctx.probe.now())) {
       out.line("warn", line.trimStart(), { indent: 2 });
     }
+    if (olderRouter) {
+      out.line("warn", routerLacksMessagePaths(port), {
+        fix: `${COMMAND} gateway setup`,
+        indent: 2,
+      });
+    }
   }
   // Auto mode's safety checks that fail with nothing standing in: from the state file, so the
   // line is there even when the router does not answer.
@@ -1809,6 +1819,7 @@ async function commandStatus(ctx: GatewayContext): Promise<number> {
       );
     }
     printSlots(config, out, ctx.print);
+    printCheckEnd(config, out, ctx.probe.now());
   }
   const report = settingsReport(ctx.paths.settingsFile);
   // `gateway off` leaves Anthropic's own address in the file (GP5), so "the key is set" is not
@@ -1854,6 +1865,8 @@ async function commandStatus(ctx: GatewayContext): Promise<number> {
     out.verdict("warn", "Claude Code points at another address than this router.");
   } else if (!backendsAnswer) {
     out.verdict("warn", "The router answers, and a backend does not.");
+  } else if (olderRouter && pointsAtGateway) {
+    out.verdict("warn", "The router that runs is an older copy.");
   } else if (!pointsAtGateway) {
     // The default state (D66): information, how to change it, no to-do.
     out.verdict(
@@ -1862,6 +1875,18 @@ async function commandStatus(ctx: GatewayContext): Promise<number> {
     );
   } else out.verdict("ok", "The gateway is on, and its router and backends answer.");
   return 0;
+}
+
+/** Auto mode's safety check and the date Claude Code's own one ends (`checks-end.ts`). */
+function printCheckEnd(config: GatewayConfig, out: Out, nowMs: number): void {
+  out.blank();
+  out.line(
+    "info",
+    `auto mode: ${claudeSessionWords(nowMs)} (${COMMAND} doctor checks this machine)`,
+  );
+  const backends = backendCheckWarning(config, nowMs);
+  if (backends !== null) out.line("warn", backends.text, { fix: backends.fix });
+  if (judgeInUse(config)) out.line("info", judgeEndWords(nowMs));
 }
 
 /** `gateway history`'s options; null on a wrong one. */

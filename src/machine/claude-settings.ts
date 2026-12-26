@@ -2,6 +2,10 @@
  * Claude Code's auto-compact variables and settings keys, read only: the one reader of them.
  * The status line reads them for a session's window (`compactWindowsOf`).
  *
+ * **Auto-compact is off** with `DISABLE_AUTO_COMPACT` or `DISABLE_COMPACT` on, or with
+ * `autoCompactEnabled: false` in the highest file that holds the key; either one turns it off and
+ * the other cannot turn it back on (code.claude.com/docs/en/settings-reference#autocompactenabled).
+ *
  * **What applies:** the environment first — `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (it wins over the
  * model's own window) and `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` (it lowers the point to a share of
  * the window) — then the `autoCompactWindow` and `modelSettings.<model>.autoCompactWindow` keys,
@@ -16,14 +20,18 @@
  */
 import { readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { withoutContextSuffix } from "../gateway/targets";
+import { claudeFamily, claudeVersion, withoutContextSuffix } from "../gateway/targets";
 import { readUserJson } from "../setup/user-json";
+import { isSet } from "../update/opt-out";
 
 /** The environment variable that sets the auto-compact window, in tokens. */
 export const AUTOCOMPACT_WINDOW_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
 
 /** The environment variable that lowers the compaction point to this share (above 0, to 100) of the window. */
 export const AUTOCOMPACT_PERCENT_ENV = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE";
+
+/** The variables that turn auto-compact off (`DISABLE_COMPACT` turns off every compaction). */
+const AUTOCOMPACT_OFF_ENVS = ["DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"];
 
 /** The smallest and the largest window Claude Code takes (`--autocompact`: "100k-1M tokens"). */
 export const AUTOCOMPACT_MIN_TOKENS = 100_000;
@@ -133,17 +141,19 @@ function settingsFilesOf(sources: CompactEnvSources): Record<string, unknown>[] 
 }
 
 /**
- * The variables, from the files (highest first) then the process environment, in the order the
- * top of this file gives. The first source that sets a variable decides it, usable or not:
- * Claude Code ignores an unusable value and does not look further.
+ * One variable's value from the files (highest first) then the process environment, in the order
+ * the top of this file gives. The first source that sets it decides it, usable or not: Claude
+ * Code ignores an unusable value and does not look further.
  */
-function envFrom(
+function variablesOf(
   files: readonly Record<string, unknown>[],
   processEnv: Record<string, string | undefined>,
-): CompactEnv {
+): (key: string) => string | undefined {
   const layers: Record<string, string | undefined>[] = [...files.map(envOf), processEnv];
-  const decided = (key: string): string | undefined =>
-    layers.find((layer) => layer[key] !== undefined)?.[key];
+  return (key) => layers.find((layer) => layer[key] !== undefined)?.[key];
+}
+
+function envFrom(decided: (key: string) => string | undefined): CompactEnv {
   const windowText = decided(AUTOCOMPACT_WINDOW_ENV);
   const percentText = decided(AUTOCOMPACT_PERCENT_ENV);
   return {
@@ -152,22 +162,24 @@ function envFrom(
   };
 }
 
-/** A model's id as Claude Code keys `modelSettings` by it: lower case, without `[1m]`. */
+/**
+ * A model's id as Claude Code keys `modelSettings` by it: one key for a Claude model's dated,
+ * `[1m]` and provider spellings; any other id in lower case, without `[1m]`.
+ */
 function settingsKeyOf(model: string): string {
-  return withoutContextSuffix(model.trim().toLowerCase());
+  const id = withoutContextSuffix(model.trim().toLowerCase());
+  const version = claudeVersion(id);
+  return version === null ? id : `claude-${claudeFamily(id)}-${version.major}-${version.minor}`;
 }
 
 /**
- * A window the settings give: a whole number of tokens in Claude Code's range, or `"auto"`
- * (`modelSettings` only: the model's own window). Anything else is no value, as Claude Code's
+ * A window the settings give: a whole number of tokens, 100 000 or more, or `"auto"`
+ * (`modelSettings` only: the model's own window). Whoever shows it holds it to the model's window. Anything else is no value, as Claude Code's
  * schema drops it.
  */
 function windowValue(value: unknown, allowAuto: boolean): "auto" | number | undefined {
   if (allowAuto && value === "auto") return "auto";
-  return typeof value === "number" &&
-    Number.isInteger(value) &&
-    value >= AUTOCOMPACT_MIN_TOKENS &&
-    value <= AUTOCOMPACT_MAX_TOKENS
+  return typeof value === "number" && Number.isInteger(value) && value >= AUTOCOMPACT_MIN_TOKENS
     ? value
     : undefined;
 }
@@ -178,7 +190,7 @@ function windowValue(value: unknown, allowAuto: boolean): "auto" | number | unde
  * person's file up to the project's local one, each file's `modelSettings.<id>.autoCompactWindow`
  * adds to the per-model entries, and a file with a top-level `autoCompactWindow` makes that the
  * default and drops the entries of the files below it. The model's own entry wins over the default
- * (`"auto"` included: it ends the search). Keys are matched by lower-case id without `[1m]`.
+ * (`"auto"` included: it ends the search). Keys are matched by `settingsKeyOf`.
  */
 function settingsWindowFrom(
   files: readonly Record<string, unknown>[],
@@ -188,14 +200,18 @@ function settingsWindowFrom(
   let byModel = new Map<string, "auto" | number>();
   for (const file of files.toReversed()) {
     const own = new Map<string, "auto" | number>();
+    const spelled = new Map<string, string>();
     const models = file.modelSettings;
     if (isObject(models)) {
       for (const [id, entry] of Object.entries(models)) {
         const value = isObject(entry) ? windowValue(entry.autoCompactWindow, true) : undefined;
         if (value === undefined) continue;
         const key = settingsKeyOf(id);
-        // An id spelled exactly as its key wins over a longer spelling of it.
-        if (id === key || !own.has(key)) own.set(key, value);
+        // The canonical name, the shortest spelling, wins over a longer one.
+        const other = spelled.get(key);
+        if (other !== undefined && other.length <= id.length) continue;
+        spelled.set(key, id);
+        own.set(key, value);
       }
     }
     const top = windowValue(file.autoCompactWindow, false);
@@ -210,21 +226,42 @@ function settingsWindowFrom(
   return typeof decided === "number" ? decided : null;
 }
 
-/** What applies to a session: the variables, and the window the settings keys give its model. */
+/**
+ * True when auto-compact is off: a variable turns it off, or `autoCompactEnabled` is false in the
+ * highest file that holds it (`files` run highest first).
+ */
+function autoCompactOffFrom(
+  files: readonly Record<string, unknown>[],
+  decided: (key: string) => string | undefined,
+): boolean {
+  const key = files.find((file) => typeof file.autoCompactEnabled === "boolean");
+  return (
+    key?.autoCompactEnabled === false || AUTOCOMPACT_OFF_ENVS.some((name) => isSet(decided(name)))
+  );
+}
+
+/** What applies to a session: the variables, its model's window from the keys, and the off switch. */
 export interface CompactWindows {
+  autoCompactOff: boolean;
   env: CompactEnv;
   /** Tokens; null for no key or `"auto"`. */
   settings: null | number;
 }
 
 /**
- * The variables (`envFrom`) and the `autoCompactWindow` keys for `model`, from one read of
- * each file: the status line runs on every refresh and reads nothing twice. Claude Code uses the
- * variable first, then the keys, then the model's own window (the 2.1.310 binary, `TS`).
+ * The variables (`envFrom`), the `autoCompactWindow` keys for `model` and whether auto-compact is
+ * off, from one read of each file: the status line runs on every refresh and reads nothing
+ * twice. Claude Code uses the variable first, then the keys, then the model's own window (the
+ * 2.1.310 binary, `TS`).
  */
 export function compactWindowsOf(sources: CompactEnvSources, model: string): CompactWindows {
   const files = settingsFilesOf(sources);
-  return { env: envFrom(files, sources.env), settings: settingsWindowFrom(files, model) };
+  const decided = variablesOf(files, sources.env);
+  return {
+    autoCompactOff: autoCompactOffFrom(files, decided),
+    env: envFrom(decided),
+    settings: settingsWindowFrom(files, model),
+  };
 }
 
 /**

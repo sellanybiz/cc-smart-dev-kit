@@ -15,7 +15,7 @@
  */
 import { COMMAND } from "../build-info";
 import { strongestSetting } from "../hooks/settings-hooks";
-import { settingsEnv } from "../update/opt-out";
+import { isTurnedOff } from "../update/opt-out";
 import {
   formatKeyPath,
   getKey,
@@ -24,6 +24,7 @@ import {
   ownership,
   readJsonObject,
 } from "./managed-json";
+import { type SwitchVariableOptions, switchVariable } from "./switch-variable";
 import { realTarget } from "./write";
 
 export const AUTO_MEMORY_KEY: KeyPath = ["autoMemoryEnabled"];
@@ -71,6 +72,8 @@ export function autoMemoryState(settingsFile: string, stateDir: string): AutoMem
   }
   return whose === "none" ? { kind: "unset" } : { kind: "removed" };
 }
+
+type Env = Record<string, string | undefined>;
 
 export interface AutoMemoryOptions {
   /** The process environment, whose `CLAUDE_CODE_DISABLE_AUTO_MEMORY` can decide for every key. */
@@ -197,22 +200,6 @@ export function autoMemoryLine(state: AutoMemoryState, settingsFile: string): Au
   }
 }
 
-type Env = Record<string, string | undefined>;
-
-export interface AutoMemoryOffOptions {
-  /** The process environment. */
-  env: Env;
-  /** The user's settings file, whose `env` can hold the switch. */
-  userFile: string;
-  /**
-   * The current project's settings files, the shared one first and the local one last
-   * (`projectSettingsFiles`): empty when there is no project here.
-   */
-  projectFiles: readonly string[];
-  /** A path as the lines show it (`~/…`). */
-  shown: (file: string) => string;
-}
-
 /** One thing that turns auto memory off here, and the step that undoes it. */
 export interface AutoMemoryOffSwitch {
   text: string;
@@ -233,64 +220,22 @@ export interface AutoMemoryOff {
   forcedOn: { value: string; place: string } | null;
 }
 
-/** Where a value of the process environment may come from, as setup and `doctor` both name it. */
-const PROCESS_ENV_PLACE = "the environment this command runs in";
-const PROCESS_ENV_REMOVE_FROM =
-  "your shell, or from the settings file whose env sets it (a Claude Code session puts those there too)";
-
 /**
  * The values the env-vars page gives a variable that turns a behavior on or off, in any casing.
  * `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is not on its short list of variables that read only whether
  * they are set.
  */
 const SWITCH_TURNS_OFF = ["1", "true", "yes", "on"];
-const SWITCH_FORCES_ON = ["0", "false", "no", "off"];
 
 /** What a value of the switch variable does; null for an empty value and any other, which decide nothing. */
 function readSwitch(value: string): "forcesOn" | "turnsOff" | null {
-  const word = value.toLowerCase();
-  if (SWITCH_TURNS_OFF.includes(word)) return "turnsOff";
-  return SWITCH_FORCES_ON.includes(word) ? "forcesOn" : null;
-}
-
-interface SwitchSource {
-  value: string;
-  place: string;
-  /** What `remove <variable> from ...` says: the place, or where the process environment's value may come from. */
-  removeFrom: string;
-}
-
-/**
- * The one value of the switch variable Claude Code uses, and where it is set. Claude Code writes
- * each `env` entry of a settings file into its process environment, replacing the value the shell
- * passed (in most sessions: `docs/claude-code-contract.md`), so the strongest settings file that
- * sets the variable decides (local project, shared project, then user) and the process
- * environment counts only when no file sets it. Null when nothing sets it.
- */
-function switchValue(options: AutoMemoryOffOptions): SwitchSource | null {
-  const fromFile = strongestSetting([options.userFile, ...options.projectFiles], (file) => {
-    const value = settingsEnv(file)[AUTO_MEMORY_OFF_ENV];
-    return typeof value === "string" ? value : undefined;
-  });
-  if (fromFile !== null) {
-    const place = `the env of ${options.shown(fromFile.file)}`;
-    return { value: fromFile.value, place, removeFrom: place };
-  }
-  const value = options.env[AUTO_MEMORY_OFF_ENV];
-  if (value === undefined) return null;
-  // With no project file read (setup, or `doctor` outside a project), `doctor` in the project's
-  // folder can name the file. With project files read and none setting it, that is the command
-  // the person just ran: the only place left is one the kit does not read.
-  const searched =
-    options.projectFiles.length === 0
-      ? `${COMMAND} doctor in the project's folder names that file`
-      : `${COMMAND} does not read managed settings, so check there too`;
-  return { value, place: PROCESS_ENV_PLACE, removeFrom: `${PROCESS_ENV_REMOVE_FROM}; ${searched}` };
+  if (SWITCH_TURNS_OFF.includes(value.toLowerCase())) return "turnsOff";
+  return isTurnedOff(value) ? "forcesOn" : null;
 }
 
 /**
  * What turns auto memory off for one folder, besides the user key: the switch variable, by the one
- * value Claude Code uses (`switchValue`), and a project file's own `autoMemoryEnabled: false`.
+ * value Claude Code uses (`switchVariable`), and a project file's own `autoMemoryEnabled: false`.
  * Read-only; a file that is missing or not JSON says nothing (Claude Code cannot read it either).
  * Managed (enterprise) settings are not read: a policy there can turn memory off, and this does
  * not see it.
@@ -299,8 +244,8 @@ function switchValue(options: AutoMemoryOffOptions): SwitchSource | null {
  * casing (`readSwitch`): `1`, `true`, `yes` and `on` turn memory off; `0`, `false`, `no` and `off`
  * force it on. An empty value and any other one decide nothing, so there is no line.
  */
-export function autoMemoryOff(options: AutoMemoryOffOptions): AutoMemoryOff {
-  const used = switchValue(options);
+export function autoMemoryOff(options: SwitchVariableOptions): AutoMemoryOff {
+  const used = switchVariable(AUTO_MEMORY_OFF_ENV, options);
   const reading = used === null ? null : readSwitch(used.value);
   if (used !== null && reading === "forcesOn") {
     return { forcedOn: { value: used.value, place: used.place }, switches: [], turnedOnBy: null };

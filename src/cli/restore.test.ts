@@ -72,17 +72,17 @@ describe("restore: the record of the MCP servers", () => {
   test("ST-12: a server whose removal failed makes restore fail, and its record stays", async () => {
     const { calls, options, paths } = machine();
     const json = JSON.stringify({ args: ["-y", "a-server@1.0.0"], command: "bunx" });
-    recordMcpServer(paths.stateDir, "sequential-thinking", json, "then");
+    recordMcpServer(paths.stateDir, "shadcn", json, "then");
     mkdirSync(dirname(paths.userConfigFile), { recursive: true });
     writeFileSync(
       paths.userConfigFile,
-      JSON.stringify({ mcpServers: { "sequential-thinking": JSON.parse(json) } }),
+      JSON.stringify({ mcpServers: { shadcn: JSON.parse(json) } }),
     );
     expect(await runRestore(paths, options(false))).toBe(1);
-    expect(calls).toEqual(["claude mcp remove sequential-thinking --scope user"]);
+    expect(calls).toEqual(["claude mcp remove shadcn --scope user"]);
     expect(existsSync(mcpRecordsFile(paths.stateDir))).toBe(true);
     expect(printed.join("\n")).toContain(
-      "! $ claude mcp remove sequential-thinking --scope user failed (claude: it failed): the server is still registered",
+      "! $ claude mcp remove shadcn --scope user failed (claude: it failed): the server is still registered",
     );
     // A later restore whose removal works: done, exit 0, and the record goes.
     expect(await runRestore(paths, options(true))).toBe(0);

@@ -1,7 +1,7 @@
 # Claude Code 2.1.358 and native Windows: what was found and what was proved
 
 Written 2026-12-25 on a Linux machine, for the session that goes on with this work **on Windows**.
-The plans built on it, all drafts: `.claude/plans/2026-12-25-claude-code-2-1-358.md`,
+The plans built on it: `.claude/plans/archive/2026-12-25-claude-code-2-1-358.md`,
 `.claude/plans/archive/2026-12-25-windows-sessions-back.md`, `.claude/plans/2026-12-25-windows-parity.md`.
 
 ## Proved on real Windows (GitHub's Windows Server 2025, Bun 1.4.3, Herdr core 0.1.23)

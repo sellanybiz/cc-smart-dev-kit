@@ -5,8 +5,8 @@
  * cannot be kept.
  *
  * The events: SessionStart (the input's `model`), PostModelSwitch (`to_model` — the model the
- * session moved TO, from Claude Code's own input schema) and Stop (the answer that just
- * finished). The live bug this pins (2026-10-17): the old UserPromptSubmit read judged the
+ * session moved TO, from Claude Code's own input schema) and Stop (the input's `model`, or
+ * before 2.1.345 the one that answered in the transcript). The live bug this pins (2026-10-17): the old UserPromptSubmit read judged the
  * PREVIOUS answer's model, so a switch to Fable was missed and the line then appeared while the
  * person was back on Opus.
  */
@@ -160,6 +160,34 @@ describe("a session on the fable tier", () => {
   it("ANTHROPIC_MODEL names the model when no transcript has answered yet", async () => {
     const env = { ...hookEnv(), ANTHROPIC_MODEL: "claude-fable-5-1" };
     expect(told(await runHook(fableSessionHook, stop(null), env))).toBe(THE_LINE);
+  });
+
+  it("a Stop that names its model (2.1.345) is judged by it, not by the transcript", async () => {
+    const env = hookEnv();
+    const input = { ...stop("claude-opus-5-5"), model: "claude-fable-5-1" };
+    expect(told(await runHook(fableSessionHook, input, env))).toBe(THE_LINE);
+  });
+
+  it("a Stop naming the Fable id the person put behind `opus` is the opus tier", async () => {
+    // Stop names the id, never the alias: `/model opus` must not get the Fable line at its stop.
+    const env = { ...hookEnv(), ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-fable-5-2" };
+    const input = { ...stop(null), model: "claude-fable-5-2[1m]" };
+    expect(await runHook(fableSessionHook, input, env)).toEqual({});
+    expect(existsSync(judgedMark(env, SESSION, "opus"))).toBe(true);
+    expect(existsSync(fableSessionMark(env, SESSION))).toBe(false);
+  });
+
+  it("a start naming the Fable id the person put behind `opus` is the opus tier", async () => {
+    const env = { ...hookEnv(), ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-fable-5-2" };
+    expect(await runHook(fableSessionHook, start("claude-fable-5-2"), env)).toEqual({});
+    expect(existsSync(fableSessionMark(env, SESSION))).toBe(false);
+  });
+
+  it("a Stop compares the `opus` override trimmed, as the launch reading does", async () => {
+    const env = { ...hookEnv(), ANTHROPIC_DEFAULT_OPUS_MODEL: " claude-fable-5-2 " };
+    const input = { ...stop(null), model: "claude-fable-5-2" };
+    expect(await runHook(fableSessionHook, input, env)).toEqual({});
+    expect(existsSync(judgedMark(env, SESSION, "opus"))).toBe(true);
   });
 
   it("a session nobody watches (`claude -p`) is told nothing, and keeps no mark", async () => {

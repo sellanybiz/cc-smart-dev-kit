@@ -6733,6 +6733,12 @@ function profileView(config, name) {
     view.breaker = breaker;
   return view;
 }
+function profileViews(config) {
+  return profileNames(config).flatMap((name) => {
+    const view = profileView(config, name);
+    return view === null ? [] : [[name, view]];
+  });
+}
 function plainClaudeView(config) {
   const view = { ...config, aliases: {}, slots: {} };
   delete view.breaker;
@@ -7981,6 +7987,34 @@ function serveUnix(path, fetch2) {
   return Bun.serve(options);
 }
 
+// src/gateway/message-paths.ts
+function messagePathKind(path) {
+  const [pathname = ""] = path.split("?", 1);
+  const [root, version, resource, ...rest] = pathname.split("/");
+  if (root !== "" || version !== "v1" || resource !== "messages")
+    return "other";
+  const [first, second, third] = rest;
+  if (rest.length === 0)
+    return "messages";
+  if (first === "batches")
+    return "other";
+  if (rest.length === 1 && first === "count_tokens")
+    return "count-tokens";
+  if (rest.length === 1 && first === "evaluate_safeguards")
+    return "safeguards";
+  if (rest.length === 3 && first === "threads" && second !== "" && third === "messages") {
+    return "thread-messages";
+  }
+  return "other-messages";
+}
+function pathWithoutIds(path) {
+  return path.split("/").map((part, at) => at > 2 && /\d/.test(part) ? "{id}" : part).join("/");
+}
+function isModelCall(path) {
+  const kind = messagePathKind(path);
+  return kind === "messages" || kind === "thread-messages";
+}
+
 // src/gateway/refusal.ts
 var REFUSAL_STATUS = 424;
 var LENGTH_REFUSAL = /too long|too large|too many tokens|token limit|exceeds? (?:the |this )?(?:model'?s? )?(?:maximum )?(?:context|token)|(?:maximum|max) context|context (?:length|window|limit)/i;
@@ -8331,12 +8365,7 @@ function serverToolTarget(tool, routerStatus) {
 // src/gateway/threads.ts
 var THREAD_UNSUPPORTED_CODE = "thread_unsupported_request";
 var THREAD_REFUSAL_MESSAGE = "cc-smart-dev-kit-router: this gateway target keeps no thread: resend the whole conversation";
-function threadContinueRefusal(body) {
-  const thread = body.thread;
-  if (typeof thread !== "object" || thread === null || Array.isArray(thread))
-    return null;
-  if (thread.type !== "continue")
-    return null;
+function threadUnsupportedRefusal() {
   return Response.json({
     error: {
       details: { error_code: THREAD_UNSUPPORTED_CODE },
@@ -8345,6 +8374,32 @@ function threadContinueRefusal(body) {
     },
     type: "error"
   }, { status: 400 });
+}
+function threadType(body) {
+  const thread = body.thread;
+  if (typeof thread !== "object" || thread === null || Array.isArray(thread))
+    return;
+  return thread.type;
+}
+function isThreadCreate(body) {
+  return threadType(body) === "create";
+}
+function isThreadTurn(path, body) {
+  return messagePathKind(path) === "thread-messages" || threadType(body) === "continue";
+}
+var THREAD_MODELS_MAX = 1000;
+function threadModels(max = THREAD_MODELS_MAX) {
+  const made = new Map;
+  return {
+    madeOn: (thread) => made.get(thread),
+    record(thread, model) {
+      made.delete(thread);
+      made.set(thread, model);
+      const [oldest] = made.keys();
+      if (made.size > max && oldest !== undefined)
+        made.delete(oldest);
+    }
+  };
 }
 
 // src/gateway/router.ts
@@ -8355,7 +8410,8 @@ var BAD_SIGNATURE = "Invalid `signature`";
 var NO_HEADERS_IN_TIME = "no response headers in time";
 var NO_EVENT_IN_TIME = "no event in time (only heartbeats)";
 var HEALTH_PATH = "/__cc-smart-dev-kit/health";
-var ROUTER_FEATURES = ["profiles", "claude-slot-aliases"];
+var ROUTER_FEATURES = ["profiles", "claude-slot-aliases", "message-paths"];
+var NAMED_PATHS_MAX = 50;
 var RECENT_MAX = 200;
 var PRICE_REFRESH_MS = 6 * 60 * 60 * 1000;
 var SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/;
@@ -8363,8 +8419,6 @@ function sessionIdOf(headers, header = "x-claude-code-session-id") {
   const value = (headers.get(header) ?? "").trim();
   return SESSION_ID.test(value) ? value : null;
 }
-var MESSAGES_PATH = "/v1/messages";
-var COUNT_TOKENS_PATH = "/v1/messages/count_tokens";
 var HOP_BY_HOP = new Set([
   "connection",
   "keep-alive",
@@ -8882,6 +8936,8 @@ function createRouter(deps) {
   const markedLogged = new Set;
   const restoredLogged = new Set;
   const threadRefusedLogged = new Set;
+  const threadMadeBy = threadModels();
+  const slotlessPathsLogged = new Set;
   let checkedConfig = null;
   const openBreakers = new Map;
   const probing = new Set;
@@ -8931,7 +8987,7 @@ function createRouter(deps) {
     return parsed;
   }
   function observeClaude(model, response, path) {
-    if (path !== MESSAGES_PATH)
+    if (!isModelCall(path))
       return null;
     const id = withoutContextSuffix(model);
     const limit = planUsageLimit(response.status, (name) => response.headers.get(name));
@@ -9017,12 +9073,7 @@ function createRouter(deps) {
     if (config === checkedConfig)
       return;
     checkedConfig = config;
-    const scopes = new Map([[null, config]]);
-    for (const name of profileNames(config)) {
-      const view = profileView(config, name);
-      if (view !== null)
-        scopes.set(name, view);
-    }
+    const scopes = new Map([[null, config], ...profileViews(config)]);
     let changed = false;
     for (const key of Object.keys(limitState.fallbacks)) {
       const { profile, slot } = scopeOfStateKey(key);
@@ -9316,7 +9367,7 @@ function createRouter(deps) {
     });
   }
   function relayAnswer(upstream, target, label, config, url) {
-    const bounded = url.pathname === MESSAGES_PATH && upstream.ok && (upstream.headers.get("content-type") ?? "").includes("text/event-stream") ? endIfSilent(upstream, label, streamIdleMs(config), restsAfterStall(target)) : upstream;
+    const bounded = isModelCall(url.pathname) && upstream.ok && (upstream.headers.get("content-type") ?? "").includes("text/event-stream") ? endIfSilent(upstream, label, streamIdleMs(config), restsAfterStall(target)) : upstream;
     return relay(bounded, target);
   }
   function relay(upstream, target) {
@@ -9327,6 +9378,38 @@ function createRouter(deps) {
       statusText: upstream.statusText
     });
   }
+  function threadKey(req, requested) {
+    return JSON.stringify([
+      sessionIdOf(req.headers),
+      sessionIdOf(req.headers, "x-claude-code-agent-id"),
+      withoutContextSuffix(requested)
+    ]);
+  }
+  function threadMaker(req, requested, first) {
+    return threadMadeBy.madeOn(threadKey(req, requested)) ?? (requested.startsWith("claude-") ? requested : formatTarget(first));
+  }
+  function threadTurnRefusal(req, url, body, target, requested, first, name) {
+    if (!isThreadTurn(url.pathname, body))
+      return null;
+    let why = "keeps no message thread";
+    if (target.kind === "anthropic") {
+      const madeBy = threadMaker(req, requested, first);
+      if (sameModel(target.model, madeBy))
+        return null;
+      why = `did not make this message thread (${printable(madeBy)} did)`;
+    }
+    const label = formatTarget(target);
+    if (!threadRefusedLogged.has(label)) {
+      threadRefusedLogged.add(label);
+      deps.log(`WARN ${printable(name)}: ${printable(label)} ${why}; a thread continue is answered 400 ${THREAD_UNSUPPORTED_CODE} and Claude Code resends the turn whole (logged once per target)`);
+    }
+    return threadUnsupportedRefusal();
+  }
+  function noteThreadMade(req, url, body, requested, madeBy, response) {
+    if (!response.ok || !isModelCall(url.pathname) || !isThreadCreate(body))
+      return;
+    threadMadeBy.record(threadKey(req, requested), madeBy);
+  }
   function anthropicUpstream(req, url, config, body) {
     return {
       body: forClaude(url, body),
@@ -9336,9 +9419,8 @@ function createRouter(deps) {
     };
   }
   function forClaude(url, body) {
-    if (body === null || url.pathname !== MESSAGES_PATH && url.pathname !== COUNT_TOKENS_PATH) {
+    if (body === null || messagePathKind(url.pathname) === "other")
       return body;
-    }
     if (!holdsRouterMark(body))
       return body;
     const parsed = parseBody(body);
@@ -9451,6 +9533,7 @@ function createRouter(deps) {
   }
   async function chainAttempt(req, url, config, body, targets, name, guard, asked, hold, sentPins) {
     const standsInFor = guard ? null : asked?.model ?? null;
+    const requested = asked?.model ?? String(body.model);
     const failures = [];
     const records = [];
     const note = (label, status, reason, capacity, until = cooling.get(label) ?? deps.now()) => {
@@ -9528,12 +9611,8 @@ function createRouter(deps) {
       const waitMs = probeWaitMs ?? lastWaitMs ?? firstByteWait;
       const deadlineAt = waitMs === null ? null : deps.now() + waitMs;
       const holdCutShort = hold?.holding === true && target.kind === "backend" && hold.leftMs < budgetMs;
-      const threadRefusal = target.kind === "backend" ? threadContinueRefusal(body) : null;
+      const threadRefusal = threadTurnRefusal(req, url, body, target, requested, targets[0] ?? target, name);
       if (threadRefusal !== null) {
-        if (!threadRefusedLogged.has(label)) {
-          threadRefusedLogged.add(label);
-          deps.log(`WARN ${printable(name)}: ${printable(label)} keeps no message thread; a thread continue is answered 400 ${THREAD_UNSUPPORTED_CODE} and Claude Code resends the turn whole (logged once per target)`);
-        }
         return { fallbacks, response: threadRefusal, skipped, target: label };
       }
       const pin = effortPin(config, name, label);
@@ -9571,7 +9650,7 @@ function createRouter(deps) {
           probing.delete(label);
       }
       const timeoutCutShort = holdCutShort && "failure" in result && (result.failure === NO_HEADERS_IN_TIME || result.failure === NO_EVENT_IN_TIME);
-      if (url.pathname === MESSAGES_PATH && !timeoutCutShort)
+      if (isModelCall(url.pathname) && !timeoutCutShort)
         noteCooldown(label, result);
       if ("failure" in result) {
         lastTimedOut = last && (result.failure === NO_HEADERS_IN_TIME || result.failure === NO_EVENT_IN_TIME);
@@ -9583,6 +9662,7 @@ function createRouter(deps) {
         }
         continue;
       }
+      noteThreadMade(req, url, body, requested, label, result.response);
       const status = result.response.status;
       const decision = fallbackKind(status, target);
       if (decision === "stay" || last) {
@@ -9617,7 +9697,7 @@ function createRouter(deps) {
               return;
             deps.log(`WARN ${name}: ${label} refused this ${standsInFor} conversation (${kind}). A long ([1m], 200k+ tokens) or rich (images, documents, server tools) ${standsInFor} conversation may be more than ${label} takes: /compact it, start a new one, or put a target that takes it first in ${name}`);
           };
-          if (target.kind === "backend" && !guard && url.pathname === MESSAGES_PATH && isRefusalStatus(status)) {
+          if (target.kind === "backend" && !guard && isModelCall(url.pathname) && isRefusalStatus(status)) {
             const snippet = await errorSnippet(result.response, known);
             const refused = backendRefusal(label, status, snippet);
             deps.log(`WARN ${label} answered ${status}; returned as a ${refused.status} (Claude Code would send a ${status} again without its deferred tools) \u2014 ${snippet}`);
@@ -9855,7 +9935,7 @@ function createRouter(deps) {
   async function slotRequest(req, url, config, body, slot, chained, guard, asked, profile) {
     const startMs = deps.now();
     let targets = guard ? chained : targetsInUse(chained, fallbackOn(config, slot));
-    if (url.pathname === COUNT_TOKENS_PATH) {
+    if (messagePathKind(url.pathname) === "count-tokens") {
       const first = targets[0];
       if (first === undefined || first.kind === "backend") {
         return {
@@ -9867,7 +9947,10 @@ function createRouter(deps) {
       }
       return chain(req, url, config, body, [first], slot, guard, asked);
     }
-    const breaks = !guard && url.pathname === MESSAGES_PATH && breakerOn(config, slot);
+    const [firstTarget] = targets;
+    const maker = firstTarget !== undefined && isThreadTurn(url.pathname, body) ? threadMaker(req, asked?.model ?? String(body.model), firstTarget) : null;
+    const canAnswer = maker === null || targets.some((target) => target.kind === "anthropic" && sameModel(target.model, maker));
+    const breaks = !guard && isModelCall(url.pathname) && canAnswer && breakerOn(config, slot);
     const probes = { count: 0 };
     let outcome = await chain(req, url, config, body, targets, slot, guard, asked, breaks ? holdMode(config, body, startMs, openBreakers.has(stateKeyFor(slot, profile)), probes) : null);
     if (breaks && outcome.capacity !== undefined && !req.signal.aborted) {
@@ -10058,8 +10141,11 @@ function createRouter(deps) {
   async function route(req, url, model, profile) {
     const config = configFor(profile);
     dropRemovedFallbacks(deps.getConfig());
-    const isMessages = req.method === "POST" && (url.pathname === MESSAGES_PATH || url.pathname === COUNT_TOKENS_PATH);
-    if (isMessages) {
+    const kind = messagePathKind(url.pathname);
+    const isMessages = req.method === "POST" && (isModelCall(url.pathname) || kind === "count-tokens");
+    if (kind === "safeguards" || kind === "other-messages")
+      noteSlotlessPath(url.pathname);
+    if (isMessages && kind !== "thread-messages") {
       const type = (req.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
       if (type !== "application/json" || !req.headers.has("anthropic-version")) {
         return refusal("cc-smart-dev-kit-router wants content-type: application/json and an anthropic-version header");
@@ -10082,6 +10168,8 @@ function createRouter(deps) {
       return direct();
     const parsed = bytes === null ? null : parseBody(bytes);
     if (parsed === null) {
+      if (kind === "thread-messages")
+        return direct();
       return {
         fallbacks: 0,
         response: anthropicError(400, "invalid_request_error", "the request body is not a JSON object"),
@@ -10117,7 +10205,7 @@ function createRouter(deps) {
       model.slot = JUDGE_SLOT;
     const standIn = judgeTargets.length === 0 && guard ? claudeFirstJudge() : null;
     const answered = judgeTargets.length > 0 ? slotRequest(req, url, config, body, JUDGE_SLOT, judgeTargets, true, null, profile) : standIn ?? claudeRoute();
-    if (!guard || url.pathname !== MESSAGES_PATH)
+    if (!guard || !isModelCall(url.pathname))
       return answered;
     const claudeModel = typeof body.model === "string" && body.model.startsWith("claude-") ? withoutContextSuffix(body.model) : null;
     const state = judgeStandInState(config);
@@ -10131,7 +10219,7 @@ function createRouter(deps) {
       if (req.signal.aborted)
         return closed(result, serverToolTarget(tool));
       const status = "response" in result ? result.response.status : null;
-      if (url.pathname !== MESSAGES_PATH || status !== null && !capacityFailureStatus(status)) {
+      if (!isModelCall(url.pathname) || status !== null && !capacityFailureStatus(status)) {
         return { ...answerDirect(result, named), target: serverToolTarget(tool) };
       }
       let limit = null;
@@ -10161,7 +10249,7 @@ function createRouter(deps) {
       };
     }
     function claudeFirstJudge() {
-      if (url.pathname !== MESSAGES_PATH || judgeStandInState(config) !== "ready")
+      if (!isModelCall(url.pathname) || judgeStandInState(config) !== "ready")
         return null;
       const standIns = workerJudgeTargets(config);
       const decided = resolveRequestRoute(body, config, true);
@@ -10187,7 +10275,7 @@ function createRouter(deps) {
       const decided = resolveRequestRoute(body, config, guard);
       if (decided.kind === "anthropic") {
         const named = typeof body.model === "string" && body.model.startsWith("claude-");
-        return direct(bytes, named ? String(body.model) : null);
+        return named ? directClaude(String(body.model)) : direct(bytes, null);
       }
       if (decided.kind === "anthropic-as-sent")
         return direct(sent);
@@ -10197,7 +10285,7 @@ function createRouter(deps) {
         const message = family === undefined ? `cc-smart-dev-kit-router: "${decided.slot}" is not a slot in ${deps.configPath} (slots: ${slots.length > 0 ? slots.join(", ") : `none \u2014 run ${COMMAND} gateway setup`})` : `cc-smart-dev-kit-router: ${decided.slot} is off (no chain in ${deps.configPath}), and this request names the slot, not a Claude model: Claude Code's settings still send ${family} work to it. Run: ${COMMAND} gateway on (it stops that), or give the slot a chain: ${COMMAND} gateway slot ${decided.slot.replace(/^cc-smart-dev-kit-/, "")} <targets>`;
         return Promise.resolve({
           fallbacks: 0,
-          response: anthropicError(400, "invalid_request_error", message),
+          response: anthropicError(guard ? 400 : REFUSAL_STATUS, "invalid_request_error", message),
           skipped: 0,
           target: "none"
         });
@@ -10207,7 +10295,7 @@ function createRouter(deps) {
         return slotRequest(req, url, config, body, decided.slot, decided.targets, guard, null, profile);
       }
       const target = decided.target;
-      if (url.pathname === COUNT_TOKENS_PATH) {
+      if (kind === "count-tokens") {
         return Promise.resolve({
           fallbacks: 0,
           response: anthropicError(404, "not_found_error", `count_tokens is not available for ${model.name}; Claude Code estimates instead`),
@@ -10216,6 +10304,25 @@ function createRouter(deps) {
         });
       }
       return chain(req, url, config, body, [target], model.name, guard);
+    }
+    function directClaude(name) {
+      const target = { kind: "anthropic", model: name };
+      const refused = threadTurnRefusal(req, url, body, target, name, target, name);
+      if (refused !== null) {
+        return Promise.resolve({
+          fallbacks: 0,
+          response: refused,
+          skipped: 0,
+          target: printable(name)
+        });
+      }
+      const answered = direct(bytes, name);
+      if (!isThreadCreate(body))
+        return answered;
+      return answered.then((outcome) => {
+        noteThreadMade(req, url, body, name, name, outcome.response);
+        return outcome;
+      });
     }
   }
   const backendListings = new Map;
@@ -10259,6 +10366,13 @@ function createRouter(deps) {
       return price === null ? null : backendCost(price, tokens);
     }
     return null;
+  }
+  function noteSlotlessPath(pathname) {
+    const path = printable(pathWithoutIds(pathname));
+    if (slotlessPathsLogged.has(path) || slotlessPathsLogged.size >= NAMED_PATHS_MAX)
+      return;
+    slotlessPathsLogged.add(path);
+    deps.log(`${path} goes to Anthropic as sent, on your Claude login: no slot takes this path (logged once per path)`);
   }
   return async function handle(req) {
     const startMs = deps.now();
@@ -10323,7 +10437,7 @@ function createRouter(deps) {
     });
     if (recent.length > RECENT_MAX)
       recent.shift();
-    if (req.method === "POST" && url.pathname === MESSAGES_PATH && !model.guard && deps.history?.enabled() === true) {
+    if (req.method === "POST" && isModelCall(url.pathname) && !model.guard && deps.history?.enabled() === true) {
       const answered = outcome;
       const row = {
         agent: sessionIdOf(req.headers, "x-claude-code-agent-id"),

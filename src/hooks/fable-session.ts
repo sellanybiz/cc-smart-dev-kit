@@ -25,18 +25,17 @@
  *   - **PostModelSwitch**: `to_model` — the model the session runs AFTER the switch, in Claude
  *     Code's own words ("Resolved model id the session runs after the switch"). So a `/model`
  *     switch is judged at the switch itself;
- *   - **Stop**: the model that last answered in the transcript (`sessionModelOf`, the same
- *     reading the launch judge's fork rule uses), then `ANTHROPIC_MODEL`. At Stop the last
- *     assistant message IS the answer that just finished, so this is the model that really
- *     answered — the catch-all for a Claude Code that fires no PostModelSwitch. **Stop's input
- *     has no model field**, so every Stop still reads the transcript's tail; nothing here can
- *     save that read.
+ *   - **Stop**: the `model` the input names (Claude Code 2.1.345 and newer), the model the
+ *     session runs at that moment — the catch-all for a session whose switch fired no
+ *     PostModelSwitch, and nothing is read for it. An older Claude Code names none: then the
+ *     model that last answered in the transcript (`sessionModelOf`, the same reading the launch
+ *     judge's fork rule uses), then `ANTHROPIC_MODEL`.
  *
  * **Why not UserPromptSubmit (the bug this fixes, live 2026-10-17).** It read the transcript's
  * last assistant message at every prompt, which is the PREVIOUS answer's model: the hook ran one
  * turn behind. It missed the switch to Fable, and it fired after the person had switched back to
- * Opus — a warning about Fable, said while on Opus. Stop cannot do that: it judges the answer
- * that just ended, and a switch back is a different answer.
+ * Opus — a warning about Fable, said while on Opus. Stop cannot do that: it judges the turn
+ * that just ended, and a switch back is a different turn.
  *
  * The model is read the launch judge's way (`resolveLaunchModel`: the family name, a Claude id,
  * the family's slot chain while the gateway is on, `ANTHROPIC_DEFAULT_<FAMILY>_MODEL`), so there
@@ -47,10 +46,11 @@
  * **What it costs.** Once both lines are said, the hook stops at the two marks. Otherwise each
  * model is judged once a session: the judgment leaves a mark named after the model (`.judged-…`,
  * `judgedMark`), and a later event for the same model stops there — before the gateway config,
- * Claude Code's settings and the workflow file are read. So an Opus session pays one transcript
- * tail and one `existsSync` per Stop. The judgment is not taken again when a slot or the switch
- * changes mid-session for a model already judged: the hint is a once-a-session note. A session
- * nobody watches (`claude -p`) is told nothing and keeps no mark.
+ * Claude Code's settings and the workflow file are read. So an Opus session pays one
+ * `existsSync` per Stop (an older Claude Code: one transcript tail too). The judgment is not
+ * taken again when a slot or the switch changes mid-session for a model already judged: the
+ * hint is a once-a-session note. A session nobody watches (`claude -p`) is told nothing and
+ * keeps no mark.
  *
  * **The marks** are `<TMPDIR>/cc-smart-dev-kit-session-names/<session id>.<kind>`, beside the
  * session's own name files (`namesDir`, one home), so the OS clears them. A line's mark is made
@@ -68,6 +68,7 @@ import { CLAUDE_FAMILIES, familyLabel } from "../gateway/targets";
 import {
   answeringFamily,
   type LaunchModel,
+  overrideNames,
   resolveSessionModel,
   type SessionModel,
 } from "../models/launch-policy";
@@ -165,14 +166,22 @@ export function leadVerdict(real: LaunchModel): LeadVerdict {
   return "lead";
 }
 
+/**
+ * A start's or a Stop's `model` as a name to judge. It is the id, never the alias the person picked, so the id
+ * their `ANTHROPIC_DEFAULT_OPUS_MODEL` names is read as `opus`: the tier they mapped it behind
+ * (the owner, 2026-11-11), as the answer in the transcript is read.
+ */
+function mappedName(model: string, env: Env): string {
+  return overrideNames(model, "opus", env) ? "opus" : model;
+}
+
 /** The current model per event; null when the event names none. */
 function currentModel(event: string, input: HookInput, env: Env): null | SessionModel {
-  // A start names it, a switch names the model it moved TO (`to_model`), and a stop is judged by
-  // the answer that just finished — the only reading that cannot fire for a model the session
-  // has already left. A start and a switch name what Claude Code asks for; a stop reads what
-  // answered.
+  // A start names it, a switch names the model it moved TO (`to_model`), and a stop names the
+  // model the session runs as the turn ends — none of them can fire for a model the session has
+  // already left. All three are what Claude Code asks for; only a stop that names none (before
+  // 2.1.345) reads what answered.
   const asked = (model: null | string) => (model === null ? null : { model, served: false });
-  if (event === "SessionStart") return asked(stringField(input.model));
   if (event === "PostModelSwitch") {
     // The alias the person picked (`requested_model`: `opus`, `fable`, or null) names the tier
     // they asked for; `to_model` is only the id an override resolved it to. A family alias wins,
@@ -181,7 +190,9 @@ function currentModel(event: string, input: HookInput, env: Env): null | Session
     const family = alias === null ? undefined : CLAUDE_FAMILIES.find((one) => one === alias);
     return asked(family ?? stringField(input.to_model));
   }
-  return sessionModelOf(input, env);
+  const model = stringField(input.model);
+  if (model !== null) return asked(mappedName(model, env));
+  return event === "SessionStart" ? null : sessionModelOf(input, env);
 }
 
 /** One `systemMessage` when this session's model calls for a line not said yet. Else silent. */

@@ -568,7 +568,7 @@ import { dirname as dirname3, join as join6 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.4.0",
+  version: "7.5.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -585,7 +585,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "84214ad51679afbf4ed64d693c0d772080836564c1ea9c22b71986a511687e5f";
+var PARSER_FINGERPRINT = "60a7b921bf921b6b388b9fc80ab910d6472b5ac842e61f777768d1fd1e573333";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -951,11 +951,14 @@ function familyFirstTarget(gateway, family) {
     return null;
   return gateway.config.slots[slot]?.[0] ?? null;
 }
+function overrideNames(model, family, env) {
+  const override = stringField(env[familyEnv(family)]);
+  return override !== null && withoutContextSuffix(override.trim()) === withoutContextSuffix(model.trim());
+}
 function tierOfMappedId(model, gateway, env, order) {
   const id = withoutContextSuffix(model.trim());
   for (const premium of order) {
-    const override = stringField(env[familyEnv(premium)]);
-    if (override !== null && withoutContextSuffix(override.trim()) === id)
+    if (overrideNames(id, premium, env))
       return premium;
     const first = familyFirstTarget(gateway, premium);
     if (first !== null && withoutContextSuffix(first.trim()) === id)
@@ -9375,14 +9378,19 @@ function sessionGatewayOf(paths, env) {
   const raw = env.ANTHROPIC_BASE_URL;
   const url = raw === undefined || raw === "" ? null : raw;
   const config = gatewayConfigOf(paths);
-  if (!baseUrlPointsAtGateway(url))
-    return { config, gatewayOn: false, profile: null };
-  const profile = config === null ? null : urlMeaning(url, routerBaseUrl(config.port)).profile;
-  if (config === null || profile === null)
-    return { config, gatewayOn: true, profile: null };
+  if (!baseUrlPointsAtGateway(url)) {
+    return { config, gatewayOn: false, ownRouterPort: null, profile: null };
+  }
+  if (config === null)
+    return { config, gatewayOn: true, ownRouterPort: null, profile: null };
+  const { profile, state } = urlMeaning(url, routerBaseUrl(config.port));
+  const ownRouterPort = state === "on" ? config.port : null;
+  if (profile === null)
+    return { config, gatewayOn: true, ownRouterPort, profile };
   return {
     config: profileView(config, profile) ?? plainClaudeView(config),
     gatewayOn: true,
+    ownRouterPort,
     profile
   };
 }
@@ -9438,16 +9446,20 @@ function leadVerdict(real) {
     return "none";
   return "lead";
 }
+function mappedName(model, env) {
+  return overrideNames(model, "opus", env) ? "opus" : model;
+}
 function currentModel(event, input, env) {
   const asked = (model) => model === null ? null : { model, served: false };
-  if (event === "SessionStart")
-    return asked(stringField(input.model));
   if (event === "PostModelSwitch") {
     const alias = stringField(input.requested_model);
     const family = alias === null ? undefined : CLAUDE_FAMILIES.find((one) => one === alias);
     return asked(family ?? stringField(input.to_model));
   }
-  return sessionModelOf(input, env);
+  const model = stringField(input.model);
+  if (model !== null)
+    return asked(mappedName(model, env));
+  return event === "SessionStart" ? null : sessionModelOf(input, env);
 }
 function fableSession(input, env, paths) {
   const event = stringField(input.hook_event_name);

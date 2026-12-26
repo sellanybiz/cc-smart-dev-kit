@@ -22,7 +22,6 @@ import {
   coreKey,
   encodeChildLaunch,
   type HerdrChildLaunch,
-  hcVersionAtLeast,
   KIT_HERDR_CHILD,
   listResumeRecords,
   modelToken,
@@ -548,16 +547,6 @@ describe("what a resume command is called, and when it works", () => {
     expect(recordWorking({ agents: [], tasks: 0 })).toBe(false);
     expect(recordWorking({ agents: ["a1"], tasks: 0 })).toBe(true);
     expect(recordWorking({ agents: [], tasks: 1 })).toBe(true);
-  });
-});
-
-describe("hcVersionAtLeast", () => {
-  test("a plain x.y.z at or above the minimum, and nothing else", () => {
-    expect(hcVersionAtLeast("0.1.23", "0.1.23")).toBe(true);
-    expect(hcVersionAtLeast("0.2.0", "0.1.23")).toBe(true);
-    expect(hcVersionAtLeast("0.1.22", "0.1.23")).toBe(false);
-    for (const bad of ["", "unknown", "0.1.23-beta", "v0.1.23", "0.1"])
-      expect(hcVersionAtLeast(bad, "0.1.20")).toBe(false);
   });
 });
 

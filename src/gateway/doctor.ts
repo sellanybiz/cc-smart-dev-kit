@@ -12,6 +12,7 @@ import { realTarget } from "../setup/write";
 import type { CommandRunner } from "../update/apply";
 import { listModels } from "./backends";
 import { checksDownFix, checksDownNow, checksDownText } from "./checks-down";
+import { backendCheckWarning, judgeEndWords, judgeInUse } from "./checks-end";
 import { claudeDefaultsMarkerFile } from "./claude-defaults";
 import {
   chainWithEffort,
@@ -20,6 +21,7 @@ import {
   NEEDS_SYSTEMD,
   routerService,
 } from "./commands";
+import { judgeOtherThanClaude } from "./commands-chains";
 import { type KnownProjects, projectSourceWords, projectStateOfAsync } from "./commands-project";
 import {
   emptyConfig,
@@ -30,9 +32,14 @@ import {
   keptChain,
   loadConfigFile,
   messageOf,
-  workerJudgeTargets,
 } from "./config";
-import { type HealthFetch, healthHasFeature, routerHealth, routerLacksProfiles } from "./health";
+import {
+  type HealthFetch,
+  healthHasFeature,
+  routerHealth,
+  routerLacksMessagePaths,
+  routerLacksProfiles,
+} from "./health";
 import { historyDbBytes, historyDbExists } from "./history";
 import { historyWords } from "./history-read";
 import { scopeOfStateKey } from "./limit-state";
@@ -102,7 +109,10 @@ export async function gatewayChecks(options: {
   read?: CommandRunner;
   /** The service this machine can run the router under (`routerServiceKind`). */
   service: RouterServiceKind;
-  /** Milliseconds since the epoch, for the records that go stale; default `Date.now()`. */
+  /**
+   * Milliseconds since the epoch, for the records that go stale and the date auto mode's check
+   * ends; default `Date.now()`.
+   */
   nowMs?: number;
   /** Asks the router's health page; a test passes a fake. The real `fetch` by default. */
   fetch?: HealthFetch;
@@ -300,6 +310,9 @@ export async function gatewayChecks(options: {
       ? { ok: false, ...notAnswering(options, service, config.port, health.error, holder.state) }
       : { ok: true, text: `the router answers on 127.0.0.1:${config.port}` },
   );
+  if (!("error" in health) && !healthHasFeature(health.body, "message-paths")) {
+    checks.push({ ok: true, warn: true, text: routerLacksMessagePaths(config.port), fix: SETUP });
+  }
 
   // The request history (D51): its size and how long it keeps rows. Information, never a
   // failure: a log that is off, or has not logged yet, is a person's choice or a new install.
@@ -394,10 +407,8 @@ export async function gatewayChecks(options: {
       info: true,
       text: `slot ${JUDGE_SLOT}: ${judgeDefaultWords(config)}${saved(JUDGE_SLOT)}`,
     });
-    if (fallbackOn(config, JUDGE_SLOT) && workerJudgeTargets(config).length > 0) {
-      checks.push({ ok: true, warn: true, text: `slot ${JUDGE_SLOT}: ${JUDGE_WARNING}` });
-    }
-  } else {
+  }
+  if (judgeOtherThanClaude(config)) {
     checks.push({ ok: true, warn: true, text: `slot ${JUDGE_SLOT}: ${JUDGE_WARNING}` });
   }
   // A judge target counts only once `gateway slot judge` tested it (a `claude-…` target needs
@@ -424,6 +435,7 @@ export async function gatewayChecks(options: {
       fix: checksDownFix(record, profile, nowMs),
     });
   }
+  checks.push(...checkEndChecks(config, nowMs));
   // The projects, last: each one's own state (the same reader `gateway project status` uses),
   // and a warning for a Claude Code model key that would bypass the slots (GP4a). A router that
   // answered says whether it knows profiles; one that did not is its own ✗ above, so nothing is
@@ -433,6 +445,21 @@ export async function gatewayChecks(options: {
       ? null
       : { port: config.port, profiles: healthHasFeature(health.body, "profiles") };
   checks.push(...(await projectChecks(options, config, router)));
+  return checks;
+}
+
+/** What the end of Claude Code's own safety check does to this config's slots and judge. */
+function checkEndChecks(config: GatewayConfig, nowMs: number): DoctorCheck[] {
+  const checks: DoctorCheck[] = [];
+  const backends = backendCheckWarning(config, nowMs);
+  if (backends !== null) checks.push({ ok: true, warn: true, ...backends });
+  if (judgeInUse(config)) {
+    checks.push({
+      ok: true,
+      info: true,
+      text: `slot ${JUDGE_SLOT}: ${judgeEndWords(nowMs)}`,
+    });
+  }
   return checks;
 }
 

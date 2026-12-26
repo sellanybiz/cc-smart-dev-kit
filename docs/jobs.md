@@ -274,8 +274,8 @@ through the person's file in the checked cache (`loadPersonalWorkflow`,
 function `resolveJobRoute` and `workflow show` use too, so they agree; a personal file that
 cannot be read leaves the project's value and the default standing.
 
-When it is on, the plugin's `job-route` hook (PreToolUse on Bash; `src/hooks/job-route.ts`)
-rewrites the call to
+When it is on, the plugin's `job-route` hook (PreToolUse on Bash, PowerShell and Monitor;
+`src/hooks/job-route.ts`) rewrites a Bash call to
 
     "$HOME/.local/bin/cc-smart-dev-kit" job run --kind <kind> -- <command>
 
@@ -291,7 +291,12 @@ script's body. Outside git there is no project, so a heavy command there runs ra
 the hook does not rewrite**: Claude Code's server-side check gives no verdict for a call a hook
 changed, and voids its review of every other call in that response. So it denies, and the reason
 names this same line (and the Bash tool's longest `timeout`, when the call set none) for the
-session to send itself. Every other mode keeps the rewrite. The hook itself: `docs/design/hooks.md` § The job route.
+session to send itself. Every other mode keeps the rewrite. **A Monitor call is never
+rewritten**: a Monitor is stopped at its deadline (5 minutes by default, 30 at most), and the wait
+for a slot counts against it, so a rewritten job could be killed while it waits. The hook denies it
+in every mode with the same line and asks for the Bash tool. (A rewrite of a Monitor call has no
+effect only under a `Bash` matcher that does not name `Monitor`; the plugin's matcher names it.)
+The hook itself: `docs/design/hooks.md` § The job route.
 
 **A line is queued whole only when every command in it is heavy, a `cd`, an assignment or
 glue** (`routableLine` in `src/jobs/classify.ts`; `classifyRoutableLine` gives its kind), and at
@@ -1125,8 +1130,8 @@ Since 2.1, `job set max` chooses the heavy-job count, and since the limits, `job
 - **A dead ticket from another pid namespace** cannot be judged by its pid: it holds the line
   until it is stale, 30 seconds after its last touch.
 - **The classifier's `typed.` rule for ESLint** can match a file whose name holds that text.
-- **A heavy command run outside the Bash tool is never queued.** The route is a hook on the Bash
-  tool only. A build or test run by another tool, such as an editor task, a script a hook starts or
+- **A heavy command run outside Claude Code's command tools is never queued.** The route is a
+  hook on the Bash, PowerShell and Monitor tools only. A build or test run by another tool, such as an editor task, a script a hook starts or
   a program that starts its own children, never meets it. Start it with `job run` yourself.
 - **A heavy command in `bash <(…)` or over `ssh` is never queued.** The route reads the line's
   own commands, and what a process substitution produces or what runs on another machine is not

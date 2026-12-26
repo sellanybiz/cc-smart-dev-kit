@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { z } from "zod";
+import { plainVersionAtLeast } from "../build-info/semver";
 import type { Env } from "../hooks/run";
-import { hcVersionAtLeast } from "./resume";
 export const HC_TIMEOUT_MS = 15_000;
 export const MIN_HC_VERSION = "0.1.20";
 // Defined in resume.ts, which stays free of this file's zod: a hook imports it.
@@ -198,7 +198,7 @@ export function hcVersion(runner: HcRunner): string {
   return match[1];
 }
 export function hcNewEnough(version: string): boolean {
-  return hcVersionAtLeast(version, MIN_HC_VERSION);
+  return plainVersionAtLeast(version, MIN_HC_VERSION);
 }
 /** The core's own id and version: the `hc` command line need not be the same version as the core it asks. */
 export interface CoreStatus {

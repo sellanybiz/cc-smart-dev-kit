@@ -3,13 +3,16 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PLUGIN_ID, VERSION } from "../build-info";
+import { emptyConfig, type GatewayConfig } from "../gateway/config";
 import { applyManagedJson } from "../setup/managed-json";
 import { applyTaskPermissions } from "../setup/task-tools";
 import { TODO_TOOLS_KEY } from "../tasks/words";
+import { world as fakeWorld } from "../testing/fake-machine";
 import { hookEnv } from "../testing/hooks";
 import { git, tempDir } from "../testing/temp";
 import {
   autoMemoryChecks,
+  autoModeMachineChecks,
   type Check,
   checkedCacheCheck,
   checkLine,
@@ -19,6 +22,7 @@ import {
   checkWorkflowNames,
   countChecks,
   type DoctorProject,
+  doctorChecks,
   doctorReport,
   doctorVerdict,
   groupSummary,
@@ -26,7 +30,9 @@ import {
   plansDirectoryCheck,
   taskToolsCheck,
 } from "./doctor";
+import { liveRecordFile } from "./live-check";
 import { type CliPaths, cliPaths } from "./paths";
+import { projectSettingsOf } from "./project-checks";
 
 describe("doctor: plan folder", () => {
   test.each([
@@ -87,7 +93,11 @@ describe("doctor: Claude Code's auto memory", () => {
     return { cwd: dir, pluginHooksFile: join(dir, "hooks.json") };
   }
   const lines = async (paths: CliPaths, env = {}, project: DoctorProject | null = null) =>
-    (await autoMemoryChecks(paths, env, project)).map(checkLine);
+    autoMemoryChecks(
+      paths,
+      env,
+      project === null ? [] : await projectSettingsOf(project.cwd, env),
+    ).map(checkLine);
   const setSettings = (paths: CliPaths, content: unknown) => {
     mkdirSync(dirname(paths.settingsFile), { recursive: true });
     writeFileSync(paths.settingsFile, JSON.stringify(content));
@@ -120,7 +130,7 @@ describe("doctor: Claude Code's auto memory", () => {
       `· auto memory: on (your own autoMemoryEnabled in ${FILE})`,
     ]);
     setSettings(paths, { autoMemoryEnabled: false });
-    const checks = await autoMemoryChecks(paths, {}, null);
+    const checks = autoMemoryChecks(paths, {}, []);
     expect(checks.map(checkLine)).toEqual([
       `! auto memory is off by your own autoMemoryEnabled in ${FILE}, and the kit keeps lasting facts there; to turn it on, remove the key or use /memory`,
     ]);
@@ -245,7 +255,7 @@ describe("doctor: Claude Code's auto memory", () => {
     setSettings(paths, {});
     mkdirSync(paths.stateDir, { recursive: true });
     writeFileSync(join(paths.stateDir, "owned.json"), "[1]");
-    const checks = await autoMemoryChecks(paths, {}, null);
+    const checks = autoMemoryChecks(paths, {}, []);
     expect(checks).toHaveLength(1);
     const line = checkLine(checks[0] as Check);
     expect(line).toStartWith("· auto memory: not checked, Invalid ");
@@ -258,7 +268,7 @@ describe("doctor: Claude Code's auto memory", () => {
     const paths = bare();
     mkdirSync(dirname(paths.settingsFile), { recursive: true });
     writeFileSync(paths.settingsFile, "{bad");
-    const checks = await autoMemoryChecks(paths, {}, null);
+    const checks = autoMemoryChecks(paths, {}, []);
     expect(checks).toHaveLength(1);
     const line = checkLine(checks[0] as Check);
     expect(line).toStartWith(`· auto memory: not checked, ${FILE} is not valid JSON`);
@@ -556,5 +566,172 @@ describe("the report's words: a group's line, the verdict, the JSON", () => {
         title: "Gateway",
       },
     ]);
+  });
+});
+
+describe("doctor: what the end of Claude Code's own safety check asks of this machine", () => {
+  const BEFORE_END = Date.UTC(2027, 0, 20);
+  const AFTER_END = Date.UTC(2027, 1, 20);
+  const ENDS =
+    "Claude Code's own safety check for auto mode ends on 16 February 2027 at the latest";
+  const ENDED = "Claude Code's own safety check for auto mode ended on 16 February 2027";
+  /** A gateway config with a slot on a backend. */
+  const ON_A_BACKEND: GatewayConfig = {
+    ...emptyConfig(),
+    backends: { omniroute: { apiKey: "k", baseUrl: "http://127.0.0.1:9" } },
+    slots: { "cc-smart-dev-kit-worker": ["omniroute:a"] },
+  };
+
+  /** The lines for a machine whose Claude Code is new enough, the version line left out. */
+  function variableLines(
+    more: {
+      config?: GatewayConfig | null;
+      env?: Record<string, string>;
+      nowMs?: number;
+      projectFiles?: string[];
+      settings?: string;
+    } = {},
+  ): string[] {
+    const paths = cliPaths(hookEnv());
+    if (more.settings !== undefined) {
+      mkdirSync(dirname(paths.settingsFile), { recursive: true });
+      writeFileSync(
+        paths.settingsFile,
+        JSON.stringify({ env: { CLAUDE_CODE_AUTO_MODE_SERVER: more.settings } }),
+      );
+    }
+    return autoModeMachineChecks({
+      config: more.config ?? null,
+      env: more.env ?? {},
+      nowMs: more.nowMs ?? BEFORE_END,
+      paths,
+      projectFiles: more.projectFiles ?? [],
+      version: "2.1.345",
+    })
+      .map(checkLine)
+      .slice(1);
+  }
+
+  const versionLine = (version: string | null, nowMs: number) =>
+    autoModeMachineChecks({
+      config: null,
+      env: {},
+      nowMs,
+      paths: cliPaths(hookEnv()),
+      projectFiles: [],
+      version,
+    }).map(checkLine);
+
+  test("Claude Code 2.1.345 or newer and no variable: one short line", () => {
+    expect(versionLine("2.1.345", BEFORE_END)).toEqual([
+      `· auto mode: ${ENDS}. This machine's Claude Code 2.1.345 is new enough`,
+    ]);
+    expect(versionLine("2.1.358", AFTER_END)).toEqual([
+      `· auto mode: ${ENDED}. This machine's Claude Code 2.1.358 is new enough`,
+    ]);
+  });
+
+  test("an older Claude Code is a warning with claude update; one that does not say is a note", () => {
+    expect(versionLine("2.1.344", BEFORE_END)).toEqual([
+      `! auto mode: ${ENDS}. From that date a session on Claude needs Claude Code 2.1.345 or newer. This machine has Claude Code 2.1.344 Fix: claude update`,
+    ]);
+    expect(versionLine(null, AFTER_END)).toEqual([
+      `· auto mode: ${ENDED}. A session on Claude needs Claude Code 2.1.345 or newer. Claude Code did not say which version it is`,
+    ]);
+  });
+
+  test.each(["0", "false", "OFF", "no"])(
+    "CLAUDE_CODE_AUTO_MODE_SERVER=%s, every slot on Claude: a warning that removes it",
+    (value) => {
+      expect(variableLines({ env: { CLAUDE_CODE_AUTO_MODE_SERVER: value } })).toEqual([
+        `! CLAUDE_CODE_AUTO_MODE_SERVER=${value} is set in the environment this command runs in: it keeps Claude Code on its own safety check. ${ENDS} Fix: remove CLAUDE_CODE_AUTO_MODE_SERVER from your shell, or from the settings file whose env sets it (a Claude Code session puts those there too); cc-smart-dev-kit doctor in the project's folder names that file`,
+      ]);
+    },
+  );
+
+  test("the user settings' env wins over the shell's value, as Claude Code reads it", () => {
+    // In force is 1: the shell's 0 decides nothing.
+    expect(variableLines({ env: { CLAUDE_CODE_AUTO_MODE_SERVER: "0" }, settings: "1" })).toEqual(
+      [],
+    );
+    const [line, ...others] = variableLines({
+      env: { CLAUDE_CODE_AUTO_MODE_SERVER: "1" },
+      settings: "false",
+    });
+    expect(others).toEqual([]);
+    expect(line).toContain("CLAUDE_CODE_AUTO_MODE_SERVER=false is set in the env of ");
+    expect(line).toMatch(/remove CLAUDE_CODE_AUTO_MODE_SERVER from the env of .*settings\.json$/);
+  });
+
+  test("a project's settings file wins over the user's, and is named", () => {
+    const file = join(tempDir("auto-mode-project"), "settings.local.json");
+    writeFileSync(file, JSON.stringify({ env: { CLAUDE_CODE_AUTO_MODE_SERVER: "0" } }));
+    const [line] = variableLines({ projectFiles: [file], settings: "1" });
+    expect(line).toContain("CLAUDE_CODE_AUTO_MODE_SERVER=0 is set in the env of ");
+    expect(line).toContain("settings.local.json");
+  });
+
+  test("any other value says nothing", () => {
+    expect(variableLines({ env: { CLAUDE_CODE_AUTO_MODE_SERVER: "1" } })).toEqual([]);
+    expect(variableLines({ env: { CLAUDE_CODE_AUTO_MODE_SERVER: "" } })).toEqual([]);
+    // A padded value is none, as for every switch variable the kit reads.
+    expect(variableLines({ env: { CLAUDE_CODE_AUTO_MODE_SERVER: " 0" } })).toEqual([]);
+  });
+
+  test("a slot on a backend, before the date: it keeps the check, and nothing removes it", () => {
+    expect(
+      variableLines({ config: ON_A_BACKEND, env: { CLAUDE_CODE_AUTO_MODE_SERVER: "0" } }),
+    ).toEqual([
+      `· CLAUDE_CODE_AUTO_MODE_SERVER=0 is set in the environment this command runs in: it keeps Claude Code's own safety check for sessions on the gateway's backend slots. ${ENDS}; you can remove it after that, or now if no session uses the gateway`,
+    ]);
+  });
+
+  test("from the date on, Claude Code ignores it: a note, backend or not", () => {
+    for (const config of [null, ON_A_BACKEND]) {
+      expect(
+        variableLines({ config, env: { CLAUDE_CODE_AUTO_MODE_SERVER: "0" }, nowMs: AFTER_END }),
+      ).toEqual([
+        `· CLAUDE_CODE_AUTO_MODE_SERVER=0 is set in the environment this command runs in: ${ENDED}, and Claude Code ignores it since then, so you can remove it`,
+      ]);
+    }
+  });
+
+  test("the whole pass on a machine with no gateway warns about 2.1.344, and asks the version once", async () => {
+    const paths = cliPaths(hookEnv());
+    mkdirSync(paths.stateDir, { recursive: true });
+    writeFileSync(
+      liveRecordFile(paths.stateDir),
+      JSON.stringify({ claudeCode: "2.1.300", passedAt: "x", plugin: "1.0.0" }),
+    );
+    const asked: string[] = [];
+    const checks = await doctorChecks(
+      paths,
+      {},
+      {
+        bun: { path: process.execPath, version: Bun.version },
+        gateway: {
+          bundle: join(paths.home, "router.js"),
+          machine: fakeWorld().machine,
+          runner: () => ({ exitCode: 1, output: "" }),
+          service: "none",
+          systemFolders: [],
+        },
+        live: null,
+        local: { cwd: paths.home, instructionsSource: join(paths.home, "none") },
+        nowMs: AFTER_END,
+        project: null,
+        read: (argv) => {
+          if (argv[0] !== "claude") return { exitCode: 1, output: "" };
+          asked.push(argv.join(" "));
+          return { exitCode: 0, output: "2.1.344 (Claude Code)\n" };
+        },
+      },
+    );
+    expect(checks.filter((check) => check.text.startsWith("auto mode")).map(checkLine)).toEqual([
+      `! auto mode: ${ENDED}. A session on Claude needs Claude Code 2.1.345 or newer. This machine has Claude Code 2.1.344 Fix: claude update`,
+    ]);
+    expect(checks.find((check) => check.text.startsWith("auto mode"))?.group).toBe("plugin");
+    expect(checks.some((check) => check.text.includes("this machine has 2.1.344"))).toBe(true);
+    expect(asked).toEqual(["claude --version"]);
   });
 });

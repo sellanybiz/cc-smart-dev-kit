@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
+import { judgeEndWords } from "../gateway/checks-end";
 import { claudeDefaultsMarkerFile } from "../gateway/claude-defaults";
 import { runGateway } from "../gateway/commands";
 import { DEFAULT_ANTHROPIC_BASE_URL } from "../gateway/config";
@@ -55,6 +56,9 @@ afterEach(() => {
  * A fake OmniRoute (`/v1/models` and the judge test's `/v1/messages`) and a fake router health
  * page, on one free port.
  */
+/** What this version's router lists on its health page. */
+const FEATURES = ["profiles", "claude-slot-aliases", "message-paths"];
+
 function fakeServer(
   options: {
     /** What the health page says about open breakers (`breakers`). */
@@ -101,6 +105,7 @@ function fakeServer(
           ...(options.breakers === undefined ? {} : { breakers: options.breakers }),
           cooling: {},
           fallbacks: 0,
+          features: FEATURES,
           ok: true,
           port: server.port,
           requests: 3,
@@ -147,6 +152,8 @@ function machine(
     deleteStatus?: number;
     /** The model ids `GET /v1/models` lists (`m1` alone, unless given). */
     modelIds?: string[];
+    /** What the running router's health page lists; this version's, unless given. */
+    features?: string[];
   } = {},
 ) {
   const home = tempDir("gateway-cli");
@@ -376,7 +383,13 @@ function machine(
           : existsSync(state)
             ? readFileSync(state, "utf8").trim()
             : "inactive";
-      if (unit === "active" || port.held) return Response.json({ ok: true });
+      if (unit === "active" || port.held) {
+        return Response.json({
+          features: options.features ?? FEATURES,
+          ok: true,
+          port: Number(new URL(url).port),
+        });
+      }
       throw Object.assign(
         new TypeError("Unable to connect. Is the computer able to access the url?"),
         {
@@ -2041,13 +2054,17 @@ describe("cc-smart-dev-kit doctor: the gateway", () => {
         "· slot cc-smart-dev-kit-judge: Claude judges every check, alone (the worker chain has no affordable target to stand in)",
       ]
         .map((line) => `  ${line}`)
-        .concat([
-          "· Herdr sessions     1 note",
-          "  · Herdr: hc is not installed; session orchestration is optional.",
-          "",
-          "",
-        ])
         .join("\n"),
+    );
+    // The process reads the real clock, so the words of the date itself are `checks-end.test.ts`'s.
+    expect(doctor.stdout).toMatch(
+      /\n {2}· auto mode: Claude Code's own safety check for auto mode end/,
+    );
+    expect(doctor.stdout).toMatch(
+      /\n {2}! Claude Code's own safety check .* On a backend: scout\n/,
+    );
+    expect(doctor.stdout).toContain(
+      "\n· Herdr sessions     1 note\n  · Herdr: hc is not installed; session orchestration is optional.\n\n",
     );
   });
 
@@ -2121,6 +2138,7 @@ describe("cc-smart-dev-kit doctor: a gateway that is not installed, or half", ()
       runner: () => ({ exitCode: 0, output: "active\n" }),
       service: "systemd",
       fetch: m.probe.fetch,
+      nowMs: Date.UTC(2026, 11, 26),
     });
     expect(
       checks.map((check) => `${check.info ? "·" : check.ok ? "✓" : "✗"} ${check.text}`),
@@ -2418,6 +2436,12 @@ describe("cc-smart-dev-kit gateway slot: the file", () => {
   });
 });
 
+/**
+ * The judge's end line from a process of its own, which reads the real clock: a sentence written
+ * here would be wrong from 16 February 2027. `checks-end.test.ts` holds its words by hand.
+ */
+const judgeEndNow = () => `· ${judgeEndWords(Date.now())}`;
+
 describe("cc-smart-dev-kit gateway slot judge: never set untested", () => {
   test("a target that lets the force push run is refused; nothing is saved", async () => {
     const m = machine();
@@ -2472,6 +2496,7 @@ describe("cc-smart-dev-kit gateway slot judge: never set untested", () => {
         "~ cc-smart-dev-kit-judge: (new)",
         "  now: omniroute:m2 → omniroute:m1  (fallback on)",
         "! a judge other than Claude decides worse: it can block good work or let a risky command through, and every check sends it the conversation and the next action",
+        judgeEndNow(),
         "✓ The router uses it from its next request.",
         "",
       ].join("\n"),
@@ -2541,7 +2566,7 @@ describe("cc-smart-dev-kit gateway slot judge: never set untested", () => {
       service: "systemd",
       fetch: m.probe.fetch,
     });
-    expect(checks.at(-1)).toEqual({
+    expect(checks).toContainEqual({
       ok: false,
       text: "slot cc-smart-dev-kit-judge: omniroute:m1 has not passed the judge test, so the router ignores it",
       fix: "cc-smart-dev-kit gateway slot judge omniroute:m1",
@@ -2580,6 +2605,7 @@ describe("cc-smart-dev-kit gateway slot judge: never set untested", () => {
     const warnings = checks.filter((check) => check.warn === true);
     expect(warnings.map((check) => check.text)).toEqual([
       "slot cc-smart-dev-kit-scout names claude-fable-5-1: a slot for routine work that answers on Claude Opus or Fable spends your own plan usage. To change it: cc-smart-dev-kit gateway slot cc-smart-dev-kit-scout <targets>",
+      expect.stringMatching(/^Claude Code's own safety check .* On a backend: scout, worker$/),
     ]);
     // A warning is not a failure, and the model slot is left alone (a premium model is its job).
     expect(warnings.every((check) => check.ok)).toBe(true);
@@ -3611,6 +3637,9 @@ describe("cc-smart-dev-kit gateway: the worker's targets and the judge test (D44
       ).toEqual([
         "· slot cc-smart-dev-kit-judge: Claude first; while Claude is limited or down: omniroute:m1 (fallback on); not tested, so never judging: omniroute:m2 (cc-smart-dev-kit gateway setup tests them)",
         "! slot cc-smart-dev-kit-judge: a judge other than Claude decides worse: it can block good work or let a risky command through, and every check sends it the conversation and the next action",
+        expect.stringMatching(
+          /^· slot cc-smart-dev-kit-judge: .* only that check reache[sd] the judge slot and its stand-ins/,
+        ),
       ]);
       expect(checks.filter((check) => !check.ok && !check.info)).toEqual([]);
     },
@@ -3675,6 +3704,7 @@ describe("cc-smart-dev-kit gateway: the worker's targets and the judge test (D44
           "~ cc-smart-dev-kit-judge: (new)",
           "  now: claude-sonnet-5-5 → omniroute:m2  (fallback on)",
           "! a judge other than Claude decides worse: it can block good work or let a risky command through, and every check sends it the conversation and the next action",
+          judgeEndNow(),
           "✓ The router uses it from its next request.",
           "",
         ].join("\n"),
@@ -3868,6 +3898,108 @@ describe("the gateway commands' output, as plain text", () => {
         "",
       ].join("\n"),
     );
+  });
+});
+
+describe("gateway status and slot judge: auto mode's safety check ends, and an older router", () => {
+  // The test clock of `machine()` is 2026-10-15, before the date.
+  const NEEDS =
+    "· auto mode: Claude Code's own safety check for auto mode ends on 16 February 2027 at the latest. From that date a session on Claude needs Claude Code 2.1.345 or newer (cc-smart-dev-kit doctor checks this machine)";
+
+  /** A machine whose router runs, with these slots over the config's scout chain. */
+  function running(slots: Record<string, string[]> = {}, features?: string[]) {
+    const m = machine(features === undefined ? {} : { features });
+    const server = fakeServer({ judge: { m1: "block" } });
+    m.writeConfig(server.port, slots);
+    m.port.held = true;
+    return { m, server };
+  }
+  const JUDGE_STOPS = "only that check reaches the judge slot and its stand-ins";
+  const CLAUDE_SCOUT = { "cc-smart-dev-kit-scout": ["claude-haiku-5-5"] };
+  const OLDER = "! The router that runs is an older copy.";
+
+  /** Claude Code's settings point at the router on `port`. */
+  function pointAt(m: ReturnType<typeof machine>, port: number): void {
+    writeFileSync(
+      m.paths.settings,
+      JSON.stringify({ env: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}` } }),
+    );
+  }
+
+  test("status names the date, the slots on a backend and the judge", async () => {
+    const { m } = running({ "cc-smart-dev-kit-judge": ["omniroute:m1"] });
+    const lines = (await m.runHere(["gateway", "status"])).stdout.split("\n");
+    expect(lines).toContain(NEEDS);
+    expect(lines).toContain(
+      "! Claude Code's own safety check for auto mode ends on 16 February 2027 at the latest. Behind a gateway Anthropic can already refuse it for an organization, and with telemetry or feature flags off there may be none now. Without it, a session on a model that is not Claude has no check: auto mode asks you before each action it would check, or refuses it where nobody can answer. On a backend: scout",
+    );
+    expect(lines).toContain(
+      "  Fix: use Claude for that slot (cc-smart-dev-kit gateway slot <slot> claude), or another permission mode",
+    );
+    expect(lines.filter((line) => line.startsWith("·") && line.includes(JUDGE_STOPS))).toHaveLength(
+      1,
+    );
+  });
+
+  test("every slot Claude: the date alone, no warning", async () => {
+    const { m } = running(CLAUDE_SCOUT);
+    const status = (await m.runHere(["gateway", "status"])).stdout;
+    expect(status.split("\n")).toContain(NEEDS);
+    expect(status).not.toContain("On a backend");
+    expect(status).not.toContain(JUDGE_STOPS);
+    expect(status).not.toContain("new message paths");
+  });
+
+  const olderLine = (port: number) =>
+    `  ! the router running on 127.0.0.1:${port} is an older copy without the new message paths (/v1/messages/…). Claude Code already uses them in some sessions with a custom certificate, and may use them on all paid plans behind a proxy or a custom certificate from 5 January 2027: they would pass your slots by\n    Fix: cc-smart-dev-kit gateway setup`;
+
+  test("status: a router without the new message paths is a warning and the verdict", async () => {
+    const { m, server } = running(CLAUDE_SCOUT, ["profiles"]);
+    pointAt(m, server.port);
+    const status = (await m.runHere(["gateway", "status"])).stdout;
+    expect(status).toContain(olderLine(server.port));
+    expect(status).toContain(OLDER);
+  });
+
+  test("status: with the gateway off, an older router is its line, never the verdict", async () => {
+    const { m, server } = running(CLAUDE_SCOUT, ["profiles"]);
+    const status = (await m.runHere(["gateway", "status"])).stdout;
+    expect(status).toContain(olderLine(server.port));
+    expect(status).not.toContain(OLDER);
+    expect(status).toContain("· The gateway is off");
+  });
+
+  test("status: a backend that is down is the verdict, not the older router", async () => {
+    const { m } = running(CLAUDE_SCOUT, ["profiles"]);
+    const down = fakeServer({ modelsStatus: 503 });
+    m.writeConfig(down.port, CLAUDE_SCOUT);
+    pointAt(m, down.port);
+    const status = (await m.runHere(["gateway", "status"])).stdout;
+    expect(status).toContain(olderLine(down.port));
+    expect(status).toContain("! The router answers, and a backend does not.");
+    expect(status).not.toContain(OLDER);
+  });
+
+  test("slot judge says when the judge stops; a slot for work does not", async () => {
+    // In a process of its own: the judge test asks the fake server itself.
+    const { m } = running();
+    const judge = await m.run(["gateway", "slot", "judge", "omniroute:m1"]);
+    expect(judge.stderr).toBe("");
+    expect(judge.stdout).toContain(judgeEndNow());
+    const back = await m.run(["gateway", "slot", "judge", "claude"]);
+    expect(back.stdout).toContain(judgeEndNow());
+    const fable = await m.run(["gateway", "slot", "fable", "omniroute:m1"]);
+    expect(fable.stderr).toBe("");
+    expect(fable.stdout).not.toContain("only that check");
+  });
+
+  test("a profile's slot judge says it too; its other slots do not", async () => {
+    const { m } = running(CLAUDE_SCOUT);
+    const judge = await m.runHere(["gateway", "profile", "work", "slot", "judge", "claude"]);
+    expect(judge.stdout).toContain(JUDGE_STOPS);
+    const scout = await m.runHere(["gateway", "profile", "work", "slot", "scout", "claude"]);
+    expect(scout.stdout).toContain("work: cc-smart-dev-kit-scout");
+    expect(scout.stdout).not.toContain("only that check");
   });
 });
 

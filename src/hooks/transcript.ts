@@ -20,6 +20,7 @@
  */
 
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { dialectOfTool, MONITOR_TOOL } from "../shell/command";
 
 /** How much of a transcript's end the hooks read. */
 export const TRANSCRIPT_TAIL_BYTES = 512 * 1024;
@@ -414,10 +415,10 @@ function recordOwnCalls(entry: Record<string, unknown>, calls: Map<string, strin
  * True when an entry is the harness telling the agent that a task it started itself has ended.
  * Its origin is Claude Code's own (`kind: "task-notification"`, `producer: "session-task"`; a
  * message another agent sends names its own kind) and its text, after the preamble when the
- * entry has one, is `COMMAND_NOTICE` for a `Bash` call of the agent, or `MONITOR_NOTICE` for a
- * `Monitor` or `Bash` call of the agent (its `<tool-use-id>`, looked up in `ownCalls`). Such a
- * notice gives the agent no task, so it is no prompt: a review that ran its own tests, or waited
- * on its own Monitor, is still a review. Trailing whitespace is allowed.
+ * entry has one, is `COMMAND_NOTICE` for a shell (`Bash` or `PowerShell`) call of the agent, or
+ * `MONITOR_NOTICE` for a `Monitor` or shell call of the agent (its `<tool-use-id>`, looked up in
+ * `ownCalls`). Such a notice gives the agent no task, so it is no prompt: a review that ran its
+ * own tests, or waited on its own Monitor, is still a review. Trailing whitespace is allowed.
  */
 function isOwnTaskNotice(origin: unknown, text: unknown, ownCalls: OwnCalls): boolean {
   if (
@@ -433,11 +434,11 @@ function isOwnTaskNotice(origin: unknown, text: unknown, ownCalls: OwnCalls): bo
     ? body.slice(TASK_NOTICE_PREAMBLE.length)
     : body;
   const command = COMMAND_NOTICE.exec(notice);
-  if (command !== null) return ownCalls.get(command[1] ?? "") === "Bash";
+  if (command !== null) return dialectOfTool(ownCalls.get(command[1] ?? "")) !== undefined;
   const monitor = MONITOR_NOTICE.exec(notice);
   if (monitor === null) return false;
   const tool = ownCalls.get(monitor[1] ?? "");
-  return tool === "Monitor" || tool === "Bash";
+  return tool === MONITOR_TOOL || dialectOfTool(tool) !== undefined;
 }
 
 /**

@@ -110,6 +110,16 @@ export function routerLacksProfiles(port: number): string {
 }
 
 /**
+ * Why the router running on `port` matters when it answers but lacks `message-paths`: it sends
+ * every path under `/v1/messages/` but the token count to Anthropic as it is, so no slot sees it.
+ * One text for `doctor`, `gateway status` and the session's line; each adds `gateway setup` as
+ * its fix, in its own form.
+ */
+export function routerLacksMessagePaths(port: number): string {
+  return `the router running on 127.0.0.1:${port} is an older copy without the new message paths (/v1/messages/…). Claude Code already uses them in some sessions with a custom certificate, and may use them on all paid plans behind a proxy or a custom certificate from 5 January 2027: they would pass your slots by`;
+}
+
+/**
  * Why a config with an alias at a slot in Claude mode would be ignored by the router running
  * on `port`: it answers, but from before `claude-slot-aliases`. A 1.1.x router refuses the
  * whole file for such an alias, keeps its last good config, and ignores every later change.

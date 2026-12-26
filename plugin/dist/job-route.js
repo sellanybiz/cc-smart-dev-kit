@@ -596,7 +596,7 @@ import { dirname as dirname3, join as join6 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.4.0",
+  version: "7.5.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -613,7 +613,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "84214ad51679afbf4ed64d693c0d772080836564c1ea9c22b71986a511687e5f";
+var PARSER_FINGERPRINT = "60a7b921bf921b6b388b9fc80ab910d6472b5ac842e61f777768d1fd1e573333";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -1026,6 +1026,7 @@ function dialectOfTool(tool) {
     return "powershell";
   return;
 }
+var MONITOR_TOOL = "Monitor";
 var DIALECTS = ["bash", "powershell"];
 var MAX_NESTING = 3;
 var ESCAPE = { bash: "\\", powershell: "`" };
@@ -5458,7 +5459,7 @@ function quoted(text) {
   const line = text.replace(/\s+/g, " ");
   return line.length <= QUOTED_MAX ? line : `${line.slice(0, QUOTED_MAX)}\u2026`;
 }
-function mixedLineDenial(command, kinds, source) {
+function mixedLineDenial(command, kinds, source, monitor = false) {
   const mixed = mixedHeavyLine(command, kinds, source);
   if (mixed === null)
     return null;
@@ -5466,13 +5467,20 @@ function mixedLineDenial(command, kinds, source) {
   const cannotTakeWhole = mixed.queued ? "That command already runs through the job queue, and the queue cannot take the whole line: a job inside a job would wait for the slot its own parent holds" : "The job queue cannot take the whole line without hiding those commands from your permission rules";
   return toolDecision("deny", [
     `This line runs heavy work (${heavy}) beside other commands (${quoted(mixed.other)}). ${cannotTakeWhole}, and run raw the heavy part would not wait for a free slot; ${MANY_HEAVY_RUNS}.`,
-    `Run the heavy command on its own line, where it waits for a slot in the queue: it may keep a cd before it, a redirection, echo or printf around it, and a pipe into tail, head or grep with plain words (no $VAR or $(\u2026) in the reader's words, and no file for it to read). Then run the other commands in a separate call. To keep the exit code on one line, write { cmd; echo "exit $?"; } 2>&1 | tail -20.`
+    `Run the heavy command on its own line, where it waits for a slot in the queue: it may keep a cd before it, a redirection, echo or printf around it, and a pipe into tail, head or grep with plain words (no $VAR or $(\u2026) in the reader's words, and no file for it to read). Then run the other commands in a separate call. To keep the exit code on one line, write { cmd; echo "exit $?"; } 2>&1 | tail -20.`,
+    ...monitor ? [sendWithBash()] : []
   ].join(`
 `));
 }
-function timeoutAsk(timeoutMs) {
-  return timeoutMs === null ? [] : [
-    `Give that call a timeout of ${timeoutMs} ms (the Bash tool's longest): it may wait for a free slot.`
+function sendWithBash(setting = "") {
+  return `Send the heavy command with the Bash tool, not Monitor${setting}: a Monitor is stopped at its deadline (5 minutes by default, 30 at most), and the wait for a slot counts against it.`;
+}
+function timeoutAsk(timeoutMs, monitor) {
+  if (timeoutMs === null)
+    return [];
+  const timeout = `a timeout of ${timeoutMs} ms (the Bash tool's longest)`;
+  return [
+    monitor ? sendWithBash(`, with ${timeout}`) : `Give that call ${timeout}: it may wait for a free slot.`
   ];
 }
 function wrappedQueuedLine(wrapped, shell) {
@@ -5483,30 +5491,31 @@ function wrappedQueuedLine(wrapped, shell) {
   const line = `${heavy.slice(0, insertAt)}${queueWords(kind)} ${heavy.slice(insertAt)}`;
   return { keepsScript: true, line: filters === "" ? line : `${line} ${filters}` };
 }
-function wrappedLineDenial(command, kinds, env, source, timeoutMs = null) {
+function wrappedLineDenial(command, kinds, env, source, timeoutMs = null, monitor = false) {
   const wrapped = wrappedHeavyLine(command, kinds, source);
   if (wrapped === null)
     return null;
   const why = `This line hands heavy work (${wrapped.kind}: ${quoted(wrapped.wrapper)}) to a script file. Run raw, it does not wait for a free slot, and ${MANY_HEAVY_RUNS}.`;
   if (wrapped.joined && wrapped.insertAt === null) {
-    return toolDecision("deny", `${why}
-Write it on one line and send it again.`);
+    const oneLine = [why, "Write it on one line and send it again."];
+    return toolDecision("deny", [...oneLine, ...monitor ? [sendWithBash()] : []].join(`
+`));
   }
   const { keepsScript, line } = wrappedQueuedLine(wrapped, routedShell(env));
   return toolDecision("deny", [
     why,
     keepsScript ? "Send this line instead: only the heavy words wait for a slot in the queue, and the script stays the line's first program. A Bash rule of yours that names the script, with * for its words, matches it as it matched this line; a rule that spells out those words does not:" : RUN_THROUGH_QUEUE,
     line,
-    ...timeoutAsk(timeoutMs)
+    ...timeoutAsk(timeoutMs, monitor)
   ].join(`
 `));
 }
-function routeDenial(routed, timeoutMs = null) {
+function routeDenial(routed, timeoutMs = null, monitor = false) {
   return toolDecision("deny", [
     `This is a heavy command (${routed.kind}): running it raw does not wait for a free slot, and ${MANY_HEAVY_RUNS}.`,
     RUN_THROUGH_QUEUE,
     routed.command,
-    ...timeoutAsk(timeoutMs)
+    ...timeoutAsk(timeoutMs, monitor)
   ].join(`
 `));
 }
@@ -5527,6 +5536,7 @@ function jobRoute(context, personal, bashTool = bashToolExists, platform = proce
   if (!jobRouteFrom(personal, context.project.config).value)
     return SILENT;
   const dialect = inputDialect(context.input);
+  const monitor = context.input.tool_name === MONITOR_TOOL;
   const kinds = mergeKinds(context.project.config?.jobs?.kinds);
   const source = diskWeightSource(context.cwd, context.paths.home);
   if (dialect !== "bash") {
@@ -5534,17 +5544,18 @@ function jobRoute(context, personal, bashTool = bashToolExists, platform = proce
     return refused !== null && bashTool(context.env) ? refused : SILENT;
   }
   const timeoutMs = REWRITE_TIMEOUT_SUPPORTED ? routedTimeoutMs(context.env) : null;
+  const ask = timeoutGiven(fields, timeoutMs);
   let routed = routeHeavyCommand(command, kinds, routedShell(context.env), source);
   if (routed === null) {
-    const refused = wrappedLineDenial(command, kinds, context.env, source, timeoutGiven(fields, timeoutMs)) ?? mixedLineDenial(command, kinds, source);
+    const refused = wrappedLineDenial(command, kinds, context.env, source, ask, monitor) ?? mixedLineDenial(command, kinds, source, monitor);
     if (refused !== null)
       return refused;
     routed = routeGitHooks(command, context, kinds, platform);
   }
   if (routed === null)
     return SILENT;
-  if (!REWRITE_SUPPORTED || isAutoMode(context.input)) {
-    return routeDenial(routed, timeoutGiven(fields, timeoutMs));
+  if (!REWRITE_SUPPORTED || monitor || isAutoMode(context.input)) {
+    return routeDenial(routed, ask, monitor);
   }
   return rewriteAnswer(fields, routed.command, timeoutMs);
 }

@@ -48,6 +48,8 @@ import {
   streamIdleMs,
   watchConfig,
 } from "./config";
+import { healthHasFeature } from "./health";
+import type { HistoryRecorder, HistoryRow } from "./history";
 import { maskSecrets } from "./plain-text";
 import {
   createRouter,
@@ -66,7 +68,7 @@ import {
   planUsageLimit,
   resolveRoute,
 } from "./targets";
-import { threadContinueRefusal } from "./threads";
+import { isThreadTurn, threadModels, threadUnsupportedRefusal } from "./threads";
 
 /**
  * The judge test proofs of the test config's two affordable targets, as `gateway slot judge`
@@ -272,6 +274,8 @@ function router(
     states?: string[];
     /** The safety-check file's texts, in the order the router wrote them. */
     checks?: string[];
+    /** Where the request history's rows go; without it the router writes none. */
+    history?: HistoryRecorder;
     /** Tests only: the state file's writer itself, and the system it writes on. */
     saveState?: (text: string) => void;
     platform?: NodeJS.Platform;
@@ -293,6 +297,7 @@ function router(
       ? {}
       : { fallbackAnswersAsIs: options.fallbackAnswersAsIs }),
     fetch: upstream.fetch,
+    ...(options.history === undefined ? {} : { history: options.history }),
     getConfig: options.breaker === true ? source : () => withBreakersOff(source()),
     loadSafetyChecks: () => options.loadedChecks ?? null,
     loadState: options.loadState ?? (() => options.loadedState ?? null),
@@ -509,6 +514,111 @@ describe("Claude traffic", () => {
     expect([models.status, hello.status, upload.status]).toEqual([200, 204, 201]);
     expect(calls[0]?.headers).toContainEqual(["authorization", `Bearer ${TOKEN}`]);
   });
+
+  it("HEAD /api/hello and a body's safeguards key pass through, a Claude target's included", async () => {
+    const safeguards = { classifier_context: "ctx-1", enabled: true };
+    const sent = JSON.stringify({ ...message("claude-opus-5-5"), safeguards }, null, 1);
+    const cfg = config();
+    const { calls, handle } = router(
+      [
+        () => new Response(null, { status: 204 }),
+        () => new Response("{}"),
+        () => new Response("{}"),
+      ],
+      {
+        config: {
+          ...cfg,
+          slots: { ...cfg.slots, "cc-smart-dev-kit-opus": ["claude-opus-5-5"] },
+        },
+      },
+    );
+    await handle(clientRequest({ method: "HEAD", path: "/api/hello" }));
+    // No chain for this model's family: the bytes as sent, spacing and all.
+    await handle(clientRequest({ body: sent.replace("claude-opus-5-5", "claude-fable-6") }));
+    // A turn of a thread, on a chain whose Claude target is the model asked: the same path,
+    // and `safeguards` as it came.
+    await handle(
+      clientRequest({ body: sent, path: "/v1/messages/threads/thread_01/messages?beta=true" }),
+    );
+    expect(calls.map((c) => [c.method, c.url])).toEqual([
+      ["HEAD", "https://anthropic.test/api/hello"],
+      ["POST", "https://anthropic.test/v1/messages?beta=true"],
+      ["POST", "https://anthropic.test/v1/messages/threads/thread_01/messages?beta=true"],
+    ]);
+    expect(nth(calls, 0).body).toBeNull();
+    expect(nth(calls, 1).body).toBe(sent.replace("claude-opus-5-5", "claude-fable-6"));
+    expect(nth(calls, 2).body).toBe(sent);
+  });
+
+  it("Anthropic's `auto_mode_gateway_check_retired` 400 reaches Claude Code as it came, on the direct route and from a judge chain's Claude target", async () => {
+    const body =
+      '{"type":"error","error":{"type":"invalid_request_error","message":"the gateway check is retired","details":{"error_code":"auto_mode_gateway_check_retired"}}}';
+    const retired = () =>
+      new Response(body, { headers: { "content-type": "application/json" }, status: 400 });
+    const cfg = config();
+    const direct = router([retired]);
+    const judged = router([retired], {
+      config: {
+        ...cfg,
+        slots: {
+          ...cfg.slots,
+          "cc-smart-dev-kit-judge": ["claude-sonnet-5-5", "omniroute:glm-5.3-flash"],
+        },
+      },
+    });
+    const check = JSON.stringify({
+      ...message("claude-opus-5-5"),
+      system: "You are a security monitor for autonomous AI coding agents.",
+    });
+    for (const [run, sent] of [
+      [direct, JSON.stringify(message("claude-fable-6"))],
+      [judged, check],
+    ] as const) {
+      const res = await run.handle(clientRequest({ body: sent }));
+      expect(res.status).toBe(400);
+      expect(await res.text()).toBe(body);
+      expect(run.calls.map((c) => c.url)).toEqual(["https://anthropic.test/v1/messages?beta=true"]);
+    }
+  });
+
+  // Auto mode's server-side check (the gateway protocol page, § Feature pass-through): the beta
+  // value and the `safeguards` field travel as a pair, and `safeguard_results` comes back.
+  it.each([
+    ["JSON", "application/json", JSON.stringify({ safeguard_results: [{ flagged: false }] })],
+    [
+      "streamed",
+      "text/event-stream",
+      'event: message_delta\ndata: {"type":"message_delta","delta":{},"safeguard_results":[{"flagged":false}]}\n\n',
+    ],
+  ])(
+    "the anthropic-beta header reaches a Claude target, and safeguard_results comes back as sent (%s)",
+    async (_kind, contentType, answer) => {
+      const beta = "oauth-2025-04-20,dangerous-tool-use-2026-09-03";
+      const cfg = config();
+      const respond = () => new Response(answer, { headers: { "content-type": contentType } });
+      const { calls, handle } = router([respond, respond], {
+        config: {
+          ...cfg,
+          slots: { ...cfg.slots, "cc-smart-dev-kit-opus": ["claude-sonnet-5-5"] },
+        },
+      });
+      // One request as sent (no chain for the family), one to a chain's other Claude model.
+      for (const model of ["claude-fable-6", "claude-opus-5-5"]) {
+        const res = await handle(
+          clientRequest({
+            body: JSON.stringify({ ...message(model), safeguards: { enabled: true } }),
+            headers: { ...clientHeaders(), "anthropic-beta": beta },
+          }),
+        );
+        expect(await res.text()).toBe(answer);
+      }
+      expect(calls.map((call) => JSON.parse(call.body ?? "").model)).toEqual([
+        "claude-fable-6",
+        "claude-sonnet-5-5",
+      ]);
+      for (const call of calls) expect(call.headers).toContainEqual(["anthropic-beta", beta]);
+    },
+  );
 
   it("a request without a body goes on without one (no content-length: 0 on a DELETE)", async () => {
     const { calls, handle } = router([() => new Response(null, { status: 204 })]);
@@ -3825,8 +3935,9 @@ describe("local-only guard", () => {
       breakers: {},
       cooling: {},
       fallbacks: 0,
-      // This router knows profiles (D29) and an alias at a slot in Claude mode; this config sets none.
-      features: ["profiles", "claude-slot-aliases"],
+      // This router knows profiles (D29), an alias at a slot in Claude mode and the paths under
+      // /v1/messages/; this config sets no profile.
+      features: ["profiles", "claude-slot-aliases", "message-paths"],
       ok: true,
       port: 20100,
       profiles: [],
@@ -3872,12 +3983,14 @@ describe("bad input", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("a cc-smart-dev-kit-… name that no slot has → 400 naming the config file, no upstream call", async () => {
+  it("a cc-smart-dev-kit-… name that no slot has → 424 naming the config file, no upstream call", async () => {
     const { calls, handle } = router([]);
     const res = await handle(
       clientRequest({ body: JSON.stringify(message("cc-smart-dev-kit-nope")) }),
     );
-    expect(res.status).toBe(400);
+    // 424: Claude Code sends an unknown 400 again, without its earlier thinking, and ends
+    // with "start a new session".
+    expect(res.status).toBe(424);
     expect(await res.json()).toEqual({
       error: {
         message: `cc-smart-dev-kit-router: "cc-smart-dev-kit-nope" is not a slot in ${CONFIG_PATH} (slots: cc-smart-dev-kit-affordable, cc-smart-dev-kit-mixed, cc-smart-dev-kit-scout, cc-smart-dev-kit-worker)`,
@@ -4396,12 +4509,12 @@ describe("aliases", () => {
     expect("error" in parsed ? parsed.error : "loaded").toBe("loaded");
   });
 
-  it("a request under an alias to a slot in Claude mode gets the 400 a slot-named one gets; nothing is asked", async () => {
+  it("a request under an alias to a slot in Claude mode gets the 424 a slot-named one gets; nothing is asked", async () => {
     const cfg = aliased({ "old-worker": "cc-smart-dev-kit-worker" });
     const { "cc-smart-dev-kit-worker": _claude, ...withoutWorker } = cfg.slots;
     const { calls, handle } = router([], { config: { ...cfg, slots: withoutWorker } });
     const res = await handle(clientRequest({ body: JSON.stringify(message("old-worker")) }));
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(424);
     const body = (await res.json()) as { error: { message: string; type: string } };
     expect(body.error.type).toBe("invalid_request_error");
     expect(body.error.message).toBe(
@@ -5148,18 +5261,133 @@ describe("model slots (opus, fable) and every slot by its family", () => {
       }
     });
 
-    it("another Claude model as the target keeps `thread` and the beta header too: only `model` changes", async () => {
-      const { calls, handle } = router([ok], { config: withOpus(["claude-sonnet-5-5"]) });
+    /** The turn that makes a thread: a whole request with `thread.type: "create"`. */
+    const createBody = () => ({ ...continueBody(), thread: { type: "create" } });
+
+    /** Sends one turn and reads its status. */
+    async function turn(
+      handle: (req: Request) => Promise<Response>,
+      body: Record<string, unknown>,
+      options: { headers?: Record<string, string>; path?: string } = {},
+    ): Promise<number> {
       const res = await handle(
-        clientRequest({ body: JSON.stringify(continueBody()), headers: THREAD_HEADERS }),
+        clientRequest({
+          body: JSON.stringify(body),
+          headers: { ...THREAD_HEADERS, ...options.headers },
+          ...(options.path === undefined ? {} : { path: options.path }),
+        }),
       );
-      expect(res.status).toBe(200);
-      expect(calls.map((c) => c.url)).toEqual([ANTHROPIC_URL]);
-      const sent = JSON.parse(nth(calls, 0).body ?? "") as Record<string, unknown>;
+      return res.status;
+    }
+
+    it("a thread made on a chain's other Claude model continues there: `thread` and the beta header stay, only `model` changes", async () => {
+      const { calls, handle } = router([ok, ok, ok], {
+        config: withOpus(["claude-sonnet-5-5"]),
+      });
+      const thread = "/v1/messages/threads/thread_01/messages?beta=true";
+      expect(await turn(handle, createBody())).toBe(200);
+      // `[1m]` names no other model.
+      expect(await turn(handle, { ...continueBody(), model: "claude-opus-5-5[1m]" })).toBe(200);
+      expect(await turn(handle, continueBody(), { path: thread })).toBe(200);
+      expect(calls.map((c) => c.url)).toEqual([
+        ANTHROPIC_URL,
+        ANTHROPIC_URL,
+        `https://anthropic.test${thread}`,
+      ]);
+      const sent = JSON.parse(nth(calls, 1).body ?? "") as Record<string, unknown>;
       expect(sent.model).toBe("claude-sonnet-5-5");
       expect(sent.thread).toEqual({ previous_message_id: "msg_01", type: "continue" });
       expect(sent.messages).toEqual([{ content: "and the second one?", role: "user" }]);
-      expect(nth(calls, 0).headers).toContainEqual(["anthropic-beta", THREAD_BETA]);
+      expect(nth(calls, 1).headers).toContainEqual(["anthropic-beta", THREAD_BETA]);
+    });
+
+    it("a thread no `create` was seen for is the asked model's: another Claude model gets the 400, not the turn", async () => {
+      // The gateway was off when the thread was made, or the router has restarted since.
+      const { calls, handle, logs } = router([ok], { config: withOpus(["claude-sonnet-5-5"]) });
+      const res = await handle(
+        clientRequest({ body: JSON.stringify(continueBody()), headers: THREAD_HEADERS }),
+      );
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual(REFUSED);
+      expect(calls).toEqual([]);
+      expect(logs[0]).toBe(
+        "WARN cc-smart-dev-kit-opus: claude-sonnet-5-5 did not make this message thread (claude-opus-5-5 did); a thread continue is answered 400 thread_unsupported_request and Claude Code resends the turn whole (logged once per target)",
+      );
+      // A subagent's `create` says nothing of the main loop's thread.
+      expect(
+        await turn(handle, createBody(), { headers: { "x-claude-code-agent-id": "agent-1" } }),
+      ).toBe(200);
+      expect(await turn(handle, continueBody())).toBe(400);
+    });
+
+    it("a thread turn that falls to another Claude model: the 400, and the whole resend is answered by it", async () => {
+      const chain = ["claude-opus-5-5", "claude-sonnet-5-5"];
+      const { calls, handle } = router([ok, down, ok], { config: withOpus(chain, true) });
+      expect(await turn(handle, createBody())).toBe(200);
+      expect(await turn(handle, continueBody())).toBe(400);
+      const { thread: _thread, ...whole } = continueBody();
+      expect(await turn(handle, whole)).toBe(200);
+      expect(calls.map((c) => (JSON.parse(c.body ?? "") as { model: string }).model)).toEqual([
+        "claude-opus-5-5",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+      ]);
+    });
+
+    it("a thread made on a fallback stays with it: the first target, back again, gets the 400", async () => {
+      let now = T0;
+      const chain = ["claude-opus-5-5", "claude-sonnet-5-5"];
+      const { calls, handle } = router([down, ok], {
+        config: withOpus(chain, true),
+        now: () => now,
+      });
+      expect(await turn(handle, createBody())).toBe(200);
+      // Opus's rest is over: it would be asked first, and it did not make the thread.
+      now += 600_000;
+      expect(await turn(handle, continueBody())).toBe(400);
+      expect(calls).toHaveLength(2);
+    });
+
+    it("a thread whose `create` a backend answered is no Claude model's: Claude, back again, gets the 400", async () => {
+      let now = T0;
+      const { calls, handle } = router([ok, down, ok, ok], {
+        config: withOpus(["claude-opus-5-5", BACKEND], true),
+        now: () => now,
+      });
+      // An older thread of the same loop, on Opus; then Opus is down for the next one's `create`.
+      expect(await turn(handle, createBody())).toBe(200);
+      expect(await turn(handle, createBody())).toBe(200);
+      now += 600_000;
+      expect(await turn(handle, continueBody())).toBe(400);
+      // Opus was asked for the two creates alone.
+      expect(calls.filter((c) => c.url === ANTHROPIC_URL)).toHaveLength(2);
+      expect(calls).toHaveLength(3);
+    });
+
+    it("a slot's name has no model of its own: its thread is the first target's", async () => {
+      const chain = ["claude-sonnet-5-5", "claude-haiku-4-5"];
+      const { calls, handle } = router([ok, down], { config: withOpus(chain, true) });
+      const named = { ...continueBody(), model: "cc-smart-dev-kit-opus" };
+      expect(await turn(handle, named)).toBe(200);
+      // Sonnet down, Haiku next: it did not make the thread.
+      expect(await turn(handle, named)).toBe(400);
+      expect(calls).toHaveLength(2);
+    });
+
+    it("a slot switched off since: its thread is still the chain's model's, so Claude's gets the 400", async () => {
+      let current = withOpus(["claude-sonnet-5-5"]);
+      const { calls, handle } = router([ok, ok, ok], { getConfig: () => current });
+      expect(await turn(handle, createBody())).toBe(200);
+      current = config();
+      expect(await turn(handle, continueBody())).toBe(400);
+      // The next thread is made with no chain, and stays with the model asked.
+      expect(await turn(handle, createBody())).toBe(200);
+      expect(await turn(handle, continueBody())).toBe(200);
+      expect(calls.map((c) => (JSON.parse(c.body ?? "") as { model: string }).model)).toEqual([
+        "claude-sonnet-5-5",
+        "claude-opus-5-5",
+        "claude-opus-5-5",
+      ]);
     });
 
     it("an explicit <backend>:<model> gets the same 400 (it is a backend too)", async () => {
@@ -5178,26 +5406,32 @@ describe("model slots (opus, fable) and every slot by its family", () => {
       expect(calls).toHaveLength(0);
     });
 
-    it('threadContinueRefusal: null unless thread.type is "continue"', async () => {
-      expect(threadContinueRefusal({ model: "m" })).toBeNull();
-      expect(threadContinueRefusal({ thread: undefined })).toBeNull();
-      expect(threadContinueRefusal({ thread: null })).toBeNull();
-      expect(threadContinueRefusal({ thread: { type: "create" } })).toBeNull();
-      expect(threadContinueRefusal({ thread: {} })).toBeNull();
-      // Not an object: a string, a number, a list.
-      expect(threadContinueRefusal({ thread: "continue" })).toBeNull();
-      expect(threadContinueRefusal({ thread: 1 })).toBeNull();
-      expect(threadContinueRefusal({ thread: ["continue"] })).toBeNull();
-      // The type decides, not the pointer.
-      const refusal = threadContinueRefusal({ thread: { type: "continue" } });
-      expect(refusal?.status).toBe(400);
-      expect(await refusal?.json()).toEqual(REFUSED);
-      // A fresh answer each time: a Response body is read once.
-      const first = threadContinueRefusal(continueBody());
-      const second = threadContinueRefusal(continueBody());
-      expect(first).not.toBe(second);
-      expect(await first?.json()).toEqual(REFUSED);
-      expect(await second?.json()).toEqual(REFUSED);
+    it('isThreadTurn: a thread\'s own path, or a body whose thread.type is "continue"', () => {
+      for (const thread of [undefined, null, { type: "create" }, {}, "continue", 1, ["continue"]]) {
+        expect(isThreadTurn("/v1/messages", { model: "m", thread })).toBeFalse();
+      }
+      expect(isThreadTurn("/v1/messages?beta=true", { thread: { type: "continue" } })).toBeTrue();
+      expect(isThreadTurn("/v1/messages/threads/thread_01/messages", {})).toBeTrue();
+    });
+
+    it("threadUnsupportedRefusal: a fresh 400 each time, the code Claude Code reads", async () => {
+      const first = threadUnsupportedRefusal();
+      expect(first.status).toBe(400);
+      expect(await first.json()).toEqual(REFUSED);
+      expect(threadUnsupportedRefusal()).not.toBe(first);
+    });
+
+    it("threadModels: the newest model of a thread, the thread made longest ago forgotten first", () => {
+      const made = threadModels(2);
+      made.record("a", "claude-opus-5-5");
+      made.record("b", "claude-sonnet-5-5");
+      made.record("a", "claude-haiku-4-5");
+      made.record("c", "claude-fable-5-1");
+      expect([made.madeOn("a"), made.madeOn("b"), made.madeOn("c")]).toEqual([
+        "claude-haiku-4-5",
+        undefined,
+        "claude-fable-5-1",
+      ]);
     });
   });
 
@@ -5461,12 +5695,12 @@ describe("model slots (opus, fable) and every slot by its family", () => {
     expect(nth(claudeFirst.calls, 0).body).toBe(sent);
   });
 
-  it("a slot-named request for a slot that is off: a 400 that says how to fix it, nothing sent", async () => {
+  it("a slot-named request for a slot that is off: a 424 that says how to fix it, nothing sent", async () => {
     const { calls, handle } = router([], { config: emptyConfig() });
     const res = await handle(
       clientRequest({ body: JSON.stringify(message("cc-smart-dev-kit-worker[1m]")) }),
     );
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(424);
     expect(await res.json()).toEqual({
       error: {
         message:
@@ -5475,6 +5709,22 @@ describe("model slots (opus, fable) and every slot by its family", () => {
       },
       type: "error",
     });
+    expect(calls).toEqual([]);
+  });
+
+  it("a safety check under an off slot's name, or one no slot has, keeps its 400: Claude Code retries it on another model", async () => {
+    const { calls, handle } = router([], { config: emptyConfig() });
+    for (const model of ["cc-smart-dev-kit-worker", "cc-smart-dev-kit-nothing"]) {
+      const res = await handle(
+        clientRequest({
+          body: JSON.stringify({
+            ...message(model),
+            system: "You are a security monitor for autonomous AI coding agents.",
+          }),
+        }),
+      );
+      expect(res.status).toBe(400);
+    }
     expect(calls).toEqual([]);
   });
 
@@ -8117,7 +8367,10 @@ describe("profiles: the /p/<profile> path (D29)", () => {
       slots: Record<string, string[]>;
     };
     expect(body.ok).toBe(true);
-    expect(body.features).toEqual(["profiles", "claude-slot-aliases"]);
+    expect(body.features).toEqual(["profiles", "claude-slot-aliases", "message-paths"]);
+    // The one reader of a feature (`health.ts`) finds it; a copy from before the paths does not.
+    expect(healthHasFeature(body, "message-paths")).toBe(true);
+    expect(healthHasFeature({ features: ["profiles"] }, "message-paths")).toBe(false);
     expect(body.profiles).toEqual(["held", "proj", "two"]);
     // The slots are the machine's: the profile changes what its own requests see.
     expect(body.slots[WORKER]).toEqual(["claude-sonnet-5-5"]);
@@ -8188,7 +8441,7 @@ describe("profiles: the /p/<profile> path (D29)", () => {
     const res = await handle(clientRequest({ path: "/p/typo/v1/messages?beta=true", body: sent }));
     expect(res.status).toBe(200);
     expect(calls.map((call) => [call.url, call.body])).toEqual([[MESSAGES, sent]]);
-    // A slot-named request: every slot is off there, and the 400 says so (a name Claude Code
+    // A slot-named request: every slot is off there, and the 424 says so (a name Claude Code
     // reads, never a guess at a model).
     const named = await handle(
       clientRequest({
@@ -8196,7 +8449,7 @@ describe("profiles: the /p/<profile> path (D29)", () => {
         path: "/p/typo/v1/messages?beta=true",
       }),
     );
-    expect(named.status).toBe(400);
+    expect(named.status).toBe(424);
     expect(((await named.json()) as { error: { message: string } }).error.message).toContain(
       `${SCOUT} is off`,
     );
@@ -8447,5 +8700,420 @@ describe("a state file Windows holds open", () => {
       }),
     ).toThrow("EPERM");
     expect(calls).toBe(1);
+  });
+});
+
+// ─── The paths under /v1/messages/ (Claude Code 2.1.352 and later) ──────────────
+
+describe("paths under /v1/messages/", () => {
+  const OPUS = "cc-smart-dev-kit-opus";
+  const BACKEND = "omniroute:glm-5.3-flash";
+  const THREAD = "/v1/messages/threads/thread_01/messages?beta=true";
+  const T0 = Date.UTC(2026, 9, 15, 10, 0, 0);
+  const START = 'event: message_start\ndata: {"type":"message_start"}\n\n';
+  const DELTA = 'event: content_block_delta\ndata: {"type":"content_block_delta"}\n\n';
+
+  /** config() with an opus chain; no byte for 40 ms ends a model's stream. */
+  function opusChain(targets: string[], extra: Partial<GatewayConfig> = {}): GatewayConfig {
+    const cfg = config();
+    return {
+      ...cfg,
+      slots: { ...cfg.slots, [OPUS]: targets },
+      timeouts: { firstByteMs: 1000, streamIdleMs: 40 },
+      ...extra,
+    };
+  }
+
+  const ok = () => new Response("{}", { status: 200 });
+  const planLimit = () =>
+    new Response('{"type":"error","error":{"type":"rate_limit_error","message":"limit"}}', {
+      headers: {
+        "anthropic-ratelimit-unified-representative-claim": "five_hour",
+        "anthropic-ratelimit-unified-reset": String(T0 / 1000 + 3 * 3600),
+        "anthropic-ratelimit-unified-status": "rejected",
+        "retry-after": "10800",
+      },
+      status: 429,
+    });
+  const refused = {
+    error: {
+      details: { error_code: "thread_unsupported_request" },
+      message:
+        "cc-smart-dev-kit-router: this gateway target keeps no thread: resend the whole conversation",
+      type: "invalid_request_error",
+    },
+    type: "error",
+  };
+
+  /** A request with a thinking block the router marked in its history. */
+  const marked = () => ({
+    ...message("claude-opus-5-5"),
+    messages: [
+      { content: "one", role: "user" },
+      {
+        content: [
+          {
+            signature: "cc-smart-dev-kit-router:thinking:11111111-1111-4111-8111-111111111111:s",
+            thinking: "t",
+            type: "thinking",
+          },
+          { text: "two", type: "text" },
+        ],
+        role: "assistant",
+      },
+      { content: "three", role: "user" },
+    ],
+  });
+
+  /** Auto mode's safety check, as short as the router still knows it. */
+  const check = () => ({
+    max_tokens: 64,
+    messages: [{ content: "<transcript>ls</transcript>", role: "user" }],
+    model: "claude-opus-5-5",
+    system: "You are a security monitor for autonomous AI coding agents.",
+  });
+
+  const search = () => ({
+    ...message("claude-opus-5-5"),
+    tools: [{ name: "web_search", type: "web_search_20250305" }],
+  });
+
+  /** Who answers a request that a backend alone would take. */
+  type Who = "404" | "Anthropic" | "a backend" | "thread refusal";
+
+  /** What one path gets, place by place where the router compared its two message paths. */
+  interface Places {
+    /** An opus chain that is a backend alone. */
+    backend: Who;
+    /** An explicit `<backend>:<model>` as the model. */
+    explicit: Who;
+    /** A request with no anthropic-version header is refused. */
+    wantsHeaders: boolean;
+    /** The router's marked thinking blocks leave the body for a Claude target. */
+    stripsThinking: boolean;
+    /** A plan limit in Claude's answer is noted. */
+    notesLimit: boolean;
+    /** A Claude target that answered 503 rests. */
+    rests: boolean;
+    /** Claude's stream that goes silent is ended. */
+    endsSilent: boolean;
+    /** The breaker answers when every target of the slot is down. */
+    breaks: boolean;
+    /** A row in the request history. */
+    historyRow: boolean;
+    /** Auto mode's safety check is counted. */
+    countsCheck: boolean;
+    /** A tested worker target stands in for a safety check while Claude cannot answer. */
+    standsIn: boolean;
+    /** A web search gets the router's note while Claude cannot answer. */
+    searchNote: boolean;
+    /** Claude's error answer is logged. */
+    logsError: boolean;
+  }
+
+  const MODEL_CALL = {
+    countsCheck: true,
+    endsSilent: true,
+    historyRow: true,
+    logsError: true,
+    notesLimit: true,
+    rests: true,
+    searchNote: true,
+    standsIn: true,
+    stripsThinking: true,
+    wantsHeaders: false,
+  };
+  const NOT_A_CALL = {
+    breaks: false,
+    countsCheck: false,
+    endsSilent: false,
+    historyRow: false,
+    logsError: false,
+    notesLimit: false,
+    rests: false,
+    searchNote: false,
+    standsIn: false,
+    wantsHeaders: false,
+  };
+  /** A path the router does not route: Anthropic gets it, whatever model it names. */
+  const TO_ANTHROPIC = {
+    ...NOT_A_CALL,
+    backend: "Anthropic",
+    explicit: "Anthropic",
+    stripsThinking: true,
+  } as const;
+
+  const PATHS: [string, string, Places][] = [
+    [
+      "messages",
+      "/v1/messages?beta=true",
+      {
+        ...MODEL_CALL,
+        backend: "a backend",
+        breaks: true,
+        explicit: "a backend",
+        wantsHeaders: true,
+      },
+    ],
+    [
+      "count-tokens",
+      "/v1/messages/count_tokens?beta=true",
+      {
+        ...NOT_A_CALL,
+        backend: "404",
+        explicit: "404",
+        logsError: true,
+        stripsThinking: true,
+        wantsHeaders: true,
+      },
+    ],
+    [
+      "thread-messages",
+      THREAD,
+      { ...MODEL_CALL, backend: "thread refusal", breaks: false, explicit: "thread refusal" },
+    ],
+    ["safeguards", "/v1/messages/evaluate_safeguards?beta=true", TO_ANTHROPIC],
+    ["other-messages", "/v1/messages/something_new", TO_ANTHROPIC],
+    ["other (batches)", "/v1/messages/batches", { ...TO_ANTHROPIC, stripsThinking: false }],
+  ];
+
+  /** Sends `body` to `path` through an opus chain of Claude alone, with these replies. */
+  async function send(path: string, body: unknown, replies: Reply[]) {
+    const states: string[] = [];
+    const checks: string[] = [];
+    const rows: HistoryRow[] = [];
+    const run = router(replies, {
+      checks,
+      config: opusChain(["claude-opus-5-5"]),
+      history: { enabled: () => true, record: (row) => rows.push(row) },
+      states,
+    });
+    const res = await run.handle(clientRequest({ body: JSON.stringify(body), path }));
+    // A history row is written once the answer is through.
+    await res.arrayBuffer();
+    await run.settled();
+    return { ...run, checks, res, rows, states };
+  }
+
+  /** Who answers `model` on `path`, with an opus chain that is a backend alone. */
+  async function who(path: string, model: string): Promise<Who> {
+    const run = router([ok], { config: opusChain([BACKEND]) });
+    const res = await run.handle(clientRequest({ body: JSON.stringify(message(model)), path }));
+    const url = run.calls[0]?.url;
+    if (url === undefined) return res.status === 404 ? "404" : "thread refusal";
+    return url.startsWith("http://omni.test/") ? "a backend" : "Anthropic";
+  }
+
+  async function placesOf(path: string): Promise<Places> {
+    const down529 = () => new Response("down", { status: 529 });
+    // Claude and the backend both down: only the breaker answers 429.
+    const both = router([down529, down529], {
+      breaker: true,
+      config: opusChain(["claude-opus-5-5", BACKEND], {
+        fallback: { [OPUS]: true },
+        timeouts: { breakerHoldMs: 0, firstByteMs: 1000 },
+      }),
+    });
+    const exhausted = await both.handle(
+      clientRequest({ body: JSON.stringify(message("claude-opus-5-5")), path }),
+    );
+
+    // Claude down for a check, a worker target that passed the judge test behind it.
+    const cfg = config();
+    const judged = router([down529, ok], {
+      config: {
+        ...cfg,
+        judgeTested: JUDGE_PROOFS,
+        slots: { ...cfg.slots, "cc-smart-dev-kit-worker": [BACKEND] },
+      },
+    });
+    const checked = await judged.handle(clientRequest({ body: JSON.stringify(check()), path }));
+
+    const bare = router([ok], { config: opusChain(["claude-opus-5-5"]) });
+    const noVersion = await bare.handle(
+      clientRequest({
+        body: JSON.stringify(message("claude-opus-5-5")),
+        headers: { "anthropic-version": null },
+        path,
+      }),
+    );
+
+    const strips = await send(path, marked(), [ok]);
+    const limited = await send(path, message("claude-opus-5-5"), [planLimit]);
+    const down = await send(path, message("claude-opus-5-5"), [
+      () => new Response("down", { status: 503 }),
+    ]);
+    const health = (await (
+      await down.handle(clientRequest({ method: "GET", path: "/__cc-smart-dev-kit/health" }))
+    ).json()) as { cooling: Record<string, number> };
+
+    // `raw`: the stream is read here, while it is still open.
+    const stalled = gatedStream([START, DELTA]);
+    const silent = router([() => stalled.response], { config: opusChain(["claude-opus-5-5"]) });
+    const stream = await silent.raw(
+      clientRequest({ body: JSON.stringify(message("claude-opus-5-5")), path }),
+    );
+    const reader = stream.body?.getReader();
+    if (reader === undefined) throw new Error("no body");
+    await readSoon(reader);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const endsSilent = await Promise.race([
+      reader.read().then(
+        () => false,
+        () => true,
+      ),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), 400);
+      }),
+    ]);
+    clearTimeout(timer);
+    await reader.cancel().catch(() => undefined);
+
+    const row = await send(path, message("claude-opus-5-5"), [ok]);
+    const counted = await send(path, check(), [ok]);
+    const searched = await send(path, search(), [() => new Response("busy", { status: 529 })]);
+    const failed = await send(path, message("claude-opus-5-5"), [
+      () => new Response("boom", { status: 500 }),
+    ]);
+    return {
+      backend: await who(path, "claude-opus-5-5"),
+      breaks: exhausted.status === 429,
+      countsCheck: counted.checks.length > 0,
+      endsSilent,
+      explicit: await who(path, BACKEND),
+      historyRow: row.rows.length === 1,
+      logsError: failed.logs.some((line) => /^WARN .* answered 500/.test(line)),
+      notesLimit: limited.states.some((state) => state.includes('"five_hour"')),
+      rests: "claude-opus-5-5" in health.cooling,
+      searchNote: searched.res.status === 200,
+      standsIn: checked.status !== 529,
+      stripsThinking: !(strips.calls[0]?.body ?? "").includes("cc-smart-dev-kit-router:thinking:"),
+      wantsHeaders: noVersion.status === 403,
+    };
+  }
+
+  it.each(PATHS)("%s: what every place in the router does with it", async (_kind, path, places) => {
+    expect(await placesOf(path)).toEqual(places);
+  });
+
+  it("a thread turn for a backend is refused by its path, thread in the body or not; with no model it goes to Anthropic as sent", async () => {
+    // No `thread` in the body: the path alone says it is a turn of one.
+    const first = router([], { config: opusChain([BACKEND]) });
+    const res = await first.handle(
+      clientRequest({ body: JSON.stringify(message("claude-opus-5-5")), path: THREAD }),
+    );
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual(refused);
+    expect(first.calls).toEqual([]);
+
+    // Claude first and down: the backend behind it answers the same refusal.
+    const behind = router([() => new Response("down", { status: 503 })], {
+      config: opusChain(["claude-opus-5-5", BACKEND], { fallback: { [OPUS]: true } }),
+    });
+    const later = await behind.handle(
+      clientRequest({ body: JSON.stringify(message("claude-opus-5-5")), path: THREAD }),
+    );
+    expect(await later.json()).toEqual(refused);
+    expect(behind.calls.map((c) => c.url)).toEqual([`https://anthropic.test${THREAD}`]);
+
+    // No model, or no JSON at all: nothing to route by, so Anthropic gets the bytes sent.
+    const { model: _model, ...nameless } = message("claude-opus-5-5");
+    const bytes = JSON.stringify(nameless, null, 1);
+    const plain = router([ok, ok], { config: opusChain([BACKEND]) });
+    await plain.handle(clientRequest({ body: bytes, path: THREAD }));
+    await plain.handle(clientRequest({ body: "not json", path: THREAD }));
+    expect(plain.calls.map((c) => c.body)).toEqual([bytes, "not json"]);
+    expect(plain.calls.every((c) => c.url === `https://anthropic.test${THREAD}`)).toBe(true);
+  });
+
+  it("the breaker holds a thread turn, in either form, only while its maker can come back", async () => {
+    const busy = () => new Response("busy", { status: 503 });
+    const whole = message("claude-opus-5-5");
+    const continued = { ...whole, thread: { previous_message_id: "msg_01", type: "continue" } };
+    const turns = [
+      { body: JSON.stringify(whole), path: THREAD },
+      { body: JSON.stringify(continued) },
+    ];
+    for (const [chain, status] of [
+      // No target keeps the thread: the refusal at once, and the backend is not asked.
+      [[BACKEND, "omniroute:b"], 400],
+      // Opus made it and rests: the turn waits as any other, and is asked to come again.
+      [["claude-opus-5-5", BACKEND], 429],
+    ] as const) {
+      const { calls, handle } = router([busy, busy], {
+        breaker: true,
+        config: {
+          ...opusChain([...chain], { fallback: { [OPUS]: true } }),
+          timeouts: { breakerHoldMs: 0, firstByteMs: 1000 },
+        },
+      });
+      // Both fail: the slot's breaker opens, and both rest.
+      const held = await handle(clientRequest({ body: JSON.stringify(whole) }));
+      expect(held.status).toBe(429);
+      for (const sent of turns) {
+        const turn = await handle(clientRequest(sent));
+        expect(turn.status).toBe(status);
+        if (status === 400) expect(await turn.json()).toEqual(refused);
+      }
+      expect(calls).toHaveLength(2);
+    }
+  });
+
+  it("safeguards and other new paths go to Anthropic byte for byte with the login, each named in the log once", async () => {
+    // A slot name, a chain that is a backend alone: neither matters on these paths.
+    const body = JSON.stringify(message("cc-smart-dev-kit-scout"), null, 1);
+    const { calls, handle, logs } = router([ok, ok, ok, ok, ok], {
+      config: opusChain([BACKEND]),
+    });
+    const safeguards = "/v1/messages/evaluate_safeguards?beta=true";
+    await handle(clientRequest({ body, path: safeguards }));
+    await handle(clientRequest({ body, path: safeguards }));
+    await handle(clientRequest({ body, path: "/v1/messages/something_new" }));
+    await handle(clientRequest({ method: "GET", path: "/v1/messages/something_new" }));
+    // The batches API is no path under watch: it passes without a line of its own.
+    await handle(clientRequest({ body, path: "/v1/messages/batches" }));
+    expect(calls.map((c) => [c.url, c.body])).toEqual([
+      [`https://anthropic.test${safeguards}`, body],
+      [`https://anthropic.test${safeguards}`, body],
+      ["https://anthropic.test/v1/messages/something_new", body],
+      ["https://anthropic.test/v1/messages/something_new", null],
+      ["https://anthropic.test/v1/messages/batches", body],
+    ]);
+    expect(nth(calls, 0).headers).toContainEqual(["authorization", `Bearer ${TOKEN}`]);
+    expect(logs.filter((line) => !line.startsWith("2026-"))).toEqual([
+      "/v1/messages/evaluate_safeguards goes to Anthropic as sent, on your Claude login: no slot takes this path (logged once per path)",
+      "/v1/messages/something_new goes to Anthropic as sent, on your Claude login: no slot takes this path (logged once per path)",
+    ]);
+  });
+
+  it("names only the first 50 different new paths, so a client cannot grow the list", async () => {
+    const { handle, logs } = router(
+      Array.from({ length: 60 }, () => ok),
+      {},
+    );
+    // Two letters each: a part with a digit is an id, and counts once.
+    const letters = "abcdefghijklmnopqrstuvwxyz";
+    for (let at = 0; at < 60; at += 1) {
+      const name = `${letters[Math.floor(at / 26)]}${letters[at % 26]}`;
+      await handle(clientRequest({ method: "GET", path: `/v1/messages/new_${name}` }));
+    }
+    const named = logs.filter((line) => line.endsWith("(logged once per path)"));
+    expect(named).toHaveLength(50);
+    expect(named.at(-1)).toStartWith("/v1/messages/new_bx ");
+  });
+
+  it("a path's ids are one name in the list, so ids cannot fill it", async () => {
+    const { handle, logs } = router(
+      Array.from({ length: 60 }, () => ok),
+      {},
+    );
+    for (let at = 0; at < 60; at += 1) {
+      await handle(clientRequest({ method: "GET", path: `/v1/messages/threads/thread_0${at}` }));
+    }
+    await handle(clientRequest({ method: "GET", path: "/v1/messages/something_new" }));
+    expect(logs.filter((line) => line.endsWith("(logged once per path)"))).toEqual([
+      "/v1/messages/threads/{id} goes to Anthropic as sent, on your Claude login: no slot takes this path (logged once per path)",
+      "/v1/messages/something_new goes to Anthropic as sent, on your Claude login: no slot takes this path (logged once per path)",
+    ]);
   });
 });

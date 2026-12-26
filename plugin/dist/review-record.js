@@ -1024,7 +1024,7 @@ import { dirname as dirname4, join as join9 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.4.0",
+  version: "7.5.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -1041,7 +1041,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "84214ad51679afbf4ed64d693c0d772080836564c1ea9c22b71986a511687e5f";
+var PARSER_FINGERPRINT = "60a7b921bf921b6b388b9fc80ab910d6472b5ac842e61f777768d1fd1e573333";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -7424,6 +7424,14 @@ function shellWord(value) {
 }
 
 // src/shell/command.ts
+function dialectOfTool(tool) {
+  if (tool === "Bash")
+    return "bash";
+  if (tool === "PowerShell")
+    return "powershell";
+  return;
+}
+var MONITOR_TOOL = "Monitor";
 var MAX_NESTING = 3;
 var ESCAPE = { bash: "\\", powershell: "`" };
 var SINGLE = { bash: "'", powershell: "'\u2018\u2019\u201A\u201B" };
@@ -9293,12 +9301,12 @@ function isOwnTaskNotice(origin, text, ownCalls) {
   const notice = body.startsWith(TASK_NOTICE_PREAMBLE) ? body.slice(TASK_NOTICE_PREAMBLE.length) : body;
   const command = COMMAND_NOTICE.exec(notice);
   if (command !== null)
-    return ownCalls.get(command[1] ?? "") === "Bash";
+    return dialectOfTool(ownCalls.get(command[1] ?? "")) !== undefined;
   const monitor = MONITOR_NOTICE.exec(notice);
   if (monitor === null)
     return false;
   const tool = ownCalls.get(monitor[1] ?? "");
-  return tool === "Monitor" || tool === "Bash";
+  return tool === MONITOR_TOOL || dialectOfTool(tool) !== undefined;
 }
 var USER_WORD = '"user"';
 var TOOL_USE_WORD = '"tool_use"';

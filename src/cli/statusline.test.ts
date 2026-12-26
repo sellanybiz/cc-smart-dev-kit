@@ -529,3 +529,82 @@ describe("auto mode's safety checks are failing (the owner, 2026-10-27)", () => 
     expect(statuslineText(input(30, null), EMPTY, NOW, "UTC")).toBe("Opus 5.5 · 5h 30%");
   });
 });
+
+describe("the context share Claude Code reports (2.1.336 on)", () => {
+  function world() {
+    const paths = cliPaths({ HOME: tempDir("ctx-home") });
+    mkdirSync(paths.stateDir, { recursive: true });
+    const folder = tempDir("ctx-project");
+    const user = join(paths.claudeConfigDir, "settings.json");
+    mkdirSync(dirname(user), { recursive: true });
+    return {
+      set: (settings: Record<string, unknown>) => writeFileSync(user, JSON.stringify(settings)),
+      run: async (
+        version: string,
+        percent: null | number,
+        env: Record<string, string> = {},
+        tokens = 312_000,
+      ) => {
+        const data = {
+          context_window: {
+            context_window_size: 1_000_000,
+            total_input_tokens: tokens,
+            used_percentage: percent,
+          },
+          cwd: folder,
+          model: { display_name: "Opus 5.5", id: "claude-opus-5-5" },
+          version,
+        };
+        const printed: string[] = [];
+        const original = console.log;
+        console.log = (...parts: unknown[]) => {
+          printed.push(parts.map(String).join(" "));
+        };
+        try {
+          await runStatusline(paths, async () => JSON.stringify(data), NOW, env);
+        } finally {
+          console.log = original;
+        }
+        return printed.join("\n");
+      },
+    };
+  }
+
+  it("is shown as sent, naming a window only when the person set one", async () => {
+    const w = world();
+    expect(await w.run("2.1.358", 85)).toBe("Opus 5.5 · ⚠ ctx 312k · 85%");
+    w.set({ autoCompactWindow: 500_000 });
+    expect(await w.run("2.1.358", 63)).toBe("Opus 5.5 · ctx 312k · 63% of 500k");
+    expect(await w.run("2.1.358", 63, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "600k" })).toBe(
+      "Opus 5.5 · ctx 312k · 63% of 600k",
+    );
+  });
+
+  it("names no window the person did not set while Claude Code has no share yet", async () => {
+    const w = world();
+    // Before the first answer, and right after a compaction.
+    expect(await w.run("2.1.358", null, {}, 0)).toBe("Opus 5.5 · ctx 0");
+    expect(await w.run("2.1.358", 0, {}, 40_000)).toBe("Opus 5.5 · ctx 40k");
+    expect(await w.run("2.1.358", null, {}, 380_000)).toBe("Opus 5.5 · ctx 380k");
+    w.set({ autoCompactWindow: 500_000 });
+    expect(await w.run("2.1.358", 0, {}, 40_000)).toBe("Opus 5.5 · ctx 40k · 8% of 500k");
+  });
+
+  it("names the full window while auto-compact is off and no share is there yet", async () => {
+    const w = world();
+    w.set({ autoCompactEnabled: false, autoCompactWindow: 500_000 });
+    expect(await w.run("2.1.358", null, {}, 0)).toBe("Opus 5.5 · ctx 0 · 0% of 1M");
+    expect(await w.run("2.1.358", 0, {}, 40_000)).toBe("Opus 5.5 · ctx 40k · 4% of 1M");
+  });
+
+  it("names the full window while auto-compact is off, whatever window is set", async () => {
+    const w = world();
+    expect(await w.run("2.1.358", 31, { DISABLE_AUTO_COMPACT: "1" })).toBe(
+      "Opus 5.5 · ctx 312k · 31% of 1M",
+    );
+    w.set({ autoCompactEnabled: false, autoCompactWindow: 500_000 });
+    expect(await w.run("2.1.358", 31)).toBe("Opus 5.5 · ctx 312k · 31% of 1M");
+    // An older Claude Code keeps the kit's own math: the set window, auto-compact off or not.
+    expect(await w.run("2.1.335", 31)).toBe("Opus 5.5 · ctx 312k · 62% of 500k");
+  });
+});

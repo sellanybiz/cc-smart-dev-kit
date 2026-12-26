@@ -408,6 +408,18 @@ describe("runPrompts", () => {
     ]);
   });
 
+  it("the end of the agent's own PowerShell command is no prompt, as a command or as a Monitor's end", () => {
+    const ended = notice("toolu_ps", 'Background command "Run the tests" completed (exit code 0)');
+    const path = write([
+      user("Brief"),
+      calls({ toolu_ps: "PowerShell" }),
+      queued(ended),
+      user(`${preamble}${ended}`, { isMeta: true, origin }),
+      queued(monitorNotice("toolu_ps")),
+    ]);
+    expect(runPrompts(path)?.later).toEqual([]);
+  });
+
   it("a Monitor's end for the agent's own Monitor is no prompt, in either form; a foreign id, another origin or other text around it is one", () => {
     const own = monitorNotice("toolu_mon");
     const noEvent = notice("toolu_mon", 'Monitor "watch" stream ended', PUSH_TRAILER);

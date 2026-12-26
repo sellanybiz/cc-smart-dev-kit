@@ -35,6 +35,7 @@ import type { Check } from "../cli/check";
 import { type LiveRecord, parseClaudeVersion, readLiveRecord } from "../cli/live-check";
 import { readUsageWindows, type UsageWindow } from "../cli/usage-window";
 import { listModels } from "../gateway/backends";
+import { backendCheckWarning, judgeEndWords, judgeInUse } from "../gateway/checks-end";
 import { judgeDefaultWords } from "../gateway/commands";
 import {
   breakerOn,
@@ -732,11 +733,17 @@ export interface SwitchFacts {
   judgeUntested: boolean;
   /** The port the settings point at, when they point anywhere. */
   settingsBaseUrl: null | string;
-  /** Env keys someone else set that would replace the login or pin every subagent. */
+  /**
+   * Env keys someone else set that would replace the login or pin every subagent, and what auto
+   * mode's check end (`checks-end.ts`) does to this config's slots and judge.
+   */
   warnings: string[];
 }
 
-export function switchFacts(ctx: PortalContext, config: GatewayConfig): SwitchFacts {
+export function switchFacts(
+  ctx: Pick<PortalContext, "now" | "paths">,
+  config: GatewayConfig,
+): SwitchFacts {
   const report = settingsReport(ctx.paths.settingsFile);
   // The two the CLI itself warns about (`printOverrides`), in the same words.
   const warnings: string[] = [];
@@ -750,6 +757,10 @@ export function switchFacts(ctx: PortalContext, config: GatewayConfig): SwitchFa
       `${report.loginOverrides.join(", ")} set: that replaces your own Claude login. Remove it for the gateway.`,
     );
   }
+  const nowMs = ctx.now();
+  const backends = backendCheckWarning(config, nowMs);
+  if (backends !== null) warnings.push(`${backends.text}. What you can do: ${backends.fix}.`);
+  if (judgeInUse(config)) warnings.push(`${judgeEndWords(nowMs)}.`);
   const judgeTargets = config.slots[JUDGE_SLOT] ?? [];
   return {
     // `gateway off` leaves Anthropic's own address in the settings (GP5): that is off, not on.

@@ -78,8 +78,8 @@ export function normalizedBaseUrl(url: string): string {
  * than to Anthropic: the key is set and holds something other than Anthropic's own address.
  * Null — no key at all — is off, and so is Anthropic's address, the value `gateway off` and
  * `gateway project off` write (GP5, P1): "the key is set" no longer answers this question.
- * One home: the two hooks that decide whether the gateway is on
- * (`agent-guard.ts`, `stop-failure.ts`), the portal's facts and `restore`'s stage 1 all ask it.
+ * One home: everything that asks whether the gateway is on (the hooks' session facts, the
+ * commands, the portal's facts and `restore`'s stage 1) asks it.
  */
 export function baseUrlPointsAtGateway(url: null | string): boolean {
   return url !== null && normalizedBaseUrl(url) !== DEFAULT_ANTHROPIC_BASE_URL;

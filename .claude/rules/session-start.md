@@ -24,7 +24,9 @@ background self-update. The frame every hook runs in: `hooks.md`. How the parts 
 A SessionStart hook adds context, or refreshes managed files through `src/setup/` under its
 lock. It never restarts a service, never changes a permission, and never asks a question.
 Those happen only in a manual `cc-smart-dev-kit setup` run that shows the change first. A start
-must stay quick: no fetch.
+must stay quick: no fetch from the network. One ask on this machine is allowed: the tier note
+(`src/hooks/tier-view.ts`) reads the running router's health page, one second at most, only in a
+session that goes through that router, because only the router knows how old its copy is.
 
 **The one exception is the portal (D10, the owner's):** the SessionStart part starts the
 portal when it does not answer, and restarts it onto a newer version when an older one does

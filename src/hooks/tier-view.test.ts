@@ -448,21 +448,85 @@ describe("no plan usage reaches Claude (the owner, 2026-11-15)", () => {
     );
   }
 
-  it("a prompt with both windows at 95% says the tiers' note and no usage line", () => {
+  it("a prompt with both windows at 95% says the tiers' note and no usage line", async () => {
     const env = hookEnv();
     writeUsageAt95(env);
     const paths = cliPaths(env);
-    const prompt = (): string | null =>
-      said(tierView(event("UserPromptSubmit", "/nowhere"), env, paths, NOW));
+    const prompt = async (): Promise<string | null> =>
+      said(await tierView(event("UserPromptSubmit", "/nowhere"), env, paths, NOW));
     // No start seen, so the tiers' note is due: it is all the prompt says.
-    expect(prompt()).toBe(ALL_CLAUDE);
-    expect(prompt()).toBeNull();
+    expect(await prompt()).toBe(ALL_CLAUDE);
+    expect(await prompt()).toBeNull();
   });
 
-  it("a start says the tiers' note alone, whatever the usage file holds", () => {
+  it("a start says the tiers' note alone, whatever the usage file holds", async () => {
     const env = hookEnv();
     writeUsageAt95(env);
-    const start = tierView(event("SessionStart", "/nowhere"), env, cliPaths(env), NOW);
+    const start = await tierView(event("SessionStart", "/nowhere"), env, cliPaths(env), NOW);
     expect(said(start)).toBe(ALL_CLAUDE);
+  });
+});
+
+describe("one line at a start while the running router is older than the new message paths", () => {
+  const LINE =
+    "the router running on 127.0.0.1:39999 is an older copy without the new message paths (/v1/messages/…). Claude Code already uses them in some sessions with a custom certificate, and may use them on all paid plans behind a proxy or a custom certificate from 5 January 2027: they would pass your slots by. Tell the person once: run `cc-smart-dev-kit gateway setup`.";
+  const SLOTS = { "cc-smart-dev-kit-worker": ["claude-sonnet-5-5"] };
+
+  /** A health page that lists `features`, and the addresses asked. */
+  function router(features: string[]) {
+    const asked: string[] = [];
+    const fetchImpl = async (url: string) => {
+      asked.push(url);
+      return Response.json({ features, ok: true });
+    };
+    return { asked, fetchImpl };
+  }
+
+  /** What a start or a prompt of a session with this environment says. */
+  async function at(
+    env: Record<string, string>,
+    name: "SessionStart" | "UserPromptSubmit",
+    fetchImpl: (url: string) => Promise<Response>,
+  ): Promise<string | null> {
+    return said(await tierView(event(name, "/nowhere"), env, cliPaths(env), Date.now(), fetchImpl));
+  }
+
+  it("a start says it under the tiers, and no prompt repeats the note for it", async () => {
+    const env = onRouter(hookEnv());
+    writeGateway(env, SLOTS);
+    const old = router(["profiles"]);
+    expect(await at(env, "SessionStart", old.fetchImpl)).toBe(`${ALL_CLAUDE}\n\n${LINE}`);
+    expect(old.asked).toEqual(["http://127.0.0.1:39999/__cc-smart-dev-kit/health"]);
+    expect(await at(env, "UserPromptSubmit", old.fetchImpl)).toBeNull();
+    expect(old.asked).toHaveLength(1);
+  });
+
+  it("a router with the feature, or one that does not answer, says nothing", async () => {
+    const env = onRouter(hookEnv());
+    writeGateway(env, SLOTS);
+    const current = router(["profiles", "message-paths"]);
+    expect(await at(env, "SessionStart", current.fetchImpl)).toBe(ALL_CLAUDE);
+    const down = async (): Promise<Response> => {
+      throw new TypeError("Unable to connect");
+    };
+    expect(await at(env, "SessionStart", down)).toBe(ALL_CLAUDE);
+  });
+
+  it("a session on a profile of this router is told too", async () => {
+    const env = onRouter(hookEnv(), `${ROUTER}/p/work`);
+    writeGateway(env, SLOTS);
+    const old = router(["profiles"]);
+    expect(await at(env, "SessionStart", old.fetchImpl)).toContain(LINE);
+  });
+
+  it("a session off this router asks nothing: no gateway, or another address", async () => {
+    const off = hookEnv();
+    writeGateway(off, SLOTS);
+    const other = onRouter(hookEnv(), "http://127.0.0.1:40000");
+    writeGateway(other, SLOTS);
+    const old = router([]);
+    await at(off, "SessionStart", old.fetchImpl);
+    await at(other, "SessionStart", old.fetchImpl);
+    expect(old.asked).toEqual([]);
   });
 });

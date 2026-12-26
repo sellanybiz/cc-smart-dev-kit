@@ -12,7 +12,6 @@
  * WHAT THE PLUGIN REGISTERS
  *   - `playwright`: the browser (`browser/launcher.ts`): the Playwright MCP server on the
  *     person's own Chrome, through the Playwright extension, in the profile `claude-code`.
- *   - `sequential-thinking`: the general reasoning server.
  *   - `shadcn`: the official shadcn/ui registry server, through the pinned CLI. A project's
  *     own shadcn server may override this one's launch settings; its registry settings
  *     come from `components.json` in the server's process folder.
@@ -39,7 +38,6 @@ export const SHADCN_SERVER_NAME = "shadcn";
 
 export const SERVER_NAMES = [
   "playwright",
-  "sequential-thinking",
   SHADCN_SERVER_NAME,
   TAVILY_SERVER_NAME,
   TASKS_SERVER_NAME,
@@ -48,10 +46,11 @@ export const SERVER_NAMES = [
 export type ServerName = (typeof SERVER_NAMES)[number];
 
 /**
- * The servers an earlier version registered and this one does not. `serena` went in 0.6.0:
- * one server per session, gigabytes of memory each, for tools sessions seldom called.
+ * The servers an earlier version registered and this one does not; `retired.ts` says which
+ * release dropped each. `serena` was one server per session, gigabytes of memory each, for
+ * tools sessions seldom called.
  */
-export const RETIRED_SERVER_NAMES = ["serena"] as const;
+export const RETIRED_SERVER_NAMES = ["serena", "sequential-thinking"] as const;
 
 export type RetiredServerName = (typeof RETIRED_SERVER_NAMES)[number];
 
@@ -100,16 +99,6 @@ export function mcpServers(context: McpContext): McpServer[] {
       // `command` first, then `args`: the order every earlier setup wrote, so a machine whose
       // registration is the same as before sees the same JSON text (`planMcpServers`).
       json: json({ command, args: [...before, "browser", "mcp"] }),
-    },
-    {
-      name: "sequential-thinking",
-      json: json({
-        args: [
-          "-y",
-          `@modelcontextprotocol/server-sequential-thinking@${MCP_VERSIONS.sequentialThinking}`,
-        ],
-        command: context.bunx,
-      }),
     },
     {
       name: SHADCN_SERVER_NAME,

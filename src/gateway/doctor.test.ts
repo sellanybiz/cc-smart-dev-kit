@@ -21,6 +21,10 @@ import { gatewayChecks } from "./doctor";
 import type { HealthFetch } from "./health";
 import { renderSocket } from "./service";
 
+/** Before and after Claude Code's own safety check ends (16 February 2027, 18:00 UTC). */
+const BEFORE_END = Date.UTC(2027, 0, 20);
+const AFTER_END = Date.UTC(2027, 2, 1);
+
 /** A port no router uses: only the fake health page ever sees it. */
 const PORT = 20_997;
 
@@ -29,7 +33,7 @@ function healthOf(router: "current" | "down" | "old"): HealthFetch {
   return async () => {
     if (router === "down") throw new TypeError("Unable to connect");
     return Response.json({
-      ...(router === "current" ? { features: ["profiles"] } : {}),
+      ...(router === "current" ? { features: ["profiles", "message-paths"] } : {}),
       ok: true,
       port: PORT,
     });
@@ -37,7 +41,7 @@ function healthOf(router: "current" | "down" | "old"): HealthFetch {
 }
 
 /** A temp machine with the router installed and a config that has the profile `team`. */
-function machine() {
+function machine(slots: Record<string, string[]> = {}) {
   const home = tempDir("rf2-doctor");
   const configDir = join(home, ".claude");
   mkdirSync(configDir, { recursive: true });
@@ -53,10 +57,14 @@ function machine() {
   saveConfig(paths.gatewayConfigFile, {
     aliases: {},
     anthropicBaseUrl: DEFAULT_ANTHROPIC_BASE_URL,
-    backends: {},
+    // A backend only where a chain names it: an unused one is its own failing line.
+    backends:
+      Object.keys(slots).length === 0
+        ? {}
+        : { omniroute: { apiKey: "k", baseUrl: "http://127.0.0.1:9" } },
     port: PORT,
     profiles: { team: { slots: {} } },
-    slots: {},
+    slots,
     timeouts: { firstByteMs: 1000 },
     version: 1,
   });
@@ -83,10 +91,13 @@ async function linesFor(
   m: ReturnType<typeof machine>,
   roots: string[],
   router: "current" | "down" | "old",
+  nowMs = BEFORE_END,
 ): Promise<string[]> {
   const checks = await gatewayChecks({
     paths: m.paths,
     bundle: m.bundle,
+    nowMs,
+    // Every command is `systemctl`, asked about an active unit.
     runner: () => ({ exitCode: 0, output: "active\n" }),
     service: "systemd",
     fetch: healthOf(router),
@@ -299,5 +310,47 @@ describe("doctor: a gateway.json from before the Claude defaults (D66)", () => {
     rmSync(m.paths.gatewayConfigFile);
     const lines = await linesFor(m, [], "current");
     expect(lines.filter((line) => line.includes("Claude defaults"))).toEqual([]);
+  });
+});
+
+describe("doctor: what the end of auto mode's safety check does to the slots", () => {
+  const WORKER = { "cc-smart-dev-kit-worker": ["omniroute:a"] };
+  /** The lines that start with `mark` and hold `part`. */
+  const found = (lines: string[], mark: string, part: string) =>
+    lines.filter((line) => line.startsWith(mark) && line.includes(part));
+
+  test("a slot on a backend is named, with the ways out; the date reads the clock", async () => {
+    const lines = await linesFor(machine(WORKER), [], "current");
+    const [warning] = found(lines, "!", "On a backend: worker");
+    expect(warning).toContain("ends on 16 February 2027 at the latest");
+    expect(warning).toContain("Behind a gateway Anthropic can already refuse it");
+    expect(warning).toContain("gateway slot <slot> claude), or another permission mode");
+    const after = await linesFor(machine(WORKER), [], "current", AFTER_END);
+    expect(found(after, "!", "On a backend: worker")[0]).toContain("ended on 16 February 2027");
+  });
+
+  test("every slot on Claude: no warning about a backend or the judge", async () => {
+    const lines = await linesFor(machine(), [], "current");
+    expect(lines.filter((line) => line.includes("On a backend"))).toEqual([]);
+    expect(lines.filter((line) => line.includes("only that check reaches"))).toEqual([]);
+  });
+
+  test("a judge chain: the judge slot stops on the date", async () => {
+    const lines = await linesFor(
+      machine({ "cc-smart-dev-kit-judge": ["omniroute:a"] }),
+      [],
+      "current",
+    );
+    expect(found(lines, "·", "only that check reaches the judge slot")).toHaveLength(1);
+  });
+
+  test("a router without the new message paths is warned about, with setup", async () => {
+    const lines = await linesFor(machine(), [], "old");
+    const [warning] = found(lines, "!", "new message paths");
+    expect(warning).toContain("already uses them in some sessions with a custom certificate");
+    expect(warning).toContain("from 5 January 2027");
+    expect(warning).toContain("cc-smart-dev-kit gateway setup");
+    const current = await linesFor(machine(), [], "current");
+    expect(current.filter((line) => line.includes("new message paths"))).toEqual([]);
   });
 });

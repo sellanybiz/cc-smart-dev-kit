@@ -201,6 +201,38 @@ describe("the autoCompactWindow keys of a session (SL1)", () => {
     expect(w.read("claude-sonnet-5-5").settings).toBeNull();
   });
 
+  test.each([
+    ["claude-haiku-4-5", "claude-haiku-4-5-20251001"],
+    ["claude-opus-4-8", "us.anthropic.claude-opus-4-8-v1:0"],
+    ["claude-opus-5-5", "claude-opus-5-5@20261001"],
+    ["claude-haiku-4-5-20251001", "claude-haiku-4-5"],
+  ])("the entry %s is found for the id %s", (entry, id) => {
+    const w = world();
+    write(w.config, {
+      autoCompactWindow: 500_000,
+      modelSettings: { [entry]: { autoCompactWindow: 120_000 } },
+    });
+    expect(w.read(id).settings).toBe(120_000);
+    // Another version of the family is another model.
+    expect(w.read("claude-opus-4-1").settings).toBe(500_000);
+  });
+
+  test("the canonical name wins over a dated spelling, in either order", () => {
+    const dated = "claude-haiku-4-5-20251001";
+    for (const ids of [
+      ["claude-haiku-4-5", dated],
+      [dated, "claude-haiku-4-5"],
+    ]) {
+      const w = world();
+      write(w.config, {
+        modelSettings: Object.fromEntries(
+          ids.map((id) => [id, { autoCompactWindow: id === dated ? 150_000 : 120_000 }]),
+        ),
+      });
+      expect(w.read(dated).settings).toBe(120_000);
+    }
+  });
+
   test("an id with the [1m] suffix, or in capitals, finds the same entry", () => {
     const w = world();
     write(w.config, { modelSettings: { [OPUS]: { autoCompactWindow: 400_000 } } });
@@ -249,7 +281,7 @@ describe("the autoCompactWindow keys of a session (SL1)", () => {
 
   test("a value out of range, not a whole number, or a text other than auto is no value", () => {
     const w = world();
-    for (const bad of [99_999, 1_000_001, 400_000.5, "400k", true, null]) {
+    for (const bad of [99_999, 400_000.5, "400k", true, null]) {
       write(w.config, {
         autoCompactWindow: bad,
         modelSettings: { [OPUS]: { autoCompactWindow: bad } },
@@ -258,8 +290,9 @@ describe("the autoCompactWindow keys of a session (SL1)", () => {
     }
     write(w.config, { autoCompactWindow: AUTOCOMPACT_MIN_TOKENS });
     expect(w.read(OPUS).settings).toBe(AUTOCOMPACT_MIN_TOKENS);
-    write(w.config, { autoCompactWindow: AUTOCOMPACT_MAX_TOKENS });
-    expect(w.read(OPUS).settings).toBe(AUTOCOMPACT_MAX_TOKENS);
+    // No upper end: Claude Code holds it to the model's window.
+    write(w.config, { autoCompactWindow: 2_000_000 });
+    expect(w.read(OPUS).settings).toBe(2_000_000);
   });
 
   test("a file that is not valid JSON, or has the wrong shape, sets nothing", () => {
@@ -267,15 +300,74 @@ describe("the autoCompactWindow keys of a session (SL1)", () => {
     write(w.config, "{ not json");
     write(w.worktreeShared, { modelSettings: "nope" });
     write(w.worktreeLocal, { modelSettings: { [OPUS]: 5 } });
-    expect(w.read(OPUS)).toEqual({ env: { percent: null, window: null }, settings: null });
+    expect(w.read(OPUS)).toEqual({
+      autoCompactOff: false,
+      env: { percent: null, window: null },
+      settings: null,
+    });
   });
 
   test("the environment variables come from the same read", () => {
     const w = world();
     write(w.config, { modelSettings: { [OPUS]: { autoCompactWindow: 400_000 } } });
     expect(w.read(OPUS, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "300k" })).toEqual({
+      autoCompactOff: false,
       env: { percent: null, window: 300_000 },
       settings: 400_000,
     });
+  });
+});
+
+describe("auto-compact turned off", () => {
+  function world() {
+    const main = tempDir("off-main");
+    const worktree = tempDir("off-worktree");
+    const config = tempDir("off-config");
+    return {
+      config: join(config, "settings.json"),
+      off: (env: Record<string, string> = {}) =>
+        compactWindowsOf(
+          { configDir: config, env, mainCheckout: main, projectFolder: worktree },
+          "claude-opus-5-5",
+        ).autoCompactOff,
+      worktreeLocal: join(worktree, ".claude", "settings.local.json"),
+      worktreeShared: join(worktree, ".claude", "settings.json"),
+    };
+  }
+
+  test("on by default", () => {
+    expect(world().off()).toBe(false);
+  });
+
+  test("autoCompactEnabled: the highest file that holds it decides", () => {
+    const w = world();
+    write(w.config, { autoCompactEnabled: false });
+    expect(w.off()).toBe(true);
+    write(w.worktreeShared, { autoCompactEnabled: true });
+    expect(w.off()).toBe(false);
+    write(w.worktreeLocal, { autoCompactEnabled: false });
+    expect(w.off()).toBe(true);
+    // Not a boolean: that file does not hold it, so the one below decides.
+    write(w.worktreeLocal, { autoCompactEnabled: "no" });
+    expect(w.off()).toBe(false);
+  });
+
+  test("DISABLE_AUTO_COMPACT or DISABLE_COMPACT, and the key cannot turn it back on", () => {
+    const w = world();
+    write(w.config, { autoCompactEnabled: true });
+    for (const name of ["DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"]) {
+      expect(w.off({ [name]: "1" })).toBe(true);
+      expect(w.off({ [name]: "TRUE" })).toBe(true);
+      expect(w.off({ [name]: "0" })).toBe(false);
+      expect(w.off({ [name]: "" })).toBe(false);
+    }
+  });
+
+  test("a settings file's env beats the shell", () => {
+    const w = world();
+    write(w.config, { env: { DISABLE_AUTO_COMPACT: "0" } });
+    expect(w.off({ DISABLE_AUTO_COMPACT: "1" })).toBe(false);
+    write(w.worktreeLocal, { env: { DISABLE_AUTO_COMPACT: "1" } });
+    expect(w.off()).toBe(true);
   });
 });

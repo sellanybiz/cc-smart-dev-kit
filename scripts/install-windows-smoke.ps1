@@ -479,11 +479,11 @@ try {
   $names.Add("a foreign MCP server")
 
   # 7e. The same, answered no: the server is kept, and it is in what is left.
-  $keepForeign = New-World "mcp-keep" @{ Answers = @("n", "y", ("A" * 43), "n", "n"); McpForeign = '{"servers":[{"name":"sequential-thinking","runsWhat":"node C:/tools/thinking.js","state":"foreign"}]}' }
+  $keepForeign = New-World "mcp-keep" @{ Answers = @("n", "y", ("A" * 43), "n", "n"); McpForeign = '{"servers":[{"name":"shadcn","runsWhat":"node C:/tools/shadcn.js","state":"foreign"}]}' }
   $result = Invoke-Install $keepForeign @($repo)
   Assert-Code "a foreign MCP server kept" $result 0 $keepForeign
-  Assert-Contains "a foreign MCP server kept" $result.out 'the "sequential-thinking" server was left as it is'
-  Assert-Contains "a foreign MCP server kept" $result.out 'the "sequential-thinking" MCP server (registered by something else)'
+  Assert-Contains "a foreign MCP server kept" $result.out 'the "shadcn" server was left as it is'
+  Assert-Contains "a foreign MCP server kept" $result.out 'the "shadcn" MCP server (registered by something else)'
   if ((Get-Calls $keepForeign) -match "mcp remove") {
     Stop-Smoke "a foreign MCP server kept: it was removed anyway"
   }

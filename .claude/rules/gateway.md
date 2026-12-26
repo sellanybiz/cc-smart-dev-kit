@@ -50,15 +50,16 @@ Claude Code's own prompts and auto mode stay exactly as Claude Code ships them.
   the Claude Code shape it relies on. The tests in `gateway.test.ts` › "prompts stay as
   Claude Code wrote them" and "a slot's Claude target: only the fields it refuses change"
   must keep passing.
-- **A backend never gets a message-thread continue** (`threadContinueRefusal`,
-  `src/gateway/threads.ts`): a body with `thread.type: "continue"` carries only the newest
-  messages, so the router answers it the 400 `thread_unsupported_request` Claude Code recovers
-  from (it resends the turn whole), first target or fallback alike, and never skips on to
-  another target. An Anthropic target gets it untouched. Any new top-level body field Claude
-  Code sends that leaves part of the conversation on Anthropic's side needs the same check
-  before a backend sees it (`gateway.test.ts` › "message threads").
+- **A message thread's turn goes only to a target that keeps the thread** (`isThreadTurn`,
+  `src/gateway/threads.ts`; `threadTurnRefusal`, `router.ts`): it carries only the newest
+  messages. A backend never gets one, and neither does a Claude model that did not make the
+  thread (Anthropic refuses it): the router answers the 400 `thread_unsupported_request`
+  Claude Code recovers from (it resends the turn whole), first target or fallback alike, and
+  never skips on to another target. Any new top-level body field Claude Code sends that leaves
+  part of the conversation on Anthropic's side needs the same check
+  (`gateway.test.ts` › "message threads").
 - **A stream that goes silent is ended, Anthropic's too (the owner, 2026-10-25).** Every 2xx
-  `/v1/messages` event stream the router relays (`relayAnswer` → `endIfSilent`) fails its body
+  event stream of a model call (`isModelCall`: `/v1/messages`, or a thread's turn) the router relays (`relayAnswer` → `endIfSilent`) fails its body
   once `timeouts.streamIdleMs` pass with no byte, counted from its headers; any byte resets it
   (events, `ping`, comment lines). Ending a stream changes no byte, status or header before it
   and adds none: it is the one thing the router does to an Anthropic answer beyond the named
@@ -133,7 +134,7 @@ safety checks), their ids in § Names. One rule set for all of them:
   saving it, through the judge test's shared sender; a refusal saves nothing. A rollback can
   never turn a switched-off model back on.
 - **No chain = Claude = plain Claude**: the request goes to Anthropic byte for byte, the id it
-  carried included. A slot-named request for a Claude slot gets a 400 that says what to do;
+  carried included. A slot-named request for a Claude slot gets a 424 (`REFUSAL_STATUS`; a safety check, a 400) that says what to do;
   the router never picks a Claude model for it.
 - **A chain is the person's**: any targets, any order, any one first. The router never adds
   a target, Claude included: not at the end of a chain, not when every target fails, not
@@ -215,8 +216,12 @@ safety checks), their ids in § Names. One rule set for all of them:
   slot's first answerer, or "Claude's newest <Family>" only when there is no chain. A person's menu stays theirs.
   The old owned Fable pin is retired; a value the person set stays.
   Examples in help and errors take `<model>`, or an id from the person's own config.
+- **One sorter for the paths under `/v1/messages/`** (`message-paths.ts`): never compare a path
+  string in `router.ts`. A thread's turn whose target keeps no such thread is refused by its path, so
+  Claude Code resends it to `/v1/messages`; `evaluate_safeguards` and an unknown path there go to
+  Anthropic as sent, named once in the log. The router never answers a safety check itself.
 - `count_tokens` follows the chain's first target alone (a backend there: a 404). Only a
-  `/v1/messages` answer starts or ends a target's rest, or notes or ends a plan limit
+  model call's answer (`isModelCall`) starts or ends a target's rest, or notes or ends a plan limit
   (`observeClaude`).
 - **The health answer is metadata only**: the counts, the targets resting, the chain in use
   per slot, the last `RECENT_MAX` routed requests (`RecentRequest`: time, slot, target,
@@ -314,7 +319,7 @@ block whose signature it did not issue. So, in `fallback-answer.ts`:
   a safe one (`safeToolUseId`).
 - **What is stripped, and where:** every request to a Claude target (`anthropicUpstream` →
   `forClaude` → `withoutRouterThinking`: an off slot, a chain's `claude-…` target, an alias
-  to one, the safety check; `/v1/messages` and `count_tokens`) loses exactly the `thinking`
+  to one, the safety check; every path under `/v1/messages`, the batches apart) loses exactly the `thinking`
   blocks in assistant messages whose signature starts with the mark, and nothing else; an
   assistant message left empty, other than the last, gets the one text block. A body without
   the mark goes as its own bytes.

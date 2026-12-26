@@ -168,6 +168,10 @@ launched, which model wrote each reply, and the share on Opus. Read only; no mes
 
 ## The judge for auto mode
 
+Only Claude Code's own safety check reaches this slot, and it ends on 16 February 2027 at the latest.
+Without it the judge and its stand-ins judge nothing: `cc-smart-dev-kit doctor` and `gateway status`
+say what applies today.
+
 **Claude judges auto mode's safety checks (should this action run?) first.** The judge's
 fallback switch is on by default (the owner, 2026-10-27): while Claude is limited or down, the
 person's worker-slot targets that passed the judge test judge in Claude's place, in that chain's
@@ -176,8 +180,8 @@ which target passed and which failed; a failed or untested target never judges, 
 does not fail on it. `cc-smart-dev-kit gateway fallback judge off` is the person's way to keep
 Claude alone. There is no hidden Claude step after a judge chain's targets.
 
-**When the checks fail with nothing standing in**, Claude Code denies every tool call that needs
-a check. The status line, `gateway status` and `doctor` say so with the one fix; a session is
+**When the checks fail with nothing standing in**, auto mode approves nothing by itself: Claude
+Code asks the person in most cases, and `claude -p` refuses and ends as an error. The status line, `gateway status` and `doctor` say so with the one fix; a session is
 told once. Tell the person that fix once, then
 wait: no retry, no workaround.
 

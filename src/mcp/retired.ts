@@ -1,10 +1,10 @@
 /**
  * What an earlier version set up and this one no longer does, and taking it back on the next
- * `cc-smart-dev-kit setup`. Today that is Serena, retired in 0.6.0 (`SERENA_RETIRED_IN`;
- * README § 0.6.0: Serena is removed).
+ * `cc-smart-dev-kit setup`: the MCP servers of `RETIRED_SERVER_NAMES` (`RETIRED` below says
+ * which release dropped each), and the files Serena left (README § 0.6.0: Serena is removed).
  *
  * WHAT AN OLDER SETUP LEFT ON A MACHINE
- *   - the `serena` MCP server, registered at user scope, with its record in
+ *   - each retired server, registered at user scope, with its record in
  *     `<stateDir>/mcp-servers.json` (`records.ts`);
  *   - the context Serena was started with, a whole file setup owned:
  *     `<dataDir>/serena/contexts/worktree.yml` (tracked in `changed.json`);
@@ -15,8 +15,9 @@
  *     exactly that JSON — the rule every server follows (`sameConfig`); for an update an older
  *     setup left half done (`pending`), setup's own shape counts too (`setupMadeIt`). It goes
  *     through Claude Code's own `claude mcp remove`, the way a Tavily server without a key goes
- *     (`planRetiredServers` feeds `applyMcpServers`). A `serena` the record does not own stays:
- *     setup never touches it, and `doctor` says, with a `·` line, that it has no record of it.
+ *     (`planRetiredServers` feeds `applyMcpServers`). A server under a retired name that the record
+ *     does not own stays: setup never touches it, and `doctor` says, with a `·` line, that it has
+ *     no record of it.
  *   - The context file, through the managed-file helpers (a backup first, then its
  *     `changed.json` entry dropped), while no registration in Claude Code's own config still
  *     names it: a Serena of the person's own may start with it. Its folder goes too, but only
@@ -40,14 +41,36 @@ import { COMMAND, PLUGIN } from "../build-info";
 import { type CliPaths, tildify } from "../cli/paths";
 import { parseUserJson } from "../setup/user-json";
 import { forgetChange, realTarget, removeManagedFile } from "../setup/write";
+import { programName } from "../shell/program-name";
 import type { McpCheck } from "./doctor";
 import { type McpRecord, readMcpRecords } from "./records";
 import { type McpPlanEntry, readUserServers, sameConfig } from "./register";
 import { RETIRED_SERVER_NAMES, type RetiredServerName } from "./servers";
 import { describeServerConfig } from "./status";
 
-/** The release that dropped Serena: the one home of that number in what setup and doctor say. */
-export const SERENA_RETIRED_IN = "0.6.0";
+/** What setup and doctor need to know about one retired server. */
+interface Retired {
+  /** The release that dropped it: the one home of that number. */
+  release: string;
+  /** What `doctor`'s ✗ line calls it. */
+  title: string;
+  /** Does `config` have the shape an older setup registered it with, at any pin? */
+  setupsShape(config: unknown, paths: Pick<CliPaths, "dataDir" | "stateDir">): boolean;
+}
+
+const RETIRED: Record<RetiredServerName, Retired> = {
+  serena: {
+    release: "0.6.0",
+    title: "Serena",
+    setupsShape: (config, paths) =>
+      setupsSerenaShape(config, serenaLeftoverPaths(paths).contextFile),
+  },
+  "sequential-thinking": {
+    release: "7.5.0",
+    title: "sequential-thinking",
+    setupsShape: setupsSequentialThinkingShape,
+  },
+};
 
 /** Where an older setup kept Serena's pieces, from the folders the plugin owns. */
 export function serenaLeftoverPaths(paths: Pick<CliPaths, "dataDir" | "stateDir">): {
@@ -91,6 +114,24 @@ function setupsSerenaShape(config: unknown, contextFile: string): boolean {
 }
 
 /**
+ * Does `config` have the shape an older setup registered sequential-thinking with? `bunx` (the
+ * bare name or a path to it), `-y`, the package at some version, and no other key: anyone may
+ * write this command, so a config with more in it is the person's.
+ */
+function setupsSequentialThinkingShape(config: unknown): boolean {
+  if (typeof config !== "object" || config === null || Array.isArray(config)) return false;
+  const { args, command, ...others } = config as { args?: unknown; command?: unknown };
+  if (typeof command !== "string" || programName(command) !== "bunx") return false;
+  if (!Array.isArray(args) || args.length !== 2 || Object.keys(others).length > 0) return false;
+  const [flag, source] = args;
+  return (
+    flag === "-y" &&
+    typeof source === "string" &&
+    source.startsWith("@modelcontextprotocol/server-sequential-thinking@")
+  );
+}
+
+/**
  * Is the live registration `current` the one setup made, by its record? It is while it still
  * holds exactly the JSON the record has (`sameConfig`). A record marked `pending` is an older
  * setup's own update that stopped after its `add-json` and before the record write — the record
@@ -106,18 +147,14 @@ function setupMadeIt(
 ): boolean {
   if (recorded === undefined) return false;
   if (sameConfig(recorded.json, current)) return true;
-  return (
-    recorded.pending === true &&
-    name === "serena" &&
-    setupsSerenaShape(current, serenaLeftoverPaths(paths).contextFile)
-  );
+  return recorded.pending === true && RETIRED[name].setupsShape(current, paths);
 }
 
 /** The `·` line for a retired server whose record no longer matches what is registered. */
-function leftAloneNote(name: string): string {
+function leftAloneNote(name: RetiredServerName): string {
   return (
     `· MCP server ${name} holds a config other than the one ${PLUGIN} registered: left alone, and its record forgotten. ` +
-    `${COMMAND} no longer registers ${name} (${SERENA_RETIRED_IN}); to remove it: claude mcp remove ${name} --scope user`
+    `${COMMAND} no longer registers ${name} (${RETIRED[name].release}); to remove it: claude mcp remove ${name} --scope user`
   );
 }
 
@@ -282,7 +319,7 @@ export function applySerenaCleanup(
   const short = (path: string) => tildify(path, paths.home);
   const changes: string[] = [];
   const info: string[] = [];
-  const retired = `Serena is retired in ${SERENA_RETIRED_IN}`;
+  const retired = `Serena is retired in ${RETIRED.serena.release}`;
   if (plan.contextFile !== null) {
     const target = realTarget(plan.contextFile);
     if (!dryRun) {
@@ -313,10 +350,11 @@ export function applySerenaCleanup(
 }
 
 /**
- * `doctor`'s lines about Serena: one ✗ line while setup still owes a removal (the registration
- * it made, the context file, the record folder), and a `·` line for a `serena` that is not
- * setup's own, which stays. Nothing on a machine Serena never reached, and nothing when Claude
- * Code's own config cannot be read (the MCP checks say so already).
+ * `doctor`'s lines about the retired servers: one ✗ line for each while setup still owes a
+ * removal (the registration it made; for Serena also the context file and the record folder),
+ * and a `·` line for a server under a retired name that is not setup's own, which stays.
+ * Nothing on a machine none of them reached, and nothing when Claude Code's own config cannot
+ * be read (the MCP checks say so already).
  */
 export function retiredChecks(paths: CliPaths): McpCheck[] {
   const live = readUserServers(paths.userConfigFile);
@@ -327,14 +365,17 @@ export function retiredChecks(paths: CliPaths): McpCheck[] {
   } catch {
     // A record that does not read proves nothing is ours, the way setup reads it.
   }
-  const owed: string[] = [];
+  const owed: Partial<Record<RetiredServerName, string[]>> = {};
+  const owe = (name: RetiredServerName, what: string) => {
+    owed[name] = [...(owed[name] ?? []), what];
+  };
   const takenBack: string[] = [];
   const others: McpCheck[] = [];
   for (const name of RETIRED_SERVER_NAMES) {
     const current = live[name];
     if (current === undefined) continue;
     if (setupMadeIt(name, records[name], current, paths)) {
-      owed.push(`the "${name}" MCP server it registered`);
+      owe(name, `the "${name}" MCP server it registered`);
       takenBack.push(name);
       continue;
     }
@@ -345,23 +386,27 @@ export function retiredChecks(paths: CliPaths): McpCheck[] {
       info: true,
       text:
         `the "${name}" MCP server is registered (${describeServerConfig(current)}), and ${PLUGIN} has no record of registering it as it is: ` +
-        `${COMMAND} no longer registers it (${SERENA_RETIRED_IN}) and leaves it alone. To remove it: claude mcp remove ${name} --scope user`,
+        `${COMMAND} no longer registers it (${RETIRED[name].release}) and leaves it alone. To remove it: claude mcp remove ${name} --scope user`,
     });
   }
   const cleanup = planSerenaCleanup(paths, takenBack);
   if (cleanup.contextFile !== null) {
-    owed.push(`Serena's context ${tildify(cleanup.contextFile, paths.home)}`);
+    owe("serena", `Serena's context ${tildify(cleanup.contextFile, paths.home)}`);
   }
   if (cleanup.recordDir !== null) {
-    owed.push(`the serena-root records in ${tildify(cleanup.recordDir, paths.home)}/`);
+    owe("serena", `the serena-root records in ${tildify(cleanup.recordDir, paths.home)}/`);
   }
-  if (owed.length === 0) return others;
-  return [
-    {
-      ok: false,
-      text: `Serena is retired in ${SERENA_RETIRED_IN}, and setup has not taken back ${owed.join(", ")} yet`,
-      fix: `${COMMAND} setup`,
-    },
-    ...others,
-  ];
+  const failures = RETIRED_SERVER_NAMES.flatMap((name): McpCheck[] => {
+    const what = owed[name];
+    if (what === undefined) return [];
+    const { release, title } = RETIRED[name];
+    return [
+      {
+        ok: false,
+        text: `${title} is retired in ${release}, and setup has not taken back ${what.join(", ")} yet`,
+        fix: `${COMMAND} setup`,
+      },
+    ];
+  });
+  return [...failures, ...others];
 }

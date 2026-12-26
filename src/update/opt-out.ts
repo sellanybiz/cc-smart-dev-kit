@@ -19,10 +19,20 @@ export const UPDATE_BLOCKING_VARS = [
 ] as const;
 export const FORCE_PLUGIN_UPDATES_VAR = "FORCE_AUTOUPDATE_PLUGINS";
 
+const OFF_WORDS = ["0", "false", "no", "off"];
+
 /** True when a variable is set to something other than empty, 0, false, no or off. */
 export function isSet(value: unknown): boolean {
   if (typeof value !== "string") return false;
-  return !["", "0", "false", "no", "off"].includes(value.trim().toLowerCase());
+  return !["", ...OFF_WORDS].includes(value.trim().toLowerCase());
+}
+
+/**
+ * True when a variable holds an off word: 0, false, no or off, in any casing. A padded value is
+ * none (`docs/claude-code-contract.md`).
+ */
+export function isTurnedOff(value: unknown): boolean {
+  return typeof value === "string" && OFF_WORDS.includes(value.toLowerCase());
 }
 
 /** The `env` object of a settings.json; empty when the file or the object is missing. */

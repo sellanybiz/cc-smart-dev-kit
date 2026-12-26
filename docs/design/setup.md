@@ -205,8 +205,8 @@ Claude Code's user settings. A value you set yourself stays yours. Use
 `cc-smart-dev-kit setup --max-subagents <n>` to change the kit's value: it also takes the key
 back after the person removed it, and over a value of their own it never writes, only warns
 (a `!` line). `restore` takes back only the value the kit owns. This uses Claude Code's own per-session cap, not a kit queue.
-Claude Code's default without the key is 20. A launch past the cap fails and Claude is told
-not to retry. The key exists from Claude Code v2.1.217; the live check is still owed.
+Claude Code's own default without the key is 64, or 32 on a machine with 4 GB of memory or less
+(20 before 2.1.349). A launch past the cap fails, and Claude starts the rest as others finish. The key exists from Claude Code v2.1.217; the live check is still owed.
 
 `doctor` prints one information line, `max subagents: …` (`maxSubagentsLine`,
 `src/setup/max-subagents.ts`): the kit's value, the person's own value, a key the person removed
