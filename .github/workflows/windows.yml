@@ -1,20 +1,17 @@
 name: Windows
 
-# The plugin's hooks on native Windows. Claude Code gives a shell-form hook to Git Bash there
-# (it cannot spawn a script itself), and Git Bash is a POSIX shell, so the hooks must be
-# shaped for it: docs/windows-hooks.md says how, and docs/claude-code-contract.md says which
-# of it is proved here and which still needs one run on a person's Windows PC.
+# The kit on native Windows, in three jobs:
 #
-# This job is deliberately small: the tests that are cross-platform today — the hooks', the
-# session names and the `claude` launch argv, the guards' Windows paths (a `C:\…` path, the PowerShell dialect), the
-# background clean's Windows argv and the detached start's trampoline, the shell reader, and the
-# readers whose rule is "is this file the owner's alone?" (`isOwnerOnly`: on Windows the mode
-# says nothing and the profile's ACL is the protection) — and the smoke test that runs a real
-# hook bundle through the real shim in Git Bash. Everything else in the suite is Linux-only for
-# now — it spawns `/bin/sh`, reads `/proc`, fakes a bun with a shell
-# script (Windows cannot run one as bun.exe) — and runs in the Linux job. As each part of the
-# plugin becomes Windows-shaped, add its tests here; nothing is skipped silently: a POSIX-only
-# assertion is marked `skipIf(NO_POSIX_MODES)` in the file, next to the Windows case.
+# - `hooks` runs on every pull request: what no unit test shows. A real hook bundle through the
+#   real shim in Git Bash (Claude Code gives a shell-form hook to Git Bash there: docs/windows-hooks.md,
+#   and docs/claude-code-contract.md says which of it is proved here), the installer in a fake world,
+#   and a real Herdr that brings the kit's sessions back.
+# - `suite` runs the whole `bun test`, in parts. A test that needs Linux (systemd, /proc, POSIX modes,
+#   signals) is skipped in its own file, with the reason there: nothing is left out here.
+# - `tasks` registers the kit's real Scheduled Tasks and ends their programs (scripts/windows-*-proof.ts).
+#
+# The last two run only when a changed file can reach them: a pull request that changes nothing but
+# docs starts neither (`changes`).
 
 on:
   pull_request:
@@ -43,85 +40,11 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: The hooks' own tests
-        # `shell: bash` on purpose: Git Bash is where the plugin's hooks run on Windows, and
-        # this is the shell the tests must be started from. The file checks hooks.json's form
-        # and quoting, and runs every hook bundle as Claude Code runs it.
-        shell: bash
-        run: bun test src/hooks/entries.test.ts
-
-      - name: The tests of the readers that ask whether a file is the owner's alone
-        # The token file, the gateway's config (the router's own reader), the Tavily key file and
-        # the browser's output folder — and the helper every one of them asks
-        # (`src/setup/file-mode.ts`).
-        # On Windows `statSync().mode` is 0666 for a writable file whatever its ACL says, so
-        # these readers trust the profile's ACL and never refuse a file over its bits: each file
-        # here has a Windows case (a 0o666 file is read) and a POSIX case (a 0o644 file is still
-        # refused, in the Linux job too). No `shell: bash`: these are the plugin's own tests,
-        # started from the shell a person has on Windows.
-        run: >
-          bun test
-          src/setup/file-mode.test.ts
-          src/browser/token.test.ts
-          src/machine/private-dir.test.ts
-          src/mcp/mcp.test.ts
-          src/gateway/gateway.test.ts
-
-      - name: The router's task definition, read by Task Scheduler itself
-        # The gateway's other tests use a fake Task Scheduler, which never parses the XML: a
-        # declaration naming UTF-8 passed them all and failed every real registration ("unable
-        # to switch the encoding"). This file hands the definition to Task Scheduler's own
-        # parser, as `Register-ScheduledTask -Xml` does, and registers nothing.
-        run: bun test src/gateway/service-windows.test.ts
-
-      - name: The hooks on Windows — the claude argv, the job queue's door, the clean
-        # What this step proves, file by file:
-        # - the `claude.exe`/`claude.cmd` argv the kit runs `claude` with: a `.cmd` runs
-        #   through `cmd.exe`; and a session's name holds on every platform;
-        # - the heavy-job queue's door (`job-route`): it reads the PowerShell tool's dialect and
-        #   refuses a heavy PowerShell line (the PowerShell cases run here natively);
-        # - the background clean's argv behind the `cmd /c start` trampoline, and the detached
-        #   start itself (a program that outlives the call, on the platform the trampoline is
-        #   for) — the POSIX-only assertions beside them are `skipIf(NO_POSIX_MODES)`;
-        # - the one shell reader the job queue shares, its PowerShell dialect included.
-        # No `shell: bash`: the plugin's own tests, from the shell a person has on Windows.
-        run: >
-          bun test
-          src/hooks/session-name.test.ts
-          src/machine/claude.test.ts
-          src/hooks/job-route.test.ts
-          src/hooks/detached.test.ts
-          src/shell/command.test.ts
-          src/worktrees/auto-clean.test.ts
-
-      - name: Claude sessions on Windows — who a session is, and which are open
-        # The calls to Windows itself (a process's start time and parent), the Scheduled Task
-        # driver, the walk from a command up to its Claude session, the `claude` command Herdr
-        # keeps, the record of each open session, the rename that waits for a file another
-        # program holds, and the sign-in task that brings them all back.
-        run: >
-          bun test
-          src/machine/windows-process.test.ts
-          src/machine/windows-task.test.ts
-          src/machine/windows-shutdown.test.ts
-          src/jobs/ancestry.test.ts
-          src/tasks/work/identity.test.ts
-          src/herdr/launch-argv.test.ts
-          src/sessions/open-records.test.ts
-          src/sessions/open-command.test.ts
-          src/hooks/herdr-resume-open.test.ts
-          src/setup/write.test.ts
-          src/signin/
-
       - name: Herdr brings the kit's sessions back
         # A real Herdr core, the kit's built `herdr start` and hook, and a stand-in for `claude`:
         # the core stops and starts twice, and the same sessions must come back. As a new plain
         # user, since Herdr drops saved commands for an administrator (scripts/windows-herdr-proof).
         run: pwsh -NoProfile -File scripts/windows-herdr-proof/run.ps1
-
-      - name: A heavy job opens no window of its own
-        # Only this test of the file: the others need `sh` and POSIX process ids.
-        run: bun test src/jobs/launch.test.ts -t "shares this process's console"
 
       - name: install.ps1 in a fake world (pwsh)
         # The one-command installer, on the shell a Windows person runs it with: the test
@@ -144,3 +67,82 @@ jobs:
         # and Git Bash.
         shell: bash
         run: bash scripts/windows-hook-smoke.sh
+
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.read.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The whole history, so the diff can find where the pull request left its base.
+          fetch-depth: 0
+
+      - name: Does a changed file reach the tests?
+        id: read
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        # A push to the default branch has no base: it runs everything. No file but docs changed:
+        # the Linux job proves what reads them.
+        run: |
+          if [ -z "$BASE_REF" ] || git diff --name-only "origin/$BASE_REF...HEAD" | grep -qvE '^(docs/|\.claude/|[^/]*\.md$)'; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  suite:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      # Every part runs to its end: one failure must not hide the others.
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4]
+    env:
+      PARTS: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          # MIN_BUN, as above.
+          bun-version: 1.4.3
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: The tests of this part
+        shell: bash
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          mapfile -t files < <(git ls-files '*.test.ts' ':!portal' | awk "NR % $PARTS == $PART { print \"./\" \$0 }")
+          echo "${#files[@]} test files"
+          bun test "${files[@]}"
+
+  tasks:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        proof: [router, omniroute]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          # MIN_BUN, as above.
+          bun-version: 1.4.3
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: The real Scheduled Task, from setup to restore
+        run: bun scripts/windows-${{ matrix.proof }}-proof.ts
