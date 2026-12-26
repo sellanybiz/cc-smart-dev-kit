@@ -365,8 +365,12 @@ describe("a job inside a job on Windows", () => {
     expect((await inside({ 100: 90, 70: 60 }, [60], listing, earlier)).nested).toBe(true);
   });
 
-  test("Git Bash that cannot be asked, or a Windows that cannot: not nested", async () => {
+  test("with no Git Bash to ask: not nested", async () => {
     expect((await inside({ 100: 90 }, [60], null)).nested).toBe(false);
+  });
+
+  test("a look that failed, of Git Bash or of Windows, is unknown, never a no", async () => {
+    expect((await inside({ 100: 90 }, [60], "unknown")).nested).toBe("unknown");
     expect(
       await isInsideWindowsJob({
         pid: 100,
@@ -374,7 +378,7 @@ describe("a job inside a job on Windows", () => {
         parents: () => null,
         msysList: () => ps(),
       }),
-    ).toBe(false);
+    ).toBe("unknown");
   });
 });
 

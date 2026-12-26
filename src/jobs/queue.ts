@@ -30,6 +30,11 @@ export interface Reservation {
    * `job run` reads to say how long the job waited, and that it waited at all.
    */
   readonly waitedSince: number | null;
+  /**
+   * The wait found that this job runs inside the job it waited for (`lookAgain`): nothing was
+   * taken, and it runs as a nested job.
+   */
+  readonly nested?: true;
   /** Gives the slot back. Safe to call twice. */
   release(): void;
 }
@@ -393,6 +398,8 @@ export function holderLines(held: readonly ParsedHeld[], store: string, now: num
 
 /** How often a waiting job looks again. */
 const POLL_MS = 500;
+/** How often a waiting job whose look for an outer job failed looks again. */
+const LOOK_AGAIN_EVERY_MS = 5_000;
 /** How often a waiting job says it still waits. */
 const WAITING_LINE_EVERY_MS = 60_000;
 
@@ -442,6 +449,12 @@ export interface EngineOptions {
   /** Stops the wait (a signal arrived): tickets and units are given back, then it throws. */
   signal?: AbortSignal;
   /**
+   * Set when the look for an outer job that holds what this one waits for failed: asked again
+   * while it waits, until it answers, so a job inside a job never waits for its own parent for
+   * good. True ends the wait (`Reservation.nested`).
+   */
+  lookAgain?: (() => Promise<boolean | "unknown">) | undefined;
+  /**
    * Whether the job's output may go into a pipe (`stdoutMayBePiped`). Only then does the first
    * waiting line carry the pipe hint. Default: true, since a caller that does not know keeps it.
    */
@@ -473,6 +486,8 @@ export async function acquireFrom(
   let ticket: StoreTicket | null = null;
   let waitedSince: number | null = null;
   let lastLine = Number.NEGATIVE_INFINITY;
+  let lookAgain = options.lookAgain;
+  let lastLook = Number.NEGATIVE_INFINITY;
   const text = (since: number) =>
     holderText({
       checkout: job.checkout,
@@ -526,6 +541,12 @@ export async function acquireFrom(
           options.onWaiting(backgroundHint());
         }
         for (const line of holderLines(held, store.label, at)) options.onWaiting(line);
+      }
+      if (lookAgain !== undefined && at - lastLook >= LOOK_AGAIN_EVERY_MS) {
+        lastLook = at;
+        const inside = await lookAgain();
+        if (inside === true) return { nested: true, release: () => undefined, waitedSince };
+        if (inside === false) lookAgain = undefined;
       }
       await sleep(options.pollMs ?? POLL_MS);
     }

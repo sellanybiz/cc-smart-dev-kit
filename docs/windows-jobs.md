@@ -102,7 +102,8 @@ never hangs `job status`, a job's wait, or a stop.
   of them holds a slot, it runs under that slot. Git Bash hides a parent when a shell starts another
   Git Bash program, so with no holder found it reads Git Bash's own process list (`ps -a`) too. A
   parent that cannot be told, a pid that was given out again, or a loop ends the search, and the job
-  queues as usual.
+  queues as usual. When the look itself fails (a `ps` that does not answer on a busy machine), the
+  waiting job looks again every 5 seconds, so it does not wait for its own parent for good.
 - **A heavy git hook waits for the slot**, as on Linux (`jobs.md` § Git hooks). Windows starts no
   script, so `job run --hook` starts the hook through Git Bash, which reads its `#!` line. Git for
   Windows has no execute bit and runs every hook file, so none is skipped for that.

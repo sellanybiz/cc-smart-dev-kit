@@ -29,7 +29,7 @@ import { type Kinds, mergeKinds } from "./kinds";
 import { exitCodeOf, spawnAndWait } from "./launch";
 import { startLimits } from "./limits";
 import { acquireFrom, pidsHolding, WaitStoppedError } from "./queue";
-import { type JobDeps, runJob } from "./run";
+import { type JobDeps, nestingOf, runJob } from "./run";
 import { type JobContext, openStores, readJobs, statusLines } from "./status";
 import { stdoutMayBePiped } from "./stdout-pipe";
 import { diskWeightSource } from "./weight-source";
@@ -256,7 +256,7 @@ async function jobRun(args: readonly string[], ctx: JobContext): Promise<number>
   let failedBeforeStart = "";
 
   try {
-    const nestedIn = (exclusiveName?: string) => {
+    const nesting = nestingOf((exclusiveName) => {
       const holderPids = () => pidsHolding(stores, hostname(), exclusiveName);
       return process.platform === "win32"
         ? isInsideWindowsJob({ pid: process.pid, holderPids })
@@ -266,7 +266,7 @@ async function jobRun(args: readonly string[], ctx: JobContext): Promise<number>
             readStat: readProcStat,
             holderPids,
           });
-    };
+    });
     const code = await runJob(
       {
         kind: parsed.kind ?? "",
@@ -277,8 +277,8 @@ async function jobRun(args: readonly string[], ctx: JobContext): Promise<number>
         checkout: ctx.cwd,
       },
       {
-        isNested: () => nestedIn(),
-        ancestorHoldsName: (name) => nestedIn(name),
+        isNested: nesting.isNested,
+        ancestorHoldsName: nesting.ancestorHoldsName,
         acquire: async (job, onWaiting) => {
           // No slot to take and no name to hold: no queue at all.
           if (!job.slot && job.exclusive === undefined) {
@@ -290,6 +290,7 @@ async function jobRun(args: readonly string[], ctx: JobContext): Promise<number>
             person: hostname(),
             signal: stop.signal,
             now,
+            lookAgain: nesting.lookAgain(job),
           });
           held = reservation;
           return reservation;
