@@ -9,8 +9,9 @@
  *
  * The folder is a folder the kit owns whole (`src/setup/managed-folder.ts`): `setup` writes it,
  * the first session start of a new version rewrites it (`refreshGitHooksFolder`), `restore`
- * removes it, and `doctor` checks it (`gitHooksState`). Native Windows has no folder yet: the
- * scripts are `sh`, and the proof through Git for Windows' `sh` is a follow-up.
+ * removes it, and `doctor` checks it (`gitHooksState`). On native Windows Git for Windows runs
+ * the scripts with its own `sh`, and `job run --hook` starts the hook through Git Bash
+ * (`hookArgv`, `commands.ts`).
  */
 
 import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -57,7 +58,8 @@ export function hookLauncher(paths: CliPaths): string {
  *    (`.husky/_`) holds a stub for every name: a stub whose `.husky/<name>` is missing is no
  *    hook either, and it ends here without starting the command. A file git itself would skip
  *    (not executable) gets git's own hint (unless `advice.ignoredHook` or a false `GIT_ADVICE` turned
- *    it off) and `exit 0`. husky's `HUSKY=0` skips step 2.
+ *    it off) and `exit 0`; Git for Windows has no execute bit and runs every file, so there none is
+ *    skipped for that. husky's `HUSKY=0` skips step 2.
  * 2. Asks `<launcher> job hook <name>`. Only `queue <kind>` changes anything: every other answer,
  *    a missing launcher and a failing one run the hook as it is, so a broken kit never blocks a
  *    commit.
@@ -114,7 +116,8 @@ case $real_dir in
     if [ "\${HUSKY:-}" = 0 ]; then launcher=; fi
     ;;
 esac
-if [ ! -x "$real" ]; then
+# Git for Windows has no execute bit and runs every file (its sh says msys or cygwin).
+if [ ! -x "$real" ] && [ "\${OSTYPE-}" != msys ] && [ "\${OSTYPE-}" != cygwin ]; then
   # Git's own hint, unless the person turned it off (advice.ignoredHook=false, or GIT_ADVICE read
   # as git reads a boolean: set and empty, false, no, off or 0, in any case, is off).
   hint=1

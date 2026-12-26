@@ -6,7 +6,7 @@
  */
 import { expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { buildEntry, ENTRIES_DIR } from "../../scripts/build-entry";
 import { subprocessGuard } from "../testing/port-guard";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
@@ -49,7 +49,7 @@ test("cli.js alone, in a shallow detached clone: --check exits 1 on a blocking t
     ...guard.env,
     HOME: home,
     CLAUDE_CONFIG_DIR: join(home, ".claude"),
-    PATH: `${dirname(process.execPath)}:${dirname(Bun.which("git") ?? "/usr/bin/git")}`,
+    PATH: [dirname(process.execPath), dirname(Bun.which("git") ?? "/usr/bin/git")].join(delimiter),
   };
   async function check(...extra: string[]) {
     const child = Bun.spawn(

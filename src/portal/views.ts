@@ -32,6 +32,7 @@ import type {
   ModelRow,
   OmnirouteRow,
   OpenBreaker,
+  PortHolder,
   ProjectCardData,
   RouterFacts,
   SettingsData,
@@ -383,7 +384,15 @@ export interface HealthData {
   router: RouterFacts;
 }
 
-export function healthPage(shell: Shell, data: HealthData): string {
+/** `holder` is what holds the router's port across restarts; null where no service runs it. */
+export function healthPage(shell: Shell, data: HealthData, holder: null | PortHolder): string {
+  // systemd's commands only where systemd runs the router, and "none fails" only while its
+  // socket holds the port: the same as the app's page (`portal/src/views/health.tsx`).
+  const systemd = holder?.kind === "systemd";
+  const restart =
+    systemd && holder.state === "open"
+      ? "A restart lets the answers in flight finish first (up to 120 s). New requests wait in its socket meanwhile; none fails."
+      : "Nothing holds the router's port while it restarts, so a request fails until it answers again.";
   const backends = data.backends
     .map(
       (backend) => `<div class="row-wide">
@@ -418,10 +427,9 @@ ${backend.state === "answers" ? '<span class="ok">✓ answering</span>' : '<span
       ? ""
       : `<section class="card bad">
 <h2 class="badmark">✗ The router is not answering</h2>
-<p class="muted">Nothing came back from 127.0.0.1:${data.router.port} (${escapeHtml(data.router.why ?? "no answer")}). Subagents on the affordable slots may fail until it is back. Check it in a terminal:</p>
-${command(`systemctl --user status ${ROUTER}`, "Copy the status command")}
-${command(`journalctl --user -u ${ROUTER} -f`, "Copy the log command")}
-<div class="row"><button type="button" class="btn primary" data-action="router.restart" data-confirm="A restart lets the answers in flight finish first (up to 120 s). New requests wait in its socket meanwhile; none fails. Continue?" data-reload>Restart the router</button></div>
+<p class="muted">Nothing came back from 127.0.0.1:${data.router.port} (${escapeHtml(data.router.why ?? "no answer")}). Subagents on the affordable slots may fail until it is back.${systemd ? " Check it in a terminal:" : ""}</p>
+${systemd ? `${command(`systemctl --user status ${ROUTER}`, "Copy the status command")}\n${command(`journalctl --user -u ${ROUTER} -f`, "Copy the log command")}` : ""}
+<div class="row"><button type="button" class="btn primary" data-action="router.restart" data-confirm="${escapeHtml(restart)} Continue?" data-reload>Restart the router</button></div>
 <div data-out-for="router.restart" role="status"></div>
 <p class="small muted">This page tries again every 5 seconds.</p>
 </section>`;
@@ -464,7 +472,7 @@ ${command(`journalctl --user -u ${ROUTER} -f`, "Copy the log command")}
 <div class="minw760 col">${logLines === "" ? '<div class="logline"><span class="muted">No log lines yet.</span></div>' : logLines}</div>
 </div>
 ${data.log.note === null ? "" : `<p class="small muted">${escapeHtml(data.log.note)}</p>`}
-<p class="small muted">The full log, in a terminal: <code>journalctl --user -u ${ROUTER} -f</code></p>
+${systemd ? `<p class="small muted">The full log, in a terminal: <code>journalctl --user -u ${ROUTER} -f</code></p>` : ""}
 </section>
 ${downCard}`;
   return layout({ active: "health", body, shell, title: "Health" });
@@ -971,6 +979,10 @@ ${action}
 </section>`;
 }
 
+/** What an OmniRoute restart costs: the app's page says the same (`portal/src/views/machine.tsx`). */
+const OMNIROUTE_RESTART =
+  "While it restarts, a request to an OmniRoute target fails: a slot with its fallback on moves to its next target, if it has one; any other slot answers with that error. A version that does not answer is put back. Installing can take some minutes.";
+
 export function machinePage(shell: Shell, data: MachineData): string {
   const omniroute = data.omniroute;
   const install = omniroute.install;
@@ -987,18 +999,20 @@ ${
     : `<div class="kv">
 <div class="item"><span class="label">Installed</span><span class="value mono">${escapeHtml(install.version)}</span></div>
 <div class="item"><span class="label">Newest, 3 days old</span><span class="value mono">${omniroute.newestVersion === null ? "(not read)" : `${escapeHtml(omniroute.newestVersion)}${omniroute.state === "ok" ? ' <span class="ok">✓</span>' : ""}`}</span></div>
-<div class="item"><span class="label">Unit</span><span class="value mono">${omniroute.unit === null ? "(none)" : escapeHtml(omniroute.unit)}</span></div>
+<div class="item"><span class="label">Service</span><span class="value mono">${escapeHtml(omniroute.unit ?? (omniroute.taskOff === null ? "none" : "switched off"))}</span></div>
 <div class="item"><span class="label">Backend</span><span class="value mono small">${escapeHtml(backendLine)}</span></div>
 </div>
 ${omniroute.registryError === null ? "" : `<p class="notice">The npm registry could not be read: ${escapeHtml(omniroute.registryError)}</p>`}
 ${
-  omniroute.unit === null
-    ? `<p class="notice">No user unit runs OmniRoute here, so an update installs the new version but cannot restart it or check it: restart OmniRoute the way this machine runs it, then run <code>${COMMAND} omniroute status</code>.</p>`
-    : `<p class="muted">The update restarts ${escapeHtml(omniroute.unit)}, so while it comes back a request to an OmniRoute target fails: a slot with its fallback on moves to its next target, if it has one; any other slot answers with that error. A version that does not answer is put back.</p>`
+  omniroute.taskOff !== null
+    ? `<p class="notice">${escapeHtml(omniroute.taskOff)}</p>`
+    : omniroute.unit === null
+      ? `<p class="notice">The kit found no service or task that runs OmniRoute here, so an update installs the new version but cannot restart it or check it: restart OmniRoute the way this machine runs it, then run <code>${COMMAND} omniroute status</code>.</p>`
+      : `<p class="muted">The update restarts ${escapeHtml(omniroute.unit)}. ${OMNIROUTE_RESTART}</p>`
 }
 <div class="row">
-<button type="button" class="btn primary" data-action="omniroute.update" data-confirm="Install the newest release and restart the model path? While it restarts, a request to an OmniRoute target fails: a slot with its fallback on moves to its next target, if it has one; any other slot answers with that error." data-reload>${omniroute.state === "behind" ? `Update to ${escapeHtml(omniroute.newestVersion ?? "")}` : "Update"}</button>
-<button type="button" class="btn" data-action="omniroute.rollback" data-confirm="Put the version the last update replaced back, and restart the model path?" data-reload>Roll back</button>
+<button type="button" class="btn primary" data-action="omniroute.update" data-confirm="It installs the newest release that is three days old or more, and restarts the model path. ${OMNIROUTE_RESTART}" data-reload>${omniroute.state === "behind" ? `Update to ${escapeHtml(omniroute.newestVersion ?? "")}` : "Update"}</button>
+<button type="button" class="btn" data-action="omniroute.rollback" data-confirm="It installs the version the last update replaced, and restarts the model path. ${OMNIROUTE_RESTART}" data-reload>Roll back</button>
 </div>
 <div data-out-for="omniroute.update" role="status"></div>
 <div data-out-for="omniroute.rollback" role="status"></div>

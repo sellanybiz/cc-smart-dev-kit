@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { hookEnv } from "../../testing/hooks";
 import { legacyCreateTask as createTask } from "../../testing/legacy-tasks";
-import { git, tempDir } from "../../testing/temp";
+import { closedWithTemp, git, tempDir } from "../../testing/temp";
 import { scanDeployTasks } from "../deploy/files";
 import { createTaskOps } from "../ops";
 import { openWorkDb, workDbFile } from "./db";
@@ -28,7 +28,7 @@ const entry = (event: WorkEvent) => {
 };
 
 function world() {
-  const db = openWorkDb(workDbFile({ stateDir: tempDir() }), { mode: "write" });
+  const db = closedWithTemp(openWorkDb(workDbFile({ stateDir: tempDir() }), { mode: "write" }));
   const root = value(
     createTask(db, { project: "p", subject: "Ship it", description: "v1" }, lead, at(0)),
   );
@@ -145,7 +145,7 @@ test("the history reads as a timeline, and with full it keeps every earlier desc
 });
 
 test("a deleted task keeps its history, with its last version", () => {
-  const db = openWorkDb(workDbFile({ stateDir: tempDir() }), { mode: "write" });
+  const db = closedWithTemp(openWorkDb(workDbFile({ stateDir: tempDir() }), { mode: "write" }));
   const oops = value(createTask(db, { project: "p", subject: "Oops" }, lead, at(5)));
   value(deleteTask(db, oops.id, lead, at(6)));
   expect(historyText(eventsOf(db, oops.id), { full: false })).toBe(
@@ -159,7 +159,7 @@ test("a deleted task keeps its history, with its last version", () => {
 });
 
 test("a change that changes nothing adds no entry", () => {
-  const db = openWorkDb(workDbFile({ stateDir: tempDir() }), { mode: "write" });
+  const db = closedWithTemp(openWorkDb(workDbFile({ stateDir: tempDir() }), { mode: "write" }));
   const task = value(createTask(db, { project: "p", subject: "Same" }, lead, at(0)));
   value(updateTask(db, task.id, { subject: "Same" }, lead, at(1)));
   expect(eventsOf(db, task).map((event) => event.action)).toEqual(["created"]);

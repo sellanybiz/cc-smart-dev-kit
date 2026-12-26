@@ -71,10 +71,17 @@ import {
   MODEL_SLOTS,
   parseTarget,
 } from "../gateway/targets";
+import { spawnable } from "../machine/claude";
 import { companionChecks, companionState, companions } from "../machine/companions";
+import { windowsTaskFactsFrom, windowsTaskQuery } from "../machine/windows-task";
 import { type McpServerState, mcpServerStatus } from "../mcp/status";
 import { type OmnirouteContext, omnirouteFacts } from "../omniroute/commands";
 import type { GlobalInstall } from "../omniroute/install";
+import {
+  OMNIROUTE_TASK_LABEL,
+  OMNIROUTE_TASK_NAME,
+  omnirouteTaskOffWords,
+} from "../omniroute/service-windows";
 import { type CcSmartDevKitConfig, CcSmartDevKitRetiredFieldError } from "../project/config";
 import { locateCheckoutAsync, resolveProjectAsync } from "../project/resolve";
 import { redactUrlsIn } from "../setup/marketplace-access";
@@ -888,6 +895,9 @@ export interface OmnirouteRow {
   registryError: null | string;
   /** The word for the state: `ok`, `behind`, `unknown`. */
   state: "behind" | "ok" | "unknown";
+  /** What a Windows task that is switched off means for an update, in words; null: none is off. */
+  taskOff: null | string;
+  /** What an update restarts; null with no service or task, or a task that is off. */
   unit: null | string;
 }
 
@@ -1252,6 +1262,9 @@ export async function settingsData(
 export async function omnirouteRow(
   omnirouteCtx: OmnirouteContext,
   installedIsOlder: (installed: null | string, available: null | string) => boolean,
+  portal: Pick<PortalContext, "runRead" | "which"> & {
+    machine: Pick<PortalContext["machine"], "platform">;
+  },
 ): Promise<OmnirouteRow> {
   const facts = await omnirouteFacts(omnirouteCtx);
   const newest = facts.newest;
@@ -1272,8 +1285,29 @@ export async function omnirouteRow(
         : installedIsOlder(facts.install.version, newest.version)
           ? "behind"
           : "ok",
-    unit: facts.unit?.name ?? null,
+    ...(facts.unit === null && facts.install !== null
+      ? await omnirouteTask(portal, omnirouteCtx.paths.stateDir)
+      : { taskOff: null, unit: facts.unit?.name ?? null }),
   };
+}
+
+/**
+ * Windows has no user unit: the kit's task runs OmniRoute, named while it is registered and on;
+ * `taskOff` says what a task that is off means. Both null when Windows does not answer: the card
+ * then says it found nothing that runs OmniRoute, and `omniroute status` says why.
+ */
+async function omnirouteTask(
+  portal: Parameters<typeof omnirouteRow>[2],
+  stateDir: string,
+): Promise<Pick<OmnirouteRow, "taskOff" | "unit">> {
+  const none = { taskOff: null, unit: null };
+  if (routerServiceKind(portal.machine.platform, portal.which) !== "scheduled-task") return none;
+  const answer = await portal.runRead(windowsTaskQuery(OMNIROUTE_TASK_NAME));
+  if (answer.exitCode !== 0) return none;
+  const task = windowsTaskFactsFrom(OMNIROUTE_TASK_NAME, answer);
+  if (!task.registered) return none;
+  const taskOff = omnirouteTaskOffWords(task, stateDir);
+  return { taskOff, unit: taskOff === null ? OMNIROUTE_TASK_LABEL : null };
 }
 
 // ── B6d: the versions, the MCP servers, the router's port holder, the 5-hour window ─────
@@ -1301,7 +1335,8 @@ export async function claudeCodeFacts(ctx: PortalContext): Promise<ClaudeCodeFac
   const claude = ctx.which("claude");
   if (claude === null) return { liveCheck, version: null, why: "claude is not on PATH" };
   try {
-    const child = Bun.spawn([claude, "--version"], {
+    const child = Bun.spawn({
+      ...spawnable([claude, "--version"], ctx.which),
       ...commandContext(ctx.env, ctx.paths.home),
       // Only the version line is read: a warning on stderr is not kept in a pipe nobody drains.
       stderr: "ignore",

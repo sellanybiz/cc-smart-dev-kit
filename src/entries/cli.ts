@@ -39,7 +39,7 @@ import { runUsage } from "../cli/usage";
 import { type GatewayContext, runGateway } from "../gateway/commands";
 import { gatewayContext as buildGatewayContext } from "../gateway/context";
 import { loopbackFetch, realProbe } from "../gateway/health";
-import { type Runner, routerServiceKind } from "../gateway/service";
+import { routerServiceKind } from "../gateway/service";
 import { windowsAccount } from "../gateway/service-windows";
 import { runHerdr } from "../herdr/command";
 import { defaultHcRunner } from "../herdr/hc";
@@ -48,11 +48,12 @@ import { RETIRED_ENGINE_HOOKS } from "../hooks/settings-hooks";
 import { runIssue } from "../issues/command";
 import { runJobCommand } from "../jobs/commands";
 import { realLimitFacts } from "../jobs/limits";
+import { spawnable } from "../machine/claude";
 import { NO_HERDR_FLAG } from "../machine/herdr";
 import { realMachine } from "../machine/machine";
 import { realMcpDoctorDeps } from "../mcp/doctor";
 import { mcpServerStatus, mcpServerStatusLine } from "../mcp/status";
-import { runOmniroute } from "../omniroute/commands";
+import { type InstallRunner, runOmniroute } from "../omniroute/commands";
 import { projectsList } from "../portal/api/projects";
 import { runPortal } from "../portal/command";
 import { probePortal, realPortalProbe, testPortalState } from "../portal/health";
@@ -97,7 +98,8 @@ function pluginDir(): string {
 
 const liveRunner: LiveRunner = (argv, { cwd, env, timeoutMs }) => {
   try {
-    const result = Bun.spawnSync(argv, {
+    const result = Bun.spawnSync({
+      ...spawnable(argv),
       cwd,
       env,
       stdin: "ignore",
@@ -117,8 +119,13 @@ const liveRunner: LiveRunner = (argv, { cwd, env, timeoutMs }) => {
 // 180 s: a `systemctl --user restart` of the router returns only once the old router has
 // drained its answers in flight (the unit's TimeoutStopSec, 120 s). A shorter timeout
 // would kill systemctl mid-wait and report a restart that is still going on as failed.
-const runner: Runner = (cmd) => {
-  const result = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe", timeout: 180_000 });
+const runner: InstallRunner = (cmd, timeoutMs = 180_000) => {
+  const result = Bun.spawnSync({
+    ...spawnable(cmd),
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: timeoutMs,
+  });
   return {
     exitCode: result.exitCode ?? 1,
     output: `${result.stdout.toString()}${result.stderr.toString()}`,
@@ -174,6 +181,10 @@ function gatewayContext(paths: ReturnType<typeof cliPaths>): GatewayContext {
       account,
       bundle: routerBundle(),
       confirm: ask,
+      omniroute: {
+        env: process.env,
+        which: (command: string) => Bun.which(command, { PATH: process.env.PATH ?? "" }),
+      },
       paths,
       platform: process.platform,
       runner,
@@ -523,7 +534,11 @@ async function main(argv: string[]): Promise<number> {
         // What stage 1 names when it removed the launcher: the bundle a person runs then.
         cliBundle: distBundle("cli.js"),
         claude: (argv) => {
-          const result = Bun.spawnSync(argv, { stdout: "pipe", stderr: "pipe" });
+          const result = Bun.spawnSync({
+            ...spawnable(argv),
+            stdout: "pipe",
+            stderr: "pipe",
+          });
           return {
             ok: result.exitCode === 0,
             out: `${result.stdout.toString()}\n${result.stderr.toString()}`,

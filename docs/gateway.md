@@ -114,7 +114,7 @@ ignored, so `/v1/messagesx` is no message path and a trailing slash makes anothe
 |---|---|
 | `/v1/messages` | a model call: routed by its model |
 | `/v1/messages/count_tokens` | routed by its model; no model answers, so it starts no rest and notes no limit |
-| `/v1/messages/threads/{id}/messages` | a turn of a message thread. For the Claude model that made the thread: to Anthropic on the same path, watched like any model call (limits, rests, the history, the error log, the safety-check count), and never held by the breaker. For a backend, or a Claude model that did not make it: the thread refusal (§ What an affordable backend sees), by the path alone, so Claude Code resends the turn to `/v1/messages`. A body with no `model`, or no JSON at all, goes to Anthropic as sent |
+| `/v1/messages/threads/{id}/messages` | a turn of a message thread. For the Claude model that made the thread: to Anthropic on the same path, watched like any model call (limits, rests, the history, the error log, the safety-check count), and held by the breaker only while that model is in the chain (§ The breaker). For a backend, or a Claude model that did not make it: the thread refusal (§ What an affordable backend sees), by the path alone, so Claude Code resends the turn to `/v1/messages`. A body with no `model`, or no JSON at all, goes to Anthropic as sent |
 | `/v1/messages/evaluate_safeguards` | Anthropic's own safety check: to Anthropic, byte for byte, on your login |
 | any other path under `/v1/messages/` | to Anthropic, byte for byte, on your login |
 | `/v1/messages/batches` | as every other path (the batches API, not a model call) |
@@ -426,9 +426,9 @@ the command's.
   proxy in the environment (`loopbackFetch`, as `setup`, `doctor`, the portal and the OmniRoute checks ask it): Bun sends a loopback
   request to `HTTP_PROXY` unless `NO_PROXY` names the host, and a running router would look
   silent.
-- **Windows is unproved** (P11 is owed): the CLI writes the file before it starts `claude`, and
-  a `claude.cmd` runs through `cmd.exe` on one quoted line (`claudeArgv`), so no `.cmd` launcher
-  has to write a file first. The path and the quoting are tested; the live run is not.
+- **Windows is unproved** (P11 is owed): the CLI writes the file before it starts `claude`. npm's
+  `claude.cmd` only starts a program, so that program is run itself; any other batch file runs
+  through `cmd.exe` on one quoted line (`claudeArgv`). The path and the quoting are tested; the live run is not.
 
 ## Anthropic's server tools
 
@@ -2097,10 +2097,9 @@ each project file — and stage 1 waits while any of them still holds one.
 
 `restore --now` does both at once, after the warning that every running Claude session
 fails until it restarts (asked, or `--yes`). It writes nothing first: every key of ours is
-removed plainly. On Windows stage 2 stops the Scheduled Task
-(`Stop-ScheduledTask`), waits for the port the same way, then unregisters the task — an entry
-left behind would start the router at every logon (`docs/windows-gateway.md` § Commands).
-Restore leaves `gateway.json`, which holds
+removed plainly. On Windows stage 2 stops the Scheduled Task and
+unregisters it — an entry left behind would start the router again — then ends the router's own
+process and waits for the port the same way (`docs/windows-gateway.md` § Commands). Restore leaves `gateway.json`, which holds
 the person's key; `doctor` then says, as information, "gateway.json kept; the gateway is
 not installed".
 

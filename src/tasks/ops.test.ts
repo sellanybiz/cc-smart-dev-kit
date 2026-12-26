@@ -1,13 +1,17 @@
 import { Database } from "bun:sqlite";
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { hookEnv, makeRepo } from "../testing/hooks";
 import { git, tempDir } from "../testing/temp";
+import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import { folderProject } from "./context";
 import { scanDeployTasks } from "./deploy/files";
 import { createTaskOps } from "./ops";
 import { openWorkDb, workDbFile } from "./work/db";
 import { openPhasesOf } from "./work/phases";
+
+// Git runs in real repositories, and is slow to start on Windows.
+setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
 
 function legacyParent(stateDir: string, number: number, parent: number) {
   const raw = new Database(workDbFile({ stateDir }));
@@ -428,8 +432,10 @@ test("work tasks share create, list and close operations", () => {
 test("another session's plan is never stamped on a session's own task; the plan read still finds it", () => {
   const cwd = tempDir();
   const stateDir = tempDir();
-  const x = { sessionId: "session-x", pid: 4101, procStart: "41010", cwd };
-  const y = { sessionId: "session-y", pid: 5202, procStart: "52020", cwd };
+  // Pids no system hands out: Windows ignores a pid's low two bits, so a small made-up one can
+  // name a real process there, and the made-up start proves nothing about it.
+  const x = { sessionId: "session-x", pid: 999_999_001, procStart: "41010", cwd };
+  const y = { sessionId: "session-y", pid: 999_999_005, procStart: "52020", cwd };
   const env = hookEnv();
   const opsX = createTaskOps({ stateDir, cwd: () => cwd, caller: () => x, env });
   const opsY = createTaskOps({ stateDir, cwd: () => cwd, caller: () => y, env });
@@ -494,7 +500,8 @@ test("a caller with no session id owns no task the terminal made", () => {
     env: hookEnv(),
     stateDir,
     cwd: () => cwd,
-    caller: () => ({ sessionId: null, pid: 7301, procStart: "73010", cwd }),
+    // A pid no system hands out, as above.
+    caller: () => ({ sessionId: null, pid: 999_999_009, procStart: "73010", cwd }),
   });
   try {
     expect(terminal.call("create", { subject: "Solo", plan: "solo" }).ok).toBe(true);

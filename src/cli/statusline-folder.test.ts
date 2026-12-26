@@ -6,8 +6,10 @@
  * logs each call and runs the real one.
  */
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { shellQuote } from "../shell/quote";
+import { writeFakeProgram } from "../testing/fake-program";
 import { hookEnv, makeRepo, writeClaudeFile } from "../testing/hooks";
 import { subprocessGuard } from "../testing/port-guard";
 import { git, tempDir } from "../testing/temp";
@@ -45,20 +47,20 @@ function runStatusline(processFolder: string, stdin: string) {
   const home = tempDir("sl-folder-home");
   const fakeBin = join(home, "fake-bin");
   const log = join(home, "git-calls.log");
-  mkdirSync(fakeBin);
   const realGit = Bun.which("git");
   if (realGit === null) throw new Error("this test needs git");
-  writeFileSync(
-    join(fakeBin, "git"),
-    `#!/bin/sh\necho "$*" >> ${JSON.stringify(log)}\nexec ${JSON.stringify(realGit)} "$@"\n`,
+  writeFakeProgram(
+    fakeBin,
+    "git",
+    `echo "$*" >> ${shellQuote(log)}\nexec ${shellQuote(realGit)} "$@"`,
   );
-  chmodSync(join(fakeBin, "git"), 0o755);
   const guard = subprocessGuard();
   const env = {
     ...hookEnv(),
     // The session's own id: the task rows need a caller.
     CLAUDE_CODE_SESSION_ID: "s-1",
     HOME: home,
+    USERPROFILE: home,
     CLAUDE_CONFIG_DIR: join(home, ".claude"),
     PATH: fakeBin,
     ...guard.env,

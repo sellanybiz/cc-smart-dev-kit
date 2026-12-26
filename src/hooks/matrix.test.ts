@@ -8,8 +8,8 @@
  * - `requires` not met (and a broken cc-smart-dev-kit.json): each fails closed its own way;
  */
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 import { cliPaths } from "../cli/paths";
 import {
   ccSmartDevKitConfigSchema,
@@ -20,6 +20,7 @@ import {
 import { projectKey, taskContext } from "../tasks/context";
 import { openWorkDb, workDbFile, writeWork } from "../tasks/work/db";
 import { createTask, ensurePlanTask, layPhase, updateTask } from "../tasks/work/store";
+import { writeFakeProgram } from "../testing/fake-program";
 import {
   hookEnv,
   makeClone,
@@ -304,8 +305,7 @@ const CASES: Case[] = [
         url: "https://github.com/example-org/app/pull/7",
         mergedAt: new Date().toISOString(),
       };
-      writeFileSync(join(bin, "gh"), `#!/bin/sh\ncat <<'EOF'\n${JSON.stringify(view)}\nEOF\n`);
-      chmodSync(join(bin, "gh"), 0o755);
+      writeFakeProgram(bin, "gh", `cat <<'EOF'\n${JSON.stringify(view)}\nEOF`);
       return {
         input: {
           hook_event_name: "PostToolUse",
@@ -314,7 +314,7 @@ const CASES: Case[] = [
           tool_name: "Bash",
           tool_input: { command: "gh pr merge 7" },
         },
-        env: { ...env, PATH: `${bin}:${env.PATH ?? ""}` },
+        env: { ...env, PATH: `${bin}${delimiter}${env.PATH ?? ""}` },
       };
     },
     failsClosed: contextLine,

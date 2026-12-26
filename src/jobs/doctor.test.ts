@@ -8,6 +8,7 @@ import {
   fakeLimitFacts,
   fakeSliceDir,
 } from "../testing/limit-facts";
+import { nativePath } from "../testing/native-path";
 import { tempDir } from "../testing/temp";
 import { jobsPaths, setHeavyLimit } from "./config";
 import { gitHooksCheck, heavyJobChecks, limitsChecks } from "./doctor";
@@ -17,7 +18,7 @@ import type { LimitFacts } from "./limits";
 test("doctor reports default, chosen source and ignored legacy maxJobs with a fix", async () => {
   const paths = cliPaths({ HOME: tempDir("jobs-doctor") });
   // The git hooks folder has its own line (below); this test reads the queue's own lines.
-  const queueChecks = () => heavyJobChecks(paths, null, "linux").slice(0, -1);
+  const queueChecks = () => heavyJobChecks(paths, null).slice(0, -1);
   expect(queueChecks()).toEqual([{ ok: true, info: true, text: "Heavy-job limit: 1 (default)" }]);
   const files = jobsPaths(paths.home);
   mkdirSync(dirname(files.legacyFile), { recursive: true });
@@ -163,13 +164,13 @@ describe("the CPU and memory caps' lines", () => {
 
   test("heavyJobChecks puts the caps' lines after the limit's and before the git hooks' line", () => {
     const paths = cliPaths({ HOME: tempDir("jobs-doctor-caps") });
-    const all = heavyJobChecks(paths, machine().facts, "linux");
+    const all = heavyJobChecks(paths, machine().facts);
     expect(all[0]?.text).toBe("Heavy-job limit: 1 (default)");
     expect(all[1]?.text).toStartWith("Heavy-job caps");
-    expect(all.at(-1)).toEqual(gitHooksCheck(paths, "linux"));
-    expect(
-      heavyJobChecks(paths, null, "linux").some((c) => c.text.startsWith("Heavy-job caps")),
-    ).toBe(false);
+    expect(all.at(-1)).toEqual(gitHooksCheck(paths));
+    expect(heavyJobChecks(paths, null).some((c) => c.text.startsWith("Heavy-job caps"))).toBe(
+      false,
+    );
   });
 
   test("no line of the caps is ever a failure", () => {
@@ -180,23 +181,26 @@ describe("the CPU and memory caps' lines", () => {
 });
 
 describe("the git hooks folder's line", () => {
+  const WINDOWS = process.platform === "win32";
+  /** The folder as the line shows it, with this platform's separator. */
+  const WHERE = nativePath("~/.local/share/cc-smart-dev-kit/git-hooks");
   test("a machine that never ran setup: a warning that names the fix, never a failure", () => {
     const paths = cliPaths({ HOME: tempDir("jobs-doctor-hooks") });
     // `update` does not run setup, and the route adds nothing without the folder: nothing is broken.
-    expect(gitHooksCheck(paths, "linux")).toEqual({
+    expect(gitHooksCheck(paths)).toEqual({
       ok: true,
       warn: true,
-      text: "Git hooks folder is missing (~/.local/share/cc-smart-dev-kit/git-hooks): a commit or push whose hook runs heavy work does not wait for a slot",
+      text: `Git hooks folder is missing (${WHERE}): a commit or push whose hook runs heavy work does not wait for a slot`,
       fix: "cc-smart-dev-kit setup",
     });
     // It is the last line of the queue's group, so a person sees it with the others.
-    expect(heavyJobChecks(paths, null, "linux").at(-1)).toEqual(gitHooksCheck(paths, "linux"));
+    expect(heavyJobChecks(paths, null).at(-1)).toEqual(gitHooksCheck(paths));
   });
 
   test("a folder as this version writes it passes", () => {
     const paths = cliPaths({ HOME: tempDir("jobs-doctor-hooks") });
     installGitHooksFolder(paths);
-    expect(gitHooksCheck(paths, "linux")).toEqual({
+    expect(gitHooksCheck(paths)).toEqual({
       ok: true,
       text: "Git hooks folder: 26 hook scripts, executable and up to date",
     });
@@ -206,19 +210,27 @@ describe("the git hooks folder's line", () => {
     const paths = cliPaths({ HOME: tempDir("jobs-doctor-hooks") });
     installGitHooksFolder(paths);
     const folder = paths.gitHooksFolder;
-    chmodSync(join(folder, "pre-commit"), 0o644);
-    expect(gitHooksCheck(paths, "linux")).toEqual({
-      ok: false,
-      text: "Git hooks folder ~/.local/share/cc-smart-dev-kit/git-hooks: pre-commit is not executable",
-      fix: "cc-smart-dev-kit setup",
-    });
+    // Windows has no execute bit, so no script there is "not executable".
+    if (!WINDOWS) {
+      chmodSync(join(folder, "pre-commit"), 0o644);
+      expect(gitHooksCheck(paths)).toEqual({
+        ok: false,
+        text: `Git hooks folder ${WHERE}: pre-commit is not executable`,
+        fix: "cc-smart-dev-kit setup",
+      });
+    }
     writeFileSync(join(folder, "pre-push"), "#!/bin/sh\n# an older version\n");
     chmodSync(join(folder, "pre-push"), 0o755);
     rmSync(join(folder, "commit-msg"));
     rmSync(join(folder, "post-merge"));
-    expect(gitHooksCheck(paths, "linux")).toEqual({
+    // A fourth problem on Windows too, so the list is still cut.
+    if (WINDOWS) rmSync(join(folder, "post-rewrite"));
+    const broken = WINDOWS
+      ? "commit-msg is missing, post-merge is missing, pre-push is from another version"
+      : "pre-commit is not executable, commit-msg is missing, post-merge is missing";
+    expect(gitHooksCheck(paths)).toEqual({
       ok: false,
-      text: "Git hooks folder ~/.local/share/cc-smart-dev-kit/git-hooks: pre-commit is not executable, commit-msg is missing, post-merge is missing and 1 more",
+      text: `Git hooks folder ${WHERE}: ${broken} and 1 more`,
       fix: "cc-smart-dev-kit setup",
     });
   });
@@ -228,23 +240,14 @@ describe("the git hooks folder's line", () => {
     mkdirSync(paths.gitHooksFolder, { recursive: true });
     writeFileSync(join(paths.gitHooksFolder, "pre-commit"), "#!/bin/sh\nmine\n");
     // Setup refuses it ("move it away"), so the fix names that step first.
-    expect(gitHooksCheck(paths, "linux")).toEqual({
+    expect(gitHooksCheck(paths)).toEqual({
       ok: false,
-      text: "Git hooks folder ~/.local/share/cc-smart-dev-kit/git-hooks was not made by cc-smart-dev-kit, so setup leaves it alone",
+      text: `Git hooks folder ${WHERE} was not made by cc-smart-dev-kit, so setup leaves it alone`,
       fix: "move that folder away by hand, then run: cc-smart-dev-kit setup",
     });
     // Once it is moved away, setup writes the kit's own folder and the line passes.
     rmSync(paths.gitHooksFolder, { recursive: true });
     installGitHooksFolder(paths);
-    expect(gitHooksCheck(paths, "linux").ok).toBe(true);
-  });
-
-  test("native Windows: one plain line, never a failure", () => {
-    const paths = cliPaths({ HOME: tempDir("jobs-doctor-hooks") });
-    expect(gitHooksCheck(paths, "win32")).toEqual({
-      ok: true,
-      info: true,
-      text: "Git hook queue: not set up on Windows yet; commit and push hooks run as they are",
-    });
+    expect(gitHooksCheck(paths).ok).toBe(true);
   });
 });

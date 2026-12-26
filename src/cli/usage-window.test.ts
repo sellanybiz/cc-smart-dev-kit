@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from "bun:test";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { keepsModes } from "../setup/file-mode";
 import { tempDir } from "../testing/temp";
 import { cliPaths } from "./paths";
 import { readUsageWindows, recordUsageWindow, usageWindowFile } from "./usage-window";
@@ -36,7 +37,8 @@ describe("recordUsageWindow", () => {
       readAt: "2026-10-15T10:00:00.000Z",
       sevenDay: { percent: 41, resetsAt: IN_3_DAYS },
     });
-    expect(statSync(usageWindowFile(paths)).mode & 0o777).toBe(0o600);
+    // Windows keeps no POSIX modes (file-mode.ts): there is no 600 to read back.
+    if (keepsModes()) expect(statSync(usageWindowFile(paths)).mode & 0o777).toBe(0o600);
   });
 
   it("writes only when the numbers change: readAt keeps the last change", () => {

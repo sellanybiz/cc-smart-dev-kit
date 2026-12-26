@@ -33,6 +33,8 @@ export interface GatewayContextOptions {
   service: RouterServiceKind;
   /** Windows: the account a Scheduled Task runs as (`MACHINE\user`); null everywhere else. */
   account: null | string;
+  /** As `GatewayContext.omniroute`. */
+  omniroute?: GatewayContext["omniroute"];
   platform: NodeJS.Platform;
   /** Asks the person; null when there is no terminal. */
   confirm: ((question: string) => boolean) | null;
@@ -69,6 +71,7 @@ export function gatewayContext(options: GatewayContextOptions): GatewayContext {
     confirm: options.confirm,
     service: options.service,
     account: options.account,
+    ...(options.omniroute === undefined ? {} : { omniroute: options.omniroute }),
     platform: options.platform,
     probe: realProbe(),
     apiFetch: options.apiFetch ?? ((url, init) => fetch(url, init)),

@@ -39,6 +39,7 @@ import {
 } from "../machine/claude-mem-retired";
 import { forgetMcpServer, mcpRecordsFile } from "../mcp/records";
 import { removeMcpServers } from "../mcp/register";
+import { omnirouteRunsUnderTask, removeOmnirouteTask } from "../omniroute/service-windows";
 import { bunConfigPath } from "../setup/bun-config";
 import { forgetInstructionsState } from "../setup/instructions";
 import { LAUNCHER_NAME } from "../setup/launcher";
@@ -87,6 +88,8 @@ export const STOP_WARNING =
 
 /** Said before `restore --now`, and before the question. */
 export const NOW_WARNING = `restore --now stops cc-smart-dev-kit-router while Claude sessions still use it: every running Claude session fails until it restarts.`;
+const OMNIROUTE_WARNING =
+  "The kit's task runs OmniRoute, which stops too, and nothing starts it at sign-in after this.";
 
 /**
  * How to run restore again right now. While the launcher exists it is `cc-smart-dev-kit restore`.
@@ -180,6 +183,8 @@ export interface RestoreOptions {
   claude?: (argv: string[]) => { ok: boolean; out: string };
   /** Finds `claude` on PATH; null: the MCP servers are left and said so. */
   which?: (command: string) => null | string;
+  /** A process's start time, the proof before OmniRoute is ended; a test passes a fake. */
+  startTicks?: ((pid: number) => string | null) | undefined;
 }
 
 /** Asks before something that cuts running sessions; true to go on. Prints why it stops. */
@@ -465,6 +470,7 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
     paths,
     runner: options.runner,
     service: options.service,
+    startTicks: options.startTicks,
   });
   // A key the person changed since is theirs: `ownedGatewayEnvKeys` leaves it out, so it
   // does not keep the router up for sessions that no longer point at it.
@@ -562,23 +568,39 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
 
   // Stage 2 (and `--now`): before the question, so the person decides with these in sight.
   for (const line of copies) console.log(line);
+  // The second stage removes OmniRoute's task too, so the person hears it before deciding.
+  const omnirouteRuns =
+    options.service === "scheduled-task" && omnirouteRunsUnderTask(options.runner);
+  const alsoOmniroute = omnirouteRuns ? ` ${OMNIROUTE_WARNING}` : "";
+  const routerRuns = !sessionsUseRouter && definitionTracked && service.running(options.runner);
   if (sessionsUseRouter) {
     if (
       !askFirst(
         options,
-        NOW_WARNING,
+        `${NOW_WARNING}${alsoOmniroute}`,
         "Stop cc-smart-dev-kit-router and restore everything now?",
         `to do it now: ${COMMAND} restore --now --yes`,
       )
     ) {
       return 1;
     }
-  } else if (definitionTracked && service.running(options.runner)) {
+  } else if (routerRuns) {
     if (
       !askFirst(
         options,
-        STOP_WARNING,
+        `${STOP_WARNING}${alsoOmniroute}`,
         "Stop cc-smart-dev-kit-router and restore?",
+        `to stop it: ${COMMAND} restore --yes`,
+      )
+    ) {
+      return 1;
+    }
+  } else if (omnirouteRuns) {
+    if (
+      !askFirst(
+        options,
+        OMNIROUTE_WARNING,
+        "Stop OmniRoute and restore?",
         `to stop it: ${COMMAND} restore --yes`,
       )
     ) {
@@ -608,18 +630,31 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
         // What "was not running" is asked of: the service itself, not both of its units.
         const subject = windows ? TASK_LABEL : UNIT_NAME;
         const gone = windows ? "removed" : "disabled and stopped";
+        const goneAlready = `${where} was already gone`;
         switch (stopped.kind) {
           case "closed":
             console.log(
-              windows
-                ? `- ${where}: removed (port ${port} closed)`
-                : `- ${where}: disabled and stopped (port ${port} closed; answers in flight finish in the background)`,
+              stopped.noTask
+                ? `- ${goneAlready}; the router it left running: ended (port ${port} closed)`
+                : windows
+                  ? `- ${where}: removed (port ${port} closed)`
+                  : `- ${where}: disabled and stopped (port ${port} closed; answers in flight finish in the background)`,
             );
             break;
           case "no-port":
-            console.log(windows ? `- ${where}: removed` : `- ${where}: disabled and stopping`);
+            console.log(
+              stopped.noTask
+                ? `- ${goneAlready}; the router it left running: ended`
+                : windows
+                  ? `- ${where}: removed`
+                  : `- ${where}: disabled and stopping`,
+            );
             break;
           case "not-running":
+            if (stopped.noTask) {
+              console.log(`  ${goneAlready}, and no router of it runs`);
+              break;
+            }
             console.log(
               windows
                 ? `  ${subject} was not running (its state is ${stopped.state}); not waiting for port ${port}`
@@ -644,6 +679,15 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
         const mcp = removeMcp(paths, options, short);
         const browser = removeBrowser(paths, browserRecord, options.runner);
         const signin = restoreSigninTask(paths, options.runner);
+        // The second stage only: in the first, which stops nothing, the router answers from it.
+        const omniroute =
+          options.service === "scheduled-task"
+            ? removeOmnirouteTask({
+                paths,
+                runner: options.runner,
+                startTicks: options.startTicks,
+              })
+            : { lines: [], ok: true };
         // The router is gone: a setup that did not finish has nothing left to finish.
         rmSync(restartPendingFile(paths.stateDir), { force: true });
         // So is its limit state: no status line or alert may read a stale fallback from it.
@@ -656,6 +700,7 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
         for (const line of mcp.lines) console.log(line);
         for (const line of browser.lines) console.log(line);
         for (const line of signin.lines) console.log(line);
+        for (const line of omniroute.lines) console.log(line);
         const forgotInstructions = forgetInstructionChoice(paths.stateDir, short);
         const forgot = forgotInstructions || claudeMem.printed;
         if (
@@ -663,12 +708,13 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
           !stateGone &&
           mcp.lines.length === 0 &&
           browser.lines.length === 0 &&
-          signin.lines.length === 0
+          signin.lines.length === 0 &&
+          omniroute.lines.length === 0
         ) {
           if (!forgot) console.log("Nothing to restore: cc-smart-dev-kit has nothing in any file.");
           return claudeMem.ok ? 0 : 1;
         }
-        const failed = !mcp.ok || !signin.ok || !claudeMem.ok;
+        const failed = !mcp.ok || !signin.ok || !omniroute.ok || !claudeMem.ok;
         return failed || results.some((r) => r.action === "no-backup") ? 1 : 0;
       } finally {
         claudeMem.printRerun();

@@ -3,10 +3,11 @@ import { readdirSync } from "node:fs";
 import { hostname } from "node:os";
 import type { ZodNumber } from "zod";
 import { COMMAND } from "../build-info";
+import { gitBash } from "../cli/git-bash";
 import type { CliPaths } from "../cli/paths";
 import { messageOf } from "../error-message";
 import { resolveProject } from "../project/resolve";
-import { shellWord } from "../shell/quote";
+import { gitBashQuote, shellWord } from "../shell/quote";
 import { isInsideHeavyJob, readProcStat } from "./ancestry";
 import { runWeight } from "./classify";
 import {
@@ -29,10 +30,11 @@ import { type Kinds, mergeKinds } from "./kinds";
 import { exitCodeOf, spawnAndWait } from "./launch";
 import { startLimits } from "./limits";
 import { acquireFrom, pidsHolding, WaitStoppedError } from "./queue";
-import { type JobDeps, runJob } from "./run";
+import { type JobDeps, nestingOf, runJob } from "./run";
 import { type JobContext, openStores, readJobs, statusLines } from "./status";
 import { stdoutMayBePiped } from "./stdout-pipe";
 import { diskWeightSource } from "./weight-source";
+import { isInsideWindowsJob } from "./windows";
 
 export type { JobContext } from "./status";
 
@@ -160,6 +162,21 @@ export function limitsFor(ctx: JobContext): JobDeps["limits"] {
   };
 }
 
+/**
+ * The words that start a git hook. Windows starts no script, so there Git Bash starts it and
+ * reads its `#!` line, as git does. The words go in as one quoted string: Git Bash would expand
+ * a bare argument such as `a*` as a file pattern. Git Bash not found: `sh`, which a git hook's
+ * own PATH holds.
+ */
+export function hookArgv(
+  command: readonly [string, ...string[]],
+  platform: NodeJS.Platform = process.platform,
+  shell: () => string | null = gitBash,
+): [string, ...string[]] {
+  if (platform !== "win32") return [...command];
+  return [shell() ?? "sh", "-c", `exec ${command.map(gitBashQuote).join(" ")}`];
+}
+
 /** A hook the queue cannot take: one line on stderr, then the hook runs as git would run it. */
 async function runHookDirect(
   command: readonly [string, ...string[]],
@@ -167,7 +184,7 @@ async function runHookDirect(
   say: (line: string) => void,
 ): Promise<number> {
   say(`${reason}; the git hook runs without the queue.`);
-  return (await spawnAndWait(command, process, say)).code;
+  return (await spawnAndWait(hookArgv(command), process, say)).code;
 }
 
 /** `job run`: returns the exit code to end with. */
@@ -209,9 +226,11 @@ async function jobRun(args: readonly string[], ctx: JobContext): Promise<number>
   // the hook's body heavy, so its slot is never lowered by reading them.
   const slot = spec !== null && (parsed.hook || !isLightRun(parsed.command, kinds, ctx.cwd));
   const exclusive = parsed.exclusive ?? undefined;
+  const launchArgv = (argv: readonly [string, ...string[]]) =>
+    parsed.hook ? hookArgv(argv) : argv;
   // A narrow run never opens or reads the lease store.
   if (!slot && exclusive === undefined)
-    return spawnAndWait(parsed.command, process, say).then((end) => end.code);
+    return spawnAndWait(launchArgv(parsed.command), process, say).then((end) => end.code);
   let stores: ReturnType<typeof openStores>["machine"][];
   try {
     stores = [openStores(ctx).machine];
@@ -238,13 +257,17 @@ async function jobRun(args: readonly string[], ctx: JobContext): Promise<number>
   let failedBeforeStart = "";
 
   try {
-    const nestedIn = (exclusiveName?: string) =>
-      isInsideHeavyJob({
-        platform: process.platform,
-        pid: process.pid,
-        readStat: readProcStat,
-        holderPids: () => pidsHolding(stores, hostname(), exclusiveName),
-      });
+    const nesting = nestingOf((exclusiveName) => {
+      const holderPids = () => pidsHolding(stores, hostname(), exclusiveName);
+      return process.platform === "win32"
+        ? isInsideWindowsJob({ pid: process.pid, holderPids })
+        : isInsideHeavyJob({
+            platform: process.platform,
+            pid: process.pid,
+            readStat: readProcStat,
+            holderPids,
+          });
+    });
     const code = await runJob(
       {
         kind: parsed.kind ?? "",
@@ -255,8 +278,8 @@ async function jobRun(args: readonly string[], ctx: JobContext): Promise<number>
         checkout: ctx.cwd,
       },
       {
-        isNested: () => nestedIn(),
-        ancestorHoldsName: (name) => nestedIn(name),
+        isNested: nesting.isNested,
+        ancestorHoldsName: nesting.ancestorHoldsName,
         acquire: async (job, onWaiting) => {
           // No slot to take and no name to hold: no queue at all.
           if (!job.slot && job.exclusive === undefined) {
@@ -268,6 +291,7 @@ async function jobRun(args: readonly string[], ctx: JobContext): Promise<number>
             person: hostname(),
             signal: stop.signal,
             now,
+            lookAgain: nesting.lookAgain(job),
           });
           held = reservation;
           return reservation;
@@ -276,7 +300,7 @@ async function jobRun(args: readonly string[], ctx: JobContext): Promise<number>
         limits: limitsFor(ctx),
         run: (argv, scope) => {
           started = true;
-          return spawnAndWait(argv, process, say, { scope });
+          return spawnAndWait(launchArgv(argv), process, say, { scope });
         },
         say,
         stopped: () => stop.signal.aborted,

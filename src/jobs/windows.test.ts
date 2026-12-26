@@ -2,15 +2,22 @@
  * The Windows side of the queue (`windows.ts`): a process's start time from kernel32, with
  * PowerShell when that gives none (`win:<ticks>`), the fail-safe that keeps a holder nobody
  * can judge, the platform-aware reader the lease store uses, and ending a job's process tree
- * with `taskkill`. No test starts PowerShell, `taskkill` or a real Windows process: the facts
- * are fakes, and the only real children are `sleep`s on this machine.
+ * with `taskkill`; and a job known to run inside another. No test starts PowerShell or
+ * `taskkill`: their facts are fakes, and the real children are `sleep`s, and on Windows Git
+ * Bash and a `bun` for the parent chain.
  */
 import { describe, expect, spyOn, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { hostname } from "node:os";
+import { join } from "node:path";
 import { refusedProgram, startTicks } from "../machine/windows-process";
 import { holderIsGone, processStartTime, WINDOWS_START_PREFIX } from "../setup/lock";
+import { testGitBash } from "../testing/fake-program";
+import { slashPath, tempDir } from "../testing/temp";
+import { until } from "../testing/until";
 import {
   endJobTree,
+  isInsideWindowsJob,
   leaseHolder,
   processIsGone,
   realWindowsFacts,
@@ -60,15 +67,6 @@ async function deadPid(): Promise<number> {
   const child = Bun.spawn(["true"]);
   await child.exited;
   return child.pid;
-}
-
-/** Waits until `pid` is gone, or gives up: a killed process ends in its own time. */
-async function waitForGone(pid: number): Promise<boolean> {
-  for (let i = 0; i < 200; i++) {
-    if (processIsGone(pid)) return true;
-    await Bun.sleep(10);
-  }
-  return false;
 }
 
 describe("a process's start time on Windows", () => {
@@ -249,7 +247,7 @@ describe("ending a job's process tree", () => {
     endJobTree(child.pid, windows);
     expect(killed).toEqual([child.pid]);
     await child.ended;
-    expect(await waitForGone(child.pid)).toBe(true);
+    await until(() => processIsGone(child.pid), 2_000);
   });
 
   test("a pid that is already gone is not an error", async () => {
@@ -282,10 +280,143 @@ describe("whether a process is gone", () => {
     expect(processIsGone(child.pid)).toBe(false);
     child.stop();
     await child.ended;
-    expect(await waitForGone(child.pid)).toBe(true);
+    await until(() => processIsGone(child.pid), 2_000);
   });
 
   test("this process is there", () => {
     expect(processIsGone(process.pid)).toBe(false);
   });
+});
+
+describe("a job inside a job on Windows", () => {
+  /** The rows of Git Bash's `ps -a`: its pid, its parent's, and the Windows pid. */
+  const ps = (...rows: [pid: number, ppid: number, win: number][]) =>
+    [
+      "      PID    PPID    PGID     WINPID   TTY         UID    STIME COMMAND",
+      ...rows.map(
+        ([pid, ppid, win]) => `S   ${pid}  ${ppid}  ${pid}  ${win}  ?  197608 18:00:00 /usr/bin/x`,
+      ),
+    ].join("\n");
+
+  /** Is pid 100 inside a job of `holders`, with these Windows parents and this `ps`? */
+  function inside(
+    parents: Record<number, number>,
+    holders: number[],
+    listing: string | null = null,
+    started: Record<number, string> = {},
+  ) {
+    let asked = 0;
+    const answer = isInsideWindowsJob({
+      pid: 100,
+      holderPids: () => Promise.resolve(new Set(holders)),
+      parents: () => (pid) => parents[pid] ?? null,
+      msysList: () => {
+        asked += 1;
+        return listing;
+      },
+      startTicks: (pid) => started[pid] ?? null,
+    });
+    return answer.then((nested) => ({ nested, asked }));
+  }
+
+  test("a parent in the Windows chain that holds a slot: nested, and Git Bash is not asked", async () => {
+    expect(await inside({ 100: 90, 90: 80 }, [80])).toEqual({ nested: true, asked: 0 });
+  });
+
+  test("the chain Windows lost at a forked shell is found through Git Bash", async () => {
+    // 100's Windows parent 90 has ended. Git Bash knows 100 (its 5) was started by its 4, which
+    // is Windows pid 70, a child of the job 60.
+    const listing = ps([4, 1, 70], [5, 4, 100]);
+    expect(await inside({ 100: 90, 70: 60 }, [60], listing)).toEqual({ nested: true, asked: 1 });
+  });
+
+  test("a holder that is no ancestor: not nested, whatever Git Bash lists", async () => {
+    const listing = ps([4, 1, 70], [5, 4, 100], [9, 1, 500]);
+    expect(await inside({ 100: 90, 70: 60 }, [500], listing)).toEqual({ nested: false, asked: 1 });
+  });
+
+  test("nothing held: not nested, and nothing is read", async () => {
+    expect(await inside({ 100: 90 }, [], ps([4, 1, 70]))).toEqual({ nested: false, asked: 0 });
+  });
+
+  test("a parent that cannot be told ends the chain", async () => {
+    expect((await inside({}, [80], ps())).nested).toBe(false);
+  });
+
+  test("a loop in either list ends the chain", async () => {
+    expect((await inside({ 100: 90, 90: 100 }, [80], ps())).nested).toBe(false);
+    const listing = ps([4, 5, 70], [5, 4, 100]);
+    expect((await inside({}, [80], listing)).nested).toBe(false);
+  });
+
+  test("a Git Bash parent that started after its child is another process with that number", async () => {
+    const listing = ps([4, 1, 70], [5, 4, 100]);
+    const later = { 70: "200", 100: "100" };
+    expect((await inside({ 100: 90, 70: 60 }, [60], listing, later)).nested).toBe(false);
+    const earlier = { 70: "100", 100: "200" };
+    expect((await inside({ 100: 90, 70: 60 }, [60], listing, earlier)).nested).toBe(true);
+  });
+
+  test("with no Git Bash to ask: not nested", async () => {
+    expect((await inside({ 100: 90 }, [60], null)).nested).toBe(false);
+  });
+
+  test("a look that failed, of Git Bash or of Windows, is unknown, never a no", async () => {
+    expect((await inside({ 100: 90 }, [60], "unknown")).nested).toBe("unknown");
+    expect(
+      await isInsideWindowsJob({
+        pid: 100,
+        holderPids: () => Promise.resolve(new Set([90])),
+        parents: () => null,
+        msysList: () => ps(),
+      }),
+    ).toBe("unknown");
+  });
+});
+
+describe.skipIf(process.platform !== "win32")("a job inside a job, on this Windows machine", () => {
+  /** Runs `argv` with no window of its own and answers what it printed. */
+  async function printed(argv: string[]): Promise<string> {
+    const child = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe", windowsHide: true });
+    const [out, err] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    return `${out.trim()}${err.trim()}`;
+  }
+
+  /**
+   * A Git Bash line whose shell forks and starts the kit's kind of `sh` launcher, which asks
+   * whether it runs inside the job `holder`, with and without Git Bash's process list.
+   */
+  function askThroughGitBash(holder: number): Promise<string> {
+    const folder = slashPath(tempDir("jobs-nested"));
+    const leaf = `${folder}/leaf.ts`;
+    writeFileSync(
+      leaf,
+      `import { isInsideWindowsJob } from "${slashPath(join(import.meta.dir, "windows.ts"))}";
+const ask = (more: object) =>
+  isInsideWindowsJob({ pid: process.pid, holderPids: async () => new Set([${holder}]), ...more });
+console.log(\`\${await ask({})} \${await ask({ msysList: () => null })}\`);
+`,
+    );
+    const launcher = `${folder}/launcher`;
+    writeFileSync(launcher, `#!/bin/sh\nexec '${slashPath(process.execPath)}' '${leaf}'\n`);
+    return printed([testGitBash(), "-c", `'${launcher}'; true`]);
+  }
+
+  test("a job inside this one is found through a forked shell, which Windows alone loses", async () => {
+    expect(await askThroughGitBash(process.pid)).toBe("true false");
+  }, 60_000);
+
+  test("another process's job does not make this one nested", async () => {
+    const other = Bun.spawn([process.execPath, "-e", "await Bun.sleep(30000)"], {
+      windowsHide: true,
+    });
+    try {
+      expect(await askThroughGitBash(other.pid)).toBe("false false");
+    } finally {
+      other.kill();
+    }
+  }, 60_000);
 });

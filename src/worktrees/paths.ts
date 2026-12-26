@@ -9,6 +9,7 @@
  */
 import { basename, dirname, join } from "node:path";
 import type { ListedWorktree } from "../hooks/git";
+import { samePath } from "../path-compare";
 
 /** The folder's path from a repo's root, one segment each, so a regex can be built from them. */
 export const WORKTREES_FOLDER_SEGMENTS: readonly string[] = [".claude", "worktrees"];
@@ -44,12 +45,12 @@ export const SUBAGENT_NAME_PREFIX = "agent-";
 export const SUBAGENT_BRANCH_PREFIX = worktreeBranch(SUBAGENT_NAME_PREFIX);
 
 /**
- * Is `path` a child of the default folder, spelled exactly as `worktreePath` writes it: the shape
- * a plain `claude -w` makes. One outside it comes from a project's own WorktreeCreate hook, or was
- * typed by someone.
+ * Is `path` a child of the default folder, the place `worktreePath` names: the shape a plain
+ * `claude -w` makes. One outside it comes from a project's own WorktreeCreate hook, or was typed
+ * by someone. Compared as paths, since git writes `/` on Windows too.
  */
 export function inDefaultFolder(repoRoot: string, path: string): boolean {
-  return path === worktreePath(repoRoot, basename(path));
+  return samePath(path, worktreePath(repoRoot, basename(path)));
 }
 
 /**
@@ -60,7 +61,8 @@ export function inDefaultFolder(repoRoot: string, path: string): boolean {
  */
 export function worktreeFolders(repoRoot: string, listed: readonly ListedWorktree[]): string[] {
   const folders = new Set<string>([worktreesFolder(repoRoot)]);
-  for (const one of listed.slice(1)) folders.add(dirname(one.path));
+  // `join`: git lists with `/` on Windows too, and one folder must have one spelling.
+  for (const one of listed.slice(1)) folders.add(join(dirname(one.path)));
   return [...folders];
 }
 

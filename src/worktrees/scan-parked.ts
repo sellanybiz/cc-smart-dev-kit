@@ -16,7 +16,7 @@
  *   nothing runs from it, it is no repository and has no registration of its own, it crosses no
  *   mount, and no file in it is newer than its move. Anything else stays, with the reason.
  */
-import { existsSync, lstatSync, readdirSync, rmSync, type Stats } from "node:fs";
+import { type Dirent, existsSync, lstatSync, readdirSync, rmSync, type Stats } from "node:fs";
 import { join, relative } from "node:path";
 import {
   isInside,
@@ -27,6 +27,7 @@ import {
   worktreeAdminDir,
 } from "../hooks/git";
 import type { Env } from "../hooks/run";
+import { type EntryKind, entryKind, takeOutLinks } from "./folder-links";
 import { containersUsing, mountKeptWhy, programsInside } from "./machine-facts";
 import { worktreeFolders } from "./paths";
 import {
@@ -207,32 +208,35 @@ function walkLeftover(root: string, limitMs: number): Walk {
   const folders = [root];
   let seen = 0;
   for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
-    let names: string[];
+    let entries: Dirent[];
     try {
-      names = readdirSync(folder);
+      entries = readdirSync(folder, { withFileTypes: true });
     } catch {
       walk.unreadable = true;
       continue;
     }
-    for (const name of names) {
+    for (const entry of entries) {
       seen += 1;
       if (seen > MAX_ENTRIES) {
         walk.tooMany = true;
         return walk;
       }
-      const path = join(folder, name);
+      const path = join(folder, entry.name);
       let stat: Stats;
+      let kind: EntryKind | undefined;
       try {
+        kind = entryKind(path, entry);
         stat = lstatSync(path);
       } catch {
-        walk.unreadable = true;
+        // A socket file, whose `lstat` Windows refuses (`entryKind`), holds nothing to lose.
+        if (!entry.isSymbolicLink() || kind !== "file") walk.unreadable = true;
         continue;
       }
-      if (stat.dev !== rootDevice) {
+      if (stat.dev !== rootDevice || kind === "mount") {
         walk.crossesMount = true;
         continue;
       }
-      if (stat.isDirectory()) {
+      if (kind === "folder") {
         folders.push(path);
       } else if (stat.mtimeMs > limitMs) {
         walk.newer.count += 1;
@@ -323,7 +327,8 @@ export interface StrayPass {
  * each through `say`. The rest stay, with their reason in the result: the caller decides whether
  * a pass that runs every few seconds has anything to say about them. A removal that fails
  * midway (a file this user cannot delete) leaves what is left and says why; the next pass tries
- * again. Nothing outside the folder is touched: a link inside it is removed as a link.
+ * again. Nothing outside the folder is touched: a link inside it is removed as a link, on Windows
+ * before anything else is deleted (`takeOutLinks`).
  *
  * `strays` is the list to work on. A caller that removes worktrees first does not read it here:
  * `cleanWithStrays` (`clean.ts`) owns that sequence.
@@ -341,6 +346,14 @@ export function finishStrays(
     const why = strayKeptWhy(stray, machine);
     if (why !== null) {
       pass.kept.push({ path: stray.path, why });
+      continue;
+    }
+    const stays =
+      machine.platform === "win32"
+        ? takeOutLinks(stray.path, { unlink: options.facts?.unlink })
+        : null;
+    if (stays !== null) {
+      pass.kept.push({ path: stray.path, why: stays });
       continue;
     }
     try {

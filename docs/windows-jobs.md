@@ -81,6 +81,8 @@ never hangs `job status`, a job's wait, or a stop.
   own. On Windows a detached process has no console, and Windows then opens a new window for each
   console program the job starts: an empty window that takes the keyboard focus (measured on
   Windows 11, 2026-12-26). So a job is never detached there (`spawnAndWait` in `src/jobs/launch.ts`).
+  It also starts with `windowsHide`, which hides the window it would get when `job run` itself has no
+  console; in a console, the job prints there.
 - **When `job run` itself is killed, the job's first process ends with it**: the runtime puts a child
   that is not detached in a Windows job object that ends with its parent. What a Git Bash `sh` in
   the job started can live on.
@@ -96,9 +98,17 @@ never hangs `job status`, a job's wait, or a stop.
   beside the `git` on PATH; `src/cli/git-bash.ts`) — because without Git Bash Claude Code has no
   Bash tool to send it to. A light or print-only PowerShell line, and every PowerShell line while
   the route is off, runs as written.
-- **Nesting is found on Linux only** (`/proc`). On Windows a heavy job must not start another one
-  through `cc-smart-dev-kit job run`: the inner one would queue for the slot its parent holds.
-  Same as macOS.
+- **A job inside a job runs at once.** `job run` asks Windows for its parents, one by one, and when one
+  of them holds a slot, it runs under that slot. Git Bash hides a parent when a shell starts another
+  Git Bash program, so with no holder found it reads Git Bash's own process list (`ps -a`) too. A
+  parent that cannot be told, a pid that was given out again, or a loop ends the search, and the job
+  queues as usual. When the look itself fails (a `ps` that does not answer on a busy machine), the
+  waiting job looks again every 5 seconds, so it does not wait for its own parent for good.
+- **A heavy git hook waits for the slot**, as on Linux (`jobs.md` § Git hooks). Windows starts no
+  script, so `job run --hook` starts the hook through Git Bash, which reads its `#!` line. Git for
+  Windows has no execute bit and runs every hook file, so none is skipped for that. The hook gets
+  its words as git gave them: Git Bash's start-up makes one backslash of two in a row, so each
+  backslash is handed over as a bash escape (`gitBashQuote`).
 
 ## Limits
 
@@ -109,10 +119,9 @@ never hangs `job status`, a job's wait, or a stop.
   being gone frees its lease. If PowerShell cannot run on a machine at all, a lease is therefore
   kept until its process ends (a dead pid is still freed at once).
 - A pid reused inside one clock tick (about 16 ms) can look like the holder.
-- A git hook never waits for the slot on native Windows: the route gives `git commit`, `git merge`
-  and `git push` no git hooks prefix there yet, so the repo's own hooks run as they always did
-  (`jobs.md` § Git hooks). The hooks folder's scripts are `sh` scripts, still unproved through Git
-  for Windows' `sh`.
+- A job inside a job that was started through another MSYS shell than the Git Bash the kit finds is
+  not seen as nested when that shell hides its parent: it then waits for the slot its parent holds.
+  Ctrl+C ends the wait.
 - `PowerShell` means Windows PowerShell 5.1 (`powershell.exe`), which ships with Windows 10 (1809
   or later) and Windows 11.
 

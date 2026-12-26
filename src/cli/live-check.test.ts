@@ -7,8 +7,10 @@
  */
 import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { VERSION } from "../build-info";
+import { shellQuote } from "../shell/quote";
+import { writeFakeProgram } from "../testing/fake-program";
 import { subprocessGuard } from "../testing/port-guard";
 import { cleanGitEnv, tempDir } from "../testing/temp";
 import { cacheMissRecordFile } from "./cache-miss";
@@ -33,6 +35,7 @@ const ENTRIES = join(import.meta.dir, "..", "entries");
  */
 const FAKE = `
 const fs = require("node:fs");
+const path = require("node:path");
 const args = process.argv.slice(2);
 const mode = process.env.FAKE_CLAUDE_MODE;
 if (process.env.FAKE_CLAUDE_LOG) fs.appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify(args) + "\\n");
@@ -48,7 +51,8 @@ const plugin = (name, input, at) => spawn(["bun", ...guardArgs, env.FAKE_ENTRIES
 const git = (at, ...a) => spawn(["git", ...a], at);
 const name = /name "([^"]+)"/.exec(args.at(-1))[1];
 plugin("worktree-leftovers", { hook_event_name: "SessionStart", session_id: "s", cwd, source: "startup" }, cwd);
-const folder = cwd + "/.claude/worktrees/" + name;
+// Joined, never glued: Claude Code gives a hook the folder with the system's own separator.
+const folder = path.join(cwd, ".claude", "worktrees", name);
 git(cwd, "worktree", "add", "-q", "-b", "worktree-" + name, folder);
 const at = mode === "stay" ? cwd : folder;
 plugin("job-route", { hook_event_name: "PreToolUse", session_id: "s", cwd: at, tool_name: "Bash", tool_input: { command: "git status" } }, at);
@@ -64,8 +68,11 @@ function fakeClaude(mode: "play" | "nothing" | "keep" | "stay") {
   const bin = tempDir("live-bin");
   const script = join(bin, "fake-claude.js");
   writeFileSync(script, FAKE);
-  writeFileSync(join(bin, "claude"), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
-  chmodSync(join(bin, "claude"), 0o755);
+  writeFakeProgram(
+    bin,
+    "claude",
+    `exec ${shellQuote(process.execPath)} ${shellQuote(script)} "$@"`,
+  );
   const guard = subprocessGuard();
   // The launcher a project's hooks run: here, this repo's CLI. `process.execPath`, never
   // `bun`: the CLI refuses a Bun older than 1.4.3, and PATH's bun may be another one.
@@ -81,7 +88,7 @@ function fakeClaude(mode: "play" | "nothing" | "keep" | "stay") {
     ...guard.env,
     HOME: home,
     CLAUDE_CONFIG_DIR: join(home, ".claude"),
-    PATH: `${bin}:${process.env.PATH ?? ""}`,
+    PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
     FAKE_CLAUDE_MODE: mode,
     FAKE_CLAUDE_LOG: calls,
     FAKE_ENTRIES: ENTRIES,
@@ -111,8 +118,12 @@ function fakeClaude(mode: "play" | "nothing" | "keep" | "stay") {
   return { env, run, calls, settings, paths: cliPaths(env), deps };
 }
 
+// Each folder of a line as `…/`: written with `/` first, and a Windows drive goes with it.
 const shown = (lines: Array<{ ok: boolean; text: string }>) =>
-  lines.map((line) => `${line.ok ? "✓" : "✗"} ${line.text.replace(/\/[^ ]*\//g, "…/")}`);
+  lines.map(
+    (line) =>
+      `${line.ok ? "✓" : "✗"} ${line.text.replaceAll("\\", "/").replace(/(?:[A-Za-z]:)?\/[^ ]*\//g, "…/")}`,
+  );
 
 describe("doctor --live", () => {
   test("a Claude Code that runs the hooks: every check passes, and the version is recorded", () => {

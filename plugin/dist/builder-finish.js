@@ -73,6 +73,7 @@ function cliPaths(env = process.env) {
     browserTokenFile: join2(router.home, ".config", "cc-smart-dev-kit", "playwright-extension.token"),
     routerCopy: join2(router.home, ".local", "share", "cc-smart-dev-kit", "router.js"),
     routerTaskFile: join2(router.home, ".local", "share", "cc-smart-dev-kit", "router-task.xml"),
+    omnirouteTaskFile: join2(router.home, ".local", "share", "cc-smart-dev-kit", "omniroute-task.xml"),
     portalCopy: join2(router.home, ".local", "share", "cc-smart-dev-kit", "portal.js"),
     portalUiFolder: join2(router.home, ".local", "share", "cc-smart-dev-kit", "portal-ui"),
     gitHooksFolder: join2(router.home, ".local", "share", "cc-smart-dev-kit", "git-hooks"),
@@ -192,6 +193,16 @@ function windowsLibrary(platform, bind) {
 }
 
 // src/machine/windows-process.ts
+var UTF8_OUTPUT = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8";
+function processListCommand(select, line) {
+  return [
+    "powershell",
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    `${UTF8_OUTPUT};Get-CimInstance Win32_Process ${select} | ForEach-Object { "${line}" }`
+  ];
+}
 function bindKernel32({ dlopen }) {
   return dlopen("kernel32.dll", {
     OpenProcess: { args: ["u32", "i32", "u32"], returns: "i64" },
@@ -214,7 +225,7 @@ var INVALID_HANDLE = -1n;
 
 // src/setup/file-mode.ts
 import { chmodSync, fchmodSync } from "fs";
-function failureIsFatal(platform) {
+function keepsModes(platform = hostPlatform()) {
   return platform !== "win32";
 }
 function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
@@ -224,7 +235,7 @@ function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
     else
       chmodSync(fileOrFd, mode);
   } catch (error) {
-    if (failureIsFatal(platform))
+    if (keepsModes(platform))
       throw error;
   }
 }
@@ -571,7 +582,7 @@ import { dirname as dirname3, join as join6 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.5.0",
+  version: "7.6.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -588,7 +599,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "60a7b921bf921b6b388b9fc80ab910d6472b5ac842e61f777768d1fd1e573333";
+var PARSER_FINGERPRINT = "a7e9f1e59e388409a25d53d444e1e190ceec715892b94dc802ddf3237f6dd855";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -8576,7 +8587,7 @@ function projectKey(repo) {
 }
 
 // src/tasks/work/read.ts
-import { existsSync as existsSync6 } from "fs";
+import { existsSync as existsSync7 } from "fs";
 
 // src/tasks/work/db.ts
 import { Database } from "bun:sqlite";
@@ -8974,10 +8985,51 @@ function openWorkDb(file, options) {
 // src/hooks/sessions.ts
 var CLAUDE_PROGRAMS = new Set(["claude", "node", "bun"]);
 
+// src/worktrees/folder-links.ts
+import {
+  existsSync as existsSync6,
+  lstatSync as lstatSync2,
+  readdirSync as readdirSync3,
+  realpathSync as realpathSync3,
+  rmdirSync,
+  unlinkSync as unlinkSync3
+} from "fs";
+import { basename as basename2, dirname as dirname5, join as join8, win32 as win322 } from "path";
+var kernel32 = windowsLibrary(process.platform, ({ dlopen }) => dlopen("kernel32.dll", {
+  FindClose: { args: ["i64"], returns: "i32" },
+  FindFirstFileW: { args: ["ptr", "ptr"], returns: "i64" }
+}).symbols);
+var FIND_DATA = { attributes: 0, bytes: 592, tag: 36 };
+var FILE_ATTRIBUTE_DIRECTORY = 16;
+var FILE_ATTRIBUTE_REPARSE_POINT = 1024;
+var IO_REPARSE_TAG_AF_UNIX = 2147483683;
+function isSocketFile(path) {
+  const kernel = kernel32();
+  if (kernel === null)
+    return false;
+  const found = Buffer.alloc(FIND_DATA.bytes);
+  const name = Buffer.from(`${win322.toNamespacedPath(path)}\x00`, "utf16le");
+  const handle = kernel.FindFirstFileW(name, found);
+  if (BigInt(handle) === -1n)
+    return false;
+  kernel.FindClose(handle);
+  const attributes = found.readUInt32LE(FIND_DATA.attributes);
+  return (attributes & FILE_ATTRIBUTE_DIRECTORY) === 0 && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0 && found.readUInt32LE(FIND_DATA.tag) === IO_REPARSE_TAG_AF_UNIX;
+}
+var DISK = {
+  lstat: lstatSync2,
+  realpath: realpathSync3.native,
+  isSocket: isSocketFile
+};
+
 // src/worktrees/machine-facts.ts
 var OUR_TOOLS = new Set(["git", "docker", "ps", "powershell", "pgrep"]);
 var SHELL_NAMES = new Set(["sh", "bash", "zsh", "dash", "fish", "ksh", "pwsh", "powershell"]);
-var LIST_PROGRAMS = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " + "Get-CimInstance Win32_Process | Where-Object ExecutablePath | " + 'ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.ExecutablePath)" }';
+var LIST_PROGRAMS = listScript("ExecutablePath");
+var LIST_COMMAND_LINES = listScript("CommandLine");
+function listScript(property) {
+  return processListCommand(`| Where-Object ${property}`, `$($_.ProcessId)\`t$($_.ParentProcessId)\`t$($_.${property})`);
+}
 
 // src/tasks/work/identity.ts
 var cached2 = new Map;
@@ -8987,7 +9039,7 @@ function readWorkStore(paths, body) {
   let db;
   try {
     const file = workDbFile(paths);
-    if (!existsSync6(file))
+    if (!existsSync7(file))
       return { state: "none" };
     db = openWorkDb(file, { mode: "hook" });
     return { state: "ready", value: body(db) };

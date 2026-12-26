@@ -92,6 +92,7 @@ function cliPaths(env = process.env) {
     browserTokenFile: join2(router.home, ".config", "cc-smart-dev-kit", "playwright-extension.token"),
     routerCopy: join2(router.home, ".local", "share", "cc-smart-dev-kit", "router.js"),
     routerTaskFile: join2(router.home, ".local", "share", "cc-smart-dev-kit", "router-task.xml"),
+    omnirouteTaskFile: join2(router.home, ".local", "share", "cc-smart-dev-kit", "omniroute-task.xml"),
     portalCopy: join2(router.home, ".local", "share", "cc-smart-dev-kit", "portal.js"),
     portalUiFolder: join2(router.home, ".local", "share", "cc-smart-dev-kit", "portal-ui"),
     gitHooksFolder: join2(router.home, ".local", "share", "cc-smart-dev-kit", "git-hooks"),
@@ -127,6 +128,9 @@ function isInside(path, folder, ignoreCase = IGNORE_CASE) {
 function pathForm(path, ignoreCase = IGNORE_CASE) {
   const forward = resolve(path.replace(/\\/g, "/")).replace(/\\/g, "/").replace(/\/+$/, "");
   return ignoreCase ? forward.toLowerCase() : forward;
+}
+function withSlashes(path, platform = process.platform) {
+  return platform === "win32" ? path.replaceAll("\\", "/") : path;
 }
 var IGNORE_CASE;
 var init_path_compare = __esm(() => {
@@ -203,6 +207,15 @@ function windowsLibrary(platform, bind) {
 }
 
 // src/machine/windows-process.ts
+function processListCommand(select, line) {
+  return [
+    "powershell",
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    `${UTF8_OUTPUT};Get-CimInstance Win32_Process ${select} | ForEach-Object { "${line}" }`
+  ];
+}
 function bindKernel32({ dlopen }) {
   return dlopen("kernel32.dll", {
     OpenProcess: { args: ["u32", "i32", "u32"], returns: "i64" },
@@ -305,7 +318,7 @@ function parentReader(load = realKernel32) {
     return startedAfter(parent, pid, (one) => startTicks(one, load)) ? null : parent;
   };
 }
-var realKernel32, NO_HANDLE = 0n, INVALID_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION = 4096, STILL_ACTIVE = 259, TH32CS_SNAPPROCESS = 2, ENTRY_BYTES = 568, ENTRY_PID = 8, ENTRY_PARENT_PID = 32, ENTRY_NAME = 44, ENTRY_NAME_BYTES = 520;
+var UTF8_OUTPUT = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8", realKernel32, NO_HANDLE = 0n, INVALID_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION = 4096, STILL_ACTIVE = 259, TH32CS_SNAPPROCESS = 2, ENTRY_BYTES = 568, ENTRY_PID = 8, ENTRY_PARENT_PID = 32, ENTRY_NAME = 44, ENTRY_NAME_BYTES = 520;
 var init_windows_process = __esm(() => {
   realKernel32 = windowsLibrary(process.platform, bindKernel32);
   INVALID_HANDLE = -1n;
@@ -313,7 +326,7 @@ var init_windows_process = __esm(() => {
 
 // src/setup/file-mode.ts
 import { chmodSync, fchmodSync } from "fs";
-function failureIsFatal(platform) {
+function keepsModes(platform = hostPlatform()) {
   return platform !== "win32";
 }
 function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
@@ -323,7 +336,7 @@ function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
     else
       chmodSync(fileOrFd, mode);
   } catch (error) {
-    if (failureIsFatal(platform))
+    if (keepsModes(platform))
       throw error;
   }
 }
@@ -717,7 +730,7 @@ var init_state = __esm(() => {
 });
 // src/build-info/index.ts
 var info = {
-  version: "7.5.0",
+  version: "7.6.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -9001,9 +9014,11 @@ var init_launcher = __esm(() => {
 // src/setup/statusline.ts
 import { join as join8 } from "path";
 function statuslineSetting(paths) {
-  return { command: `${shellWord(join8(paths.binDir, LAUNCHER_NAME))} statusline`, type: "command" };
+  const launcher = withSlashes(join8(paths.binDir, LAUNCHER_NAME));
+  return { command: `${shellWord(launcher)} statusline`, type: "command" };
 }
 var init_statusline = __esm(() => {
+  init_path_compare();
   init_launcher();
 });
 
@@ -9128,7 +9143,11 @@ function statusLineIsOurs(paths) {
     if (typeof parsed !== "object" || parsed === null)
       return false;
     const statusLine = parsed.statusLine;
-    return Bun.deepEquals(statusLine, statuslineSetting(paths), true);
+    if (typeof statusLine !== "object" || statusLine === null)
+      return false;
+    const command = statusLine.command;
+    const found = typeof command === "string" ? { ...statusLine, command: withSlashes(command) } : statusLine;
+    return Bun.deepEquals(found, statuslineSetting(paths), true);
   } catch {
     return false;
   }
@@ -9186,6 +9205,7 @@ function resolveWorkflow(paths, projectConfig) {
 var WorkflowConfigError;
 var init_resolve2 = __esm(() => {
   init_git();
+  init_path_compare();
   init_resolve();
   init_statusline();
   init_user_json();
@@ -9359,8 +9379,46 @@ function sessionPid(env, ppid) {
   return Number.isInteger(pid) && pid > 1 ? pid : null;
 }
 
+// src/worktrees/folder-links.ts
+import {
+  existsSync as existsSync8,
+  lstatSync as lstatSync2,
+  readdirSync as readdirSync6,
+  realpathSync as realpathSync3,
+  rmdirSync,
+  unlinkSync as unlinkSync3
+} from "fs";
+import { basename as basename2, dirname as dirname5, join as join10, win32 as win322 } from "path";
+function isSocketFile(path) {
+  const kernel = kernel32();
+  if (kernel === null)
+    return false;
+  const found = Buffer.alloc(FIND_DATA.bytes);
+  const name = Buffer.from(`${win322.toNamespacedPath(path)}\x00`, "utf16le");
+  const handle = kernel.FindFirstFileW(name, found);
+  if (BigInt(handle) === -1n)
+    return false;
+  kernel.FindClose(handle);
+  const attributes = found.readUInt32LE(FIND_DATA.attributes);
+  return (attributes & FILE_ATTRIBUTE_DIRECTORY) === 0 && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0 && found.readUInt32LE(FIND_DATA.tag) === IO_REPARSE_TAG_AF_UNIX;
+}
+var kernel32, FIND_DATA, FILE_ATTRIBUTE_DIRECTORY = 16, FILE_ATTRIBUTE_REPARSE_POINT = 1024, IO_REPARSE_TAG_AF_UNIX = 2147483683, DISK;
+var init_folder_links = __esm(() => {
+  init_path_compare();
+  kernel32 = windowsLibrary(process.platform, ({ dlopen }) => dlopen("kernel32.dll", {
+    FindClose: { args: ["i64"], returns: "i32" },
+    FindFirstFileW: { args: ["ptr", "ptr"], returns: "i64" }
+  }).symbols);
+  FIND_DATA = { attributes: 0, bytes: 592, tag: 36 };
+  DISK = {
+    lstat: lstatSync2,
+    realpath: realpathSync3.native,
+    isSocket: isSocketFile
+  };
+});
+
 // src/worktrees/machine-facts.ts
-import { readFileSync as readFileSync9, readlinkSync as readlinkSync2 } from "fs";
+import { readdirSync as readdirSync7, readFileSync as readFileSync9, readlinkSync as readlinkSync2, statSync as statSync7 } from "fs";
 import { platform } from "os";
 function spawnPrograms(argv) {
   return Bun.spawnSync([...argv], {
@@ -9412,6 +9470,22 @@ function parseCommandLines(lines) {
   }
   return programs;
 }
+function listScript(property) {
+  return processListCommand(`| Where-Object ${property}`, `$($_.ProcessId)\`t$($_.ParentProcessId)\`t$($_.${property})`);
+}
+function listedByPowerShell(command) {
+  try {
+    const run = Bun.spawnSync(command, {
+      stderr: "pipe",
+      stdout: "pipe",
+      timeout: PROGRAMS_TIMEOUT_MS,
+      windowsHide: true
+    });
+    return run.exitCode === 0 ? parsePrograms(run.stdout.toString()) : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
 function cwdOf(pid) {
   try {
     return readlinkSync2(`/proc/${String(pid)}/cwd`);
@@ -9420,19 +9494,8 @@ function cwdOf(pid) {
   }
 }
 function runningPrograms(on = platform(), spawn = spawnPrograms) {
-  if (on === "win32") {
-    try {
-      const run = Bun.spawnSync(["powershell", "-NoProfile", "-NonInteractive", "-Command", LIST_PROGRAMS], {
-        stderr: "pipe",
-        stdout: "pipe",
-        timeout: PROGRAMS_TIMEOUT_MS,
-        windowsHide: true
-      });
-      return run.exitCode === 0 ? parsePrograms(run.stdout.toString()) : "unknown";
-    } catch {
-      return "unknown";
-    }
-  }
+  if (on === "win32")
+    return listedByPowerShell(LIST_PROGRAMS);
   let lines;
   try {
     const run = spawn(PS_PROGRAMS_ARGV);
@@ -9457,14 +9520,18 @@ function runningPrograms(on = platform(), spawn = spawnPrograms) {
   }
   return programs;
 }
-var PROGRAMS_TIMEOUT_MS = 15000, PS_PROGRAMS_ARGV, OUR_TOOLS, SHELL_NAMES, LIST_PROGRAMS;
+var PROGRAMS_TIMEOUT_MS = 15000, PS_PROGRAMS_ARGV, OUR_TOOLS, SHELL_NAMES, LIST_PROGRAMS, LIST_COMMAND_LINES;
 var init_machine_facts = __esm(() => {
   init_git();
   init_proc();
+  init_windows_process();
+  init_path_compare();
+  init_folder_links();
   PS_PROGRAMS_ARGV = ["ps", "-ww", "-axo", "pid=,ppid=,args="];
   OUR_TOOLS = new Set(["git", "docker", "ps", "powershell", "pgrep"]);
   SHELL_NAMES = new Set(["sh", "bash", "zsh", "dash", "fish", "ksh", "pwsh", "powershell"]);
-  LIST_PROGRAMS = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " + "Get-CimInstance Win32_Process | Where-Object ExecutablePath | " + 'ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.ExecutablePath)" }';
+  LIST_PROGRAMS = listScript("ExecutablePath");
+  LIST_COMMAND_LINES = listScript("CommandLine");
 });
 
 // src/jobs/ancestry.ts
@@ -9908,10 +9975,10 @@ var init_lead_plans = __esm(() => {
 
 // src/tasks/work/db.ts
 import { Database } from "bun:sqlite";
-import { chmodSync as chmodSync2, existsSync as existsSync8, mkdirSync as mkdirSync5, renameSync as renameSync2, rmSync as rmSync3, writeFileSync as writeFileSync3 } from "fs";
-import { dirname as dirname5, join as join10 } from "path";
+import { chmodSync as chmodSync2, existsSync as existsSync9, mkdirSync as mkdirSync5, renameSync as renameSync2, rmSync as rmSync3, writeFileSync as writeFileSync3 } from "fs";
+import { dirname as dirname6, join as join11 } from "path";
 function workDbFile(paths) {
-  return join10(paths.stateDir, "tasks", "work.db");
+  return join11(paths.stateDir, "tasks", "work.db");
 }
 function restoreHolds(sqlite, projects, originalHolds, moved) {
   for (const tasks of projects.values()) {
@@ -9964,7 +10031,7 @@ function repairTaskLayers(sqlite, file) {
   let backed = false;
   const move = (row, parent, above) => {
     if (!backed) {
-      if (!existsSync8(`${file}.v4.bak`)) {
+      if (!existsSync9(`${file}.v4.bak`)) {
         try {
           writeFileSync3(`${file}.v4.bak.tmp`, sqlite.serialize(), { mode: 384 });
           renameSync2(`${file}.v4.bak.tmp`, `${file}.v4.bak`);
@@ -9975,7 +10042,7 @@ function repairTaskLayers(sqlite, file) {
           } catch (cleanupError) {
             cleanup = ` Temporary backup cleanup also failed: ${String(cleanupError)}.`;
           }
-          throw new BackupFailure(`task lift needs a backup: ${error instanceof Error ? error.message : String(error)}. Fix: free disk space and check folder rights for ${dirname5(file)}. The next task call tries again.${cleanup}`);
+          throw new BackupFailure(`task lift needs a backup: ${error instanceof Error ? error.message : String(error)}. Fix: free disk space and check folder rights for ${dirname6(file)}. The next task call tries again.${cleanup}`);
         }
       }
       backed = true;
@@ -10026,18 +10093,18 @@ function repairTaskLayers(sqlite, file) {
 }
 function openWorkDb(file, options) {
   const hook = options.mode === "hook";
-  const fresh = !existsSync8(file);
+  const fresh = !existsSync9(file);
   if (hook && fresh)
     throw new Error("task store does not exist");
   if (!hook)
-    mkdirSync5(dirname5(file), { recursive: true, mode: 448 });
+    mkdirSync5(dirname6(file), { recursive: true, mode: 448 });
   const sqlite = new Database(file, { create: !hook, readwrite: true });
   let writeRefusal;
   try {
     sqlite.run(`PRAGMA busy_timeout = ${hook ? HOOK_TIMEOUT_MS : WRITE_TIMEOUT_MS}`);
     sqlite.run("PRAGMA foreign_keys = ON");
     if (!hook) {
-      chmodSync2(dirname5(file), 448);
+      chmodSync2(dirname6(file), 448);
       chmodSync2(file, 384);
       if (fresh)
         sqlite.run("PRAGMA journal_mode = WAL");
@@ -10140,12 +10207,12 @@ var exports_read = {};
 __export(exports_read, {
   readWorkStore: () => readWorkStore
 });
-import { existsSync as existsSync9 } from "fs";
+import { existsSync as existsSync10 } from "fs";
 function readWorkStore(paths, body) {
   let db;
   try {
     const file = workDbFile(paths);
-    if (!existsSync9(file))
+    if (!existsSync10(file))
       return { state: "none" };
     db = openWorkDb(file, { mode: "hook" });
     return { state: "ready", value: body(db) };
@@ -10248,15 +10315,15 @@ var init_detached = __esm(() => {
 });
 
 // src/setup/bun-config.ts
-import { basename as basename2, join as join11 } from "path";
+import { basename as basename3, join as join12 } from "path";
 function bunConfigPath(pluginDir) {
-  return join11(pluginDir, BUN_CONFIG_NAME);
+  return join12(pluginDir, BUN_CONFIG_NAME);
 }
 function bunConfigArg(pluginDir) {
   return `--config=${bunConfigPath(pluginDir)}`;
 }
 function pluginFolderBeside(importDir) {
-  return basename2(importDir) === "dist" ? join11(importDir, "..") : join11(importDir, "..", "..", "plugin");
+  return basename3(importDir) === "dist" ? join12(importDir, "..") : join12(importDir, "..", "..", "plugin");
 }
 var BUN_CONFIG_NAME = "bunfig.toml";
 var init_bun_config = () => {};
@@ -10264,17 +10331,17 @@ var init_bun_config = () => {};
 // src/worktrees/auto-state.ts
 import { createHash as createHash3 } from "crypto";
 import { mkdirSync as mkdirSync6, readFileSync as readFileSync10 } from "fs";
-import { dirname as dirname6, join as join12 } from "path";
+import { dirname as dirname7, join as join13 } from "path";
 function autoCleanLog(stateDir) {
-  return join12(stateDir, "worktrees-auto-clean.log");
+  return join13(stateDir, "worktrees-auto-clean.log");
 }
 function autoCleanFiles(stateDir, repo) {
   const key = createHash3("sha256").update(pathForm(repo)).digest("hex").slice(0, 16);
-  const dir = join12(stateDir, "worktrees-auto-clean");
+  const dir = join13(stateDir, "worktrees-auto-clean");
   return {
     log: autoCleanLog(stateDir),
-    result: join12(dir, `${key}.json`),
-    told: join12(dir, `${key}.told.json`)
+    result: join13(dir, `${key}.json`),
+    told: join13(dir, `${key}.told.json`)
   };
 }
 function readJson(file, schema) {
@@ -10319,12 +10386,12 @@ var init_auto_state = __esm(() => {
 });
 
 // src/worktrees/auto-start.ts
-import { basename as basename3, join as join13 } from "path";
+import { basename as basename4, join as join14 } from "path";
 function autoCleanOn(context) {
   return context.project.config?.worktrees?.autoClean !== false;
 }
 function autoCleanEntry(importDir) {
-  return basename3(importDir) === "dist" ? join13(importDir, `${AUTO_CLEAN_BUNDLE}.js`) : join13(importDir, "..", "entries", `${AUTO_CLEAN_BUNDLE}.ts`);
+  return basename4(importDir) === "dist" ? join14(importDir, `${AUTO_CLEAN_BUNDLE}.js`) : join14(importDir, "..", "entries", `${AUTO_CLEAN_BUNDLE}.ts`);
 }
 function autoCleanArgv(bun, entry, pluginDir, repo, trigger, keep) {
   return [bun, "--no-env-file", bunConfigArg(pluginDir), entry, repo, trigger, keep];
@@ -10469,7 +10536,7 @@ import {
   unlinkSync as unlinkSync2
 } from "fs";
 import { dirname as dirname4, join as join7 } from "path";
-var PARSER_FINGERPRINT = "60a7b921bf921b6b388b9fc80ab910d6472b5ac842e61f777768d1fd1e573333";
+var PARSER_FINGERPRINT = "a7e9f1e59e388409a25d53d444e1e190ceec715892b94dc802ddf3237f6dd855";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -10754,9 +10821,9 @@ async function runHookEntry(spec) {
 init_names();
 init_command();
 import { createHash as createHash4 } from "crypto";
-import { existsSync as existsSync10, mkdirSync as mkdirSync7, writeFileSync as writeFileSync4 } from "fs";
+import { existsSync as existsSync11, mkdirSync as mkdirSync7, writeFileSync as writeFileSync4 } from "fs";
 import { tmpdir } from "os";
-import { join as join14 } from "path";
+import { join as join15 } from "path";
 
 // src/shell/git-calls.ts
 function configKey(raw) {
@@ -11835,7 +11902,7 @@ function viewPullRequest(ref, repo, folder, env, timeoutMs) {
 }
 function seenFile(repo, number, env) {
   const key = createHash4("sha256").update(repo).digest("hex").slice(0, 16);
-  return join14(env.TMPDIR || tmpdir(), "cc-smart-dev-kit-merges", `${key}-${number}`);
+  return join15(env.TMPDIR || tmpdir(), "cc-smart-dev-kit-merges", `${key}-${number}`);
 }
 async function afterMerge(context) {
   const { project, input, event, env, cwd } = context;
@@ -11879,12 +11946,12 @@ async function afterMerge(context) {
     now: Date.now(),
     pr,
     sameRepo: pr !== null && origin.ok && sameRepository(pr.url, origin.out),
-    seen: record !== null && existsSync10(record),
+    seen: record !== null && existsSync11(record),
     target,
     worktree
   });
   if (outcome.intoBase !== null && record !== null) {
-    mkdirSync7(join14(record, ".."), { recursive: true });
+    mkdirSync7(join15(record, ".."), { recursive: true });
     writeFileSync4(record, "");
     await Promise.resolve().then(() => init_auto_start());
     startAutoClean(context, repo, "merge");

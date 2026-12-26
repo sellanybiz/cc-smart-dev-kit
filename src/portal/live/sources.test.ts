@@ -155,7 +155,8 @@ describe("the live stream's sources", () => {
     });
     await world1.sources.pollOnce();
     expect(world1.of("jobs")).toHaveLength(before + 1);
-    writeFileSync(join(leases, "job-1"), JSON.stringify({ gb: 5, v: 1 }));
+    // Another size: two writes in one tick of the system's clock have the same time.
+    writeFileSync(join(leases, "job-1"), JSON.stringify({ gb: 50, v: 1 }));
     await world1.sources.pollOnce();
     expect(world1.of("jobs")).toHaveLength(before + 2);
     // And when the lease goes, the queue is published again.

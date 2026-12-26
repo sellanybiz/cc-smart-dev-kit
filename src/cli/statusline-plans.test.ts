@@ -4,9 +4,9 @@
  * the own rows when it does (lead + children), and nothing for a session that leads no plan. The
  * row reads the store alone: no git, no gh, and no session record for a child that runs.
  */
-import { expect, test } from "bun:test";
-import { chmodSync, existsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { afterEach, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { openWorkDb, workDbFile, writeWork } from "../tasks/work/db";
 import {
   createTask,
@@ -17,6 +17,7 @@ import {
   updateTask,
 } from "../tasks/work/store";
 import type { ClaimProcess, Result, Who } from "../tasks/work/types";
+import { writeFakeProgram } from "../testing/fake-program";
 import { tempDir } from "../testing/temp";
 import { taskSegment } from "./statusline";
 
@@ -29,10 +30,17 @@ function ok<T>(result: Result<T>): T {
   return result.value;
 }
 
+/** The stores a test opened: Windows cannot remove a temp folder whose database is open. */
+const opened: ReturnType<typeof openWorkDb>[] = [];
+afterEach(() => {
+  for (const db of opened.splice(0)) db.close();
+});
+
 /** A store in a temp folder; `process` answers for the children's processes. */
 function world() {
   const paths = { stateDir: tempDir() };
   const db = openWorkDb(workDbFile(paths), { mode: "write" });
+  opened.push(db);
   let at = 1;
   const tick = () => {
     at += 1;
@@ -238,14 +246,12 @@ test("the row runs no git, gh or hc: every process spawn is recorded and refused
   const bin = tempDir();
   const log = join(bin, "calls.log");
   for (const name of ["git", "gh", "hc"]) {
-    const file = join(bin, name);
-    writeFileSync(file, `#!/bin/sh\necho ${name} >> "${log}"\nsleep 30\n`);
-    chmodSync(file, 0o755);
+    writeFakeProgram(bin, name, `echo ${name} >> "${log}"\nsleep 30`);
   }
   const spawned: unknown[] = [];
   const { spawn, spawnSync } = Bun;
   const before = process.env.PATH;
-  process.env.PATH = `${bin}:${before ?? ""}`;
+  process.env.PATH = `${bin}${delimiter}${before ?? ""}`;
   const refuse = (command: unknown): never => {
     spawned.push(command);
     throw new Error("the status line must spawn nothing");

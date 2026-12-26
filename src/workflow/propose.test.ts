@@ -15,8 +15,9 @@ import { PLUGIN_UPDATE_COMMAND, VERSION } from "../build-info";
 import { COMMAND } from "../build-info/names";
 import { type CliPaths, cliPaths } from "../cli/paths";
 import { requiresFor } from "../project/init";
+import { writeFakeProgram } from "../testing/fake-program";
 import { makeClone, writeClaudeFile, writePersonalWorkflow } from "../testing/hooks";
-import { cleanGitEnv, git, tempDir } from "../testing/temp";
+import { cleanGitEnv, git, pathWithGit, tempDir } from "../testing/temp";
 import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import { runWorkflow, type WorkflowContext } from "./commands";
 import {
@@ -89,13 +90,17 @@ function racingGit(real: string, bin: string, race: Race): string {
     ${takeName}
   fi`,
   };
-  return `#!/bin/sh
-for last in "$@"; do :; done
+  return `for last in "$@"; do :; done
 if [ "$1" = "push" ]; then
   ${acts[race]}
 fi
-exec "${real}" "$@"
-`;
+exec "${real}" "$@"`;
+}
+
+/** From now on `bin`'s git is this script: where it was a link to the real git, the link goes. */
+function replaceGit(bin: string, body: string): void {
+  rmSync(join(bin, "git"), { force: true });
+  writeFakeProgram(bin, "git", body);
 }
 
 /** A hook of the project's own that always fails, as one that needs uninstalled packages does. */
@@ -137,18 +142,17 @@ function world(
 
   const bin = join(tempDir("propose-bin"), "bin");
   mkdirSync(bin);
-  // The fake scripts below use these three, and `bin` is the whole PATH: they are linked in.
-  for (const tool of ["mkdir", "sleep", "touch"]) {
-    const found = Bun.which(tool);
-    if (found !== null) symlinkSync(found, join(bin, tool));
+  // The fake scripts below use these three. On Windows the fake program brings them itself;
+  // elsewhere `bin` is the whole PATH, so they are linked in.
+  if (process.platform !== "win32") {
+    for (const tool of ["mkdir", "sleep", "touch"]) {
+      const found = Bun.which(tool);
+      if (found !== null) symlinkSync(found, join(bin, tool));
+    }
   }
   const realGit = Bun.which("git") ?? "/usr/bin/git";
-  if (options.race === undefined) {
-    symlinkSync(realGit, join(bin, "git"));
-  } else {
-    writeFileSync(join(bin, "git"), racingGit(realGit, bin, options.race));
-    chmodSync(join(bin, "git"), 0o755);
-  }
+  const path = pathWithGit(bin);
+  if (options.race !== undefined) replaceGit(bin, racingGit(realGit, bin, options.race));
   const ghLog = join(bin, "gh.log");
   writeFileSync(ghLog, "");
   // `ghMissing` asks whether gh is on PATH at all: the "missing" world has no gh in its bin.
@@ -162,15 +166,13 @@ function world(
     ${prAnswer(options.gh)} ;;
 esac
 exit 0`;
-    writeFileSync(
-      join(bin, "gh"),
-      `#!/bin/sh
-echo "---CALL---" >> ${JSON.stringify(ghLog)}
+    writeFakeProgram(
+      bin,
+      "gh",
+      `echo "---CALL---" >> ${JSON.stringify(ghLog)}
 echo "$@" >> ${JSON.stringify(ghLog)}
-${answers}
-`,
+${answers}`,
     );
-    chmodSync(join(bin, "gh"), 0o755);
   }
 
   const home = tempDir("propose-home");
@@ -178,7 +180,7 @@ ${answers}
     ...cleanGitEnv(),
     CLAUDE_CONFIG_DIR: join(home, ".claude"),
     HOME: home,
-    PATH: bin,
+    PATH: path,
   };
   const paths = cliPaths(env);
   return {
@@ -509,18 +511,14 @@ ${MADE_WITHOUT_HOOKS}`,
     // This run's name check misses the other branch, as it would just before the other push.
     const realGit = Bun.which("git") ?? "/usr/bin/git";
     const mark = join(w.bin, "listed");
-    rmSync(join(w.bin, "git"));
-    writeFileSync(
-      join(w.bin, "git"),
-      `#!/bin/sh
-if [ "$1" = "ls-remote" ] && [ "$2" = "--heads" ] && [ ! -e "${mark}" ]; then
+    replaceGit(
+      w.bin,
+      `if [ "$1" = "ls-remote" ] && [ "$2" = "--heads" ] && [ ! -e "${mark}" ]; then
   touch "${mark}"
   exit 0
 fi
-exec "${realGit}" "$@"
-`,
+exec "${realGit}" "$@"`,
     );
-    chmodSync(join(w.bin, "git"), 0o755);
 
     const run = await w.run(["propose", "allowCommit", "true"], sameSecond);
     expect(run.errors).toEqual([]);
@@ -558,9 +556,7 @@ exec "${realGit}" "$@"
     const w = world();
     const realGit = Bun.which("git") ?? "/usr/bin/git";
     const log = join(w.bin, "git.log");
-    rmSync(join(w.bin, "git"));
-    writeFileSync(join(w.bin, "git"), `#!/bin/sh\necho "$1" >> "${log}"\nexec "${realGit}" "$@"\n`);
-    chmodSync(join(w.bin, "git"), 0o755);
+    replaceGit(w.bin, `echo "$1" >> "${log}"\nexec "${realGit}" "$@"`);
     expect((await w.run(["propose", "allowCommit", "true"])).status).toBe(0);
     expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([
       // Finding the checkout, and the fetch.
@@ -610,13 +606,11 @@ exec "${realGit}" "$@"
       moved: join(w.bin, "moved"),
       once: join(w.bin, "once"),
     };
-    rmSync(join(w.bin, "git"));
     // At the second `rev-parse` after the fetch, origin/main moves: after a run has picked its
     // one commit, and before it reads anything of it.
-    writeFileSync(
-      join(w.bin, "git"),
-      `#!/bin/sh
-[ "$1" = "fetch" ] && touch "${marks.fetched}"
+    replaceGit(
+      w.bin,
+      `[ "$1" = "fetch" ] && touch "${marks.fetched}"
 if [ "$1" = "rev-parse" ] && [ -e "${marks.fetched}" ] && [ ! -e "${marks.moved}" ]; then
   if [ -e "${marks.once}" ]; then
     touch "${marks.moved}"
@@ -625,10 +619,8 @@ if [ "$1" = "rev-parse" ] && [ -e "${marks.fetched}" ] && [ ! -e "${marks.moved}
     touch "${marks.once}"
   fi
 fi
-exec "${realGit}" "$@"
-`,
+exec "${realGit}" "$@"`,
     );
-    chmodSync(join(w.bin, "git"), 0o755);
 
     const run = await w.run(["propose", "allowCommit", "true"]);
     const branch = "worktree-workflow-allowCommit-20261023";
@@ -888,7 +880,7 @@ describe("workflow propose: names, folders and a gh that does not answer", () =>
     const w = world();
     const before = readFileSync(join(w.repo, ".claude/cc-smart-dev-kit.json"), "utf8");
     const elsewhere = join(tempDir("propose-elsewhere"), "project");
-    symlinkSync(w.repo, elsewhere);
+    symlinkSync(w.repo, elsewhere, "junction");
     const run = await w.run(
       ["propose", "allowCommit", "true", "--folder", "project"],
       {},
@@ -927,18 +919,23 @@ describe("workflow propose: names, folders and a gh that does not answer", () =>
     expect(git(w.origin, "branch", "--list", branch)).toContain(branch);
   });
 
-  test("gh pr create killed by a signal: the branch is left alone, as after a timeout", async () => {
-    const w = world({ gh: "create-killed" });
-    const branch = "worktree-workflow-allowCommit-20261023";
-    const run = await w.run(["propose", "allowCommit", "true"]);
-    expect(run.status).toBe(1);
-    expect(run.errors[0]).toStartWith(
-      `gh pr create was stopped by SIGKILL, so the pull request may be open: look at ${w.repo}'s pull requests`,
-    );
-    expect(run.errors[0]).toEndWith(`The branch ${branch} is pushed.`);
-    // gh may have made the pull request before it died: the pushed branch is its head.
-    expect(git(w.origin, "branch", "--list", branch)).toContain(branch);
-  });
+  // Windows has no signals: a process ended from outside answers with an exit code, as a failure
+  // does, so there is no such answer to tell apart there.
+  test.skipIf(process.platform === "win32")(
+    "gh pr create killed by a signal: the branch is left alone, as after a timeout",
+    async () => {
+      const w = world({ gh: "create-killed" });
+      const branch = "worktree-workflow-allowCommit-20261023";
+      const run = await w.run(["propose", "allowCommit", "true"]);
+      expect(run.status).toBe(1);
+      expect(run.errors[0]).toStartWith(
+        `gh pr create was stopped by SIGKILL, so the pull request may be open: look at ${w.repo}'s pull requests`,
+      );
+      expect(run.errors[0]).toEndWith(`The branch ${branch} is pushed.`);
+      // gh may have made the pull request before it died: the pushed branch is its head.
+      expect(git(w.origin, "branch", "--list", branch)).toContain(branch);
+    },
+  );
 });
 
 describe("proposeTimeoutLine", () => {

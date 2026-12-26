@@ -84,7 +84,11 @@ function installedAt(paths: InstructionsPaths, version: string): void {
 
 const read = (file: string) => readFileSync(file, "utf8");
 const lines = (result: { mark: string; file: string; what: string }[], root: string) =>
-  result.map((line) => `${line.mark} ${line.file.slice(root.length + 1)}: ${line.what}`);
+  // With `/`, as the expected lines are written: the system's own separator differs.
+  result.map(
+    (line) =>
+      `${line.mark} ${line.file.slice(root.length + 1).replaceAll("\\", "/")}: ${line.what}`,
+  );
 
 describe("listInstructionFiles", () => {
   test("every .md file below the folder, relative, sorted; other files are skipped", () => {
@@ -117,7 +121,10 @@ describe("installInstructions", () => {
     expect(read(join(paths.target, "core.md"))).toBe("# Core\n");
     expect(read(join(paths.target, "optin", "worktrees.md"))).toBe("# Worktrees\n");
     expect(existsSync(join(paths.target, "notes.txt"))).toBe(false);
-    expect(statSync(join(paths.target, "core.md")).mode & 0o777).toBe(0o644);
+    // Windows makes a mode up, so there is none to check there (src/setup/file-mode.ts).
+    if (process.platform !== "win32") {
+      expect(statSync(join(paths.target, "core.md")).mode & 0o777).toBe(0o644);
+    }
     expect(read(paths.claudeMd)).toBe(`${BLOCK}\n`);
   });
 

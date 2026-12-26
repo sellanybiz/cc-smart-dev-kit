@@ -34,8 +34,8 @@ asked for (`src/sessions/`, `src/worktrees/`):
 - **`cc-smart-dev-kit worktrees`** judges every worktree of the repo against
   `origin/<base>`: the verdict is a pure function of the facts (`verdict.ts`), so every reason
   to keep a worktree is one testable rule, and the facts themselves (git's list, the running
-  sessions, Docker's mounts, the programs using it) come from `machine-facts.ts` and
-  `scan.ts` — reading each process's parent too, so the command that asked about a worktree,
+  sessions, Docker's mounts, folder links that lead out, the programs using it) come from
+  `machine-facts.ts` and `scan.ts` — reading each process's parent too, so the command that asked about a worktree,
   and the shells that started it, are not taken for programs using it. Whether the work is on
   the base is asked four ways: every commit by ancestry, every commit under another sha
   (`git cherry`), a merge of the branch into the base that changes nothing
@@ -197,7 +197,8 @@ sign-in task). The code is `src/signin/`; the driver it shares with the router's
   session would hand that session's `CLAUDE_PID` to every terminal. It drops the names
   `sessions --open` drops (`withoutSessionVariables`); a person's own `CLAUDE_CODE_*` stay.
 - **What stays closed is named**: a folder that is gone, a conversation that is not saved, an address
-  that cannot be set again, a `claude.cmd` path `cmd` would split, a recorded pid that a process has
+  that cannot be set again, a path of a batch file `cmd` would split (npm's `claude.cmd` is none: its
+  program is started itself), a recorded pid that a process has
   or that cannot be checked, and each terminal of a Herdr core that did not answer (those with no
   word for over 7 days are only counted). `signin status` shows the last run's lines, and
   `<stateDir>/signin/signin.log` keeps them all.

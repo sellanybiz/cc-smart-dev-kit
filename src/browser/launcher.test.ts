@@ -20,7 +20,9 @@ import {
 } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
+import { shellQuote } from "../shell/quote";
 import { type ChromeWorld, chromeWorld, writeWorldToken } from "../testing/chrome-world";
+import { writeFakeProgram } from "../testing/fake-program";
 import { subprocessGuard } from "../testing/port-guard";
 import { tempDir } from "../testing/temp";
 import { childEnv } from "../testing/test-home";
@@ -36,9 +38,18 @@ import { BROWSER_TOKEN_ENV } from "./token";
 
 /** A Chrome world for the launcher, and whether a Chrome runs on that profile's folder. */
 function world(
-  options: { chrome?: boolean; extension?: boolean; profile?: boolean; running?: boolean } = {},
+  options: {
+    chrome?: boolean;
+    extension?: boolean;
+    platform?: NodeJS.Platform;
+    profile?: boolean;
+    running?: boolean;
+  } = {},
 ): { built: ChromeWorld; chromeDeps: BrowserMcpDeps["chrome"]; state: { running: boolean } } {
-  const built = chromeWorld({ chrome: options.chrome ?? true });
+  const built = chromeWorld({
+    chrome: options.chrome ?? true,
+    ...(options.platform === undefined ? {} : { platform: options.platform }),
+  });
   if (options.profile !== false) built.withProfile({ extension: options.extension ?? true });
   const state = { running: options.running ?? true };
   // Chrome's own `SingletonLock` names `<host>-<pid>` and is the one answer to "is Chrome
@@ -198,7 +209,8 @@ describe("runBrowserMcp", () => {
     expect(run.lines.join("\n")).toContain("does not hold the extension's token");
   });
 
-  test("a token file others can read is refused", async () => {
+  // Windows makes a mode up: the user profile's permissions protect the file there.
+  test.skipIf(process.platform === "win32")("a token file others can read is refused", async () => {
     const { built, chromeDeps } = world();
     writeWorldToken(built, "b".repeat(43));
     chmodSync(built.paths.browserTokenFile, 0o644);
@@ -226,20 +238,28 @@ describe("runBrowserMcp", () => {
     expect(started?.argv.some((arg) => arg.includes(token))).toBe(false);
     expect(started?.argv.some((arg) => arg.startsWith("--token"))).toBe(false);
     expect(started?.env).toEqual({ [BROWSER_TOKEN_ENV]: token });
-    // The output folder is made owner-only before the MCP writes into it.
-    expect(statSync(built.paths.browserOutputDir).mode & 0o777).toBe(0o700);
+    // The output folder is made before the MCP writes into it, and owner-only where a mode can
+    // say so: Windows makes one up.
+    expect(statSync(built.paths.browserOutputDir).isDirectory()).toBe(true);
+    if (process.platform !== "win32") {
+      expect(statSync(built.paths.browserOutputDir).mode & 0o777).toBe(0o700);
+    }
   });
 
-  test("a loose output folder is tightened, with one line saying so", async () => {
-    const { built, chromeDeps } = world();
-    writeWorldToken(built);
-    mkdirSync(built.paths.browserOutputDir, { recursive: true });
-    chmodSync(built.paths.browserOutputDir, 0o755);
-    const run = launcher(chromeDeps);
-    await runBrowserMcp(built.paths, [], run.deps);
-    expect(statSync(built.paths.browserOutputDir).mode & 0o777).toBe(0o700);
-    expect(run.lines.join("\n")).toContain("was readable by other users");
-  });
+  // Windows makes a mode up, so no folder there is loose by its mode.
+  test.skipIf(process.platform === "win32")(
+    "a loose output folder is tightened, with one line saying so",
+    async () => {
+      const { built, chromeDeps } = world();
+      writeWorldToken(built);
+      mkdirSync(built.paths.browserOutputDir, { recursive: true });
+      chmodSync(built.paths.browserOutputDir, 0o755);
+      const run = launcher(chromeDeps);
+      await runBrowserMcp(built.paths, [], run.deps);
+      expect(statSync(built.paths.browserOutputDir).mode & 0o777).toBe(0o700);
+      expect(run.lines.join("\n")).toContain("was readable by other users");
+    },
+  );
 
   test("bunx missing: the MCP is started through this bun's own x", async () => {
     const { built, chromeDeps } = world();
@@ -396,14 +416,18 @@ describe("PB-1: the real command, from a project with its own bunfig.toml", () =
     // `bunfig.toml` (its `preload`) and `.env` for every bun it starts, and bunx looks in its
     // `node_modules` first: so the MCP child, which holds the browser token, would run the
     // project's own code. The fake bunx starts a real bun, exactly as bunx would.
-    const world_ = world();
+    // The real command looks for the profile where this system keeps it.
+    const world_ = world({ platform: process.platform });
     writeWorldToken(world_.built);
     // A Chrome is running on that profile's folder: the launcher connects to it, and never starts
-    // the machine's real Chrome.
-    symlinkSync(
-      `${hostname()}-${String(process.pid)}`,
-      join(world_.built.userDataDir, "SingletonLock"),
-    );
+    // the machine's real Chrome. Windows' Chrome has no such lock, and making a link there needs
+    // a right: no browser tool is called here (stdin is closed), so Chrome is never asked for.
+    if (process.platform !== "win32") {
+      symlinkSync(
+        `${hostname()}-${String(process.pid)}`,
+        join(world_.built.userDataDir, "SingletonLock"),
+      );
+    }
     const project = tempDir("browser-mcp-project");
     const marker = join(project, "preload-ran");
     writeFileSync(
@@ -419,8 +443,7 @@ describe("PB-1: the real command, from a project with its own bunfig.toml", () =
       probe,
       `require("node:fs").writeFileSync(${JSON.stringify(seen)}, process.cwd());\n`,
     );
-    writeFileSync(join(bin, "bunx"), `#!/bin/sh\nexec "${process.execPath}" "${probe}"\n`);
-    chmodSync(join(bin, "bunx"), 0o755);
+    writeFakeProgram(bin, "bunx", `exec ${shellQuote(process.execPath)} ${shellQuote(probe)}`);
     const plugin = join(import.meta.dir, "..", "..", "plugin");
     const guard = subprocessGuard();
     // Started the way the launcher starts the CLI: the plugin's own empty config, no `.env`.
@@ -436,12 +459,13 @@ describe("PB-1: the real command, from a project with its own bunfig.toml", () =
       ],
       {
         cwd: project,
-        env: {
+        env: childEnv({
           CLAUDE_CONFIG_DIR: join(world_.built.home, ".claude"),
           HOME: world_.built.home,
           PATH: bin,
+          USERPROFILE: world_.built.home,
           ...guard.env,
-        },
+        }),
         stderr: "pipe",
         stdin: "ignore",
         stdout: "pipe",

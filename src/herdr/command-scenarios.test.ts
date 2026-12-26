@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
@@ -16,8 +16,10 @@ import { allTasks } from "../tasks/work/queries";
 import { createTask, reservePlan, takeTasks, updateTask } from "../tasks/work/store";
 import type { ClaimProcess, Who, WorkTask } from "../tasks/work/types";
 import { overlapNotes, sharedWords } from "../testing/overlap-lines";
+import { ruleFolder } from "../testing/read-rule";
 import { writeResumeRecord } from "../testing/resume-record";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
+import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import { worktreeBranch, worktreePath } from "../worktrees/paths";
 import { briefPath } from "./brief";
 import {
@@ -35,6 +37,9 @@ import { PLAN_POLL_MS, type PrState } from "./plans";
 import { readResumeRecord } from "./resume";
 import { waiterFolder } from "./waiter";
 import { FOLLOWUP_EXCLUSION, PLAN_EXCLUSION } from "./words";
+
+// Real git in real repositories: Windows is slow to start a process.
+setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
 
 /** What the fake `claude -w <name>` is told: where it runs, the name, and a way to work later. */
 interface FakeLaunch {
@@ -303,7 +308,7 @@ test("linked and independent launch exact argv and private brief", async () => {
       "kit",
       "claude",
       "--settings",
-      JSON.stringify({ permissions: { allow: [`Read(/${dirname(file)}/**)`] } }),
+      JSON.stringify({ permissions: { allow: [`Read(/${ruleFolder(dirname(file))}/**)`] } }),
       "--model",
       "sonnet",
       "--effort",
@@ -931,23 +936,28 @@ test("missing remote programs refuse with an installation fix; rc noise permits 
   ).toBe(0);
 });
 
-test("login shell preserves quoted and dollar arguments as positional argv", () => {
-  const arg = "a ' quote $(id) and spaces";
-  const argv = loginShellArgv("printf", "%s", arg);
-  expect(argv).toEqual(["sh", "-c", LOGIN_SHELL_SCRIPT, "kit", "printf", "%s", arg]);
-  const shell = join(tempDir(), "bash");
-  // Fake the login shell: exercise positional forwarding without reading host rc files.
-  writeFileSync(shell, '#!/bin/sh\n[ "$1" = "-lic" ] || exit 1\nshift\nexec /bin/sh -c "$@"\n', {
-    mode: 0o700,
-  });
-  const result = Bun.spawnSync(argv, {
-    env: { PATH: "/usr/bin:/bin", HOME: tempDir(), SHELL: shell },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  expect(result.exitCode).toBe(0);
-  expect(result.stdout.toString()).toBe(arg);
-});
+// The script runs only on Linux and macOS: a remote machine is one of them, and a start on
+// Windows itself takes no login shell (`launchArgv`).
+test.skipIf(process.platform === "win32")(
+  "login shell preserves quoted and dollar arguments as positional argv",
+  () => {
+    const arg = "a ' quote $(id) and spaces";
+    const argv = loginShellArgv("printf", "%s", arg);
+    expect(argv).toEqual(["sh", "-c", LOGIN_SHELL_SCRIPT, "kit", "printf", "%s", arg]);
+    const shell = join(tempDir(), "bash");
+    // Fake the login shell: exercise positional forwarding without reading host rc files.
+    writeFileSync(shell, '#!/bin/sh\n[ "$1" = "-lic" ] || exit 1\nshift\nexec /bin/sh -c "$@"\n', {
+      mode: 0o700,
+    });
+    const result = Bun.spawnSync(argv, {
+      env: { PATH: "/usr/bin:/bin", HOME: tempDir(), SHELL: shell },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.toString()).toBe(arg);
+  },
+);
 
 test("stationary launch clock exhausts its finite poll budget and still binds task", async () => {
   const w = world();
@@ -1060,6 +1070,13 @@ const UNPROVEN: ClaimProcess = { live: () => false, gone: () => false, ended: ()
 const ENDED: ClaimProcess = { live: () => false, gone: () => true, ended: () => true };
 const planLaunch = ["start", "--model", "sonnet", "--effort", "high", "--mode", "manual"];
 
+/** The stores a test opened: closed after it, or Windows keeps their files in its temp folder. */
+const opened: ReturnType<typeof openWorkDb>[] = [];
+// Runs before the preload's own `afterEach`, which removes the temp folders.
+afterEach(() => {
+  for (const db of opened.splice(0)) db.close();
+});
+
 /** A world whose folder is a git project with a store: the lead's session is `lead`. */
 function planWorld() {
   const w = world();
@@ -1075,6 +1092,7 @@ function planWorld() {
   if (!context.ok) throw new Error(context.why);
   const project = context.project;
   const db = openWorkDb(workDbFile(w.ctx.paths), { mode: "write" });
+  opened.push(db);
   const prs: Record<string, PrState> = {};
   w.ctx.caller = () => LEAD;
   w.ctx.process = UNPROVEN;
@@ -2951,7 +2969,7 @@ test("start --plan on a gone child with a resume record continues that conversat
   expect(tail[tail.indexOf("--model") + 1]).toBe("sonnet");
   expect(tail[tail.indexOf("--effort") + 1]).toBe("high");
   expect(tail[tail.indexOf("--permission-mode") + 1]).toBe("manual");
-  expect(tail[tail.indexOf("--settings") + 1]).toContain(`Read(/${dirname(brief)}/**)`);
+  expect(tail[tail.indexOf("--settings") + 1]).toContain(`Read(/${ruleFolder(dirname(brief))}/**)`);
   expect(tail).not.toContain("--add-dir");
   expect(JSON.parse((tail[1] ?? "").slice("KIT_HERDR_CHILD=".length))).toMatchObject({
     model: "sonnet",

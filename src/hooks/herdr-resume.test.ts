@@ -3,7 +3,7 @@
  * fact is a fake (the terminal device, the write to it), and the session record, the resume
  * record and the env file are real files in temp folders: no test touches a terminal.
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPaths } from "../cli/paths";
@@ -27,6 +27,7 @@ import { hookEnv, makeRepo, writeClaudeFile } from "../testing/hooks";
 import { subprocessGuard } from "../testing/port-guard";
 import { writeResumeRecord } from "../testing/resume-record";
 import { tempDir } from "../testing/temp";
+import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import { GUARD_BUDGET_ENV } from "./budget";
 import {
   ENV_FILE_LINES,
@@ -180,6 +181,12 @@ function world(options: WorldOptions = {}): World {
       ),
   };
 }
+
+// Hooks run as real processes, which are slow to start on Windows.
+setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
+
+/** A control character a folder name can hold: Windows refuses C0 there, not DEL. */
+const CONTROL = process.platform === "win32" ? "\u007f" : "\u0001";
 
 describe("when it stays silent: nothing is sent and nothing is kept", () => {
   test.each([
@@ -1336,7 +1343,7 @@ describe("a report that did not reach hc", () => {
   test("a report hc would refuse leaves reported empty, so a later event tries again", async () => {
     // hc refuses a value with a control character; a folder can be named with one.
     const w = world();
-    const odd = join(w.repo, "odd\u0001folder");
+    const odd = join(w.repo, `odd${CONTROL}folder`);
     mkdirSync(odd);
     w.writeSession({ cwd: odd });
     await w.run("SessionStart", { source: "startup" });
@@ -1534,7 +1541,7 @@ describe("what goes wrong", () => {
   test("a report hc would refuse leaves the record and says so", async () => {
     // A folder named with a control character: hc refuses the report.
     const w = world();
-    const odd = join(w.repo, "odd\u0001folder");
+    const odd = join(w.repo, `odd${CONTROL}folder`);
     mkdirSync(odd);
     w.writeSession({ cwd: odd });
     const result = await w.run("SessionStart", { source: "startup" });

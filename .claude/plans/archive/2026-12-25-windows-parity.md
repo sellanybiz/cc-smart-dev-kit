@@ -1,7 +1,8 @@
 # Windows: the rest of the kit works there
 
-> **Status: draft, not approved.** Two second reads are worked in (2026-12-25). The owner still has to
-> approve it. What was proved and what was not: `.claude/research/2026-12-25-claude-code-and-windows.md`.
+> **Status: approved by the owner on 2026-12-26 and shipped in 7.6.0. The live proofs with the owner
+> are open.** Two second reads are worked in
+> (2026-12-25). It is stacked on `claude-code-2-1-358`. What was proved and what was not: `.claude/research/archive/2026-12-25-claude-code-and-windows.md`.
 
 **Summary.** Two audits and a full test run on Windows found where the kit still behaves as if it
 ran on Linux: the portal, OmniRoute, the router's task, worktree cleaning and heavy jobs. This plan
@@ -59,8 +60,9 @@ reads JSON as UTF-8. The status line's path is written with forward slashes. An 
 `claude.cmd` is started through `claudeArgv` everywhere. `doctor` warns when the `git` on PATH is
 not Git for Windows.
 
-**6. `suite`.** The shared test helpers get Windows forms: a fake program is a small Bun script with
-a `.cmd` beside it, not a `#!/bin/sh` file. `windows.yml` runs all of `bun test` split into parts,
+**6. `suite`.** The shared test helpers get Windows forms: a fake program is its `sh` script with a
+small compiled `.exe` beside it that runs the script through Git Bash (changed while building: Bun
+hands a `.cmd` no argument that holds `%`, `&`, `|`, a quote or a line break). `windows.yml` runs all of `bun test` split into parts,
 only when a changed file can reach it (the CI-cost rules of 7.3.0 stay). A test that needs Linux
 (systemd, `/proc`) is skipped with its reason in the file.
 

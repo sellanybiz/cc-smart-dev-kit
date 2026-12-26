@@ -114,7 +114,9 @@ describe("leaseStore: stale holders are cleaned up", () => {
 
   test("a lease whose pid was reused (alive, another start time) is removed", async () => {
     const dir = tempDir("store");
-    const file = plantLease(dir, { ...here(), startTime: "proc:1" }, 1);
+    // A value of this system's own form: one another system wrote cannot be compared.
+    const other = process.platform === "win32" ? "win:1" : "proc:1";
+    const file = plantLease(dir, { ...here(), startTime: other }, 1);
     expect(await store(dir).held()).toEqual([]);
     expect(existsSync(file)).toBe(false);
   });

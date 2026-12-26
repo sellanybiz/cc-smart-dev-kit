@@ -1,13 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { routerPaths } from "../gateway/paths";
 import { TEST_HOST_VAR } from "../machine/host";
-import { cliPaths } from "./paths";
+import { cliPaths, tildifyFolder } from "./paths";
 
 /** A Windows run, as `Machine` sees it: the platform comes from the same variable. */
 const WINDOWS = { [TEST_HOST_VAR]: JSON.stringify({ platform: "win32" }) };
 const USERPROFILE = "C:\\Users\\me";
+/** A Linux run, pinned: this file runs on Windows too. */
+const LINUX = { [TEST_HOST_VAR]: JSON.stringify({ platform: "linux" }) };
 
 describe("the home folder", () => {
   test("a Windows run reads USERPROFILE when HOME is not set (Bun leaves HOME undefined there)", () => {
@@ -20,9 +22,8 @@ describe("the home folder", () => {
   });
 
   test("off Windows USERPROFILE changes nothing, HOME or not", () => {
-    // No platform given: this machine's own, which is what a Linux or macOS run has.
-    expect(cliPaths({ USERPROFILE }).home).toBe(homedir());
-    expect(cliPaths({ HOME: "/home/me", USERPROFILE }).home).toBe("/home/me");
+    expect(cliPaths({ ...LINUX, USERPROFILE }).home).toBe(homedir());
+    expect(cliPaths({ ...LINUX, HOME: "/home/me", USERPROFILE }).home).toBe("/home/me");
   });
 });
 
@@ -55,5 +56,16 @@ describe("the plugin's paths on Windows", () => {
     expect(paths.tavilyKeyFile).toBe(
       join(USERPROFILE, ".claude", "cc-smart-dev-kit", "tavily.key"),
     );
+  });
+});
+
+describe("a folder as it is shown", () => {
+  test("ends in the separator the rest of the path uses, so no path mixes two", () => {
+    const home = join(sep, "home", "me");
+    expect(tildifyFolder(join(home, ".claude", "backups"), home)).toBe(
+      `~${sep}.claude${sep}backups${sep}`,
+    );
+    const outside = join(sep, "var", "backups");
+    expect(tildifyFolder(outside, home)).toBe(`${outside}${sep}`);
   });
 });

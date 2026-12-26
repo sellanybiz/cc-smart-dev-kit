@@ -179,8 +179,8 @@ function New-World([string]$Name, [hashtable]$Options = @{}) {
   $template = Join-Path $dir "launcher.cmd"
   Set-Content -Path $template -Value (@(
       "@echo off",
-      "echo launcher %*>> `"$log`"",
-      "call bun --no-env-file --config=`"$pluginDir\bunfig.toml`" `"$pluginDir\dist\cli.js`" %*",
+      "echo launcher %*>> `"%FAKE_LOG%`"",
+      "call bun --no-env-file --config=`"%FAKE_PLUGIN_DIR%\bunfig.toml`" `"%FAKE_PLUGIN_DIR%\dist\cli.js`" %*",
       "exit /b %errorlevel%"
     ))
   $answers = Join-Path $worldHome "answers"
@@ -199,6 +199,9 @@ function New-World([string]$Name, [hashtable]$Options = @{}) {
       CC_SMART_DEV_KIT_INSTALL_TTY = $answers
       FAKE_LOG = $log
       FAKE_LAUNCHER = $template
+      # The launcher reads its paths from the environment: cmd reads the file itself in the
+      # console's code page, so a folder name outside ASCII written into it would not arrive.
+      FAKE_PLUGIN_DIR = $pluginDir
       FAKE_MARKETPLACE_VERSION = $marketplaceVersion
       FAKE_BUN_VERSION = $(if ($Options.ContainsKey("BunVersion")) { $Options["BunVersion"] } else { $minBun })
       FAKE_BUN_UPGRADE_TO = $minBun
@@ -232,8 +235,12 @@ function Invoke-Install($World, [string[]]$Arguments, [hashtable]$Extra = @{}) {
     $applied[$key] = [Environment]::GetEnvironmentVariable($key, "Process")
     [Environment]::SetEnvironmentVariable($key, [string]$World.env[$key], "Process")
   }
-  $applied["CLAUDECODE"] = [Environment]::GetEnvironmentVariable("CLAUDECODE", "Process")
-  [Environment]::SetEnvironmentVariable("CLAUDECODE", $null, "Process")
+  # What the machine running this test has set for itself would answer for the world: no
+  # Claude Code session around the installer, and no Tavily key of the person's own.
+  foreach ($inherited in @("CLAUDECODE", "TAVILY_API_KEY")) {
+    $applied[$inherited] = [Environment]::GetEnvironmentVariable($inherited, "Process")
+    [Environment]::SetEnvironmentVariable($inherited, $null, "Process")
+  }
   foreach ($key in $Extra.Keys) {
     $applied[$key] = [Environment]::GetEnvironmentVariable($key, "Process")
     [Environment]::SetEnvironmentVariable($key, [string]$Extra[$key], "Process")
@@ -770,6 +777,17 @@ try {
   }
   $passed++
   $names.Add("the README's by-hand line on Windows")
+
+  # 20. A profile folder with a letter outside ASCII: Claude Code writes its records as UTF-8,
+  #     and Windows PowerShell 5.1 reads a file without a BOM in the system's ANSI page unless
+  #     told. The plugin's folder, read from such a record, must reach bun as it is.
+  $accent = New-World ("jos" + [char]0x00E9) @{ Answers = @("y", ("A" * 43), "n", "n") }
+  $result = Invoke-Install $accent @($repo)
+  Assert-Code "a folder name outside ASCII" $result 0 $accent
+  # The installer's own call, with the folder it read from the record.
+  Assert-Contains "a folder name outside ASCII" (Get-Content -Raw -Encoding UTF8 -Path $accent.log) "$($accent.env.FAKE_PLUGIN_DIR)\dist\cli.js migrate"
+  $passed++
+  $names.Add("a folder name outside ASCII")
 } finally {
   Get-ChildItem -Path ([System.IO.Path]::GetTempPath()) -Filter "cc-smart-dev-kit-install-*" -Directory -ErrorAction SilentlyContinue |
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue

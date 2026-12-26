@@ -40,6 +40,14 @@ export function pathForm(path: string, ignoreCase = IGNORE_CASE): string {
   return ignoreCase ? forward.toLowerCase() : forward;
 }
 
+/**
+ * `path` written with `/`, for text a person or a POSIX shell reads. Only Windows writes `\`
+ * between folders: elsewhere it is a letter of a name, and stays.
+ */
+export function withSlashes(path: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? path.replaceAll("\\", "/") : path;
+}
+
 /** Are `a` and `b` the same place (as `isInside` reads them)? */
 export function samePath(a: string, b: string, ignoreCase = IGNORE_CASE): boolean {
   return isInside(a, b, ignoreCase) && isInside(b, a, ignoreCase);
@@ -88,4 +96,23 @@ export function sameFolderOnDisk(a: string, b: string, ignoreCase = IGNORE_CASE)
 /** Is `path` inside `folder`, and not the folder itself? */
 export function isStrictlyInside(path: string, folder: string, ignoreCase = IGNORE_CASE): boolean {
   return isInside(path, folder, ignoreCase) && !isInside(folder, path, ignoreCase);
+}
+
+/**
+ * Does a command line name `folder` — the folder itself, or a path inside it? A command line
+ * is not a path, so the folder has to appear with a boundary after it: `/work/app-wt-x` in
+ * `/work/app-wt-x/server.ts` counts, and the same text in `/work/app-wt-xyz` does not. A
+ * doubled separator, as npm's shims write one, reads as one.
+ */
+export function namesFolder(line: string, folder: string): boolean {
+  const form = (text: string) => text.replace(/[\\/]+/g, "/").toLowerCase();
+  const text = form(line);
+  const at = form(folder).replace(/\/$/, "");
+  for (let index = text.indexOf(at); index !== -1; index = text.indexOf(at, index + 1)) {
+    const after = text[index + at.length];
+    if (after === undefined || after === "/" || after === " " || after === "'" || after === '"') {
+      return true;
+    }
+  }
+  return false;
 }

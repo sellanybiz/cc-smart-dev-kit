@@ -33,12 +33,14 @@ import type { HcRunner } from "../herdr/hc";
 import { CHECKED_DIR, checkedCacheProblem } from "../hooks/checked-config";
 import { heavyJobChecks } from "../jobs/doctor";
 import type { LimitFacts } from "../jobs/limits";
+import { spawnable } from "../machine/claude";
 import { claudeMemLeftoverCheck } from "../machine/claude-mem-retired";
 import { companionChecks, pluginEnabled } from "../machine/companions";
 import type { Machine } from "../machine/machine";
 import { type McpDoctorDeps, mcpChecks } from "../mcp/doctor";
 import { omnirouteDoctorLine } from "../omniroute/commands";
 import type { RegistryFetch } from "../omniroute/registry";
+import { omnirouteTaskDoctorLine } from "../omniroute/service-windows";
 import type { PortalState } from "../portal/health";
 import { DEFAULT_PORTAL_PORT } from "../ports";
 import {
@@ -110,9 +112,9 @@ import {
   notChecked,
   SETUP_FIX,
 } from "./check";
-import { checkGitBash } from "./git-bash";
+import { checkGitBash, checkGitForWindows } from "./git-bash";
 import { installedClaudeVersion, type LiveDeps, readLiveRecord, runLiveCheck } from "./live-check";
-import { type CliPaths, tildify } from "./paths";
+import { type CliPaths, tildify, tildifyFolder } from "./paths";
 import {
   oldWorkflowNamesCheck,
   PROJECT_MEMORY_FILES,
@@ -171,7 +173,12 @@ function readSettings(file: string): Record<string, unknown> | null {
  */
 const syncRead: CommandRunner = (argv) => {
   try {
-    const result = Bun.spawnSync(argv, { stdout: "pipe", stderr: "pipe", timeout: 20_000 });
+    const result = Bun.spawnSync({
+      ...spawnable(argv),
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 20_000,
+    });
     const output = `${result.stdout.toString()}${result.stderr.toString()}`.trim();
     return { exitCode: result.exitCode ?? 1, output };
   } catch (error) {
@@ -816,7 +823,7 @@ async function checkOldPlugin(
  */
 function checkInstructions(paths: CliPaths, source: string): Check {
   const where = instructionsPaths(paths, source);
-  const copy = `${tildify(where.target, paths.home)}/`;
+  const copy = tildifyFolder(where.target, paths.home);
   const claudeMd = tildify(where.claudeMd, paths.home);
   if (instructionsOptedOut(paths.stateDir)) {
     return {
@@ -1175,6 +1182,22 @@ async function omnirouteCheck(paths: CliPaths, env: Env, gateway: DoctorGateway)
   return line === null ? [] : [{ info: true, ok: true, text: line.text }];
 }
 
+/**
+ * Windows: the line about OmniRoute's task. Not where `read` is passed, the portal: asking about
+ * the task and the processes blocks until PowerShell answers.
+ */
+function omnirouteTaskCheck(paths: CliPaths, env: Env, gateway: DoctorGateway): Check[] {
+  if (gateway.service !== "scheduled-task" || gateway.read !== undefined) return [];
+  const line = omnirouteTaskDoctorLine({
+    env,
+    paths,
+    runner: gateway.runner,
+    systemFolders: gateway.systemFolders,
+    which: gateway.machine.which,
+  });
+  return line === null ? [] : [line];
+}
+
 /** What the gateway checks need: the plugin's router bundle, a runner, and this machine's service. */
 export interface DoctorGateway {
   bundle: string;
@@ -1360,6 +1383,7 @@ function doctorGroups(paths: CliPaths, env: Env, options: DoctorOptions): GroupR
           ...(portal == null ? [] : [checkPortal(await portal())]),
           ...(await checkLauncher(paths, machine.platform, readCommand)),
           checkGitBash(machine.platform, env, machine),
+          await checkGitForWindows(machine.platform, machine.which, readCommand),
           checkInstructions(paths, local.instructionsSource),
           checkedCacheCheck(paths),
           ...autoMemoryChecks(paths, env, await projectFiles()),
@@ -1430,6 +1454,7 @@ function doctorGroups(paths: CliPaths, env: Env, options: DoctorOptions): GroupR
               } satisfies Check,
             ]),
         ...(await omnirouteCheck(paths, env, gateway)),
+        ...omnirouteTaskCheck(paths, env, gateway),
       ],
     },
     {

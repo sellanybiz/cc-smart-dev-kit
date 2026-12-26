@@ -43,4 +43,11 @@ describe("the one number", () => {
     const workflow = readFileSync(join(ROOT, ".github", "workflows", file), "utf8");
     expect(workflow.match(/^\s*bun-version:.*$/gm)).toEqual([`          bun-version: ${MIN_BUN}`]);
   });
+
+  test("each job of CI's windows.yml that installs bun runs it", () => {
+    const workflow = readFileSync(join(ROOT, ".github", "workflows", "windows.yml"), "utf8");
+    const line = `          bun-version: ${MIN_BUN}`;
+    // The hooks, the suite and the Scheduled Tasks.
+    expect(workflow.match(/^\s*bun-version:.*$/gm)).toEqual([line, line, line]);
+  });
 });

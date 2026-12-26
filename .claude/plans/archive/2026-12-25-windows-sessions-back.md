@@ -1,7 +1,7 @@
 # Windows: Herdr and Claude sessions, and everything back at sign-in
 
 > **Status: approved by the owner on 2026-12-26 and built (7.4.0).** The proofs:
-> `.claude/research/2026-12-25-claude-code-and-windows.md`.
+> `.claude/research/archive/2026-12-25-claude-code-and-windows.md`.
 >
 > **Changed while building:** sessions and locks have no PowerShell fallback when `bun:ffi` cannot
 > load (they then work as before 7.4.0); the variables in `--settings` are written with JSON escapes, not

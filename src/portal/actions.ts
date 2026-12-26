@@ -30,6 +30,8 @@ import {
   slotMode,
 } from "../gateway/config";
 import { testJudgeTarget } from "../gateway/judge-test";
+import { routerServiceKind } from "../gateway/service";
+import { windowsAccount } from "../gateway/service-windows";
 import {
   BACKEND_EFFORT_LEVELS,
   isProfileName,
@@ -40,6 +42,7 @@ import {
 import { liveSessions } from "../hooks/sessions";
 import { realLimitFacts } from "../jobs/limits";
 import { type JobContext, readJobs, statusLines } from "../jobs/status";
+import { spawnable } from "../machine/claude";
 import { companions } from "../machine/companions";
 import { type OmnirouteContext, runOmniroute } from "../omniroute/commands";
 import { locateCheckoutAsync } from "../project/resolve";
@@ -211,10 +214,11 @@ function gatewayContext(
       probe: portal.probe,
       readStdin: () => Promise.resolve(""),
       runner: portal.runner,
-      // The portal's own service kind: systemd's units, or a Windows Scheduled Task.
-      service: portal.systemd ? "systemd" : "none",
-      account: null,
-      platform: process.platform,
+      service: routerServiceKind(portal.machine.platform, portal.which),
+      account: windowsAccount(portal.env),
+      // No `omniroute`: the portal's "Restart the router" touches the router only, never
+      // OmniRoute's task, which only `gateway setup` on a terminal asks about.
+      platform: portal.machine.platform,
     },
   };
 }
@@ -593,7 +597,8 @@ function stepRunner(action: ActionContext, lines: string[], name: string) {
   };
   return async (argv: string[]): Promise<{ exitCode: number; output: string }> => {
     try {
-      const child = Bun.spawn(argv, {
+      const child = Bun.spawn({
+        ...spawnable(argv),
         ...context,
         stdin: "ignore",
         stderr: "pipe",

@@ -21,6 +21,8 @@ import { join } from "node:path";
 import { applyManagedJson, ForeignKeyError, ownedKeys } from "../setup/managed-json";
 import { restore } from "../setup/restore";
 import { listBackups } from "../setup/write";
+import { fakeTask, runTaskStep, taskStep } from "../testing/fake-task-scheduler";
+import { nativePath } from "../testing/native-path";
 import { tempDir } from "../testing/temp";
 import { parseModelList } from "./backends";
 import {
@@ -110,6 +112,9 @@ describe("D64: a chain carries its effort pins", () => {
 });
 
 const NO_POSIX_MODES = process.platform === "win32";
+
+/** systemd is Linux's: a unit file refuses a Windows path (it holds a `\`), and Windows has no systemd. */
+const NO_SYSTEMD = process.platform === "win32";
 
 /** A made-up port for the fake probes: never the default one, where a real router may run. */
 const FAKE_PORT = 20999;
@@ -761,32 +766,35 @@ describe("router service install", () => {
   const ENABLED =
     "enabled and (re)started cc-smart-dev-kit-router.service and cc-smart-dev-kit-router.socket";
 
-  it("first install: the copy, the unit and the socket; reload, enable, then start both", async () => {
-    const m = machine();
-    expect(await m.install({})).toBe("installed");
-    expect(m.events).toEqual([
-      "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.socket",
-      "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.service",
-      "+ ~/.local/share/cc-smart-dev-kit/router.js: router copy created",
-      "+ ~/.config/systemd/user/cc-smart-dev-kit-router.service: unit created",
-      "+ ~/.config/systemd/user/cc-smart-dev-kit-router.socket: socket unit created",
-      "$ systemctl --user daemon-reload",
-      "$ systemctl --user enable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-      // Nothing runs, so nothing is stopped; the port is asked once, then both start.
-      "$ systemctl --user is-active cc-smart-dev-kit-router.service",
-      "$ systemctl --user reset-failed cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-      "$ systemctl --user start cc-smart-dev-kit-router.socket",
-      "$ systemctl --user start cc-smart-dev-kit-router.service",
-      ENABLED,
-    ]);
-    expect(readFileSync(m.copyPath, "utf8")).toBe("// router v1\n");
-    expect(statSync(m.copyPath).mode & 0o777).toBe(0o644);
-    expect(readFileSync(m.unitPath, "utf8")).toContain(
-      `\nExecStart="/opt/bun/bin/bun" --no-env-file "${m.copyPath}"\n`,
-    );
-    expect(readFileSync(m.socketPath, "utf8")).toBe(renderSocket(FAKE_PORT));
-    expect(statSync(m.socketPath).mode & 0o777).toBe(0o644);
-  });
+  it.skipIf(NO_SYSTEMD)(
+    "first install: the copy, the unit and the socket; reload, enable, then start both",
+    async () => {
+      const m = machine();
+      expect(await m.install({})).toBe("installed");
+      expect(m.events).toEqual([
+        "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.socket",
+        "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.service",
+        "+ ~/.local/share/cc-smart-dev-kit/router.js: router copy created",
+        "+ ~/.config/systemd/user/cc-smart-dev-kit-router.service: unit created",
+        "+ ~/.config/systemd/user/cc-smart-dev-kit-router.socket: socket unit created",
+        "$ systemctl --user daemon-reload",
+        "$ systemctl --user enable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+        // Nothing runs, so nothing is stopped; the port is asked once, then both start.
+        "$ systemctl --user is-active cc-smart-dev-kit-router.service",
+        "$ systemctl --user reset-failed cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+        "$ systemctl --user start cc-smart-dev-kit-router.socket",
+        "$ systemctl --user start cc-smart-dev-kit-router.service",
+        ENABLED,
+      ]);
+      expect(readFileSync(m.copyPath, "utf8")).toBe("// router v1\n");
+      expect(statSync(m.copyPath).mode & 0o777).toBe(0o644);
+      expect(readFileSync(m.unitPath, "utf8")).toContain(
+        `\nExecStart="/opt/bun/bin/bun" --no-env-file "${m.copyPath}"\n`,
+      );
+      expect(readFileSync(m.socketPath, "utf8")).toBe(renderSocket(FAKE_PORT));
+      expect(statSync(m.socketPath).mode & 0o777).toBe(0o644);
+    },
+  );
 
   it("a bun older than 1.4.3: refused first, with nothing asked, written or run", async () => {
     const m = machine();
@@ -802,241 +810,273 @@ describe("router service install", () => {
     expect(existsSync(m.marker)).toBe(false);
   });
 
-  it("right after restore, the old router still draining: it says it waits, stops it without blocking, then starts both", async () => {
-    const m = machine();
-    // restore's `stop --no-block` returned at once; the old router finishes its answers.
-    m.state.idle = "deactivating";
-    expect(await m.install({})).toBe("installed");
-    expect(m.events.slice(5)).toEqual([
-      "$ systemctl --user daemon-reload",
-      "$ systemctl --user enable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-      "$ systemctl --user is-active cc-smart-dev-kit-router.service",
-      "waiting for the old router to finish its answers (up to 120 s)",
-      "$ systemctl --user stop --no-block cc-smart-dev-kit-router.service",
-      "$ systemctl --user reset-failed cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-      "$ systemctl --user start cc-smart-dev-kit-router.socket",
-      "$ systemctl --user start cc-smart-dev-kit-router.service",
-      ENABLED,
-    ]);
-  });
+  it.skipIf(NO_SYSTEMD)(
+    "right after restore, the old router still draining: it says it waits, stops it without blocking, then starts both",
+    async () => {
+      const m = machine();
+      // restore's `stop --no-block` returned at once; the old router finishes its answers.
+      m.state.idle = "deactivating";
+      expect(await m.install({})).toBe("installed");
+      expect(m.events.slice(5)).toEqual([
+        "$ systemctl --user daemon-reload",
+        "$ systemctl --user enable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+        "$ systemctl --user is-active cc-smart-dev-kit-router.service",
+        "waiting for the old router to finish its answers (up to 120 s)",
+        "$ systemctl --user stop --no-block cc-smart-dev-kit-router.service",
+        "$ systemctl --user reset-failed cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+        "$ systemctl --user start cc-smart-dev-kit-router.socket",
+        "$ systemctl --user start cc-smart-dev-kit-router.service",
+        ENABLED,
+      ]);
+    },
+  );
 
-  it("again with nothing changed and the socket open: no restart, only enable --now", async () => {
-    const m = machine();
-    await m.install({});
-    m.events.length = 0;
-    expect(await m.install({})).toBe("up-to-date");
-    expect(m.events).toEqual([
-      "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.socket",
-      "$ systemctl --user enable --now cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-      UP_TO_DATE,
-    ]);
-    expect(UP_TO_DATE).toBe("router already up to date (no restart)");
-    expect(readdirSync(join(m.home, ".local", "share", "cc-smart-dev-kit"))).toEqual(["router.js"]);
-  });
+  it.skipIf(NO_SYSTEMD)(
+    "again with nothing changed and the socket open: no restart, only enable --now",
+    async () => {
+      const m = machine();
+      await m.install({});
+      m.events.length = 0;
+      expect(await m.install({})).toBe("up-to-date");
+      expect(m.events).toEqual([
+        "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.socket",
+        "$ systemctl --user enable --now cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+        UP_TO_DATE,
+      ]);
+      expect(UP_TO_DATE).toBe("router already up to date (no restart)");
+      expect(readdirSync(join(m.home, ".local", "share", "cc-smart-dev-kit"))).toEqual([
+        "router.js",
+      ]);
+    },
+  );
 
-  it("a new bundle while the router runs on its socket: the restart warning says new requests wait; no yes, no change", async () => {
-    const m = machine();
-    await m.install({});
-    writeFileSync(m.bundle, "// router v2\n");
-    m.events.length = 0;
-    expect(await m.install({})).toBe("declined");
-    expect(m.events).toEqual([
-      "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.socket",
-      "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.service",
-      RESTART_WARNING,
-      "Nothing was changed. Run again with --yes to restart: cc-smart-dev-kit gateway setup --yes",
-    ]);
-    expect(RESTART_WARNING).toBe(
-      "cc-smart-dev-kit-router is running. A restart lets its answers in flight finish first (up to 120 s; a longer one is cut, and Claude Code retries it). New requests wait in its socket meanwhile; none fails.",
-    );
-    expect(readFileSync(m.copyPath, "utf8")).toBe("// router v1\n");
-  });
+  it.skipIf(NO_SYSTEMD)(
+    "a new bundle while the router runs on its socket: the restart warning says new requests wait; no yes, no change",
+    async () => {
+      const m = machine();
+      await m.install({});
+      writeFileSync(m.bundle, "// router v2\n");
+      m.events.length = 0;
+      expect(await m.install({})).toBe("declined");
+      expect(m.events).toEqual([
+        "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.socket",
+        "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.service",
+        RESTART_WARNING,
+        "Nothing was changed. Run again with --yes to restart: cc-smart-dev-kit gateway setup --yes",
+      ]);
+      expect(RESTART_WARNING).toBe(
+        "cc-smart-dev-kit-router is running. A restart lets its answers in flight finish first (up to 120 s; a longer one is cut, and Claude Code retries it). New requests wait in its socket meanwhile; none fails.",
+      );
+      expect(readFileSync(m.copyPath, "utf8")).toBe("// router v1\n");
+    },
+  );
 
-  it("the person says no: nothing changes; yes: the new copy, then a restart of the service alone (the socket stays open)", async () => {
-    const m = machine();
-    await m.install({});
-    writeFileSync(m.bundle, "// router v2\n");
-    const asked: string[] = [];
-    m.events.length = 0;
-    expect(
-      await m.install({
-        confirm: (question) => {
-          asked.push(question);
-          return false;
-        },
-      }),
-    ).toBe("declined");
-    expect(m.events.at(-1)).toBe("Nothing was changed.");
-    expect(readFileSync(m.copyPath, "utf8")).toBe("// router v1\n");
-    m.events.length = 0;
-    expect(
-      await m.install({
-        confirm: (question) => {
-          asked.push(question);
-          return true;
-        },
-      }),
-    ).toBe("installed");
-    expect(asked).toEqual([
-      "Restart cc-smart-dev-kit-router now?",
-      "Restart cc-smart-dev-kit-router now?",
-    ]);
-    expect(m.events).toEqual([
-      "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.socket",
-      "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.service",
-      RESTART_WARNING,
-      "~ ~/.local/share/cc-smart-dev-kit/router.js: router copy updated",
-      "$ systemctl --user daemon-reload",
-      "$ systemctl --user enable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-      "restarting cc-smart-dev-kit-router (new requests wait in its socket)",
-      "$ systemctl --user restart cc-smart-dev-kit-router.service",
-      ENABLED,
-    ]);
-    expect(readFileSync(m.copyPath, "utf8")).toBe("// router v2\n");
-    // Never a stop or restart of the socket: it holds the port the whole time.
-    expect(m.events.some((event) => /(stop|restart).*\.socket/.test(event))).toBe(false);
-  });
+  it.skipIf(NO_SYSTEMD)(
+    "the person says no: nothing changes; yes: the new copy, then a restart of the service alone (the socket stays open)",
+    async () => {
+      const m = machine();
+      await m.install({});
+      writeFileSync(m.bundle, "// router v2\n");
+      const asked: string[] = [];
+      m.events.length = 0;
+      expect(
+        await m.install({
+          confirm: (question) => {
+            asked.push(question);
+            return false;
+          },
+        }),
+      ).toBe("declined");
+      expect(m.events.at(-1)).toBe("Nothing was changed.");
+      expect(readFileSync(m.copyPath, "utf8")).toBe("// router v1\n");
+      m.events.length = 0;
+      expect(
+        await m.install({
+          confirm: (question) => {
+            asked.push(question);
+            return true;
+          },
+        }),
+      ).toBe("installed");
+      expect(asked).toEqual([
+        "Restart cc-smart-dev-kit-router now?",
+        "Restart cc-smart-dev-kit-router now?",
+      ]);
+      expect(m.events).toEqual([
+        "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.socket",
+        "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.service",
+        RESTART_WARNING,
+        "~ ~/.local/share/cc-smart-dev-kit/router.js: router copy updated",
+        "$ systemctl --user daemon-reload",
+        "$ systemctl --user enable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+        "restarting cc-smart-dev-kit-router (new requests wait in its socket)",
+        "$ systemctl --user restart cc-smart-dev-kit-router.service",
+        ENABLED,
+      ]);
+      expect(readFileSync(m.copyPath, "utf8")).toBe("// router v2\n");
+      // Never a stop or restart of the socket: it holds the port the whole time.
+      expect(m.events.some((event) => /(stop|restart).*\.socket/.test(event))).toBe(false);
+    },
+  );
 
-  it("the move from the older unit (no socket, the router holds the port): its own warning, then stop without blocking, the port closes, both start", async () => {
-    const m = machine();
-    // The older setup: a copy and a unit without a socket, and the router running.
-    mkdirSync(join(m.home, ".config", "systemd", "user"), { recursive: true });
-    mkdirSync(join(m.home, ".local", "share", "cc-smart-dev-kit"), { recursive: true });
-    writeFileSync(m.copyPath, "// router v0\n");
-    writeFileSync(m.unitPath, "[Service]\nExecStart=/opt/bun/bin/bun old\n");
-    m.state.active = true;
-    expect(await m.install({})).toBe("declined");
-    expect(m.events).toEqual([
-      "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.socket",
-      "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.service",
-      MOVE_WARNING,
-      "Nothing was changed. Run again with --yes to restart: cc-smart-dev-kit gateway setup --yes",
-    ]);
-    expect(MOVE_WARNING).toBe(
-      "cc-smart-dev-kit-router is running without its socket unit. This setup moves it to one, so later restarts refuse no request. This restart cannot: until the old router has finished its answers in flight (up to 120 s), new requests fail (Claude Code retries them).",
-    );
-    m.events.length = 0;
-    m.probed.length = 0;
-    expect(await m.install({ yes: true })).toBe("installed");
-    expect(m.events).toEqual([
-      "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.socket",
-      "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.service",
-      MOVE_WARNING,
-      "~ ~/.local/share/cc-smart-dev-kit/router.js: router copy updated",
-      "~ ~/.config/systemd/user/cc-smart-dev-kit-router.service: unit updated",
-      "+ ~/.config/systemd/user/cc-smart-dev-kit-router.socket: socket unit created",
-      "$ systemctl --user daemon-reload",
-      "$ systemctl --user enable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-      "$ systemctl --user is-active cc-smart-dev-kit-router.service",
-      DRAIN_NOTE,
-      // Not a blocking stop: it would wait the whole drain. The old router closes its
-      // port at SIGTERM; the start waits for its drain in systemd.
-      "$ systemctl --user stop --no-block cc-smart-dev-kit-router.service",
-      "$ systemctl --user reset-failed cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-      "$ systemctl --user start cc-smart-dev-kit-router.socket",
-      "$ systemctl --user start cc-smart-dev-kit-router.service",
-      ENABLED,
-    ]);
-    // Asked first (ours), then after the start. No wait for the port between: systemd
-    // starts the socket only once the old router's stop has finished.
-    expect(m.probed).toEqual([
-      `http://127.0.0.1:${FAKE_PORT}/__cc-smart-dev-kit/health`,
-      `http://127.0.0.1:${FAKE_PORT}/__cc-smart-dev-kit/health`,
-    ]);
-  });
+  it.skipIf(NO_SYSTEMD)(
+    "the move from the older unit (no socket, the router holds the port): its own warning, then stop without blocking, the port closes, both start",
+    async () => {
+      const m = machine();
+      // The older setup: a copy and a unit without a socket, and the router running.
+      mkdirSync(join(m.home, ".config", "systemd", "user"), { recursive: true });
+      mkdirSync(join(m.home, ".local", "share", "cc-smart-dev-kit"), { recursive: true });
+      writeFileSync(m.copyPath, "// router v0\n");
+      writeFileSync(m.unitPath, "[Service]\nExecStart=/opt/bun/bin/bun old\n");
+      m.state.active = true;
+      expect(await m.install({})).toBe("declined");
+      expect(m.events).toEqual([
+        "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.socket",
+        "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.service",
+        MOVE_WARNING,
+        "Nothing was changed. Run again with --yes to restart: cc-smart-dev-kit gateway setup --yes",
+      ]);
+      expect(MOVE_WARNING).toBe(
+        "cc-smart-dev-kit-router is running without its socket unit. This setup moves it to one, so later restarts refuse no request. This restart cannot: until the old router has finished its answers in flight (up to 120 s), new requests fail (Claude Code retries them).",
+      );
+      m.events.length = 0;
+      m.probed.length = 0;
+      expect(await m.install({ yes: true })).toBe("installed");
+      expect(m.events).toEqual([
+        "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.socket",
+        "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.service",
+        MOVE_WARNING,
+        "~ ~/.local/share/cc-smart-dev-kit/router.js: router copy updated",
+        "~ ~/.config/systemd/user/cc-smart-dev-kit-router.service: unit updated",
+        "+ ~/.config/systemd/user/cc-smart-dev-kit-router.socket: socket unit created",
+        "$ systemctl --user daemon-reload",
+        "$ systemctl --user enable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+        "$ systemctl --user is-active cc-smart-dev-kit-router.service",
+        DRAIN_NOTE,
+        // Not a blocking stop: it would wait the whole drain. The old router closes its
+        // port at SIGTERM; the start waits for its drain in systemd.
+        "$ systemctl --user stop --no-block cc-smart-dev-kit-router.service",
+        "$ systemctl --user reset-failed cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+        "$ systemctl --user start cc-smart-dev-kit-router.socket",
+        "$ systemctl --user start cc-smart-dev-kit-router.service",
+        ENABLED,
+      ]);
+      // Asked first (ours), then after the start. No wait for the port between: systemd
+      // starts the socket only once the old router's stop has finished.
+      expect(m.probed).toEqual([
+        `http://127.0.0.1:${FAKE_PORT}/__cc-smart-dev-kit/health`,
+        `http://127.0.0.1:${FAKE_PORT}/__cc-smart-dev-kit/health`,
+      ]);
+    },
+  );
 
-  it("a socket that cannot open: said, with where to look; the router starts without it and binds the port itself", async () => {
-    const m = machine();
-    // systemd fails the start when the socket cannot bind its port.
-    m.state.failOn = "start cc-smart-dev-kit-router.socket";
-    expect(await m.install({})).toBe("installed");
-    expect(m.events.slice(-4)).toEqual([
-      "$ systemctl --user start cc-smart-dev-kit-router.socket",
-      `systemctl --user start cc-smart-dev-kit-router.socket failed (exit 1): Job for cc-smart-dev-kit-router.socket failed. Starting cc-smart-dev-kit-router without its socket: the router binds 127.0.0.1:${FAKE_PORT} itself, and until the socket opens, a restart refuses new requests while the old router drains. Is another program on that port? See: ss -ltnp, and journalctl --user -u cc-smart-dev-kit-router.socket -n 30. Then run cc-smart-dev-kit gateway setup again.`,
-      "$ systemctl --user start cc-smart-dev-kit-router.service",
-      ENABLED,
-    ]);
-    // The router answered: the marker goes. `doctor` still names the closed socket.
-    expect(existsSync(m.marker)).toBe(false);
-  });
+  it.skipIf(NO_SYSTEMD)(
+    "a socket that cannot open: said, with where to look; the router starts without it and binds the port itself",
+    async () => {
+      const m = machine();
+      // systemd fails the start when the socket cannot bind its port.
+      m.state.failOn = "start cc-smart-dev-kit-router.socket";
+      expect(await m.install({})).toBe("installed");
+      expect(m.events.slice(-4)).toEqual([
+        "$ systemctl --user start cc-smart-dev-kit-router.socket",
+        `systemctl --user start cc-smart-dev-kit-router.socket failed (exit 1): Job for cc-smart-dev-kit-router.socket failed. Starting cc-smart-dev-kit-router without its socket: the router binds 127.0.0.1:${FAKE_PORT} itself, and until the socket opens, a restart refuses new requests while the old router drains. Is another program on that port? See: ss -ltnp, and journalctl --user -u cc-smart-dev-kit-router.socket -n 30. Then run cc-smart-dev-kit gateway setup again.`,
+        "$ systemctl --user start cc-smart-dev-kit-router.service",
+        ENABLED,
+      ]);
+      // The router answered: the marker goes. `doctor` still names the closed socket.
+      expect(existsSync(m.marker)).toBe(false);
+    },
+  );
 
-  it("a socket that cannot open and a router that cannot bind either: the error names the unit's log; the marker stays", async () => {
-    const m = machine();
-    m.state.failOn = "start cc-smart-dev-kit-router.socket";
-    m.port.answers = false;
-    await expect(m.install({})).rejects.toThrow(
-      `cc-smart-dev-kit-router.service did not answer on 127.0.0.1:${FAKE_PORT} within 5 s of the restart`,
-    );
-    expect(existsSync(m.marker)).toBe(true);
-  });
+  it.skipIf(NO_SYSTEMD)(
+    "a socket that cannot open and a router that cannot bind either: the error names the unit's log; the marker stays",
+    async () => {
+      const m = machine();
+      m.state.failOn = "start cc-smart-dev-kit-router.socket";
+      m.port.answers = false;
+      await expect(m.install({})).rejects.toThrow(
+        `cc-smart-dev-kit-router.service did not answer on 127.0.0.1:${FAKE_PORT} within 5 s of the restart`,
+      );
+      expect(existsSync(m.marker)).toBe(true);
+    },
+  );
 
-  it("a stopped socket whose unit file is there: its own warning (not the move's), then it opens again", async () => {
-    const m = machine();
-    await m.install({});
-    // Stopped by hand, or closed by systemd after the router hit its start limit.
-    m.state.socket = false;
-    m.events.length = 0;
-    expect(await m.install({ yes: true })).toBe("installed");
-    expect(SOCKET_STOPPED_WARNING).toBe(
-      "cc-smart-dev-kit-router is running, but its socket is not open: the router holds the port itself. This setup opens the socket again, so later restarts refuse no request. This restart cannot: until the old router has finished its answers in flight (up to 120 s), new requests fail (Claude Code retries them).",
-    );
-    expect(m.events).toEqual([
-      "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.socket",
-      "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.service",
-      SOCKET_STOPPED_WARNING,
-      "$ systemctl --user daemon-reload",
-      "$ systemctl --user enable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-      "$ systemctl --user is-active cc-smart-dev-kit-router.service",
-      DRAIN_NOTE,
-      "$ systemctl --user stop --no-block cc-smart-dev-kit-router.service",
-      "$ systemctl --user reset-failed cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-      "$ systemctl --user start cc-smart-dev-kit-router.socket",
-      "$ systemctl --user start cc-smart-dev-kit-router.service",
-      ENABLED,
-    ]);
-  });
+  it.skipIf(NO_SYSTEMD)(
+    "a stopped socket whose unit file is there: its own warning (not the move's), then it opens again",
+    async () => {
+      const m = machine();
+      await m.install({});
+      // Stopped by hand, or closed by systemd after the router hit its start limit.
+      m.state.socket = false;
+      m.events.length = 0;
+      expect(await m.install({ yes: true })).toBe("installed");
+      expect(SOCKET_STOPPED_WARNING).toBe(
+        "cc-smart-dev-kit-router is running, but its socket is not open: the router holds the port itself. This setup opens the socket again, so later restarts refuse no request. This restart cannot: until the old router has finished its answers in flight (up to 120 s), new requests fail (Claude Code retries them).",
+      );
+      expect(m.events).toEqual([
+        "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.socket",
+        "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.service",
+        SOCKET_STOPPED_WARNING,
+        "$ systemctl --user daemon-reload",
+        "$ systemctl --user enable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+        "$ systemctl --user is-active cc-smart-dev-kit-router.service",
+        DRAIN_NOTE,
+        "$ systemctl --user stop --no-block cc-smart-dev-kit-router.service",
+        "$ systemctl --user reset-failed cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+        "$ systemctl --user start cc-smart-dev-kit-router.socket",
+        "$ systemctl --user start cc-smart-dev-kit-router.service",
+        ENABLED,
+      ]);
+    },
+  );
 
-  it("a socket unit that changed on the same port: its own warning (not the port's)", async () => {
-    const m = machine();
-    await m.install({});
-    // An older text of the same socket unit (a later version changed the template).
-    writeFileSync(m.socketPath, renderSocket(FAKE_PORT).replace("NoDelay=true\n", ""));
-    m.events.length = 0;
-    expect(await m.install({})).toBe("declined");
-    expect(SOCKET_CHANGED_WARNING).toBe(
-      "cc-smart-dev-kit-router is running, and its socket unit changed, so the socket closes and opens again. Until the old router has finished its answers in flight (up to 120 s), new requests fail (Claude Code retries them).",
-    );
-    expect(m.events.slice(2, 3)).toEqual([SOCKET_CHANGED_WARNING]);
-  });
+  it.skipIf(NO_SYSTEMD)(
+    "a socket unit that changed on the same port: its own warning (not the port's)",
+    async () => {
+      const m = machine();
+      await m.install({});
+      // An older text of the same socket unit (a later version changed the template).
+      writeFileSync(m.socketPath, renderSocket(FAKE_PORT).replace("NoDelay=true\n", ""));
+      m.events.length = 0;
+      expect(await m.install({})).toBe("declined");
+      expect(SOCKET_CHANGED_WARNING).toBe(
+        "cc-smart-dev-kit-router is running, and its socket unit changed, so the socket closes and opens again. Until the old router has finished its answers in flight (up to 120 s), new requests fail (Claude Code retries them).",
+      );
+      expect(m.events.slice(2, 3)).toEqual([SOCKET_CHANGED_WARNING]);
+    },
+  );
 
-  it("a changed port: the socket is reopened on it (stop the service without blocking, stop the socket, start both)", async () => {
-    const m = machine();
-    await m.install({});
-    m.events.length = 0;
-    expect(await m.install({ port: FAKE_PORT + 1, yes: true })).toBe("installed");
-    expect(PORT_WARNING).toBe(
-      "cc-smart-dev-kit-router is running, and its socket moves to a new port. Until the old router has finished its answers in flight (up to 120 s), new requests fail (Claude Code retries them).",
-    );
-    expect(m.events).toEqual([
-      "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.socket",
-      "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.service",
-      PORT_WARNING,
-      "~ ~/.config/systemd/user/cc-smart-dev-kit-router.socket: socket unit updated",
-      "$ systemctl --user daemon-reload",
-      "$ systemctl --user enable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-      "$ systemctl --user is-active cc-smart-dev-kit-router.service",
-      DRAIN_NOTE,
-      "$ systemctl --user stop --no-block cc-smart-dev-kit-router.service",
-      "$ systemctl --user stop cc-smart-dev-kit-router.socket",
-      "$ systemctl --user reset-failed cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-      "$ systemctl --user start cc-smart-dev-kit-router.socket",
-      "$ systemctl --user start cc-smart-dev-kit-router.service",
-      ENABLED,
-    ]);
-    expect(socketPort(readFileSync(m.socketPath, "utf8"))).toBe(FAKE_PORT + 1);
-  });
+  it.skipIf(NO_SYSTEMD)(
+    "a changed port: the socket is reopened on it (stop the service without blocking, stop the socket, start both)",
+    async () => {
+      const m = machine();
+      await m.install({});
+      m.events.length = 0;
+      expect(await m.install({ port: FAKE_PORT + 1, yes: true })).toBe("installed");
+      expect(PORT_WARNING).toBe(
+        "cc-smart-dev-kit-router is running, and its socket moves to a new port. Until the old router has finished its answers in flight (up to 120 s), new requests fail (Claude Code retries them).",
+      );
+      expect(m.events).toEqual([
+        "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.socket",
+        "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.service",
+        PORT_WARNING,
+        "~ ~/.config/systemd/user/cc-smart-dev-kit-router.socket: socket unit updated",
+        "$ systemctl --user daemon-reload",
+        "$ systemctl --user enable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+        "$ systemctl --user is-active cc-smart-dev-kit-router.service",
+        DRAIN_NOTE,
+        "$ systemctl --user stop --no-block cc-smart-dev-kit-router.service",
+        "$ systemctl --user stop cc-smart-dev-kit-router.socket",
+        "$ systemctl --user reset-failed cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+        "$ systemctl --user start cc-smart-dev-kit-router.socket",
+        "$ systemctl --user start cc-smart-dev-kit-router.service",
+        ENABLED,
+      ]);
+      expect(socketPort(readFileSync(m.socketPath, "utf8"))).toBe(FAKE_PORT + 1);
+    },
+  );
 
-  it("--yes restarts without asking", async () => {
+  it.skipIf(NO_SYSTEMD)("--yes restarts without asking", async () => {
     const m = machine();
     await m.install({});
     writeFileSync(m.bundle, "// router v2\n");
@@ -1051,19 +1091,22 @@ describe("router service install", () => {
     expect(readFileSync(m.copyPath, "utf8")).toBe("// router v2\n");
   });
 
-  it("a dry run writes nothing and runs only the is-active questions", async () => {
-    const m = machine();
-    expect(await m.install({ dryRun: true })).toBe("installed");
-    expect(m.events).toEqual([
-      "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.socket",
-      "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.service",
-    ]);
-    expect(existsSync(m.copyPath)).toBe(false);
-    expect(existsSync(m.unitPath)).toBe(false);
-    expect(existsSync(m.socketPath)).toBe(false);
-  });
+  it.skipIf(NO_SYSTEMD)(
+    "a dry run writes nothing and runs only the is-active questions",
+    async () => {
+      const m = machine();
+      expect(await m.install({ dryRun: true })).toBe("installed");
+      expect(m.events).toEqual([
+        "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.socket",
+        "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.service",
+      ]);
+      expect(existsSync(m.copyPath)).toBe(false);
+      expect(existsSync(m.unitPath)).toBe(false);
+      expect(existsSync(m.socketPath)).toBe(false);
+    },
+  );
 
-  it("install stops at the first failing command", async () => {
+  it.skipIf(NO_SYSTEMD)("install stops at the first failing command", async () => {
     const m = machine();
     await m.install({});
     writeFileSync(m.bundle, "// router v2\n");
@@ -1123,101 +1166,118 @@ describe("router service install", () => {
     expect(existsSync(slow.copyPath)).toBe(false);
   });
 
-  it("no answer in time while our socket is open: its router is down, not another program; setup goes on", async () => {
-    const m = machine();
-    await m.install({});
-    // The socket holds the connection, and no router takes it (a crash loop, say).
-    m.port.timeout = true;
-    m.events.length = 0;
-    writeFileSync(m.bundle, "// router v2\n");
-    m.state.active = false;
-    m.state.idle = "activating";
-    await expect(m.install({ yes: true })).rejects.toThrow(
-      `cc-smart-dev-kit-router.service did not answer on 127.0.0.1:${FAKE_PORT} within 5 s of the restart`,
-    );
-    // It wrote the new copy and restarted the service; only the answer never came.
-    expect(m.events).toContain("~ ~/.local/share/cc-smart-dev-kit/router.js: router copy updated");
-    expect(m.events).toContain("$ systemctl --user restart cc-smart-dev-kit-router.service");
-    expect(readFileSync(m.copyPath, "utf8")).toBe("// router v2\n");
-  });
+  it.skipIf(NO_SYSTEMD)(
+    "no answer in time while our socket is open: its router is down, not another program; setup goes on",
+    async () => {
+      const m = machine();
+      await m.install({});
+      // The socket holds the connection, and no router takes it (a crash loop, say).
+      m.port.timeout = true;
+      m.events.length = 0;
+      writeFileSync(m.bundle, "// router v2\n");
+      m.state.active = false;
+      m.state.idle = "activating";
+      await expect(m.install({ yes: true })).rejects.toThrow(
+        `cc-smart-dev-kit-router.service did not answer on 127.0.0.1:${FAKE_PORT} within 5 s of the restart`,
+      );
+      // It wrote the new copy and restarted the service; only the answer never came.
+      expect(m.events).toContain(
+        "~ ~/.local/share/cc-smart-dev-kit/router.js: router copy updated",
+      );
+      expect(m.events).toContain("$ systemctl --user restart cc-smart-dev-kit-router.service");
+      expect(readFileSync(m.copyPath, "utf8")).toBe("// router v2\n");
+    },
+  );
 
-  it("the marker is there from before the copy until the restarted router answers, then gone", async () => {
-    const m = machine();
-    expect(await m.install({})).toBe("installed");
-    expect(m.markerAt).toEqual([
-      "is-active: no marker, no copy",
-      "is-active: no marker, no copy",
-      "daemon-reload: marker, copy",
-      "enable: marker, copy",
-      "is-active: marker, copy",
-      "reset-failed: marker, copy",
-      "start: marker, copy",
-      "start: marker, copy",
-    ]);
-    expect(existsSync(m.marker)).toBe(false);
-    expect(m.events.at(-1)).toBe(ENABLED);
-  });
+  it.skipIf(NO_SYSTEMD)(
+    "the marker is there from before the copy until the restarted router answers, then gone",
+    async () => {
+      const m = machine();
+      expect(await m.install({})).toBe("installed");
+      expect(m.markerAt).toEqual([
+        "is-active: no marker, no copy",
+        "is-active: no marker, no copy",
+        "daemon-reload: marker, copy",
+        "enable: marker, copy",
+        "is-active: marker, copy",
+        "reset-failed: marker, copy",
+        "start: marker, copy",
+        "start: marker, copy",
+      ]);
+      expect(existsSync(m.marker)).toBe(false);
+      expect(m.events.at(-1)).toBe(ENABLED);
+    },
+  );
 
-  it("a router that never answers after the restart: an error naming the unit's state and its log; the marker stays", async () => {
-    const m = machine();
-    m.port.answers = false;
-    await expect(m.install({})).rejects.toThrow(
-      `cc-smart-dev-kit-router.service did not answer on 127.0.0.1:${FAKE_PORT} within 5 s of the restart (systemctl --user is-active: active). See why: journalctl --user -u cc-smart-dev-kit-router -n 30. Then run cc-smart-dev-kit gateway setup again.`,
-    );
-    expect(existsSync(m.marker)).toBe(true);
-    // It waited 5 s by its clock, asking every 200 ms, and no longer.
-    expect(m.clock.now).toBe(Date.UTC(2026, 9, 15, 10, 0, 5));
-    expect(m.events.at(-1)).toBe("$ systemctl --user is-active cc-smart-dev-kit-router.service");
-  });
+  it.skipIf(NO_SYSTEMD)(
+    "a router that never answers after the restart: an error naming the unit's state and its log; the marker stays",
+    async () => {
+      const m = machine();
+      m.port.answers = false;
+      await expect(m.install({})).rejects.toThrow(
+        `cc-smart-dev-kit-router.service did not answer on 127.0.0.1:${FAKE_PORT} within 5 s of the restart (systemctl --user is-active: active). See why: journalctl --user -u cc-smart-dev-kit-router -n 30. Then run cc-smart-dev-kit gateway setup again.`,
+      );
+      expect(existsSync(m.marker)).toBe(true);
+      // It waited 5 s by its clock, asking every 200 ms, and no longer.
+      expect(m.clock.now).toBe(Date.UTC(2026, 9, 15, 10, 0, 5));
+      expect(m.events.at(-1)).toBe("$ systemctl --user is-active cc-smart-dev-kit-router.service");
+    },
+  );
 
-  it("a re-run that finds the marker restarts though nothing changed (asking first), and clears it", async () => {
-    const m = machine();
-    m.port.answers = false;
-    await expect(m.install({})).rejects.toThrow("did not answer");
-    m.port.answers = true;
-    m.events.length = 0;
-    // The files are up to date, but the marker says the restart never finished.
-    expect(await m.install({})).toBe("declined");
-    expect(m.events).toEqual([
-      "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.socket",
-      "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.service",
-      RESTART_WARNING,
-      "Nothing was changed. Run again with --yes to restart: cc-smart-dev-kit gateway setup --yes",
-    ]);
-    expect(existsSync(m.marker)).toBe(true);
-    m.events.length = 0;
-    expect(await m.install({ yes: true })).toBe("installed");
-    expect(m.events).toEqual([
-      "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.socket",
-      "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.service",
-      RESTART_WARNING,
-      "$ systemctl --user daemon-reload",
-      "$ systemctl --user enable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
-      "restarting cc-smart-dev-kit-router (new requests wait in its socket)",
-      "$ systemctl --user restart cc-smart-dev-kit-router.service",
-      ENABLED,
-    ]);
-    expect(existsSync(m.marker)).toBe(false);
-    // Up to date and no marker: the shortcut again.
-    m.events.length = 0;
-    expect(await m.install({})).toBe("up-to-date");
-  });
+  it.skipIf(NO_SYSTEMD)(
+    "a re-run that finds the marker restarts though nothing changed (asking first), and clears it",
+    async () => {
+      const m = machine();
+      m.port.answers = false;
+      await expect(m.install({})).rejects.toThrow("did not answer");
+      m.port.answers = true;
+      m.events.length = 0;
+      // The files are up to date, but the marker says the restart never finished.
+      expect(await m.install({})).toBe("declined");
+      expect(m.events).toEqual([
+        "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.socket",
+        "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.service",
+        RESTART_WARNING,
+        "Nothing was changed. Run again with --yes to restart: cc-smart-dev-kit gateway setup --yes",
+      ]);
+      expect(existsSync(m.marker)).toBe(true);
+      m.events.length = 0;
+      expect(await m.install({ yes: true })).toBe("installed");
+      expect(m.events).toEqual([
+        "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.socket",
+        "$ systemctl --user is-active --quiet cc-smart-dev-kit-router.service",
+        RESTART_WARNING,
+        "$ systemctl --user daemon-reload",
+        "$ systemctl --user enable cc-smart-dev-kit-router.socket cc-smart-dev-kit-router.service",
+        "restarting cc-smart-dev-kit-router (new requests wait in its socket)",
+        "$ systemctl --user restart cc-smart-dev-kit-router.service",
+        ENABLED,
+      ]);
+      expect(existsSync(m.marker)).toBe(false);
+      // Up to date and no marker: the shortcut again.
+      m.events.length = 0;
+      expect(await m.install({})).toBe("up-to-date");
+    },
+  );
 
-  it("restore removes the copy and the two units that setup created", async () => {
-    const m = machine();
-    await m.install({});
-    const results = restore(join(m.home, ".claude", "cc-smart-dev-kit"));
-    expect(results.map((result) => [result.file, result.action]).sort()).toEqual(
-      [
-        [m.unitPath, "removed"],
-        [m.socketPath, "removed"],
-        [m.copyPath, "removed"],
-      ].sort(),
-    );
-    expect(existsSync(m.copyPath)).toBe(false);
-    expect(existsSync(m.unitPath)).toBe(false);
-    expect(existsSync(m.socketPath)).toBe(false);
-  });
+  it.skipIf(NO_SYSTEMD)(
+    "restore removes the copy and the two units that setup created",
+    async () => {
+      const m = machine();
+      await m.install({});
+      const results = restore(join(m.home, ".claude", "cc-smart-dev-kit"));
+      expect(results.map((result) => [result.file, result.action]).sort()).toEqual(
+        [
+          [m.unitPath, "removed"],
+          [m.socketPath, "removed"],
+          [m.copyPath, "removed"],
+        ].sort(),
+      );
+      expect(existsSync(m.copyPath)).toBe(false);
+      expect(existsSync(m.unitPath)).toBe(false);
+      expect(existsSync(m.socketPath)).toBe(false);
+    },
+  );
 
   it("the unit file, as written", () => {
     expect(
@@ -1986,17 +2046,13 @@ describe("the judge test", () => {
 });
 
 describe("the router as a Windows Scheduled Task", () => {
-  /** `<` and `&` back, as Task Scheduler un-escapes the XML it reads. */
-  function unescapeXml(text: string): string {
-    return text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
-  }
-
   /**
    * A Windows machine, driven from Linux: a fake `powershell` answers the task queries from
    * `state`, logs each call's short name in `actions`, and reads the task's definition file
    * back on `register` — so what the driver sees is what setup wrote there. No real Task
-   * Scheduler, no PowerShell, no network: the probe answers while the task runs, and nothing
-   * listens while it does not.
+   * Scheduler, no PowerShell, no network. A start runs the router. A stop ends `conhost` only,
+   * as measured on Windows, so the router (`state.router`, its command line) runs on until it
+   * is ended by its pid. The probe answers while it runs, and nothing listens while it does not.
    */
   function taskMachine(home = tempDir("gateway-task")) {
     const bundle = join(home, "plugin", "dist", "router.js");
@@ -2007,14 +2063,14 @@ describe("the router as a Windows Scheduled Task", () => {
     const taskPath = join(dataDir, "router-task.xml");
     const stateDir = join(home, ".claude", "cc-smart-dev-kit");
     const marker = join(stateDir, "restart-pending");
-    const state: {
-      action: null | { arguments: string; execute: string; workingDirectory: string };
-      lastResult: null | number;
-      registered: boolean;
-      taskState: string;
-    } = { action: null, lastResult: 267011, registered: false, taskState: "Ready" };
-    /** Something that is not this router answers on the port (`gateway serve` by hand). */
-    const port = { other: false };
+    const state = { ...fakeTask(), router: null as null | string };
+    /**
+     * `other`: something that is not this router answers on the port (`gateway serve` by hand).
+     * `holder`: what Windows says listens there.
+     */
+    const port = { holder: "", other: false };
+    /** The kernel's start time of the router's process, which the listing gives to the digit. */
+    const kernel = { ticks: "133000000000000000" as null | string };
     const actions: string[] = [];
     const scripts: string[] = [];
     const probed: string[] = [];
@@ -2023,52 +2079,29 @@ describe("the router as a Windows Scheduled Task", () => {
     const runner = (cmd: string[]) => {
       const script = cmd.at(-1) ?? "";
       scripts.push(script);
-      if (script.includes("Get-ScheduledTaskInfo")) {
-        actions.push("query");
-        if (!state.registered) return { exitCode: 0, output: "registered=false\n" };
-        const action = state.action;
-        return {
-          exitCode: 0,
-          output: [
-            "registered=true",
-            `state=${state.taskState}`,
-            `last=${String(state.lastResult)}`,
-            `execute=${action?.execute ?? ""}`,
-            `arguments=${action?.arguments ?? ""}`,
-            `working=${action?.workingDirectory ?? ""}`,
-            "",
-          ].join("\n"),
-        };
+      const step = taskStep(script);
+      if (step !== null) {
+        actions.push(step.verb);
+        const answer = runTaskStep(step.verb, state, script);
+        if (step.verb === "start" && answer.exitCode === 0) {
+          state.router = state.action?.arguments.replace(/^--headless /, "") ?? "";
+        }
+        return answer;
       }
-      if (script.startsWith("Register-ScheduledTask")) {
-        actions.push("register");
-        const xml = readFileSync(taskPath, "utf8");
-        const pick = (tag: string) =>
-          unescapeXml(new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(xml)?.[1] ?? "");
-        state.action = {
-          arguments: pick("Arguments"),
-          execute: pick("Command"),
-          workingDirectory: pick("WorkingDirectory"),
-        };
-        state.registered = true;
-        state.taskState = "Ready";
-        return { exitCode: 0, output: "" };
+      if (script.includes("Win32_Process")) {
+        actions.push("list");
+        const line = state.router === null ? "" : `4321|133000000000000000|${state.router}`;
+        return { exitCode: 0, output: line };
       }
-      if (script.startsWith("Start-ScheduledTask")) {
-        actions.push("start");
-        state.taskState = "Running";
-        return { exitCode: 0, output: "" };
+      if (script.startsWith("$p=Get-Process -Id 4321 ")) {
+        actions.push("end");
+        if (!script.includes("-eq 133000000000000000)")) return { exitCode: 0, output: "left" };
+        state.router = null;
+        return { exitCode: 0, output: "ended" };
       }
-      if (script.startsWith("Stop-ScheduledTask")) {
-        actions.push("stop");
-        state.taskState = "Ready";
-        return { exitCode: 0, output: "" };
-      }
-      if (script.startsWith("Unregister-ScheduledTask")) {
-        actions.push("unregister");
-        state.registered = false;
-        state.taskState = "Ready";
-        return { exitCode: 0, output: "" };
+      if (script.startsWith("Get-NetTCPConnection")) {
+        actions.push("holder");
+        return { exitCode: 0, output: port.holder };
       }
       actions.push(`unknown: ${script}`);
       return { exitCode: 0, output: "" };
@@ -2077,7 +2110,7 @@ describe("the router as a Windows Scheduled Task", () => {
       fetch: async (url) => {
         probed.push(url);
         if (port.other) return new Response("not found", { status: 404 });
-        if (state.taskState === "Running") return Response.json({ ok: true, port: FAKE_PORT });
+        if (state.router !== null) return Response.json({ ok: true, port: FAKE_PORT });
         throw connectionRefused();
       },
       now: () => clock.now,
@@ -2086,7 +2119,15 @@ describe("the router as a Windows Scheduled Task", () => {
       },
     };
     const account = "MACHINE\\user";
-    const service = () => scheduledTaskService({ account, runner, taskPath });
+    const service = () =>
+      scheduledTaskService({
+        account,
+        copyPath,
+        runner,
+        say: (line) => events.push(line),
+        startTicks: () => kernel.ticks,
+        taskPath,
+      });
     const install = (options: {
       confirm?: ((question: string) => boolean) | null;
       dryRun?: boolean;
@@ -2116,6 +2157,7 @@ describe("the router as a Windows Scheduled Task", () => {
       events,
       home,
       install,
+      kernel,
       marker,
       port,
       probe,
@@ -2130,16 +2172,18 @@ describe("the router as a Windows Scheduled Task", () => {
   }
 
   const STARTED = "registered and (re)started the task cc-smart-dev-kit-router";
+  const SWITCHED_ON = "~ the task cc-smart-dev-kit-router: was switched off; it is on again";
   const RESTARTING =
     "restarting the task cc-smart-dev-kit-router (new requests are refused until it answers)";
 
   it("first install: the copy, the definition, the task registered from it, then started", async () => {
     const m = taskMachine();
     expect(await m.install({})).toBe("installed");
-    expect(m.actions).toEqual(["query", "query", "register", "start"]);
+    // `list` looks for a router that a task removed by hand left behind.
+    expect(m.actions).toEqual(["query", "query", "register", "list", "start"]);
     expect(m.events).toEqual([
-      "+ ~/.local/share/cc-smart-dev-kit/router.js: router copy created",
-      "+ ~/.local/share/cc-smart-dev-kit/router-task.xml: task created",
+      `+ ${nativePath("~/.local/share/cc-smart-dev-kit/router.js")}: router copy created`,
+      `+ ${nativePath("~/.local/share/cc-smart-dev-kit/router-task.xml")}: task created`,
       STARTED,
     ]);
     expect(readFileSync(m.copyPath, "utf8")).toBe("// router v1\n");
@@ -2147,14 +2191,14 @@ describe("the router as a Windows Scheduled Task", () => {
     expect(m.scripts[2]).toBe(
       `Register-ScheduledTask -TaskName 'cc-smart-dev-kit-router' -Xml (Get-Content -Raw -Encoding UTF8 -LiteralPath '${m.taskPath}') -Force | Out-Null`,
     );
-    expect(m.scripts[3]).toBe(`Start-ScheduledTask -TaskName 'cc-smart-dev-kit-router'`);
+    expect(m.scripts[4]).toBe(`Start-ScheduledTask -TaskName 'cc-smart-dev-kit-router'`);
     // What the fake read back out of that file: what Windows holds is what setup wrote.
     expect(m.state.action).toEqual({
-      arguments: `--no-env-file "${m.copyPath}"`,
-      execute: "/opt/bun/bin/bun",
+      arguments: `--headless "/opt/bun/bin/bun" --no-env-file "${m.copyPath}"`,
+      execute: expect.stringMatching(/\\System32\\conhost\.exe$/),
       workingDirectory: m.home,
     });
-    expect(m.state.taskState).toBe("Running");
+    expect(m.state.state).toBe("Running");
     expect(existsSync(m.marker)).toBe(false);
     // The port is asked before anything, then once for the router to answer.
     expect(m.probed).toEqual([
@@ -2171,9 +2215,8 @@ describe("the router as a Windows Scheduled Task", () => {
     mkdirSync(home, { recursive: true });
     const m = taskMachine(home);
     expect(await m.install({})).toBe("installed");
-    // Written out by hand: the smart quote doubled with itself, and nothing else changed —
-    // the path this Linux test joins with `/` (Windows joins with `\`).
-    const taskPath = `${home}/.local/share/cc-smart-dev-kit/router-task.xml`;
+    // Written out by hand: the smart quote doubled with itself, and nothing else changed.
+    const taskPath = `${home}${nativePath("/.local/share/cc-smart-dev-kit/router-task.xml")}`;
     expect(m.scripts[2]).toBe(
       `Register-ScheduledTask -TaskName 'cc-smart-dev-kit-router' -Xml (Get-Content -Raw -Encoding UTF8 -LiteralPath '${taskPath.replace("’", "’’")}') -Force | Out-Null`,
     );
@@ -2189,13 +2232,100 @@ describe("the router as a Windows Scheduled Task", () => {
     // The task's state, whether it runs what setup writes, and its state again: nothing else.
     expect(m.actions).toEqual(["query", "query", "query"]);
     expect(m.events).toEqual([UP_TO_DATE]);
-    // Nothing runs: the task is registered again (Windows holds no entry for it) and started.
-    m.state.taskState = "Ready";
+    // Nothing runs: the task is registered again and started.
+    m.state.state = "Ready";
+    m.state.router = null;
     m.actions.length = 0;
     m.events.length = 0;
     expect(await m.install({})).toBe("installed");
-    expect(m.actions).toEqual(["query", "query", "query", "register", "start"]);
+    expect(m.actions).toEqual([
+      ...["query", "list", "query", "query", "list"],
+      ...["register", "list", "start"],
+    ]);
     expect(m.events).toEqual([STARTED]);
+  });
+
+  it("a task stopped by hand leaves the router running: it is asked about, then ended", async () => {
+    const m = taskMachine();
+    await m.install({});
+    writeFileSync(m.copyPath, "// router v2\n");
+    m.state.state = "Ready";
+    m.events.length = 0;
+    expect(await m.install({})).toBe("declined");
+    expect(m.events[0]).toBe(TASK_RESTART_WARNING);
+    m.actions.length = 0;
+    expect(await m.install({ yes: true })).toBe("installed");
+    expect(m.actions).toEqual([
+      ...["query", "list", "query", "list", "register"],
+      ...["disable", "stop", "list", "end", "enable", "start"],
+    ]);
+  });
+
+  it("a task the person switched off is switched on by setup, which says so; no restart", async () => {
+    const m = taskMachine();
+    await m.install({});
+    // Off while its router runs: Windows still says Running.
+    m.state.enabled = false;
+    const router = m.state.router;
+    m.actions.length = 0;
+    m.events.length = 0;
+    expect(await m.install({})).toBe("up-to-date");
+    expect(m.actions).toEqual(["query", "query", "query", "enable"]);
+    expect(m.events).toEqual([SWITCHED_ON, UP_TO_DATE]);
+    expect(m.state.enabled).toBe(true);
+    expect(m.state.router).toBe(router);
+    // Off and its router gone: registered again, which switches it on, and started.
+    m.state.enabled = false;
+    m.state.state = "Disabled";
+    m.state.router = null;
+    m.events.length = 0;
+    expect(await m.install({})).toBe("installed");
+    expect(m.events).toEqual([SWITCHED_ON, STARTED]);
+    expect(m.state.enabled).toBe(true);
+    expect(m.state.state).toBe("Running");
+  });
+
+  it("a router that runs while its task does not: it still counts as running", async () => {
+    const m = taskMachine();
+    await m.install({});
+    m.state.state = "Ready";
+    expect(await m.service().stateAsync(m.runner)).toEqual({ running: true, state: "Ready" });
+    m.state.router = null;
+    expect(await m.service().stateAsync(m.runner)).toEqual({ running: false, state: "Ready" });
+  });
+
+  it("a task removed by hand: its router is found by the copy's path, and ended", async () => {
+    const m = taskMachine();
+    await m.install({});
+    m.state.registered = false;
+    expect(m.service().running(m.runner)).toBe(true);
+    m.actions.length = 0;
+    m.events.length = 0;
+    expect(await m.service().stop(m.runner, FAKE_PORT, m.probe)).toEqual({
+      kind: "closed",
+      noTask: true,
+    });
+    expect(m.actions).toEqual(["query", "list", "end"]);
+    expect(m.events).toEqual([]);
+    expect(m.state.router).toBeNull();
+  });
+
+  it("a process that cannot be proved is left running and named", async () => {
+    const m = taskMachine();
+    await m.install({});
+    writeFileSync(m.copyPath, "// router v2\n");
+    m.kernel.ticks = null;
+    m.port.holder = "4321|bun";
+    m.events.length = 0;
+    await expect(m.install({ yes: true })).rejects.toThrow(
+      "still answers after 5 s (held by bun (pid 4321)), so the new router cannot bind it",
+    );
+    expect(m.events).toContain(
+      "! process 4321 could not be proved to be the router, or could not be ended, and was left running",
+    );
+    expect(m.state.router).not.toBeNull();
+    // The task is switched on again all the same: it must start the router at the next logon.
+    expect(m.state.state).toBe("Ready");
   });
 
   it("the task Windows holds runs another program: setup registers the one it writes", async () => {
@@ -2210,8 +2340,11 @@ describe("the router as a Windows Scheduled Task", () => {
     m.actions.length = 0;
     m.events.length = 0;
     expect(await m.install({ yes: true })).toBe("installed");
-    expect(m.actions).toEqual(["query", "query", "query", "register", "stop", "start"]);
-    expect(m.state.action?.execute).toBe("/opt/bun/bin/bun");
+    expect(m.actions).toEqual([
+      ...["query", "query", "query", "register"],
+      ...["disable", "stop", "list", "end", "enable", "start"],
+    ]);
+    expect(m.state.action?.arguments).toStartWith('--headless "/opt/bun/bin/bun" ');
   });
 
   it("a changed copy with a running router: the warning, no restart without a yes, then the restart", async () => {
@@ -2233,17 +2366,20 @@ describe("the router as a Windows Scheduled Task", () => {
     m.actions.length = 0;
     m.events.length = 0;
     expect(await m.install({ yes: true })).toBe("installed");
-    // Registered again, the running router stopped, its port waited for, then started.
-    expect(m.actions).toEqual(["query", "query", "register", "stop", "start"]);
+    // Registered again; the task off while the running router is ended; then on and started.
+    expect(m.actions).toEqual([
+      ...["query", "query", "register"],
+      ...["disable", "stop", "list", "end", "enable", "start"],
+    ]);
     expect(m.events).toEqual([
       TASK_RESTART_WARNING,
-      "~ ~/.local/share/cc-smart-dev-kit/router.js: router copy updated",
+      `~ ${nativePath("~/.local/share/cc-smart-dev-kit/router.js")}: router copy updated`,
       RESTARTING,
       STARTED,
     ]);
     // The copy is the bundle's now: that is what the restart was for.
     expect(readFileSync(m.copyPath, "utf8")).toBe("// router v1\n");
-    expect(m.state.taskState).toBe("Running");
+    expect(m.state.state).toBe("Running");
   });
 
   it("the port still answering after the stop: the restart stops with the reason, nothing started", async () => {
@@ -2259,7 +2395,10 @@ describe("the router as a Windows Scheduled Task", () => {
     await expect(m.install({ yes: true })).rejects.toThrow(
       `the task cc-smart-dev-kit-router was stopped, but 127.0.0.1:${FAKE_PORT} still answers after 5 s, so the new router cannot bind it. Nothing was started. Stop what holds that port, then run: cc-smart-dev-kit gateway setup`,
     );
-    expect(m.actions).toEqual(["query", "query", "register", "stop"]);
+    expect(m.actions).toEqual([
+      ...["query", "query", "register"],
+      ...["disable", "stop", "list", "end", "holder", "enable"],
+    ]);
     // The marker stays: `doctor` says a setup did not finish, and the next one restarts.
     expect(existsSync(m.marker)).toBe(true);
   });
@@ -2271,7 +2410,7 @@ describe("the router as a Windows Scheduled Task", () => {
     // The task starts, but another program answers on the port, never this router.
     m.port.other = true;
     await expect(m.install({ yes: true })).rejects.toThrow(
-      `the router did not answer on 127.0.0.1:${FAKE_PORT} within 5 s of the task's start (the task cc-smart-dev-kit-router is Running, last run result 267011). See why: stop the task cc-smart-dev-kit-router (\`Stop-ScheduledTask -TaskName cc-smart-dev-kit-router\`) and run \`cc-smart-dev-kit gateway serve\` in a terminal: a task has no console, so the router's log goes nowhere else. Then run: cc-smart-dev-kit gateway setup again.`,
+      `the router did not answer on 127.0.0.1:${FAKE_PORT} within 5 s of the task's start (the task cc-smart-dev-kit-router is Running). See why: switch off the task cc-smart-dev-kit-router (\`Disable-ScheduledTask -TaskName cc-smart-dev-kit-router\`), end the router's own process if it still runs (\`Stop-Process -Id <pid>\`, with the pid that holds the router's port), and run \`cc-smart-dev-kit gateway serve\` in a terminal: a task has no console, so the router's log goes nowhere else (\`gateway setup\` switches the task on again). Then run: cc-smart-dev-kit gateway setup again.`,
     );
   });
 
@@ -2280,26 +2419,38 @@ describe("the router as a Windows Scheduled Task", () => {
     await m.install({});
     m.actions.length = 0;
     expect(await m.service().stop(m.runner, FAKE_PORT, m.probe)).toEqual({ kind: "closed" });
-    expect(m.actions).toEqual(["query", "stop", "unregister"]);
+    expect(m.actions).toEqual(["query", "stop", "unregister", "list", "end"]);
     expect(m.state.registered).toBe(false);
-    expect(m.state.taskState).toBe("Ready");
+    expect(m.state.router).toBeNull();
   });
 
   it("a task that is not running, and a machine with no task at all", async () => {
     const m = taskMachine();
     await m.install({});
-    m.state.taskState = "Ready";
+    m.state.state = "Ready";
+    m.state.router = null;
     m.actions.length = 0;
     // A task that is not running is removed all the same: it must not start at logon again.
     expect(await m.service().stop(m.runner, FAKE_PORT, m.probe)).toEqual({
       kind: "not-running",
       state: "Ready",
     });
-    expect(m.actions).toEqual(["query", "unregister"]);
+    expect(m.actions).toEqual(["query", "unregister", "list"]);
+
+    // A task stopped by hand left its router: `restore` ends it too.
+    const left = taskMachine();
+    await left.install({});
+    left.state.state = "Ready";
+    left.actions.length = 0;
+    expect(await left.service().stop(left.runner, FAKE_PORT, left.probe)).toEqual({
+      kind: "closed",
+    });
+    expect(left.actions).toEqual(["query", "unregister", "list", "end"]);
 
     const none = taskMachine();
     expect(await none.service().stop(none.runner, FAKE_PORT, none.probe)).toEqual({
       kind: "not-running",
+      noTask: true,
       state: "not registered",
     });
     expect(none.actions).toEqual(["query"]);
@@ -2341,6 +2492,8 @@ describe("the router as a Windows Scheduled Task", () => {
         execute: "C:\\bun\\bun.exe",
         workingDirectory: "C:\\Users\\me",
       },
+      // No `enabled` line: only a `False` from Windows is a task that is switched off.
+      enabled: true,
       lastResult: 0,
       registered: true,
       state: "Running",
@@ -2356,6 +2509,7 @@ describe("the router as a Windows Scheduled Task", () => {
     expect(parseTaskFacts("registered=true\nstate=Ready\nlast=267011\n").lastResult).toBe(267011);
     expect(parseTaskFacts("registered=false\n")).toEqual({
       action: null,
+      enabled: false,
       lastResult: null,
       registered: false,
       state: "not registered",
@@ -2374,6 +2528,7 @@ describe("the router as a Windows Scheduled Task", () => {
         copyPath: "C:\\Users\\me\\.local\\share\\cc-smart-dev-kit\\router.js",
         home: "C:\\Users\\me",
         port: 20100,
+        systemRoot: "C:\\Windows",
       }),
     ).toBe(`<?xml version="1.0"?>
 <!-- cc-smart-dev-kit-router: the local CC gateway for Claude Code (127.0.0.1 only).
@@ -2388,6 +2543,14 @@ describe("the router as a Windows Scheduled Task", () => {
       <Enabled>true</Enabled>
       <UserId>MACHINE\\me</UserId>
     </LogonTrigger>
+    <TimeTrigger>
+      <Repetition>
+        <Interval>PT1M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+      <StartBoundary>2000-01-01T00:00:00</StartBoundary>
+      <Enabled>true</Enabled>
+    </TimeTrigger>
   </Triggers>
   <Principals>
     <Principal id="Author">
@@ -2414,15 +2577,11 @@ describe("the router as a Windows Scheduled Task", () => {
     <WakeToRun>false</WakeToRun>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <Priority>7</Priority>
-    <RestartOnFailure>
-      <Interval>PT1M</Interval>
-      <Count>3</Count>
-    </RestartOnFailure>
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>C:\\bun\\bun.exe</Command>
-      <Arguments>--no-env-file "C:\\Users\\me\\.local\\share\\cc-smart-dev-kit\\router.js"</Arguments>
+      <Command>C:\\Windows\\System32\\conhost.exe</Command>
+      <Arguments>--headless "C:\\bun\\bun.exe" --no-env-file "C:\\Users\\me\\.local\\share\\cc-smart-dev-kit\\router.js"</Arguments>
       <WorkingDirectory>C:\\Users\\me</WorkingDirectory>
     </Exec>
   </Actions>
@@ -2437,7 +2596,7 @@ describe("the router as a Windows Scheduled Task", () => {
         home: "C:\\Users\\me",
         port: 20100,
       }),
-    ).toContain("<Command>C:\\b&amp;b\\bun.exe</Command>");
+    ).toContain('<Arguments>--headless "C:\\b&amp;b\\bun.exe" --no-env-file');
     // A quote would end the argument that carries the copy's path, and a control character
     // no quoting can carry: refused, as a unit file refuses both.
     expect(() =>
@@ -2464,6 +2623,7 @@ describe("the router as a Windows Scheduled Task", () => {
     const asked: string[] = [];
     const service = scheduledTaskService({
       account: null,
+      copyPath: "/opt/router.js",
       runner: (cmd) => {
         asked.push(cmd.at(-1) ?? "");
         return { exitCode: 0, output: "OTHERBOX\\them\n" };

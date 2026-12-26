@@ -12,6 +12,7 @@ import { type CliPaths, cliPaths } from "../cli/paths";
 import { installGitHooksFolder } from "../jobs/hook-folder";
 import { LAUNCHER_NAME } from "../setup/launcher";
 import { shellQuote } from "../shell/quote";
+import { writeFakeBunProgram, writeFakeProgram } from "./fake-program";
 import { cleanGitEnv, git, tempDir } from "./temp";
 
 export interface GitRun {
@@ -26,9 +27,10 @@ export interface FakeLauncherAnswer {
   /** The exit code of `job hook`. */
   exit?: number;
   /**
-   * `job run` starts its command the way the real one does, with no `sh` fallback for a file
-   * with no `#!` line (`exec` in `sh` would run it through `sh` by itself and hide the bug).
-   * It is a program of Bun's: the command's own exit code comes back, 126 when it cannot start.
+   * `job run` starts its command the way the real one starts a git hook (`hookArgv`): off Windows
+   * with no `sh` fallback for a file with no `#!` line (`exec` in `sh` would run it through `sh`
+   * by itself and hide the bug), on Windows through Git Bash. It is a program of Bun's: the
+   * command's own exit code comes back, 126 when it cannot start.
    */
   strict?: boolean;
 }
@@ -54,8 +56,9 @@ export interface GitHookWorld {
 
 /** The strict fake launcher (`FakeLauncherAnswer.strict`): a Bun script that logs every call. */
 function strictLauncher(log: string, answer: string | null, exit: number): string {
-  return `#!${process.execPath}
-import { appendFileSync } from "node:fs";
+  const commands = join(import.meta.dir, "..", "jobs", "commands.ts");
+  return `import { appendFileSync } from "node:fs";
+import { hookArgv } from ${JSON.stringify(commands)};
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(log)}, \`\${args.join(" ")}\\n\`);
 if (args[0] === "job" && args[1] === "hook") {
@@ -65,7 +68,12 @@ if (args[0] === "job" && args[1] === "hook") {
 if (args[0] === "job" && args[1] === "run") {
   const command = args.slice(args.indexOf("--") + 1);
   try {
-    const result = Bun.spawnSync(command, { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+    const result = Bun.spawnSync(hookArgv(command), {
+      stdin: "inherit",
+      stdout: "inherit",
+      stderr: "inherit",
+      windowsHide: true,
+    });
     process.exit(result.exitCode ?? 126);
   } catch (error) {
     console.error(String(error));
@@ -89,6 +97,7 @@ export function runIn(
     stdin: stdin === undefined ? "ignore" : Buffer.from(stdin),
     stdout: "pipe",
     stderr: "pipe",
+    windowsHide: true,
   });
   return {
     code: result.exitCode ?? -1,
@@ -120,17 +129,16 @@ export function gitHookWorld(label = "git-hooks"): GitHookWorld {
       installGitHooksFolder(paths);
     },
     fakeLauncher: ({ answer, exit = 0, strict = false }) => {
-      const launcher = join(paths.binDir, LAUNCHER_NAME);
       if (strict) {
-        writeFileIn(launcher, strictLauncher(log, answer, exit), 0o755);
+        writeFakeBunProgram(paths.binDir, LAUNCHER_NAME, strictLauncher(log, answer, exit));
         return;
       }
       const hook =
         answer === null ? `exit ${exit}` : `printf '%s\\n' ${shellQuote(answer)}\n  exit ${exit}`;
-      writeFileIn(
-        launcher,
-        `#!/bin/sh
-printf '%s\\n' "$*" >> ${shellQuote(log)}
+      writeFakeProgram(
+        paths.binDir,
+        LAUNCHER_NAME,
+        `printf '%s\\n' "$*" >> ${shellQuote(log)}
 if [ "$1" = job ] && [ "$2" = hook ]; then
   cat > /dev/null
   ${hook}
@@ -142,9 +150,7 @@ if [ "$1" = job ] && [ "$2" = run ]; then
   if [ "$1" = -- ]; then shift; fi
   exec "$@"
 fi
-exit 99
-`,
-        0o755,
+exit 99`,
       );
     },
     routedEnv: () => ({

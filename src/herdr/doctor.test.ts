@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TEST_HOST_VAR } from "../machine/host";
+import { writeFakeProgram } from "../testing/fake-program";
 import { writeResumeRecord } from "../testing/resume-record";
 import { tempDir } from "../testing/temp";
 import { configuredShellOf, herdrChecks, type WindowsResumeFacts } from "./doctor";
@@ -248,33 +249,27 @@ test("on Windows a stopped core is said, and nothing else is asked of hc: a comm
   expect(calls).toEqual(["--version", "server status --json"]);
 });
 
-// The fake `hc` is a shell script: Windows cannot run one as hc.exe.
-test.skipIf(process.platform === "win32")(
-  "with the real runner, doctor on Windows asks a running core for its children",
-  () => {
-    const dir = tempDir();
-    writeFileSync(
-      join(dir, "hc"),
-      `#!/bin/sh
-case "$1" in
+test("with the real runner, doctor on Windows asks a running core for its children", () => {
+  const dir = tempDir();
+  writeFakeProgram(
+    dir,
+    "hc",
+    `case "$1" in
   --version) echo "hc 0.1.23";;
   server) echo '{"core":{"id":"core","name":"local"},"version":"0.1.23"}';;
   ls) echo '{"terminals":[]}';;
-esac
-`,
-    );
-    chmodSync(join(dir, "hc"), 0o755);
-    const old = process.env.PATH;
-    try {
-      process.env.PATH = dir;
-      const outside = { [TEST_HOST_VAR]: JSON.stringify({ platform: "win32" }) };
-      expect(herdrChecks(defaultHcRunner, outside)[1]?.text).toBe("Herdr: core core answers.");
-    } finally {
-      if (old === undefined) delete process.env.PATH;
-      else process.env.PATH = old;
-    }
-  },
-);
+esac`,
+  );
+  const old = process.env.PATH;
+  try {
+    process.env.PATH = dir;
+    const outside = { [TEST_HOST_VAR]: JSON.stringify({ platform: "win32" }) };
+    expect(herdrChecks(defaultHcRunner, outside)[1]?.text).toBe("Herdr: core core answers.");
+  } finally {
+    if (old === undefined) delete process.env.PATH;
+    else process.env.PATH = old;
+  }
+});
 
 test("the shell Herdr's config names is read from its config file, when there is one", () => {
   const appData = tempDir();
@@ -350,25 +345,29 @@ test("with the real runner, doctor says it read this terminal's core when it did
   const dir = tempDir();
   const socket = join(dir, "core.sock");
   writeFileSync(socket, "");
-  writeFileSync(
-    join(dir, "hc"),
-    `#!/bin/sh
-case "$1" in
+  writeFakeProgram(
+    dir,
+    "hc",
+    `case "$1" in
   --version) echo "hc 0.1.23";;
   get) echo '{"address":"t1","state":"live","labels":{},"keep":true}';;
   server) echo '{"core":{"id":"core","name":"local"},"version":"0.1.23"}';;
-esac
-`,
+esac`,
   );
-  chmodSync(join(dir, "hc"), 0o755);
+  // The rule of Linux and macOS: Windows asks the core for its children.
+  const host = { [TEST_HOST_VAR]: JSON.stringify({ platform: "linux" }) };
   const old = process.env.PATH;
   try {
     process.env.PATH = dir;
-    const read = herdrChecks(defaultHcRunner, { ...IN_PANE, HC_TERMINAL_SOCKET: socket });
+    const read = herdrChecks(defaultHcRunner, {
+      ...IN_PANE,
+      ...host,
+      HC_TERMINAL_SOCKET: socket,
+    });
     expect(read.at(-1)?.text).toBe(
       "Herdr: this terminal's core answered; its kit children were not counted (hc does not document a no-start status read).",
     );
-    const unread = herdrChecks(defaultHcRunner, {});
+    const unread = herdrChecks(defaultHcRunner, host);
     expect(unread.at(-1)?.text).toBe(
       "Herdr: core not checked (hc does not document a no-start status read).",
     );

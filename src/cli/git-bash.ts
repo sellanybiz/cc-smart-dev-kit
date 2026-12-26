@@ -21,8 +21,10 @@
  * Every lookup takes its file checks as values, so a Linux or macOS test drives it with a
  * fake file system and the Windows rules are still exercised.
  */
+import { existsSync } from "node:fs";
 import { win32 } from "node:path";
 import { COMMAND } from "../build-info/names";
+import type { CommandRunner } from "../update/apply";
 import type { Check } from "./check";
 
 /** Claude Code's own override for where Git Bash is. Read, never written, by this plugin. */
@@ -82,6 +84,11 @@ export function findGitBash(
   return { ignoredVariable, path: null };
 }
 
+/** Where this machine's Git Bash is, the way Claude Code finds it; null when it has none. */
+export function gitBash(): string | null {
+  return findGitBash(process.env, { exists: existsSync, which: Bun.which }).path;
+}
+
 /** What doctor prints for one check: the shape `Check` in `doctor.ts` (`info`/`warn` optional). */
 /** doctor's Git Bash line: a check like any other (`check.ts`). */
 export type GitBashCheck = Check;
@@ -116,5 +123,36 @@ export function checkGitBash(
     ok: false,
     text: `Git Bash was not found${found}, and on Windows the plugin's hooks run through it: without it Claude Code uses PowerShell and a hook that needs bash errors instead of running`,
     fix: `install Git for Windows (https://git-scm.com/download/win), or set ${GIT_BASH_VAR} to bash.exe, then run: ${COMMAND} doctor`,
+  };
+}
+
+/**
+ * doctor's line on the `git` on PATH, on Windows: Git for Windows, whose version alone says
+ * `.windows.`. MSYS2's, Cygwin's and a wrapper around WSL's `git` write paths their own way.
+ * A warning, never a failure.
+ */
+export async function checkGitForWindows(
+  platform: NodeJS.Platform,
+  which: (command: string) => null | string,
+  read: CommandRunner,
+): Promise<Check | null> {
+  if (platform !== "win32") return null;
+  const fix = `install Git for Windows (https://git-scm.com/download/win), put its cmd folder first on PATH, then run: ${COMMAND} doctor`;
+  const git = which("git");
+  if (git === null) {
+    const text = "there is no git on PATH: the plugin and Claude Code run Git for Windows";
+    return { ok: true, warn: true, text, fix };
+  }
+  const answer = await read([git, "--version"]);
+  const version = answer.exitCode === 0 ? (answer.output.trim().split(/\r?\n/)[0] ?? "") : "";
+  if (version.includes(".windows.")) {
+    return { ok: true, text: `the git on PATH is Git for Windows (${git})` };
+  }
+  const said = version === "" ? `${git} did not answer --version` : `${git} says "${version}"`;
+  return {
+    ok: true,
+    warn: true,
+    text: `the git on PATH is not Git for Windows (${said}): the plugin and Claude Code are made for the one that comes with Git Bash`,
+    fix,
   };
 }

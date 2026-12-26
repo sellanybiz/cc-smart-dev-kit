@@ -73,6 +73,7 @@ function cliPaths(env = process.env) {
     browserTokenFile: join2(router.home, ".config", "cc-smart-dev-kit", "playwright-extension.token"),
     routerCopy: join2(router.home, ".local", "share", "cc-smart-dev-kit", "router.js"),
     routerTaskFile: join2(router.home, ".local", "share", "cc-smart-dev-kit", "router-task.xml"),
+    omnirouteTaskFile: join2(router.home, ".local", "share", "cc-smart-dev-kit", "omniroute-task.xml"),
     portalCopy: join2(router.home, ".local", "share", "cc-smart-dev-kit", "portal.js"),
     portalUiFolder: join2(router.home, ".local", "share", "cc-smart-dev-kit", "portal-ui"),
     gitHooksFolder: join2(router.home, ".local", "share", "cc-smart-dev-kit", "git-hooks"),
@@ -254,6 +255,10 @@ var FILE_SHARE_READ_WRITE = 3;
 var OPEN_EXISTING = 3;
 var ENABLE_PROCESSED_OUTPUT = 1;
 var ENABLE_VIRTUAL_TERMINAL_PROCESSING = 4;
+var FILETIME_EPOCH_MS = 11644473600000n;
+function filetimeMs(filetime) {
+  return /^\d+$/.test(filetime) ? Number(BigInt(filetime) / 10000n - FILETIME_EPOCH_MS) : null;
+}
 var utf16 = (text) => Buffer.from(text, "utf16le");
 function startTicks(pid, load = realKernel32) {
   const kernel = load();
@@ -359,7 +364,7 @@ function writeToConsoleOf(pid, text, load = realKernel32) {
 
 // src/setup/file-mode.ts
 import { chmodSync, fchmodSync } from "fs";
-function failureIsFatal(platform) {
+function keepsModes(platform = hostPlatform()) {
   return platform !== "win32";
 }
 function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
@@ -369,7 +374,7 @@ function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
     else
       chmodSync(fileOrFd, mode);
   } catch (error) {
-    if (failureIsFatal(platform))
+    if (keepsModes(platform))
       throw error;
   }
 }
@@ -379,6 +384,7 @@ var FALLBACK_STALE_MS = 10 * 60 * 1000;
 var LOCK_FILE = "lock";
 var TAKEOVER_SUFFIX = ".takeover";
 var WINDOWS_START_PREFIX = "win:";
+var PROC_START_PREFIX = "proc:";
 
 class LockBusyError extends Error {
   name = "LockBusyError";
@@ -409,10 +415,10 @@ function processStartTime(pid, like, ticksOf = startTicks) {
     if (ticks !== null)
       return `${WINDOWS_START_PREFIX}${ticks}`;
   }
-  if (like === undefined || like.startsWith("proc:")) {
+  if (like === undefined || like.startsWith(PROC_START_PREFIX)) {
     const proc = procStartTime(pid);
     if (proc !== null)
-      return `proc:${proc}`;
+      return `${PROC_START_PREFIX}${proc}`;
   }
   if (like === undefined || like.startsWith("ps:")) {
     const ps = psStartTime(pid);
@@ -930,7 +936,7 @@ import { dirname as dirname3, join as join7 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.5.0",
+  version: "7.6.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -947,7 +953,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "60a7b921bf921b6b388b9fc80ab910d6472b5ac842e61f777768d1fd1e573333";
+var PARSER_FINGERPRINT = "a7e9f1e59e388409a25d53d444e1e190ceec715892b94dc802ddf3237f6dd855";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -1785,10 +1791,6 @@ function sameProcess(record, pid, procStart, bootedAt) {
 }
 function openRecordExpired(record, now) {
   return now - (record.end?.at ?? record.at) > OPEN_RECORD_MAX_AGE_MS;
-}
-var FILETIME_EPOCH_MS = 11644473600000;
-function filetimeMs(filetime) {
-  return /^\d+$/.test(filetime) ? Number(BigInt(filetime) / 10000n) - FILETIME_EPOCH_MS : null;
 }
 function stayedOnSince(records, facts) {
   if (facts.platform !== "win32")

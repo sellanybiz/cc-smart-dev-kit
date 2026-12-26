@@ -17,11 +17,17 @@
  */
 import { describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { tempDir } from "../src/testing/temp";
+import { delimiter, dirname, join } from "node:path";
+import { shellQuote } from "../src/shell/quote";
+import { systemPath, writeFakeProgram } from "../src/testing/fake-program";
+import { slashPath, tempDir } from "../src/testing/temp";
 
 const README = join(import.meta.dir, "..", "README.md");
-const BASH: string = Bun.which("bash") ?? "";
+// On Windows the line runs in Git Bash: `bash` on the PATH there may be WSL's, another system.
+const BASH: string =
+  process.platform === "win32"
+    ? join(systemPath()[0] ?? "", "bash.exe")
+    : (Bun.which("bash") ?? "");
 if (BASH === "") throw new Error("readme-install.test.ts needs bash");
 
 interface CodeBlock {
@@ -118,17 +124,27 @@ describe("README § Install", () => {
     mkdirSync(fakeBin, { recursive: true });
     const log = join(home, "bun.log");
     writeFileSync(log, "");
+    // The fake hands its arguments to a program of its own: on Windows that one is native, as
+    // the real bun is, so Git Bash gives it the Windows paths bun would get.
+    const record = writeFakeProgram(
+      join(home, "record"),
+      "record",
+      `printf '%s\\n' "bun" "$@" >> ${shellQuote(log)}`,
+    );
     const bun = join(fakeBin, "bun");
-    writeFileSync(bun, `#!/bin/sh\nprintf '%s\\n' "bun" "$@" >> ${JSON.stringify(log)}\n`);
+    writeFileSync(bun, `#!/bin/sh\nexec ${shellQuote(record)} "$@"\n`);
     chmodSync(bun, 0o755);
 
     // The real tools the line itself uses, and nothing else of the host's PATH.
-    const tools = ["ls", "sort", "tail"].map((tool) => {
-      const real = Bun.which(tool);
-      if (real === null) throw new Error(`readme-install.test.ts needs ${tool} on PATH`);
-      return dirname(real);
-    });
-    const path = [fakeBin, ...new Set(tools)].join(":");
+    const tools =
+      process.platform === "win32"
+        ? systemPath()
+        : ["ls", "sort", "tail"].map((tool) => {
+            const real = Bun.which(tool);
+            if (real === null) throw new Error(`readme-install.test.ts needs ${tool} on PATH`);
+            return dirname(real);
+          });
+    const path = [fakeBin, ...new Set(tools)].join(delimiter);
 
     const result = Bun.spawnSync([BASH, "-c", `${line} --dry-run`], {
       cwd: home,
@@ -142,7 +158,8 @@ describe("README § Install", () => {
       output: `${result.stdout.toString()}${result.stderr.toString()}`,
     }).toEqual({ code: 0, output: "" });
 
-    const newest = join(cache, "0.10.0");
+    // As a program is handed a path: with `/` from Git Bash on Windows.
+    const newest = slashPath(join(cache, "0.10.0"));
     expect(
       readFileSync(log, "utf8")
         .split("\n")
@@ -150,8 +167,8 @@ describe("README § Install", () => {
     ).toEqual([
       "bun",
       "--no-env-file",
-      `--config=${join(newest, "bunfig.toml")}`,
-      join(newest, "dist/cli.js"),
+      `--config=${newest}/bunfig.toml`,
+      `${newest}/dist/cli.js`,
       "setup",
       "--dry-run",
     ]);

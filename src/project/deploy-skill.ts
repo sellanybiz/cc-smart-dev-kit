@@ -37,7 +37,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { isInside } from "../path-compare";
+import { isInside, withSlashes } from "../path-compare";
 import { setFileMode } from "../setup/file-mode";
 import {
   BLOCK_BEGIN,
@@ -73,7 +73,7 @@ export function skillsFolderLink(root: string): string | null {
 
 /** A path from the project's root, as a person reads it (`/` on every system). */
 export function shownPath(root: string, file: string): string {
-  return relative(root, file).split("\\").join("/");
+  return withSlashes(relative(root, file));
 }
 
 /** True when every line break in the text is CRLF (and there is at least one). */
@@ -399,6 +399,15 @@ export function planNewDeploySkill(
       return {
         note: `${shown} already exists: not overwritten; --deploy-skill <path> names the deploy skill`,
       };
+    }
+    // Windows answers "not found" for a path under a file, where Linux answers ENOTDIR: each
+    // folder on the way is looked at.
+    let folder = root;
+    for (const part of NEW_SKILL_PATH.slice(0, -1)) {
+      folder = join(folder, part);
+      if (statSync(folder, { throwIfNoEntry: false })?.isDirectory() === false) {
+        return { note: `${shown} cannot be created (${shownPath(root, folder)} is not a folder)` };
+      }
     }
     if (!isInside(realTarget(file), realTarget(root))) {
       return { note: `${shown} would be outside this checkout: not created` };

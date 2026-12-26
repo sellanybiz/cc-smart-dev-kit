@@ -202,4 +202,17 @@ describe("fileExistsIn", () => {
     expect(fileExistsIn(folder, "missing.ts")).toBe(false);
     expect(fileExistsIn(join(folder, "gone"), "a.test.ts")).toBe(false);
   });
+
+  test.skipIf(process.platform !== "win32")(
+    "on Windows, a file named /c/… as Git Bash writes it is on drive C:",
+    () => {
+      const folder = tempDir("file-exists");
+      writeFileSync(join(folder, "a.test.ts"), "");
+      // `C:\Users\…` as `/c/Users/…`.
+      const bash = join(folder, "a.test.ts")
+        .replaceAll("\\", "/")
+        .replace(/^([A-Za-z]):/, (_drive, letter: string) => `/${letter.toLowerCase()}`);
+      expect(fileExistsIn(folder, bash)).toBe(true);
+    },
+  );
 });

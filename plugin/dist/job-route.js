@@ -73,6 +73,7 @@ function cliPaths(env = process.env) {
     browserTokenFile: join2(router.home, ".config", "cc-smart-dev-kit", "playwright-extension.token"),
     routerCopy: join2(router.home, ".local", "share", "cc-smart-dev-kit", "router.js"),
     routerTaskFile: join2(router.home, ".local", "share", "cc-smart-dev-kit", "router-task.xml"),
+    omnirouteTaskFile: join2(router.home, ".local", "share", "cc-smart-dev-kit", "omniroute-task.xml"),
     portalCopy: join2(router.home, ".local", "share", "cc-smart-dev-kit", "portal.js"),
     portalUiFolder: join2(router.home, ".local", "share", "cc-smart-dev-kit", "portal-ui"),
     gitHooksFolder: join2(router.home, ".local", "share", "cc-smart-dev-kit", "git-hooks"),
@@ -149,6 +150,9 @@ import { join as join4 } from "path";
 
 // src/path-compare.ts
 var IGNORE_CASE = process.platform === "win32";
+function withSlashes(path, platform = process.platform) {
+  return platform === "win32" ? path.replaceAll("\\", "/") : path;
+}
 
 // src/project/git-env.ts
 var REPO_SELECTING_GIT_VARS = [
@@ -211,7 +215,7 @@ var INVALID_HANDLE = -1n;
 
 // src/setup/file-mode.ts
 import { chmodSync, fchmodSync } from "fs";
-function failureIsFatal(platform) {
+function keepsModes(platform = hostPlatform()) {
   return platform !== "win32";
 }
 function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
@@ -221,7 +225,7 @@ function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
     else
       chmodSync(fileOrFd, mode);
   } catch (error) {
-    if (failureIsFatal(platform))
+    if (keepsModes(platform))
       throw error;
   }
 }
@@ -596,7 +600,7 @@ import { dirname as dirname3, join as join6 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.5.0",
+  version: "7.6.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -613,7 +617,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "60a7b921bf921b6b388b9fc80ab910d6472b5ac842e61f777768d1fd1e573333";
+var PARSER_FINGERPRINT = "a7e9f1e59e388409a25d53d444e1e190ceec715892b94dc802ddf3237f6dd855";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -944,6 +948,9 @@ function findGitBash(env, facts) {
 
 // src/jobs/classify.ts
 import { isAbsolute, join as join7, normalize } from "path";
+
+// src/shell/change-dir.ts
+import { posix, win32 as win322 } from "path";
 
 // src/shell/program-name.ts
 function programName(word) {
@@ -2813,6 +2820,69 @@ function nestedDialect(program) {
 }
 var anyFill = (word) => /[$`]/.test(word);
 
+// src/shell/change-dir.ts
+var CHANGES_FOLDER = new Set([...CHANGE_DIR, "push-location"]);
+function pathRules(platform) {
+  return platform === "win32" ? win322 : posix;
+}
+function shellTargetPath(path, platform = process.platform, dialect = "bash") {
+  if (platform !== "win32" || dialect !== "bash")
+    return path;
+  const drive = /^\/+([A-Za-z])(?:\/+|$)/.exec(path);
+  return drive === null ? path : `${drive[1]?.toUpperCase()}:/${path.slice(drive[0].length)}`;
+}
+var COMPUTED_PATH = /[$`*?[\]]|%\w+%/;
+function movedTo(program, folder, args, options = {}) {
+  const { dialect = "bash", home, platform = process.platform } = options;
+  if (program === "popd")
+    return null;
+  const target = args.find((arg) => !arg.startsWith("-") && arg.toLowerCase() !== "/d");
+  if (target === undefined)
+    return home === undefined ? null : program === "cd" ? home : folder;
+  const named = home !== undefined && /^~(?=$|[\\/])/.test(target) ? home + target.slice(1) : target;
+  if (/^[~%]/.test(named) || COMPUTED_PATH.test(named))
+    return null;
+  const path = shellTargetPath(named, platform, dialect);
+  const rules = pathRules(platform);
+  if (rules.isAbsolute(path))
+    return rules.resolve(path);
+  return folder === null ? null : rules.resolve(folder, path);
+}
+
+class FolderTracker {
+  folder;
+  outer = [];
+  constructor(start) {
+    this.folder = start;
+  }
+  enter(subshell = null) {
+    const entering = [];
+    let at = subshell;
+    while (at !== null && at.depth > this.outer.length) {
+      entering.push(at);
+      at = at.outer;
+    }
+    while (this.outer.length > (at?.depth ?? 0))
+      this.leave();
+    while (at !== null && this.outer.at(-1)?.group !== at) {
+      entering.push(at);
+      at = at.outer;
+      this.leave();
+    }
+    for (const group of entering.reverse())
+      this.outer.push({ from: this.folder, group });
+    return this.folder;
+  }
+  moveTo(folder) {
+    this.folder = folder;
+  }
+  leave() {
+    const left = this.outer.pop();
+    if (left !== undefined)
+      this.folder = left.from;
+  }
+}
+
 // src/shell/tool.ts
 var BUN_VALUED = ["--config", "--cwd", "--env-file", "--filter", "--preload", "-c", "-F", "-r"];
 var NPX_VALUED = ["--package", "-p", "--call", "-c", "--workspace", "-w"];
@@ -3409,7 +3479,7 @@ var BUN_TEST_OPTIONS = {
     "-u"
   ],
   skip: ["test"],
-  isOperand: (word) => word.startsWith("./") || word.startsWith("/"),
+  isOperand: (word) => /^(?:\.?\/|\.\\|[A-Za-z]:[\\/])/.test(word),
   watch: { flags: ["--watch"] }
 };
 var PLAYWRIGHT_OPTIONS = {
@@ -3593,80 +3663,15 @@ function isWatchRun(tool, args) {
 
 // src/jobs/script-file.ts
 import { closeSync as closeSync2, openSync as openSync2, readSync, statSync as statSync5 } from "fs";
-
-// src/shell/change-dir.ts
-import { posix, win32 as win322 } from "path";
-var CHANGES_FOLDER = new Set([...CHANGE_DIR, "push-location"]);
-function pathRules(platform) {
-  return platform === "win32" ? win322 : posix;
-}
-function shellTargetPath(path, platform = process.platform, dialect = "bash") {
-  if (platform !== "win32" || dialect !== "bash")
-    return path;
-  const drive = /^\/+([A-Za-z])(?:\/+|$)/.exec(path);
-  return drive === null ? path : `${drive[1]?.toUpperCase()}:/${path.slice(drive[0].length)}`;
-}
-var COMPUTED_PATH = /[$`*?[\]]|%\w+%/;
-function movedTo(program, folder, args, options = {}) {
-  const { dialect = "bash", home, platform = process.platform } = options;
-  if (program === "popd")
-    return null;
-  const target = args.find((arg) => !arg.startsWith("-") && arg.toLowerCase() !== "/d");
-  if (target === undefined)
-    return home === undefined ? null : program === "cd" ? home : folder;
-  const named = home !== undefined && /^~(?=$|[\\/])/.test(target) ? home + target.slice(1) : target;
-  if (/^[~%]/.test(named) || COMPUTED_PATH.test(named))
-    return null;
-  const path = shellTargetPath(named, platform, dialect);
-  const rules = pathRules(platform);
-  if (rules.isAbsolute(path))
-    return rules.resolve(path);
-  return folder === null ? null : rules.resolve(folder, path);
-}
-
-class FolderTracker {
-  folder;
-  outer = [];
-  constructor(start) {
-    this.folder = start;
-  }
-  enter(subshell = null) {
-    const entering = [];
-    let at = subshell;
-    while (at !== null && at.depth > this.outer.length) {
-      entering.push(at);
-      at = at.outer;
-    }
-    while (this.outer.length > (at?.depth ?? 0))
-      this.leave();
-    while (at !== null && this.outer.at(-1)?.group !== at) {
-      entering.push(at);
-      at = at.outer;
-      this.leave();
-    }
-    for (const group of entering.reverse())
-      this.outer.push({ from: this.folder, group });
-    return this.folder;
-  }
-  moveTo(folder) {
-    this.folder = folder;
-  }
-  leave() {
-    const left = this.outer.pop();
-    if (left !== undefined)
-      this.folder = left.from;
-  }
-}
-
-// src/jobs/script-file.ts
 var MAX_SCRIPT_BYTES = 256 * 1024;
 function readScriptText(file) {
   let fd = null;
   try {
     fd = openSync2(file, "r");
-    const size = statSync5(file).size;
-    if (size > MAX_SCRIPT_BYTES)
+    const stat = statSync5(file);
+    if (!stat.isFile() || stat.size > MAX_SCRIPT_BYTES)
       return null;
+    const size = stat.size;
     const buffer = Buffer.alloc(size);
     const read = readSync(fd, buffer, 0, size, 0);
     const bytes = buffer.subarray(0, read);
@@ -3812,19 +3817,20 @@ function folderWord(args) {
     index++;
   return args[index];
 }
-function resolveFolder(folder, target) {
+function resolveFolder(folder, target, dialect) {
   if (target === undefined || target === "-" || COMPUTED_FOLDER.test(target))
     return null;
-  if (isAbsolute(target))
-    return normalize(target);
-  return folder === null ? null : normalize(join7(folder, target));
+  const path = shellTargetPath(target, process.platform, dialect);
+  if (isAbsolute(path))
+    return normalize(path);
+  return folder === null ? null : normalize(join7(folder, path));
 }
-function folderAfter(program, args, folder) {
+function folderAfter(program, args, folder, dialect) {
   if (folder === null)
     return null;
   if (program !== "cd" && program !== "chdir" && program !== "pushd")
     return null;
-  return resolveFolder(folder, folderWord(args));
+  return resolveFolder(folder, folderWord(args), dialect);
 }
 function matchOfCall(call, kinds, scriptOnly) {
   let printing = null;
@@ -3928,8 +3934,8 @@ function scriptArgs(args, runner, bodies) {
   const drops = anywhere || leading && at === 0;
   return drops ? [...args.slice(0, at), ...args.slice(at + 1)] : args;
 }
-function matchCall(asked, runner, kinds, depth, run, all, out) {
-  const lookedUpIn = asked.dir === undefined ? run.folder : resolveFolder(run.folder, asked.dir);
+function matchCall(asked, runner, kinds, dialect, depth, run, all, out) {
+  const lookedUpIn = asked.dir === undefined ? run.folder : resolveFolder(run.folder, asked.dir, dialect);
   const bodies = asked.script === undefined ? null : scriptsAt(run, lookedUpIn);
   const isScript = asked.script !== undefined && bodies?.has(asked.script) === true;
   const call = isScript && bodies !== null ? { ...asked, args: scriptArgs(asked.args, runner, bodies) } : asked;
@@ -4062,7 +4068,7 @@ function scan(command, kinds, dialect, depth, run, all, out) {
     const program = run.runner !== undefined && NPM_EXECPATH.test(invocation.program) ? run.runner : invocation.program;
     const plain = withoutRedirections(args);
     if (CHANGE_DIR.has(program)) {
-      run.folder = folderAfter(program, plain, run.folder);
+      run.folder = folderAfter(program, plain, run.folder, dialect);
       continue;
     }
     if (all && runsAsAnotherUser(invocation)) {
@@ -4103,7 +4109,7 @@ function scan(command, kinds, dialect, depth, run, all, out) {
     const call = toolOf(program, run.extra === undefined ? plain : [...plain, ...run.extra]);
     const before = out.found.length;
     const queuesBefore = out.queues;
-    const heavy = call !== undefined && matchCall(call, program, kinds, depth, run, all, out);
+    const heavy = call !== undefined && matchCall(call, program, kinds, dialect, depth, run, all, out);
     if (out.queues > queuesBefore) {
       for (const one of out.found.slice(before))
         one.queued = true;
@@ -4117,8 +4123,9 @@ function scan(command, kinds, dialect, depth, run, all, out) {
     if (all && !heavy && !(dialect === "bash" && isGlueCommand(step))) {
       if (out.opaque && run.reading.length === 0) {
         const body = newScan();
-        if (call !== undefined)
-          matchCall(call, program, kinds, depth, { ...run }, false, body);
+        if (call !== undefined) {
+          matchCall(call, program, kinds, dialect, depth, { ...run }, false, body);
+        }
         if (!takesSlot(body, kinds, run.source)) {
           if (out.found.length === before)
             out.opaque = false;
@@ -4924,7 +4931,8 @@ case $real_dir in
     if [ "\${HUSKY:-}" = 0 ]; then launcher=; fi
     ;;
 esac
-if [ ! -x "$real" ]; then
+# Git for Windows has no execute bit and runs every file (its sh says msys or cygwin).
+if [ ! -x "$real" ] && [ "\${OSTYPE-}" != msys ] && [ "\${OSTYPE-}" != cygwin ]; then
   # Git's own hint, unless the person turned it off (advice.ignoredHook=false, or GIT_ADVICE read
   # as git reads a boolean: set and empty, false, no, off or 0, in any case, is off).
   hint=1
@@ -5068,7 +5076,7 @@ function packageJsonAt(dir) {
 }
 function fileExistsIn(folder, word) {
   try {
-    return statSync8(resolve3(folder, word)).isFile();
+    return statSync8(resolve3(folder, shellTargetPath(word))).isFile();
   } catch {
     return false;
   }
@@ -5329,8 +5337,8 @@ function hooksPairNumber(env) {
   }
   return count;
 }
-function routeGitHooks(command, context, kinds, platform = process.platform) {
-  if (platform === "win32" || command.includes("GIT_CONFIG_"))
+function routeGitHooks(command, context, kinds) {
+  if (command.includes("GIT_CONFIG_"))
     return null;
   if (readingsOf(command, "bash").length > 1)
     return null;
@@ -5364,7 +5372,7 @@ function routeGitHooks(command, context, kinds, platform = process.platform) {
   const prefix = [
     `GIT_CONFIG_COUNT=${pair + 1}`,
     `GIT_CONFIG_KEY_${pair}=core.hooksPath`,
-    `GIT_CONFIG_VALUE_${pair}=${shellWord(folder)}`
+    `GIT_CONFIG_VALUE_${pair}=${shellWord(withSlashes(folder))}`
   ].join(" ");
   let routed = command;
   for (const { at } of queued.toSorted((one, other) => other.at - one.at)) {
@@ -5528,7 +5536,7 @@ function commandOf(input) {
 function inputDialect(input) {
   return dialectOfTool(input.tool_name) ?? "bash";
 }
-function jobRoute(context, personal, bashTool = bashToolExists, platform = process.platform) {
+function jobRoute(context, personal, bashTool = bashToolExists) {
   const fields = toolInput(context.input);
   const command = stringField(fields.command);
   if (command === null)
@@ -5550,7 +5558,7 @@ function jobRoute(context, personal, bashTool = bashToolExists, platform = proce
     const refused = wrappedLineDenial(command, kinds, context.env, source, ask, monitor) ?? mixedLineDenial(command, kinds, source, monitor);
     if (refused !== null)
       return refused;
-    routed = routeGitHooks(command, context, kinds, platform);
+    routed = routeGitHooks(command, context, kinds);
   }
   if (routed === null)
     return SILENT;
@@ -5561,7 +5569,7 @@ function jobRoute(context, personal, bashTool = bashToolExists, platform = proce
 }
 async function jobRouteAnswer(context) {
   const personal = await loadPersonalWorkflow(context.paths);
-  return jobRoute(context, personal, bashToolExists, process.platform);
+  return jobRoute(context, personal);
 }
 function routeFacts(input) {
   const command = commandOf(input);

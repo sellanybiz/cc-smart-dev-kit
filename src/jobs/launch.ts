@@ -166,8 +166,9 @@ export function spawnAndWait(
   const windowsFacts = options.windows ?? realWindowsFacts;
   return new Promise((resolve) => {
     // Detached, a Windows process has no console, and each console program the job starts then
-    // opens a window of its own that takes the keyboard focus.
-    const child = spawn(program, args, { stdio: "inherit", detached: !windows });
+    // opens a window of its own that takes the keyboard focus. `windowsHide` hides the window a
+    // job would get when this process has no console; in a console, the job prints there.
+    const child = spawn(program, args, { stdio: "inherit", detached: !windows, windowsHide: true });
     const pgid = child.pid;
     /** The signals this wrapper sent on while the job still ran: its own stops. */
     const sentSignals = new Set<NodeJS.Signals>();

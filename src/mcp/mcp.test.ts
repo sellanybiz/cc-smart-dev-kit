@@ -8,7 +8,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { cliPaths } from "../cli/paths";
 import { applyManagedJson } from "../setup/managed-json";
 import { listBackups, readChanged, writeManagedFile } from "../setup/write";
@@ -1649,8 +1649,8 @@ describe("a retired server's files: Serena's context and the serena-root records
     const lines = {
       changes: [
         `- ${CONTEXT_SHOWN}: removed (Serena's context; Serena is retired in 0.6.0)`,
-        `- ${FOLDER_SHOWN}/: removed (Serena's folder, empty now)`,
-        `- ${RECORDS_SHOWN}/: removed (the serena-root hook's records; Serena is retired in 0.6.0)`,
+        `- ${FOLDER_SHOWN}${sep}: removed (Serena's folder, empty now)`,
+        `- ${RECORDS_SHOWN}${sep}: removed (the serena-root hook's records; Serena is retired in 0.6.0)`,
       ],
       info: [],
     };
@@ -1803,7 +1803,7 @@ describe("doctor: what Serena left", () => {
     const owed = [
       {
         ok: false,
-        text: `Serena is retired in 0.6.0, and setup has not taken back the "serena" MCP server it registered, Serena's context ${CONTEXT_SHOWN}, the serena-root records in ${RECORDS_SHOWN}/ yet`,
+        text: `Serena is retired in 0.6.0, and setup has not taken back the "serena" MCP server it registered, Serena's context ${CONTEXT_SHOWN}, the serena-root records in ${RECORDS_SHOWN}${sep} yet`,
         fix: "cc-smart-dev-kit setup",
       },
     ];

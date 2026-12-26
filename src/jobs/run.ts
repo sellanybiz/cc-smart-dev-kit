@@ -44,6 +44,27 @@ export interface JobDeps {
   stopped?: () => boolean;
 }
 
+/**
+ * The questions about an outer job, from one `look` (with a name: does an outer job hold that
+ * `--exclusive` name). A look that failed ("unknown") counts as "not inside" for now, and the
+ * wait asks it again (`lookAgain` of the queue).
+ */
+export function nestingOf(look: (name?: string) => Promise<boolean | "unknown">) {
+  let failed = false;
+  const inside = async (name?: string): Promise<boolean> => {
+    const answer = await look(name);
+    failed ||= answer === "unknown";
+    return answer === true;
+  };
+  return {
+    isNested: () => inside(),
+    ancestorHoldsName: (name: string) => inside(name),
+    /** For the wait of `job`; none when every look so far gave an answer. */
+    lookAgain: (job: Pick<QueuedJob, "exclusive" | "nested">) =>
+      failed ? () => look(job.nested ? job.exclusive : undefined) : undefined,
+  };
+}
+
 /** A short description of the command, for other jobs' waiting lines. */
 export function describeCommand(command: readonly string[]): string {
   const what = command.join(" ");
@@ -114,13 +135,22 @@ function sayEnded(running: Running, ran: Ran, deps: JobDeps): void {
 /**
  * A job inside another heavy job runs directly, using its parent's slot. Only an
  * `--exclusive` name its ancestors do not hold yet is taken first, with no slot and no place
- * in the line (QueuedJob.nested).
+ * in the line (QueuedJob.nested). `waitedSince` is set for a job found to be nested while it
+ * waited: it printed a waiting line, so it says the start and end lines too.
  */
-async function runNested(request: JobRequest, deps: JobDeps): Promise<number> {
+async function runNested(
+  request: JobRequest,
+  deps: JobDeps,
+  waitedSince: number | null = null,
+): Promise<number> {
   const { exclusive } = request;
   const what = describeCommand(request.command);
+  const direct = { argv: request.command, scope: null, what };
   if (exclusive === undefined || (await deps.ancestorHoldsName(exclusive))) {
-    return (await deps.run(request.command, null)).code;
+    const running: Running = { ...direct, waitedSince };
+    const ran = await runTimed(running, deps);
+    sayEnded(running, ran, deps);
+    return ran.end.code;
   }
   const reservation = await deps.acquire(
     {
@@ -136,12 +166,7 @@ async function runNested(request: JobRequest, deps: JobDeps): Promise<number> {
   );
   try {
     if (deps.stopped?.() === true) return 1;
-    const running: Running = {
-      argv: request.command,
-      scope: null,
-      waitedSince: reservation.waitedSince,
-      what,
-    };
+    const running: Running = { ...direct, waitedSince: waitedSince ?? reservation.waitedSince };
     const ran = await runTimed(running, deps);
     sayEnded(running, ran, deps);
     return ran.end.code;
@@ -169,6 +194,8 @@ export async function runJob(request: JobRequest, deps: JobDeps): Promise<number
   );
   try {
     if (deps.stopped?.()) return 1;
+    // The wait found it inside the job it was waiting for.
+    if (reservation.nested) return await runNested(request, deps, reservation.waitedSince);
     // Only a job that holds a slot runs in the limited scope: a name-only run (`--exclusive`)
     // and a print-only run are not heavy jobs, and the slice's limits are for heavy ones. The
     // limits are got ready now, with the slot held, never while the job waits.

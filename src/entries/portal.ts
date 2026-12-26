@@ -31,12 +31,14 @@ import { isOlder } from "../build-info/semver";
 import type { DoctorOptions } from "../cli/doctor";
 import { cliPaths, tildify } from "../cli/paths";
 import { loopbackFetch, realProbe } from "../gateway/health";
-import type { Runner } from "../gateway/service";
+import { routerServiceKind } from "../gateway/service";
 import { startDetached } from "../hooks/detached";
 import { realLimitFacts } from "../jobs/limits";
+import { spawnable } from "../machine/claude";
 import { type Machine, realMachine } from "../machine/machine";
 import { openUrlOnDesktop } from "../machine/open-url";
 import { realMcpDoctorDeps } from "../mcp/doctor";
+import type { InstallRunner } from "../omniroute/commands";
 import { projectsList } from "../portal/api/projects";
 import {
   claudeCodeProfileHere,
@@ -61,9 +63,16 @@ const RUN_TIMEOUT_MS = 300_000;
 /** Ctrl+C: 130, the shell's own code for "ended by SIGINT" (128 + 2). Not 0: the run did not finish. */
 const SIGINT_EXIT = 130;
 
-const runner: Runner = (cmd) => {
+const runner: InstallRunner = (cmd, timeoutMs = RUN_TIMEOUT_MS) => {
   try {
-    const result = Bun.spawnSync(cmd, { stderr: "pipe", stdout: "pipe", timeout: RUN_TIMEOUT_MS });
+    const result = Bun.spawnSync({
+      ...spawnable(cmd),
+      stderr: "pipe",
+      stdout: "pipe",
+      timeout: timeoutMs,
+      // The portal has no console on Windows: without this, a command opens a window.
+      windowsHide: true,
+    });
     return {
       exitCode: result.exitCode ?? 1,
       output: `${result.stdout.toString()}${result.stderr.toString()}`,
@@ -81,7 +90,8 @@ const runner: Runner = (cmd) => {
  */
 const runRead: ReadRunner = async (cmd, extraEnv) => {
   try {
-    const child = Bun.spawn(cmd, {
+    const child = Bun.spawn({
+      ...spawnable(cmd),
       // A read that needs its own variable (`MCP_TIMEOUT` for `claude mcp get`) adds it over
       // this process's own environment.
       env: extraEnv === undefined ? process.env : { ...process.env, ...extraEnv },
@@ -235,7 +245,7 @@ async function runServer(
         // (B6e's rule, `.claude/rules/portal.md`).
         read: runRead,
         runner,
-        service: ctx.systemd ? "systemd" : "none",
+        service: routerServiceKind(machine.platform, which),
         // The per-project doctor lines read the portal's own list: the same reader the
         // Projects page uses, so the page and the doctor cannot disagree (GP4a).
         projects: async (projectFolder) => {

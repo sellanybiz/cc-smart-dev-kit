@@ -74,11 +74,15 @@ describe("the state: unavailable, then available", () => {
     expect(again.until).toBe("2026-10-25T09:00:00.000Z");
   });
 
-  test("the file is the person's alone: mode 0600", async () => {
-    const stateDir = tempDir("away");
-    await setUnavailable(stateDir, T0, null);
-    expect(statSync(awayStateFile(stateDir)).mode & 0o777).toBe(0o600);
-  });
+  // Windows has no POSIX file modes: the profile's own access rules keep the file private there.
+  test.skipIf(process.platform === "win32")(
+    "the file is the person's alone: mode 0600",
+    async () => {
+      const stateDir = tempDir("away");
+      await setUnavailable(stateDir, T0, null);
+      expect(statSync(awayStateFile(stateDir)).mode & 0o777).toBe(0o600);
+    },
+  );
 
   test("a broken file is named, never read as available", async () => {
     const stateDir = tempDir("away");

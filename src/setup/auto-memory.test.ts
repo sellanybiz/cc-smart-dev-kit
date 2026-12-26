@@ -299,7 +299,7 @@ describe("auto memory: what turns it off here", () => {
       env: {},
       userFile: user,
       projectFiles: [shared, local],
-      shown: (path: string) => `<${path.slice(dir.length + 1)}>`,
+      shown: (path: string) => `<${path.slice(dir.length + 1).replaceAll("\\", "/")}>`,
     };
   }
   const off = (extra: Record<string, unknown>) => ({ ...project({}), ...extra });

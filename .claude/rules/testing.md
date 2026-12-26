@@ -82,4 +82,5 @@ cause and fix it. A flaky test has a race: find it.
 ## Run
 
 `bun test` runs everything; `bun test <path>` runs one file. `bun run check` runs the
-tests with the other checks.
+tests with the other checks. On Windows add `--timeout 60000`, as CI does: a case that runs git many
+times needs more than Bun's 5 seconds there.

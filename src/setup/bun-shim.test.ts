@@ -7,17 +7,21 @@
  */
 import { describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { GUARD_BUNDLES } from "../hooks/specs";
-import { tempDir } from "../testing/temp";
+import { runnableScript, systemPath } from "../testing/fake-program";
+import { slashPath, tempDir } from "../testing/temp";
 import { launcherScript } from "./launcher";
 
-const PLUGIN = join(import.meta.dir, "..", "..", "plugin");
-const SHIM = join(PLUGIN, "bin", "cc-smart-dev-kit-bun.sh");
+// With `/` on every system, as a shell reads a path: the shim finds its own folder by it.
+const PLUGIN = slashPath(join(import.meta.dir, "..", "..", "plugin"));
+const SHIM = `${PLUGIN}/bin/cc-smart-dev-kit-bun.sh`;
+/** The command shim, on the Bash tool's PATH. */
+const COMMAND_SHIM = `${PLUGIN}/bin/cc-smart-dev-kit`;
 /** The two flags the shim gives every bun it starts, with the config path as the shim spells it. */
-const FLAGS = `--no-env-file --config=${join(PLUGIN, "bin")}/../bunfig.toml`;
+const FLAGS = `--no-env-file --config=${PLUGIN}/bin/../bunfig.toml`;
 /** sh and the tools a shell script needs, without any bun. */
-const NO_BUN_PATH = "/usr/bin:/bin";
+const NO_BUN_PATH = systemPath().join(delimiter);
 
 /** A fake bun at `path` that prints its name and arguments, and a version when asked. */
 function fakeBun(path: string, name: string, version = "1.9.9"): string {
@@ -36,7 +40,7 @@ esac
 }
 
 function runShim(env: Record<string, string>, args: string[] = ["/x/dist/update-check.js"]) {
-  const result = Bun.spawnSync([SHIM, ...args], {
+  const result = Bun.spawnSync([runnableScript(tempDir("run"), SHIM), ...args], {
     env,
     stdin: "ignore",
     stdout: "pipe",
@@ -75,7 +79,7 @@ describe("the hooks' bun shim", () => {
     // A launcher whose baked bun no longer exists.
     mkdirSync(join(home, ".local", "bin"), { recursive: true });
     writeFileSync(join(home, ".local", "bin", "cc-smart-dev-kit"), launcherScript("/nowhere/bun"));
-    const path = `${pathDir}:${NO_BUN_PATH}`;
+    const path = `${pathDir}${delimiter}${NO_BUN_PATH}`;
     expect(runShim({ BUN_INSTALL: install, HOME: home, PATH: path }).stdout).toBe(
       `bun-install ${FLAGS} /x/dist/update-check.js\n`,
     );
@@ -112,7 +116,7 @@ describe("the hooks' bun shim", () => {
     writeFileSync(join(project, "bunfig.toml"), 'preload = ["./preload.js"]\n');
     const script = join(home, "hello.js");
     writeFileSync(script, 'console.log("hook ran");\n');
-    const result = Bun.spawnSync([SHIM, script], {
+    const result = Bun.spawnSync([runnableScript(tempDir("run"), SHIM), script], {
       cwd: project,
       env: { HOME: home, PATH: NO_BUN_PATH },
       stdout: "pipe",
@@ -132,7 +136,7 @@ describe("the hooks' bun shim", () => {
     );
     const script = join(home, "hello.js");
     writeFileSync(script, 'console.log("ran on", typeof Bun === "object" ? "bun" : "?");\n');
-    const result = Bun.spawnSync([SHIM, script], {
+    const result = Bun.spawnSync([runnableScript(tempDir("run"), SHIM), script], {
       env: { HOME: home, PATH: NO_BUN_PATH },
       stdout: "pipe",
       stderr: "pipe",
@@ -146,7 +150,7 @@ describe("the hooks' bun shim", () => {
     // `bun`, which does not start at all when Claude Code's PATH has none. It now runs through
     // this shim: the same bun lookup, the same two flags, and a command that cannot run says
     // why and exits 1.
-    const command = readFileSync(join(PLUGIN, "bin", "cc-smart-dev-kit"), "utf8");
+    const command = readFileSync(COMMAND_SHIM, "utf8");
     expect(command).toContain("cc-smart-dev-kit-bun.sh");
     expect(command).toContain("--missing=fail");
     expect(command).toContain("dist/cli.js");
@@ -154,20 +158,18 @@ describe("the hooks' bun shim", () => {
     // never looks in and the shim does.
     const home = tempDir("shim");
     fakeBun(join(home, ".bun", "bin", "bun"), "cli-bun");
-    const result = Bun.spawnSync([join(PLUGIN, "bin", "cc-smart-dev-kit"), "--help"], {
+    const result = Bun.spawnSync([runnableScript(tempDir("run"), COMMAND_SHIM), "--help"], {
       env: { HOME: home, PATH: NO_BUN_PATH },
       stdout: "pipe",
       stderr: "pipe",
     });
-    expect(result.stdout.toString()).toBe(
-      `cli-bun ${FLAGS} ${join(PLUGIN, "bin")}/../dist/cli.js --help\n`,
-    );
+    expect(result.stdout.toString()).toBe(`cli-bun ${FLAGS} ${PLUGIN}/bin/../dist/cli.js --help\n`);
     expect(result.exitCode).toBe(0);
   });
 
   test("the command shim with no bun anywhere: one line on stderr, exit 1", () => {
     const home = tempDir("shim");
-    const result = Bun.spawnSync([join(PLUGIN, "bin", "cc-smart-dev-kit"), "--help"], {
+    const result = Bun.spawnSync([runnableScript(tempDir("run"), COMMAND_SHIM), "--help"], {
       env: { HOME: home, PATH: NO_BUN_PATH },
       stdout: "pipe",
       stderr: "pipe",
@@ -206,7 +208,7 @@ describe("the hooks' bun shim", () => {
       // so a hook that cannot start blocks the tool call. Every other hook is quiet.
       const bundle = (command.match(/\/dist\/([a-z-]+)\.js"$/) ?? [])[1] ?? "";
       expect(command).toBe(
-        `"${SHIM}" ${event === "PreToolUse" && GUARD_BUNDLES.has(bundle) ? "--missing=ask" : "--missing=quiet"} "${join(PLUGIN, "dist", `${bundle}.js`)}"`,
+        `"${SHIM}" ${event === "PreToolUse" && GUARD_BUNDLES.has(bundle) ? "--missing=ask" : "--missing=quiet"} "${PLUGIN}/dist/${bundle}.js"`,
       );
       expect(hook.onFailure).toBe(
         event === "PreToolUse" && GUARD_BUNDLES.has(bundle) ? "block" : undefined,

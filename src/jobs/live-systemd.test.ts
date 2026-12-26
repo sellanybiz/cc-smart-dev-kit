@@ -19,6 +19,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "../testing/temp";
+import { until } from "../testing/until";
 import type { LimitRead } from "./config";
 import { spawnAndWait } from "./launch";
 import {
@@ -58,15 +59,6 @@ function isGone(pid: number): boolean {
   } catch {
     return true;
   }
-}
-
-async function until(check: () => boolean, ms: number): Promise<boolean> {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    if (check()) return true;
-    await Bun.sleep(50);
-  }
-  return check();
 }
 
 const settings = (cpuPercent: number, memoryPercent: number): LimitRead => ({
@@ -163,7 +155,7 @@ describe.if(LIVE)("the real systemd user manager (CC_SMART_DEV_KIT_LIVE_SYSTEMD=
       `cat /proc/self/oom_score_adj > "${markFile}"; cat /proc/self/cgroup > "${cgroupFile}"; sleep 4`,
     ]);
     const running = ran(start);
-    expect(await until(() => existsSync(markFile) && existsSync(cgroupFile), 10_000)).toBe(true);
+    await until(() => existsSync(markFile) && existsSync(cgroupFile), 10_000);
     expect(read(`${sliceDir}/cpu.max`)).toBe(`${50 * machineCpus(facts) * 1000} 100000`);
     expect(read(`${sliceDir}/cpu.weight`)).toBe("20");
     expect(read(`${sliceDir}/memory.swap.max`)).toBe("0");
@@ -230,7 +222,7 @@ describe.if(LIVE)("the real systemd user manager (CC_SMART_DEV_KIT_LIVE_SYSTEMD=
     ]);
     const signals = new EventEmitter();
     const running = ran(start, { signals });
-    expect(await until(() => existsSync(ready as string), 10_000)).toBe(true);
+    await until(() => existsSync(ready as string), 10_000);
     signals.emit("SIGINT");
     await Bun.sleep(1_000);
     writeFileSync(stop as string, "");
@@ -253,7 +245,7 @@ describe.if(LIVE)("the real systemd user manager (CC_SMART_DEV_KIT_LIVE_SYSTEMD=
     expect(end).toMatchObject({ code: 0, leftovers: true });
     const worker = Number(read(pidFile));
     // Killed, and given up to its reaper: a zombie that is still listed has no memory left.
-    expect(await until(() => isGone(worker), 5_000)).toBe(true);
+    await until(() => isGone(worker), 5_000);
     expect(said[0]).toBe("the job left processes running: stopping them, so its memory is free");
     expect(start.scope?.isEmpty()).toBe(true);
   }, 30_000);
@@ -283,7 +275,7 @@ describe.if(LIVE)("the real systemd user manager (CC_SMART_DEV_KIT_LIVE_SYSTEMD=
       ),
     );
     expect(said[1]).toBe("the job left processes running: stopping them, so its memory is free");
-    expect(await until(() => isGone(worker), 5_000)).toBe(true);
+    await until(() => isGone(worker), 5_000);
   }, 30_000);
 
   // `CPUWeight` only counts against siblings in the same parent. The jobs' slice has no dash in
@@ -428,12 +420,10 @@ describe.if(LIVE)("the real systemd user manager (CC_SMART_DEV_KIT_LIVE_SYSTEMD=
         );
       await Promise.all([failing(stale).exited, failing(kept).exited]);
       const state = (unit: string) => systemctl("show", "-p", "ActiveState", "--value", unit).out;
-      expect(await until(() => state(stale) === "failed" && state(kept) === "failed", 5_000)).toBe(
-        true,
-      );
+      await until(() => state(stale) === "failed" && state(kept) === "failed", 5_000);
       const start = limited(settings(90, 90), ["true"]);
       start.release();
-      expect(await until(() => state(stale) !== "failed", 5_000)).toBe(true);
+      await until(() => state(stale) !== "failed", 5_000);
       // A failed scope whose wrapper is alive survives the sweep: it may still be read.
       expect(state(kept)).toBe("failed");
       expect(state(running)).toBe("active");
@@ -448,6 +438,6 @@ describe.if(LIVE)("the real systemd user manager (CC_SMART_DEV_KIT_LIVE_SYSTEMD=
   test("no unit of a finished job is left in the user manager", async () => {
     const scopes = () =>
       systemctl("list-units", "--all", "--plain", "--no-legend", "--type=scope", `${prefix}*`).out;
-    expect(await until(() => scopes() === "", 10_000)).toBe(true);
+    await until(() => scopes() === "", 10_000);
   }, 30_000);
 });

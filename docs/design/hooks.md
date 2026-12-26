@@ -272,8 +272,8 @@ runs by itself (owner's decision D48, 2026-10-22).
   asks for neither the commits on the base nor the idle hour (its branch holds them;
   `WorktreeFacts.parked`) and the clean removes it; when git no longer lists it (the removal's
   `git worktree remove` failed after deleting its registration), `finishStrays` removes what
-  is left only when nothing runs from it, it is no repository, it crosses no mount and no file
-  in it is newer than the move its name records. The background clean and `worktrees --clean`
+  is left only when nothing runs from it, it is no repository, it crosses no mount (on Windows: it
+  holds no link to another folder) and no file in it is newer than the move its name records. The background clean and `worktrees --clean`
   both use it.
 - **The background clean** (`src/worktrees/auto-clean.ts`, run by the bundle
   `src/entries/worktrees-clean.ts`) takes the machine-wide lock (`LOCK_PORTS.worktreesClean`)
@@ -682,7 +682,8 @@ since left — and that it shows on `PostModelSwitch` and `Stop` is still not pr
 
 Which model, per event:
 - a **start**: only the `model` the input names — no fallback there (the schema Claude Code
-  2.1.300 carries has `source` and an optional `model`);
+  2.1.300 carries has `source` and an optional `model`). The id `ANTHROPIC_DEFAULT_OPUS_MODEL`
+  names is read as `opus`, as at a finished turn;
 - a **switch** (`PostModelSwitch`): the alias the person picked (`requested_model`, when it is a
   family name: `opus`, `fable`), else `to_model` — "the resolved model id the session runs after
   the switch", from Claude Code's own input schema (2.1.302, read from the shipped binary). The

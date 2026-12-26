@@ -1,6 +1,6 @@
 /**
- * The one reader of an environment variable that turns a behavior of Claude Code on or off: the
- * value in force, and where it is set. `doctor` and setup name the place from here.
+ * An environment variable that turns a behavior of Claude Code on or off: the value in force, and
+ * where it is set. Auto memory's variable and auto mode's are read here, by `doctor` and setup.
  */
 import { COMMAND } from "../build-info";
 import { strongestSetting } from "../hooks/settings-hooks";

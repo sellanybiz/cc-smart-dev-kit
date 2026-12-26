@@ -85,7 +85,7 @@
  * (`src/jobs/hook-folder.ts`). Every other byte of the line stays as written. The prefix is
  * added only when all of these hold; any doubt leaves the line as it is, so no hook is ever
  * skipped:
- * - the route is on, and this is not native Windows (the scripts are `sh`);
+ * - the route is on (on Windows too; there the folder's path goes in with `/`);
  * - the kit's folder is whole and this version's own (`gitHooksState` says ok: its mark, a
  *   runnable script under every name, no stray file);
  * - the command is a plain `git` (only variable assignments before it), does not skip its hooks
@@ -125,6 +125,7 @@ import { mergeKinds } from "../jobs/kind-defaults";
 import type { Kinds } from "../jobs/kinds";
 import { packageScripts } from "../jobs/package-scripts";
 import { diskWeightSource } from "../jobs/weight-source";
+import { withSlashes } from "../path-compare";
 import { LAUNCHER_IN_SHELL } from "../setup/launcher";
 import { CHANGES_FOLDER, FolderTracker, movedTo } from "../shell/change-dir";
 import {
@@ -372,17 +373,12 @@ function hooksPairNumber(env: Env): number | null {
 /**
  * The line with the kit's hooks-folder prefix in front of each git command whose hook is heavy
  * (the header of this file says when), and the kind of the first such hook; null when no
- * command gets one. Every other byte of the line is as written. `platform` is a test's.
+ * command gets one. Every other byte of the line is as written.
  */
-export function routeGitHooks(
-  command: string,
-  context: HookContext,
-  kinds: Kinds,
-  platform: NodeJS.Platform = process.platform,
-): null | Routed {
-  // The scripts are `sh`; and a line that sets `GIT_CONFIG_*` itself, or continues past an escaped
-  // line break (read two ways, so a `--no-verify` could hide), is left as it is.
-  if (platform === "win32" || command.includes("GIT_CONFIG_")) return null;
+export function routeGitHooks(command: string, context: HookContext, kinds: Kinds): null | Routed {
+  // A line that sets `GIT_CONFIG_*` itself, or continues past an escaped line break (read two
+  // ways, so a `--no-verify` could hide), is left as it is.
+  if (command.includes("GIT_CONFIG_")) return null;
   if (readingsOf(command, "bash").length > 1) return null;
   const pair = hooksPairNumber(context.env);
   if (pair === null) return null;
@@ -422,7 +418,9 @@ export function routeGitHooks(
   const prefix = [
     `GIT_CONFIG_COUNT=${pair + 1}`,
     `GIT_CONFIG_KEY_${pair}=core.hooksPath`,
-    `GIT_CONFIG_VALUE_${pair}=${shellWord(folder)}`,
+    // With `/` on Windows too: Git Bash and git keep it as written, and the script compares it
+    // with its own `$0`.
+    `GIT_CONFIG_VALUE_${pair}=${shellWord(withSlashes(folder))}`,
   ].join(" ");
   // From the last offset to the first, so an earlier offset is still where it was. The reader
   // lists the commands of a substitution before the command that holds it, so the order of
@@ -833,7 +831,6 @@ export function jobRoute(
   context: HookContext,
   personal: PersonalWorkflow,
   bashTool: (env: Env) => boolean = bashToolExists,
-  platform: NodeJS.Platform = process.platform,
 ): HookResult {
   const fields = toolInput(context.input);
   const command = stringField(fields.command);
@@ -862,7 +859,7 @@ export function jobRoute(
       wrappedLineDenial(command, kinds, context.env, source, ask, monitor) ??
       mixedLineDenial(command, kinds, source, monitor);
     if (refused !== null) return refused;
-    routed = routeGitHooks(command, context, kinds, platform);
+    routed = routeGitHooks(command, context, kinds);
   }
   if (routed === null) return SILENT;
   // Auto mode, and a Monitor call: the same line, named for the model to send itself. A rewritten
@@ -881,7 +878,7 @@ export function jobRoute(
  */
 export async function jobRouteAnswer(context: HookContext): Promise<HookResult> {
   const personal = await loadPersonalWorkflow(context.paths);
-  return jobRoute(context, personal, bashToolExists, process.platform);
+  return jobRoute(context, personal);
 }
 
 /**

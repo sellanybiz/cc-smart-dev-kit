@@ -256,8 +256,9 @@ project's settings `env` into that environment) cannot tell which file set it. I
 value is in "the environment this command runs in", and the fix says to remove it from the shell
 or from the settings file whose `env` sets it, and that `doctor` in the project's folder names that
 file. `doctor` uses the same words when no settings file it reads sets the variable. One wording,
-`PROCESS_ENV_PLACE` and `PROCESS_ENV_REMOVE_FROM` in `src/setup/auto-memory.ts`; the update
-check's `doctor` line types its own "your environment", which is a different check.
+`PROCESS_ENV_PLACE` and `PROCESS_ENV_REMOVE_FROM` in `src/setup/switch-variable.ts`, serves the auto
+mode line too; the update check's `doctor` line types its own "your environment", which is a
+different check.
 
 **A write that races.** The `/memory` toggle can write the key after setup read the file and
 before setup writes it. The writer reads the file again before it writes, finds a value that is

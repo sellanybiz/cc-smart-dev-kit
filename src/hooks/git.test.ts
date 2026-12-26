@@ -155,11 +155,16 @@ describe("worktreeAdminDir", () => {
     const folder = join(root, "folder");
     const broken = join(root, "broken");
     for (const dir of [absolute, relative, folder, broken]) mkdirSync(dir);
-    writeFileSync(join(absolute, ".git"), "gitdir: /work/app/.git/worktrees/absolute\n");
+    // Git writes an absolute gitdir with `/`, after the drive letter on Windows.
+    const windows = process.platform === "win32";
+    const gitdir = `${windows ? "C:" : ""}/work/app/.git/worktrees/absolute`;
+    writeFileSync(join(absolute, ".git"), `gitdir: ${gitdir}\n`);
     writeFileSync(join(relative, ".git"), "gitdir:   ../app/.git/worktrees/relative\n");
     mkdirSync(join(folder, ".git"));
     writeFileSync(join(broken, ".git"), "not a gitfile\n");
-    expect(worktreeAdminDir(absolute)).toBe("/work/app/.git/worktrees/absolute");
+    expect(worktreeAdminDir(absolute)).toBe(
+      windows ? "C:\\work\\app\\.git\\worktrees\\absolute" : gitdir,
+    );
     expect(worktreeAdminDir(relative)).toBe(join(root, "app", ".git", "worktrees", "relative"));
     // A main checkout's `.git` is a folder; a gone folder has none; a broken file names nothing.
     expect(worktreeAdminDir(folder)).toBeNull();

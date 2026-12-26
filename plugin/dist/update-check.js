@@ -9,7 +9,7 @@ var COMMAND = "cc-smart-dev-kit";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.5.0",
+  version: "7.6.0",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -88,6 +88,7 @@ function cliPaths(env = process.env) {
     browserTokenFile: join2(router.home, ".config", "cc-smart-dev-kit", "playwright-extension.token"),
     routerCopy: join2(router.home, ".local", "share", "cc-smart-dev-kit", "router.js"),
     routerTaskFile: join2(router.home, ".local", "share", "cc-smart-dev-kit", "router-task.xml"),
+    omnirouteTaskFile: join2(router.home, ".local", "share", "cc-smart-dev-kit", "omniroute-task.xml"),
     portalCopy: join2(router.home, ".local", "share", "cc-smart-dev-kit", "portal.js"),
     portalUiFolder: join2(router.home, ".local", "share", "cc-smart-dev-kit", "portal-ui"),
     gitHooksFolder: join2(router.home, ".local", "share", "cc-smart-dev-kit", "git-hooks"),
@@ -134,6 +135,9 @@ function cmdArgument(argument) {
 function windowsStart(argv, ownWindow = false) {
   return cmdLine(ownWindow ? 'start "" ' : 'start "" /b ', argv);
 }
+function windowsRun(argv) {
+  return cmdLine("", argv);
+}
 function cmdLine(head, argv) {
   if (argv[0] === undefined) {
     return { argument: "", ok: false, reason: "there is no program to start" };
@@ -149,12 +153,6 @@ function cmdLine(head, argv) {
 }
 function forMessage(argument) {
   return argument.replace(/[\r\n]/g, " ").replaceAll("\x00", " ");
-}
-function detachedArgv(platform, argv) {
-  if (platform !== "win32")
-    return argv;
-  const start = windowsStart(argv);
-  return start.ok ? start.argv : [];
 }
 function startDetached(platform, argv, options) {
   const [file, ...args] = argv;
@@ -200,7 +198,7 @@ function sessionPid(env, ppid) {
 
 // src/portal/session-start.ts
 import { existsSync as existsSync16 } from "fs";
-import { join as join16 } from "path";
+import { join as join17 } from "path";
 
 // src/hooks/attended.ts
 function isAttended(env) {
@@ -283,7 +281,7 @@ import { basename, dirname, join as join3, resolve } from "path";
 
 // src/setup/file-mode.ts
 import { chmodSync, fchmodSync } from "fs";
-function failureIsFatal(platform) {
+function keepsModes(platform = hostPlatform()) {
   return platform !== "win32";
 }
 function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
@@ -293,7 +291,7 @@ function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
     else
       chmodSync(fileOrFd, mode);
   } catch (error) {
-    if (failureIsFatal(platform))
+    if (keepsModes(platform))
       throw error;
   }
 }
@@ -547,7 +545,7 @@ function writeManagedFile(file, content, options) {
   if (!options.dryRun)
     checkUnchanged(current);
   const wantedMode = options.mode ?? currentMode ?? options.newFileMode ?? 384;
-  if (current === content && currentMode === wantedMode) {
+  if (current === content && (currentMode === wantedMode || !keepsModes())) {
     return { outcome: "unchanged", backup: null };
   }
   const outcome = currentMode === null ? "created" : "updated";
@@ -690,6 +688,7 @@ var FALLBACK_STALE_MS = 10 * 60 * 1000;
 var LOCK_FILE = "lock";
 var TAKEOVER_SUFFIX = ".takeover";
 var WINDOWS_START_PREFIX = "win:";
+var PROC_START_PREFIX = "proc:";
 
 class LockBusyError extends Error {
   name = "LockBusyError";
@@ -720,10 +719,10 @@ function processStartTime(pid, like, ticksOf = startTicks) {
     if (ticks !== null)
       return `${WINDOWS_START_PREFIX}${ticks}`;
   }
-  if (like === undefined || like.startsWith("proc:")) {
+  if (like === undefined || like.startsWith(PROC_START_PREFIX)) {
     const proc = procStartTime(pid);
     if (proc !== null)
-      return `proc:${proc}`;
+      return `${PROC_START_PREFIX}${proc}`;
   }
   if (like === undefined || like.startsWith("ps:")) {
     const ps = psStartTime(pid);
@@ -937,7 +936,7 @@ function contentOfFiles(files) {
 function sameFile(file, bytes, mode) {
   if (!existsSync3(file))
     return false;
-  if (mode !== undefined && hostPlatform() !== "win32" && (statSync3(file).mode & 511) !== mode) {
+  if (mode !== undefined && keepsModes() && (statSync3(file).mode & 511) !== mode) {
     return false;
   }
   return readFileSync5(file).equals(bytes);
@@ -1332,6 +1331,9 @@ var PARALLEL_SWITCHES = new Set([
 var PARALLEL_SOURCES = new Set([":::", "::::", ":::+", "::::+"]);
 var PARALLEL_LONG = [...PARALLEL_VALUED, ...PARALLEL_SWITCHES];
 
+// src/shell/change-dir.ts
+var CHANGES_FOLDER = new Set([...CHANGE_DIR, "push-location"]);
+
 // src/shell/tool.ts
 var PNPM_VALUED = ["--filter", "-F", "--dir", "-C", "--workspace-root"];
 var YARN_VALUED = [...PNPM_VALUED, "--cwd"];
@@ -1355,9 +1357,6 @@ var BUN_COMMANDS = new Set([
   "update",
   "upgrade"
 ]);
-
-// src/shell/change-dir.ts
-var CHANGES_FOLDER = new Set([...CHANGE_DIR, "push-location"]);
 
 // src/jobs/script-file.ts
 var MAX_SCRIPT_BYTES = 256 * 1024;
@@ -1490,7 +1489,8 @@ case $real_dir in
     if [ "\${HUSKY:-}" = 0 ]; then launcher=; fi
     ;;
 esac
-if [ ! -x "$real" ]; then
+# Git for Windows has no execute bit and runs every file (its sh says msys or cygwin).
+if [ ! -x "$real" ] && [ "\${OSTYPE-}" != msys ] && [ "\${OSTYPE-}" != cygwin ]; then
   # Git's own hint, unless the person turned it off (advice.ignoredHook=false, or GIT_ADVICE read
   # as git reads a boolean: set and empty, false, no, off or 0, in any case, is off).
   hint=1
@@ -2944,8 +2944,8 @@ async function refreshInstructionsCopy(paths, version, options = {}) {
 }
 
 // src/update/apply.ts
-import { existsSync as existsSync14, readFileSync as readFileSync18 } from "fs";
-import { join as join14 } from "path";
+import { existsSync as existsSync14, readFileSync as readFileSync19 } from "fs";
+import { join as join15 } from "path";
 
 // src/build-info/manifest.ts
 import { readFileSync as readFileSync16 } from "fs";
@@ -2975,6 +2975,57 @@ function readManifestDependencies(manifestFile) {
     throw new Error(`${manifestFile}: not a JSON object`);
   }
   return readDependencies(manifestFile, manifest.dependencies);
+}
+
+// src/machine/claude.ts
+import { readFileSync as readFileSync17, statSync as statSync5 } from "fs";
+import { dirname as dirname5, join as join13, win32 } from "path";
+function isFile(path) {
+  try {
+    return statSync5(path).isFile();
+  } catch {
+    return false;
+  }
+}
+function isBatchFile(binary) {
+  return /\.(cmd|bat)$/i.test(binary);
+}
+var SHIM_PROGRAM = /^"%(?:dp0%|~dp0)\\([^"%]+\.exe)"[ \t]+%\*/im;
+function programOf(binary) {
+  if (!isBatchFile(binary))
+    return binary;
+  let text;
+  try {
+    text = readFileSync17(binary, "utf8");
+  } catch {
+    return binary;
+  }
+  const named = SHIM_PROGRAM.exec(text)?.[1];
+  if (named === undefined)
+    return binary;
+  const program = join13(dirname5(binary), ...named.split("\\"));
+  return isFile(program) ? program : binary;
+}
+function claudeArgv(binary, args, platform) {
+  const program = platform === "win32" ? programOf(binary) : binary;
+  if (platform !== "win32" || !isBatchFile(program)) {
+    return { argv: [program, ...args], verbatim: false };
+  }
+  const line = windowsRun([program, ...args]);
+  if (!line.ok)
+    return { why: `cmd.exe cannot carry "${line.argument}": ${line.reason}` };
+  return { argv: line.argv, verbatim: true };
+}
+function spawnable(argv, which = (command) => Bun.which(command), platform = process.platform) {
+  const [program = "", ...args] = argv;
+  const binary = program === "claude" ? which(program) : program;
+  const shimmed = platform === "win32" && binary !== null && isBatchFile(binary) && /^claude\./i.test(win32.basename(binary));
+  if (!shimmed)
+    return { cmd: argv, windowsVerbatimArguments: false };
+  const command = claudeArgv(binary, args, platform);
+  if ("why" in command)
+    throw new Error(command.why);
+  return { cmd: command.argv, windowsVerbatimArguments: command.verbatim };
 }
 
 // src/machine/companions.ts
@@ -3086,9 +3137,9 @@ function companionCheck(companion, state) {
 }
 
 // src/update/major.ts
-import { readFileSync as readFileSync17 } from "fs";
-import { join as join13 } from "path";
-var MAJOR_NOTES_PATH = join13("src", "update", "major-notes.json");
+import { readFileSync as readFileSync18 } from "fs";
+import { join as join14 } from "path";
+var MAJOR_NOTES_PATH = join14("src", "update", "major-notes.json");
 var NOTE_MAX = 120;
 function majorOf(version) {
   const major = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)/.exec(version.trim())?.[1];
@@ -3128,7 +3179,7 @@ function readMajorNotes(location, from, to) {
   if (location === null)
     return [];
   try {
-    return majorNotesBetween(readFileSync17(join13(location, MAJOR_NOTES_PATH), "utf8"), from, to);
+    return majorNotesBetween(readFileSync18(join14(location, MAJOR_NOTES_PATH), "utf8"), from, to);
   } catch {
     return [];
   }
@@ -3216,8 +3267,8 @@ function routerNeedsSetup(paths) {
   const install = findUserInstall(paths.installedPluginsFile);
   if (install === null || !existsSync14(paths.routerCopy))
     return false;
-  const bundle = join14(install.installPath, "dist", "router.js");
-  return existsSync14(bundle) && readFileSync18(bundle, "utf8") !== readFileSync18(paths.routerCopy, "utf8");
+  const bundle = join15(install.installPath, "dist", "router.js");
+  return existsSync14(bundle) && readFileSync19(bundle, "utf8") !== readFileSync19(paths.routerCopy, "utf8");
 }
 var ROUTER_SETUP_HINT = `its router changed: to run it, ${COMMAND} gateway setup (it asks before the restart); a machine set up before Claude became the default runs ${COMMAND} setup once first, which moves it`;
 function shownVersion(version) {
@@ -3230,7 +3281,8 @@ function capturingRunner(env, home) {
   const context = commandContext(env, home);
   return (argv) => {
     try {
-      const result = Bun.spawnSync(argv, {
+      const result = Bun.spawnSync({
+        ...spawnable(argv),
         ...context,
         stdin: "ignore",
         stdout: "pipe",
@@ -3355,23 +3407,23 @@ import {
   existsSync as existsSync15,
   mkdirSync as mkdirSync4,
   readdirSync as readdirSync7,
-  readFileSync as readFileSync19,
+  readFileSync as readFileSync20,
   rmSync as rmSync4,
-  statSync as statSync5,
+  statSync as statSync6,
   writeFileSync as writeFileSync3
 } from "fs";
-import { join as join15 } from "path";
+import { join as join16 } from "path";
 var CHECK_INTERVAL_MS = 60 * 60 * 1000;
 var LOG_MAX_BYTES = 256 * 1024;
 function updateFiles(stateDir) {
   return {
-    hold: join15(stateDir, "update-hold"),
-    check: join15(stateDir, "update-check.json"),
-    reported: join15(stateDir, "update-reported"),
-    major: join15(stateDir, "update-major.json"),
-    log: join15(stateDir, "update.log"),
-    lockDir: join15(stateDir, "update"),
-    sessions: join15(stateDir, "sessions")
+    hold: join16(stateDir, "update-hold"),
+    check: join16(stateDir, "update-check.json"),
+    reported: join16(stateDir, "update-reported"),
+    major: join16(stateDir, "update-major.json"),
+    log: join16(stateDir, "update.log"),
+    lockDir: join16(stateDir, "update"),
+    sessions: join16(stateDir, "sessions")
   };
 }
 var RESULTS = [
@@ -3410,7 +3462,7 @@ function ensureDir(dir) {
 }
 function readLastCheck(files) {
   try {
-    const parsed = JSON.parse(readFileSync19(files.check, "utf8"));
+    const parsed = JSON.parse(readFileSync20(files.check, "utf8"));
     if (typeof parsed?.at !== "string" || Number.isNaN(Date.parse(parsed.at)) || !RESULTS.includes(parsed.result) || typeof parsed.detail !== "string") {
       return null;
     }
@@ -3428,7 +3480,7 @@ function readLastCheck(files) {
   }
 }
 function writeLastCheck(files, check) {
-  ensureDir(join15(files.check, ".."));
+  ensureDir(join16(files.check, ".."));
   atomicWrite(files.check, `${JSON.stringify(check, null, 2)}
 `, 384);
 }
@@ -3445,10 +3497,10 @@ function isoSeconds(ms) {
   return `${new Date(ms).toISOString().slice(0, 19)}Z`;
 }
 function appendLogLine(logFile, line, nowMs) {
-  ensureDir(join15(logFile, ".."));
+  ensureDir(join16(logFile, ".."));
   try {
-    if (statSync5(logFile).size > LOG_MAX_BYTES) {
-      const text = readFileSync19(logFile, "utf8");
+    if (statSync6(logFile).size > LOG_MAX_BYTES) {
+      const text = readFileSync20(logFile, "utf8");
       const keep = text.slice(text.length - LOG_MAX_BYTES / 2);
       writeFileSync3(logFile, keep.slice(keep.indexOf(`
 `) + 1), { mode: 384 });
@@ -3462,19 +3514,19 @@ function appendLog(files, line, nowMs) {
 }
 function wasReported(files, at) {
   try {
-    return readFileSync19(files.reported, "utf8").trim() === at;
+    return readFileSync20(files.reported, "utf8").trim() === at;
   } catch {
     return false;
   }
 }
 function markReported(files, at) {
-  ensureDir(join15(files.reported, ".."));
+  ensureDir(join16(files.reported, ".."));
   atomicWrite(files.reported, `${at}
 `, 384);
 }
 function readHeldMajor(files) {
   try {
-    const parsed = JSON.parse(readFileSync19(files.major, "utf8"));
+    const parsed = JSON.parse(readFileSync20(files.major, "utf8"));
     if (typeof parsed?.version !== "string" || typeof parsed.at !== "string" || parsed.from !== null && typeof parsed.from !== "string" || !Array.isArray(parsed.notes) || !parsed.notes.every((note) => typeof note === "string")) {
       return null;
     }
@@ -3484,7 +3536,7 @@ function readHeldMajor(files) {
   }
 }
 function writeHeldMajor(files, held) {
-  ensureDir(join15(files.major, ".."));
+  ensureDir(join16(files.major, ".."));
   atomicWrite(files.major, `${JSON.stringify(held, null, 2)}
 `, 384);
 }
@@ -3493,7 +3545,7 @@ function clearHeldMajor(files) {
 }
 function readSession(file) {
   try {
-    const parsed = JSON.parse(readFileSync19(file, "utf8"));
+    const parsed = JSON.parse(readFileSync20(file, "utf8"));
     if (typeof parsed?.pid !== "number" || typeof parsed.start !== "string" || typeof parsed.version !== "string") {
       return null;
     }
@@ -3512,13 +3564,13 @@ function registerSession(files, pid, version) {
     return;
   ensureDir(files.sessions);
   for (const name of readdirSync7(files.sessions).filter((entry) => SESSION_FILE.test(entry))) {
-    const file = join15(files.sessions, name);
+    const file = join16(files.sessions, name);
     const session = readSession(file);
     if (session === null || !isRunning(session))
       rmSync4(file, { force: true });
   }
   const record = { pid, start, version };
-  atomicWrite(join15(files.sessions, `${pid}.json`), `${JSON.stringify(record)}
+  atomicWrite(join16(files.sessions, `${pid}.json`), `${JSON.stringify(record)}
 `, 384);
 }
 
@@ -3572,9 +3624,6 @@ function sessionStart(deps) {
     deps.spawnBackground();
   return messages.length === 0 ? "" : JSON.stringify({ systemMessage: messages.join(`
 `) });
-}
-function backgroundCheckArgv(platform, bun, bundle, pluginDir) {
-  return detachedArgv(platform, backgroundCommand(bun, bundle, pluginDir));
 }
 async function refreshInstructionsAtSessionStart(deps) {
   try {
@@ -9903,7 +9952,7 @@ function startPortalAtSessionStart(deps) {
   const installed = deps.installed;
   if (installed === null)
     return "no-bundle";
-  const bundle = join16(installed.folder, "dist", "portal.js");
+  const bundle = join17(installed.folder, "dist", "portal.js");
   if (!existsSync16(bundle))
     return "no-bundle";
   deps.spawn(portalStarterArgv(deps.bunPath, bundle, installed.folder), deps.runIn);
@@ -9914,6 +9963,7 @@ function startPortalAtSessionStart(deps) {
 var env = process.env;
 var paths = cliPaths(env);
 if (process.argv.includes("--background")) {
+  env.GCM_INTERACTIVE = "0";
   const which = (command) => Bun.which(command, { PATH: env.PATH ?? "" });
   const run = capturingRunner(env, paths.home);
   await backgroundCheck({
@@ -9935,7 +9985,7 @@ if (process.argv.includes("--background")) {
       source,
       version: VERSION,
       spawnBackground: () => {
-        startDetached(process.platform, backgroundCheckArgv(process.platform, process.execPath, Bun.main, pluginFolderBeside(import.meta.dir)), {
+        startDetached(process.platform, backgroundCommand(process.execPath, Bun.main, pluginFolderBeside(import.meta.dir)), {
           ...commandContext(env, paths.home),
           onError: (message) => console.error(`${PLUGIN} update check: ${message}`)
         });

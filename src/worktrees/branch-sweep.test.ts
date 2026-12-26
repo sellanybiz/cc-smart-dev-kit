@@ -2,7 +2,7 @@
  * The sweep of finished builders' branches: only `worktree-agent-*`, only when no worktree has
  * the branch checked out, only when the base holds the work, and only on `--clean`.
  */
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -14,18 +14,25 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { cliPaths } from "../cli/paths";
+import { pathForm } from "../path-compare";
 import { projectKey } from "../tasks/context";
 import { openWorkDb, workDbFile } from "../tasks/work/db";
 import * as workRead from "../tasks/work/read";
 import { createTask } from "../tasks/work/store";
 import type { WorkStatus } from "../tasks/work/types";
+import { withoutDocker } from "../testing/no-docker";
 import { NO_TASK_RECORDS } from "../testing/task-records";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
+import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import { recordedBranches, sweepBuilderBranches, unusedBuilderBranches } from "./branch-sweep";
 import { cleanWithStrays } from "./clean";
 import { runWorktrees } from "./command";
 import * as machineFacts from "./machine-facts";
 import { scanWorktrees } from "./scan";
+
+// Real git, many calls to a case: on Windows each new process takes long.
+setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
+withoutDocker();
 
 const freeLock = async (): Promise<{ close(): void }> => ({ close: () => undefined });
 
@@ -160,11 +167,11 @@ describe("the builder branch sweep", () => {
 
   test("--remove of one worktree never sweeps branches", async () => {
     const { branches, main, root, run } = world();
-    const other = join(root, "app-wt-done");
+    const other = pathForm(join(root, "app-wt-done"), false);
     git(main, "worktree", "add", "-q", "-b", "fix/done", other);
     const before = branches();
-    const { code } = await run({ clean: false, remove: other });
-    expect(code).toBe(0);
+    const { code, text } = await run({ clean: false, remove: other });
+    expect(code, text).toBe(0);
     expect(branches()).toEqual(before.filter((name) => name !== "fix/done"));
   });
 
@@ -272,20 +279,16 @@ function leftAlone(worktree: string): void {
 describe("every branch delete keeps a branch an open task records", () => {
   /** A finished worktree on its own branch at the base's commit: the folder and the branch may go. */
   function finished(w: ReturnType<typeof world>, branch: string) {
-    const folder = join(w.root, `app-wt-${branch.replace("/", "-")}`);
+    const folder = pathForm(join(w.root, `app-wt-${branch.replace("/", "-")}`), false);
     git(w.main, "worktree", "add", "-q", "-b", branch, folder);
     leftAlone(folder);
     return folder;
   }
 
-  /** The machine's own facts (Docker, programs) would make a run depend on the host. */
+  /** The machine's own programs would make a run depend on the host. */
   function quietMachine() {
-    const docker = spyOn(machineFacts, "dockerMounts").mockReturnValue([]);
     const programs = spyOn(machineFacts, "runningPrograms").mockReturnValue([]);
-    return () => {
-      docker.mockRestore();
-      programs.mockRestore();
-    };
+    return () => programs.mockRestore();
   }
 
   test("--clean removes the folder of a finished worktree and keeps its branch", async () => {
@@ -324,7 +327,7 @@ describe("every branch delete keeps a branch an open task records", () => {
     const folder = finished(w, "fix/done");
     const number = w.record("fix/done");
     const { code, text } = await w.run({ clean: false, remove: folder });
-    expect(code).toBe(0);
+    expect(code, text).toBe(0);
     expect(text).toContain(`kept branch fix/done: task #${String(number)} still records it`);
     expect(existsSync(folder)).toBe(false);
     expect(w.branches()).toContain("fix/done");
@@ -379,7 +382,7 @@ describe("every branch delete keeps a branch an open task records", () => {
    * paused in the middle of a bisect: its HEAD is detached, and git has left it alone for hours.
    */
   function bisecting(w: ReturnType<typeof world>, branch: string) {
-    const folder = join(w.root, `app-wt-${branch}`);
+    const folder = pathForm(join(w.root, `app-wt-${branch}`), false);
     git(w.main, "worktree", "add", "-q", "-b", branch, folder);
     git(folder, "commit", "--allow-empty", "-m", "two");
     git(folder, "commit", "--allow-empty", "-m", "three");

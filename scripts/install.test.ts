@@ -736,7 +736,16 @@ function browserAnswers(...rest: string[]): string[] {
   return ["y", TOKEN, ...rest];
 }
 
-describe("install.sh: a machine, step by step", () => {
+/**
+ * The cases that run `install.sh` in the fake world are skipped on Windows. The world is a POSIX
+ * one: it links the system's tools, joins PATH with `:`, and expects paths as Node spells them,
+ * where Git Bash spells the same ones `/c/…`. The Windows installer is `install.ps1`, which the
+ * Windows CI job proves with `install-windows-smoke.ps1`. The cases that only read the files run
+ * everywhere.
+ */
+const NO_POSIX_WORLD = process.platform === "win32";
+
+describe.skipIf(NO_POSIX_WORLD)("install.sh: a machine, step by step", () => {
   test("a fresh machine: the marketplaces, the plugin, migrate, setup and doctor", () => {
     const w = world({ answers: browserAnswers("n", "n") });
     const { code, out } = w.run();
@@ -1248,7 +1257,7 @@ describe("install.sh: a machine, step by step", () => {
   });
 });
 
-describe("install.sh: what only the person has", () => {
+describe.skipIf(NO_POSIX_WORLD)("install.sh: what only the person has", () => {
   const GATEWAY_KEY = "omniroute-key-abc123";
   const GATEWAY_PASSWORD = "omni-dashboard-password-abc123";
   const TAVILY_KEY = "tvly-key-abc123";
@@ -1599,133 +1608,136 @@ describe("install.sh: what only the person has", () => {
   });
 });
 
-describe("install.sh: the GitHub account and the marketplace's source", () => {
-  // Both failures were seen live on 2026-10-17, while two team machines were moved: one had no
-  // GitHub SSH key (Claude Code adds a marketplace over ssh, and the same marketplace over
-  // HTTPS works), one was logged in with an account that could not see the private
-  // repository (nothing could be added, and the installer said only "a private repository
-  // needs your git credentials").
-  test("no GitHub SSH key: the marketplace is added over HTTPS once, and the run goes on", () => {
-    const w = world({ answers: browserAnswers("n", "n"), claudeSshRefused: true });
-    const { code, out } = w.run();
-    expect(code).toBe(0);
-    expect(out).toContain(
-      `· 4/8 SSH to GitHub was refused, so the marketplace is added over HTTPS instead: https://github.com/${REPO}.git\n`,
-    );
-    // The repository's own source first, refused, then the HTTPS form: exactly one fallback,
-    // and then the companion as always.
-    expect(w.callsOf("claude").filter((call) => call.startsWith("plugin marketplace add"))).toEqual(
-      [
+describe.skipIf(NO_POSIX_WORLD)(
+  "install.sh: the GitHub account and the marketplace's source",
+  () => {
+    // Both failures were seen live on 2026-10-17, while two team machines were moved: one had no
+    // GitHub SSH key (Claude Code adds a marketplace over ssh, and the same marketplace over
+    // HTTPS works), one was logged in with an account that could not see the private
+    // repository (nothing could be added, and the installer said only "a private repository
+    // needs your git credentials").
+    test("no GitHub SSH key: the marketplace is added over HTTPS once, and the run goes on", () => {
+      const w = world({ answers: browserAnswers("n", "n"), claudeSshRefused: true });
+      const { code, out } = w.run();
+      expect(code).toBe(0);
+      expect(out).toContain(
+        `· 4/8 SSH to GitHub was refused, so the marketplace is added over HTTPS instead: https://github.com/${REPO}.git\n`,
+      );
+      // The repository's own source first, refused, then the HTTPS form: exactly one fallback,
+      // and then the companion as always.
+      expect(
+        w.callsOf("claude").filter((call) => call.startsWith("plugin marketplace add")),
+      ).toEqual([
         `plugin marketplace add ${REPO}`,
         `plugin marketplace add https://github.com/${REPO}.git`,
         "plugin marketplace add anthropics/claude-plugins-official",
-      ],
-    );
-    expect(out).toContain(
-      `✓ 4/8 marketplaces added: https://github.com/${REPO}.git, anthropics/claude-plugins-official\n`,
-    );
-    // The name it landed under comes from the repository's own marketplace file, so it is the
-    // same name either way — and every later step found it: the refresh, the install, setup.
-    expect(w.callsOf("claude")).toContain("plugin marketplace update cc-smart-dev-kit");
-    expect(w.callsOf("claude")).toContain(
-      "plugin install cc-smart-dev-kit@cc-smart-dev-kit --scope user",
-    );
-    expect(w.callsOf("bun")).toContain(`${w.cli} setup`);
-    const known = JSON.parse(
-      w.read(join(w.configDir, "plugins/known_marketplaces.json")),
-    ) as Record<string, unknown>;
-    expect(Object.keys(known).sort()).toEqual(["cc-smart-dev-kit", "claude-plugins-official"]);
-  });
+      ]);
+      expect(out).toContain(
+        `✓ 4/8 marketplaces added: https://github.com/${REPO}.git, anthropics/claude-plugins-official\n`,
+      );
+      // The name it landed under comes from the repository's own marketplace file, so it is the
+      // same name either way — and every later step found it: the refresh, the install, setup.
+      expect(w.callsOf("claude")).toContain("plugin marketplace update cc-smart-dev-kit");
+      expect(w.callsOf("claude")).toContain(
+        "plugin install cc-smart-dev-kit@cc-smart-dev-kit --scope user",
+      );
+      expect(w.callsOf("bun")).toContain(`${w.cli} setup`);
+      const known = JSON.parse(
+        w.read(join(w.configDir, "plugins/known_marketplaces.json")),
+      ) as Record<string, unknown>;
+      expect(Object.keys(known).sort()).toEqual(["cc-smart-dev-kit", "claude-plugins-official"]);
+    });
 
-  test("the repository cannot be read at all: reported as before, with no HTTPS retry", () => {
-    // A fallback is not a retry loop: "Repository not found" is access, not ssh, and the
-    // HTTPS form cannot fix it.
-    const w = world({ answers: browserAnswers("n", "n"), claudeAddNotFound: true });
-    const { code, out } = w.run();
-    expect(code).toBe(1);
-    expect(out).toContain(`✗ adding the marketplace ${REPO} failed\n`);
-    expect(out).toContain(
-      `  Retry just that step with:\n    claude plugin marketplace add ${REPO}\n`,
-    );
-    expect(w.callsOf("claude")).toEqual([`plugin marketplace add ${REPO}`]);
-    expect(out).not.toContain("SSH to GitHub was refused");
-  });
+    test("the repository cannot be read at all: reported as before, with no HTTPS retry", () => {
+      // A fallback is not a retry loop: "Repository not found" is access, not ssh, and the
+      // HTTPS form cannot fix it.
+      const w = world({ answers: browserAnswers("n", "n"), claudeAddNotFound: true });
+      const { code, out } = w.run();
+      expect(code).toBe(1);
+      expect(out).toContain(`✗ adding the marketplace ${REPO} failed\n`);
+      expect(out).toContain(
+        `  Retry just that step with:\n    claude plugin marketplace add ${REPO}\n`,
+      );
+      expect(w.callsOf("claude")).toEqual([`plugin marketplace add ${REPO}`]);
+      expect(out).not.toContain("SSH to GitHub was refused");
+    });
 
-  test("the account cannot see the repository: the account, the owner and the invitation", () => {
-    const w = world({ answers: browserAnswers("n", "n"), ghRepoViewFails: true });
-    const { code, out } = w.run();
-    expect(code).toBe(1);
-    expect(out).toContain(`✗ the GitHub account example-user cannot read ${REPO}\n`);
-    expect(out).toContain(
-      "  Retry just that step with:\n" +
-        "    ask the repository's owner for read access\n" +
-        `    accept the invitation at https://github.com/${REPO}/invitations\n` +
-        "  Then run this installer again: it goes on from there.\n",
-    );
-    // The two GitHub questions, and nothing else: no marketplace was added, and no later step
-    // ran (adding it cannot work until the account can see the repository).
-    expect(w.callsOf("gh")).toEqual([`repo view ${REPO} --json name`, "api user --jq .login"]);
-    expect(w.callsOf("claude")).toEqual([]);
-  });
+    test("the account cannot see the repository: the account, the owner and the invitation", () => {
+      const w = world({ answers: browserAnswers("n", "n"), ghRepoViewFails: true });
+      const { code, out } = w.run();
+      expect(code).toBe(1);
+      expect(out).toContain(`✗ the GitHub account example-user cannot read ${REPO}\n`);
+      expect(out).toContain(
+        "  Retry just that step with:\n" +
+          "    ask the repository's owner for read access\n" +
+          `    accept the invitation at https://github.com/${REPO}/invitations\n` +
+          "  Then run this installer again: it goes on from there.\n",
+      );
+      // The two GitHub questions, and nothing else: no marketplace was added, and no later step
+      // ran (adding it cannot work until the account can see the repository).
+      expect(w.callsOf("gh")).toEqual([`repo view ${REPO} --json name`, "api user --jq .login"]);
+      expect(w.callsOf("claude")).toEqual([]);
+    });
 
-  test("git cannot read it and the account cannot see it: the account is named, not credentials", () => {
-    // The live failure (2026-10-17) stopped HERE, at step 2, with "a private repository needs
-    // your git credentials" — sending the person to fix credentials they already had. gh can
-    // tell which it is, so step 2 asks it before it prints that line.
-    const w = world({ answers: ["n"], gitFails: true, ghRepoViewFails: true });
-    const { code, out } = w.run();
-    expect(code).toBe(1);
-    expect(out).toContain(`✗ the GitHub account example-user cannot read ${REPO}\n`);
-    expect(out).toContain("    ask the repository's owner for read access\n");
-    expect(out).not.toContain("git cannot read");
-    // git was tried both ways first (step 2) and nothing else ran.
-    expect(w.callsOf("git")).toEqual([
-      `ls-remote git@github.com:${REPO}.git`,
-      `ls-remote https://github.com/${REPO}.git`,
-    ]);
-    expect(w.callsOf("claude")).toEqual([]);
-  });
+    test("git cannot read it and the account cannot see it: the account is named, not credentials", () => {
+      // The live failure (2026-10-17) stopped HERE, at step 2, with "a private repository needs
+      // your git credentials" — sending the person to fix credentials they already had. gh can
+      // tell which it is, so step 2 asks it before it prints that line.
+      const w = world({ answers: ["n"], gitFails: true, ghRepoViewFails: true });
+      const { code, out } = w.run();
+      expect(code).toBe(1);
+      expect(out).toContain(`✗ the GitHub account example-user cannot read ${REPO}\n`);
+      expect(out).toContain("    ask the repository's owner for read access\n");
+      expect(out).not.toContain("git cannot read");
+      // git was tried both ways first (step 2) and nothing else ran.
+      expect(w.callsOf("git")).toEqual([
+        `ls-remote git@github.com:${REPO}.git`,
+        `ls-remote https://github.com/${REPO}.git`,
+      ]);
+      expect(w.callsOf("claude")).toEqual([]);
+    });
 
-  test("git cannot read it and the account can see it: the git-credentials line, as before", () => {
-    const w = world({ answers: ["n"], gitFails: true });
-    const { code, out } = w.run();
-    expect(code).toBe(1);
-    expect(out).toContain(
-      `✗ git cannot read ${REPO}: a private repository needs your git credentials\n`,
-    );
-    expect(out).toContain("    gh auth login\n    gh auth setup-git\n");
-    // One question only: the login is asked for only when the account cannot see the repository.
-    expect(w.callsOf("gh")).toEqual([`repo view ${REPO} --json name`]);
-  });
+    test("git cannot read it and the account can see it: the git-credentials line, as before", () => {
+      const w = world({ answers: ["n"], gitFails: true });
+      const { code, out } = w.run();
+      expect(code).toBe(1);
+      expect(out).toContain(
+        `✗ git cannot read ${REPO}: a private repository needs your git credentials\n`,
+      );
+      expect(out).toContain("    gh auth login\n    gh auth setup-git\n");
+      // One question only: the login is asked for only when the account cannot see the repository.
+      expect(w.callsOf("gh")).toEqual([`repo view ${REPO} --json name`]);
+    });
 
-  test("gh is not installed: the check is skipped and the marketplace is added as before", () => {
-    const w = world({ answers: browserAnswers("n"), noGh: true });
-    const { code, out } = w.run();
-    expect(code).toBe(0);
-    expect(w.callsOf("gh")).toEqual([]);
-    expect(w.callsOf("claude")).toContain(`plugin marketplace add ${REPO}`);
-    expect(out).toContain(
-      `✓ 4/8 marketplaces added: ${REPO}, anthropics/claude-plugins-official\n`,
-    );
-  });
+    test("gh is not installed: the check is skipped and the marketplace is added as before", () => {
+      const w = world({ answers: browserAnswers("n"), noGh: true });
+      const { code, out } = w.run();
+      expect(code).toBe(0);
+      expect(w.callsOf("gh")).toEqual([]);
+      expect(w.callsOf("claude")).toContain(`plugin marketplace add ${REPO}`);
+      expect(out).toContain(
+        `✓ 4/8 marketplaces added: ${REPO}, anthropics/claude-plugins-official\n`,
+      );
+    });
 
-  test("nobody is logged in to gh: the check is skipped, and none of gh's words are printed", () => {
-    // Both of gh's questions fail with its own "please run: gh auth login" line — and NEITHER
-    // of those lines may reach the output (both calls put gh's stderr away), so this also
-    // guards the two silencings: `>/dev/null 2>&1` on `repo view`, `2>/dev/null` on `api user`.
-    const w = world({ answers: browserAnswers("n"), ghLoggedOut: true });
-    const { code, out } = w.run();
-    expect(code).toBe(0);
-    // Asked, so the branch really is the "it answered nothing" one.
-    expect(w.callsOf("gh")).toEqual([`repo view ${REPO} --json name`, "api user --jq .login"]);
-    expect(out).not.toContain("the GitHub account");
-    expect(out).not.toContain("gh auth login");
-    expect(w.callsOf("claude")).toContain(`plugin marketplace add ${REPO}`);
-    expect(out).toContain(
-      `✓ 4/8 marketplaces added: ${REPO}, anthropics/claude-plugins-official\n`,
-    );
-  });
-});
+    test("nobody is logged in to gh: the check is skipped, and none of gh's words are printed", () => {
+      // Both of gh's questions fail with its own "please run: gh auth login" line — and NEITHER
+      // of those lines may reach the output (both calls put gh's stderr away), so this also
+      // guards the two silencings: `>/dev/null 2>&1` on `repo view`, `2>/dev/null` on `api user`.
+      const w = world({ answers: browserAnswers("n"), ghLoggedOut: true });
+      const { code, out } = w.run();
+      expect(code).toBe(0);
+      // Asked, so the branch really is the "it answered nothing" one.
+      expect(w.callsOf("gh")).toEqual([`repo view ${REPO} --json name`, "api user --jq .login"]);
+      expect(out).not.toContain("the GitHub account");
+      expect(out).not.toContain("gh auth login");
+      expect(w.callsOf("claude")).toContain(`plugin marketplace add ${REPO}`);
+      expect(out).toContain(
+        `✓ 4/8 marketplaces added: ${REPO}, anthropics/claude-plugins-official\n`,
+      );
+    });
+  },
+);
 
 describe("the Windows fakes: the same logic the Windows run uses, on Linux", () => {
   // scripts/install-windows-fakes/*.ts are what the `.cmd` wrappers in the Windows smoke

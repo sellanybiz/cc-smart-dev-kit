@@ -6,6 +6,7 @@
 import { describe, expect, it } from "bun:test";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { keepsModes } from "../setup/file-mode";
 import { tempDir } from "../testing/temp";
 import {
   cacheMissOf,
@@ -65,7 +66,8 @@ describe("cacheMissSegment: for a minute after the miss, with no state", () => {
     // A second refresh (or one after a cancelled run) still shows it: nothing was used up.
     expect(cacheMissSegment(miss, dir, AT_MS + 59_000)).toBe("cache miss: system_prompt_changed");
     expect(readCacheMissRecord(dir)).toEqual({ at: AT, causes: ["system_prompt_changed"] });
-    expect(statSync(cacheMissRecordFile(dir)).mode & 0o777).toBe(0o600);
+    // Windows keeps no POSIX modes (file-mode.ts): there is no 600 to read back.
+    if (keepsModes()) expect(statSync(cacheMissRecordFile(dir)).mode & 0o777).toBe(0o600);
     expect(readFileSync(cacheMissRecordFile(dir), "utf8")).toBe(
       `{"at":${AT},"causes":["system_prompt_changed"]}\n`,
     );

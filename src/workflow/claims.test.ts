@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cleanGitEnv, git, tempDir } from "../testing/temp";
+import { cleanGitEnv, git, tempDir, withoutTempFolder } from "../testing/temp";
 import {
   type AddedLine,
   type Claim,
@@ -511,12 +511,15 @@ describe("collectClaims", () => {
   });
 
   test("a second definition in a file whose path git quotes is a hit, with its real path", () => {
+    // Git quotes a path for a quote or a control character in it. NTFS refuses a quote and the
+    // control characters below a space, but holds DEL.
+    const quoted = process.platform === "win32" ? "src/we\u007fird.ts" : 'src/we"ird.ts';
     const repo = branchOf(
       { "README.md": CLAIM_DOC, "src/prices.ts": "export function formatPrice() {}\n" },
-      { 'src/we"ird.ts': "export function formatPrice() {}\n" },
+      { [quoted]: "export function formatPrice() {}\n" },
     );
     const report = collectClaims(repo, cleanGitEnv(), { ref: "main" }) as ClaimsReport;
-    expect(report.hits.map((hit) => hit.file)).toEqual(['src/we"ird.ts']);
+    expect(report.hits.map((hit) => hit.file)).toEqual([quoted]);
   });
 
   test("with no base it lists the claims and says why no diff was read", () => {
@@ -552,15 +555,10 @@ describe("collectClaims", () => {
 
   test("no temp folder for the base's marks: the claims are still read, nothing left out", () => {
     const repo = repoWithBranch();
-    const before = process.env.TMPDIR;
-    process.env.TMPDIR = join(tempDir("claims-tmp"), "missing");
-    try {
-      const report = collectClaims(repo, cleanGitEnv(), { ref: "main" }) as ClaimsReport;
-      expect(report.claims.map((claim) => claim.file)).toContain("generated/api.ts");
-    } finally {
-      if (before === undefined) delete process.env.TMPDIR;
-      else process.env.TMPDIR = before;
-    }
+    const report = withoutTempFolder(
+      () => collectClaims(repo, cleanGitEnv(), { ref: "main" }) as ClaimsReport,
+    );
+    expect(report.claims.map((claim) => claim.file)).toContain("generated/api.ts");
   });
 
   test("a folder that is not a git repository is an error line", () => {

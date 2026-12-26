@@ -97,6 +97,13 @@ in this turn.
 
 - **An action calls the CLI's own function**, never a second implementation. This includes
   gateway switches, updates, doctor, jobs and worktrees. The page must not bypass a CLI refusal.
+- **The router's service is `routerServiceKind`'s answer**, as on the command line (systemd, or a
+  Windows Scheduled Task): "Restart the router" and the doctor pass never choose it from
+  `ctx.systemd`, which only says whether there is a journal and a systemd unit to read. On
+  Windows the portal has no console, so its `runner` hides each command's window. "Restart the
+  router" touches the router only: the portal's gateway context has no `omniroute`.
+- **The server's pages and the app say the same sentences** about a restart, though `portal/`
+  imports nothing from `src/`: `src/portal/views-words.test.ts` reads both sources.
 
 - **An action never blocks the server.** Every command it starts with a child is spawned
   asynchronously (`Bun.spawn`), never `Bun.spawnSync`: the pages, every other action and the
@@ -173,14 +180,14 @@ in this turn.
   a plain `x.y.z` the registry lists and that is old enough, or a refusal in words with nothing
   run. The portal never passes `--to`.
 - **Nothing about one machine is written into the plugin.** The unit comes from systemd's own
-  `ExecStart` lines, the install from that command line's package folder, the backend from the
+  `ExecStart` lines (Windows: the kit's own task), the install from that command line's package folder, the backend from the
   gateway config. Never hard-code a unit name, a port or a path.
 - **Never in the background, and never inside a Claude Code session.** It restarts a service
   that answers real requests.
 - **A failure is put back**: install the recorded version, restart, wait and check again, then
   say what failed. The confirmation says what the restart costs (a request to an OmniRoute
   target fails meanwhile: a slot with its fallback on moves to its next target, if any).
-- **The restart is waited for, never a rollback for being slow.** `systemctl --user restart`
+- **The restart is waited for, never a rollback for being slow.** The restart
   returns before OmniRoute listens, so the check polls `/v1/models` with a growing pause for up
   to a minute (`waitForBackend`, with the clock and `sleep` from outside), and only then sends
   the one tiny chat. The put-back waits the same way. Record, install, restart and check are
@@ -192,8 +199,11 @@ in this turn.
   Settings and secrets), and neither command is on the CLI's any-Bun list
   (`src/cli/bun-check.ts`).
 - **Every effect goes through an injected `runner`, `registry` or `fetch`.** A test uses a fake
-  bun, a fake systemctl, a fake registry and a fake backend; it never reaches the real
-  OmniRoute, the real npm registry or systemd.
+  bun, a fake systemctl or PowerShell, a fake registry and a fake backend; it never reaches the real
+  OmniRoute, the real npm registry, systemd or Task Scheduler.
+- **On Windows only the kit's own OmniRoute is ever ended**, told by the mark in its command line and
+  proved by its start time; one started another way is left alone, and an update refuses beside it
+  (`docs/design/omniroute.md` § On Windows). The Machine card names the task while it is on.
 
 ## Checking the UI
 

@@ -1,7 +1,8 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { cleanGitEnv, git, tempDir } from "../../testing/temp";
+import { cleanGitEnv, git, slashPath, tempDir } from "../../testing/temp";
+import { PROCESS_TEST_TIMEOUT_MS } from "../../testing/timeouts";
 import { branchTaskChanges, readGitFacts, tasksOn, unmergedBranchTasks } from "./branch";
 import { checkDeployTasks } from "./check";
 import {
@@ -37,6 +38,9 @@ import {
   judgeTasks,
   releaseList,
 } from "./release";
+
+// Git runs in real repositories, and is slow to start on Windows.
+setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
 
 const now = new Date("2026-11-17T14:45:03Z");
 
@@ -1208,7 +1212,7 @@ test("git facts: the tasks folder dirty, staged, untracked, then committed, then
   const env = cleanGitEnv();
   git(repo, "switch", "--no-track", "-c", "deploy/prod-20261117-1445", "origin/main");
   const one = create(dir);
-  const rel = (file: string) => file.slice(repo.length + 1);
+  const rel = (file: string) => slashPath(file.slice(repo.length + 1));
   // Untracked.
   expect(readGitFacts(repo, dir, "origin/main", env).uncommitted).toEqual([rel(one.file)]);
   git(repo, "add", ".");

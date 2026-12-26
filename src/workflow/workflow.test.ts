@@ -420,6 +420,22 @@ describe("the switches: the setting that already exists", () => {
     });
   });
 
+  // Setup before 7.6.0 wrote the launcher's path with `\`.
+  test.skipIf(process.platform !== "win32")(
+    "statusLine is on with the older form of the Windows path",
+    () => {
+      const env = hookEnv();
+      const paths = cliPaths(env);
+      const command = `'${paths.binDir}\\cc-smart-dev-kit' statusline`;
+      expect(command).toContain(":\\");
+      writeSettings(env, { statusLine: { command, type: "command" } });
+      expect(resolveWorkflow(paths, null).switches.statusLine).toEqual({
+        value: true,
+        source: "personal",
+      });
+    },
+  );
+
   test("updateHold is the hold file behind `update --hold`", () => {
     const env = hookEnv();
     const paths = pathsFor(env);

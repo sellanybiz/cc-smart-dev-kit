@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import { COMMAND } from "../build-info/names";
 import { type Check, SETUP_FIX } from "../cli/check";
 import { type CliPaths, tildify } from "../cli/paths";
-import { hostPlatform } from "../machine/host";
 import { parseUserJson } from "../setup/user-json";
 import { heavyLimitLine, jobsPaths, readHeavyLimit, readLimitSettings } from "./config";
 import { HOOK_NAMES } from "./git-hooks";
@@ -21,16 +20,9 @@ const PROBLEMS_SHOWN = 3;
 
 /**
  * The line for the kit's git hooks folder (`hook-folder.ts`): present, every hook name there,
- * executable and in this version's text. Native Windows has no folder yet: one line says so.
+ * executable and in this version's text.
  */
-export function gitHooksCheck(paths: CliPaths, platform: NodeJS.Platform = hostPlatform()): Check {
-  if (platform === "win32") {
-    return {
-      ok: true,
-      info: true,
-      text: "Git hook queue: not set up on Windows yet; commit and push hooks run as they are",
-    };
-  }
+export function gitHooksCheck(paths: CliPaths): Check {
   const where = tildify(paths.gitHooksFolder, paths.home);
   const state = gitHooksState(paths);
   // A folder that is not there is no breakage: `update` does not run setup, and the route adds
@@ -148,11 +140,7 @@ export function limitsChecks(paths: CliPaths, facts: LimitFacts): Check[] {
  * `limits`: this machine's facts for the caps' lines (`limitsChecks`); null leaves those lines
  * out (a caller that is not about the caps, such as a test of another part of `doctor`).
  */
-export function heavyJobChecks(
-  paths: CliPaths,
-  limits: LimitFacts | null,
-  platform: NodeJS.Platform = hostPlatform(),
-): Check[] {
+export function heavyJobChecks(paths: CliPaths, limits: LimitFacts | null): Check[] {
   const checks: Check[] = [];
   try {
     checks.push({ ok: true, info: true, text: heavyLimitLine(readHeavyLimit(paths.home)) });
@@ -184,6 +172,6 @@ export function heavyJobChecks(
         fix: "Remove the old file if it is no longer needed",
       });
   }
-  checks.push(gitHooksCheck(paths, platform));
+  checks.push(gitHooksCheck(paths));
   return checks;
 }

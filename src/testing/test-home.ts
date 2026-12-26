@@ -46,6 +46,9 @@ export function testHomeEnv(): Record<string, string> {
     XDG_CONFIG_HOME: join(dir, ".config"),
     XDG_STATE_HOME: join(dir, ".local", "state"),
     XDG_DATA_HOME: join(dir, ".local", "share"),
+    // Windows' own two, which some of the kit's Windows code reads.
+    APPDATA: join(dir, "AppData", "Roaming"),
+    LOCALAPPDATA: join(dir, "AppData", "Local"),
   };
 }
 
@@ -64,7 +67,7 @@ export function childEnv(vars: Record<string, string> = {}): Record<string, stri
  */
 export function installTestHome(): void {
   if (home !== null) return;
-  home = realpathSync(mkdtempSync(join(os.tmpdir(), "cc-smart-dev-kit-home-")));
+  home = realpathSync.native(mkdtempSync(join(os.tmpdir(), "cc-smart-dev-kit-home-")));
   Object.assign(process.env, testHomeEnv());
   // Every other export of `node:os` stays as it was; both the named and the default import
   // of the module see the new `homedir`.

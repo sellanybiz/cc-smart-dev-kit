@@ -11,7 +11,7 @@ import {
   writeClaudeFile,
   writeSessionRecord,
 } from "../testing/hooks";
-import { git, gitAt, tempDir } from "../testing/temp";
+import { git, gitAt, slashPath, tempDir } from "../testing/temp";
 import { makeWorktreeIdle, worktreeAdmin } from "../testing/worktree-idle";
 import { autoCleanFiles, recordRun, recordStart } from "../worktrees/auto-state";
 import { worktreeLeftoversHook } from "./specs";
@@ -180,12 +180,30 @@ describe("worktree-leftovers", () => {
           hookEventName: "SessionStart",
           additionalContext: [
             "1 finished worktree is left in this repo: app-wt-done. Each has every commit on origin/main, nothing uncommitted, no running session, and no git use for an hour. Tell the user, and when they agree, clear them in the main checkout with `cc-smart-dev-kit worktrees --clean` — it judges each one again, Docker containers and running programs included, before it removes anything.",
-            `1 worktree is still listed, but its folder is gone: ${gone}. \`git worktree prune\` in the main checkout forgets it.`,
+            `1 worktree is still listed, but its folder is gone: ${slashPath(gone)}. \`git worktree prune\` in the main checkout forgets it.`,
           ].join("\n"),
         },
       }),
     });
   });
+
+  // Git for Windows leaves a file past 260 characters out of its listings without
+  // `core.longpaths`, which this test's git does not have set.
+  test.skipIf(process.platform !== "win32").each(["", "notes\n"])(
+    "a file past 260 characters that no commit holds is not finished (excluded: %p)",
+    async (excluded) => {
+      const { repo, add } = project();
+      writeFileSync(join(repo, ".git", "info", "exclude"), excluded);
+      const worktree = add("deep");
+      const deep = join(worktree, "notes", ...Array<string>(6).fill("p".repeat(40)));
+      mkdirSync(deep, { recursive: true });
+      const file = join(deep, ".env.local");
+      writeFileSync(file, "SECRET=1\n");
+      expect(file.length).toBeGreaterThan(260);
+      makeIdle(worktree);
+      expect(await runHook(worktreeLeftoversHook, start(repo), hookEnv())).toEqual({});
+    },
+  );
 
   test("the project's own rebuildable folders count as disposable, from the main checkout's file", async () => {
     const { repo, add } = project();
@@ -558,7 +576,10 @@ describe("worktree-leftovers starts the background clean (D48)", () => {
     const files = autoCleanFiles(cliPaths(env).stateDir, repo);
     recordRun(files, repo, {
       base: "main",
-      kept: [{ name: "app-wt-one", path: folder, why: "a program runs from its files: vite" }],
+      // The clean records each worktree's path as git lists it.
+      kept: [
+        { name: "app-wt-one", path: slashPath(folder), why: "a program runs from its files: vite" },
+      ],
       now: Date.now() - 2 * 60 * 60_000,
       removed: [
         { branch: "old", name: "app-wt-old", path: join(repo, "..", "app-wt-old"), why: "w" },

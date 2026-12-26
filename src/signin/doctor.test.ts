@@ -20,14 +20,20 @@ function world() {
     home: paths.home,
     systemRoot: "C:\\Windows",
   });
-  const task = { registered: true, state: "Ready", arguments: wanted.arguments, broken: false };
+  const task = {
+    registered: true,
+    state: "Ready",
+    enabled: "True",
+    arguments: wanted.arguments,
+    broken: false,
+  };
   const result = { last: 0, ran: "" };
   let asked = 0;
   const runner: Runner = () => {
     asked += 1;
     if (task.broken) return { exitCode: 1, output: "Access is denied" };
     const output = task.registered
-      ? `registered=true\nstate=${task.state}\nlast=${result.last}\nran=${result.ran}\nexecute=${wanted.execute}\narguments=${task.arguments}\nworking=${wanted.workingDirectory}`
+      ? `registered=true\nstate=${task.state}\nenabled=${task.enabled}\nlast=${result.last}\nran=${result.ran}\nexecute=${wanted.execute}\narguments=${task.arguments}\nworking=${wanted.workingDirectory}`
       : "registered=false";
     return { exitCode: 0, output };
   };
@@ -60,9 +66,12 @@ describe("doctor: the sign-in task", () => {
 
   test("a disabled task and another command are warnings", () => {
     const w = world();
-    w.task.state = "Disabled";
+    // Disabled while its run works: Windows still says Running.
+    w.task.state = "Running";
+    w.task.enabled = "False";
     expect(w.lines()[0]).toContain("its task is disabled");
     w.task.state = "Ready";
+    w.task.enabled = "True";
     w.task.arguments = "something else";
     expect(w.lines()[0]).toContain("does not run what this version writes");
   });

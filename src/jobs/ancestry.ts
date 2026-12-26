@@ -11,11 +11,12 @@
  *
  * HOW: no environment variable
  *   The job must get exactly the environment it was given, so nothing is passed down to
- *   say "you are nested". Instead `job run` walks its own parent chain, from
- *   `/proc/<pid>/stat`, and looks for a process that holds a lease on this machine.
+ *   say "you are nested". Instead `job run` walks its own parent chain and looks for a
+ *   process that holds a lease on this machine: on Linux from `/proc/<pid>/stat`, here
+ *   (`isInsideHeavyJob`); on Windows in `windows.ts` (`isInsideWindowsJob`).
  *
- * Linux only. Elsewhere the check says "not nested": there, heavy jobs must not be nested
- * through `cc-smart-dev-kit job run` (docs/jobs.md § Limits).
+ * On macOS the check says "not nested": there, heavy jobs must not be nested through
+ * `cc-smart-dev-kit job run` (docs/jobs.md § Limits).
  */
 
 import { cliPaths } from "../cli/paths";
@@ -169,7 +170,7 @@ export interface NestingFacts {
   holderPids: () => Promise<ReadonlySet<number>>;
 }
 
-/** True when an ancestor of this process holds a heavy-job lease (Linux only). */
+/** True when an ancestor of this process holds a heavy-job lease; Linux's `/proc` only. */
 export async function isInsideHeavyJob(facts: NestingFacts): Promise<boolean> {
   if (facts.platform !== "linux") return false;
   const ancestors = ancestorPids(facts.pid, facts.readStat);

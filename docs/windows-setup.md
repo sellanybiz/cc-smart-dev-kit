@@ -14,13 +14,14 @@ Windows yet.
 |---|---|
 | The launcher | **Both**: `~/.local/bin/cc-smart-dev-kit` (`sh`, for Git Bash and the project-wired hooks) and `cc-smart-dev-kit.cmd` beside it (for `cmd` and PowerShell). `setup` writes both, `restore` removes both. |
 | Every path | The same layout as Linux and macOS, under `%USERPROFILE%` (below). Claude Code's own folder is `%USERPROFILE%\.claude`. |
-| `setup`, `doctor`, `restore` | Work. File modes are not protection there (below); `doctor` checks Git Bash and the `.cmd`. |
+| `setup`, `doctor`, `restore` | Work. File modes are not protection there (below); `doctor` checks Git Bash, the `.cmd`, and that the `git` on PATH is Git for Windows (a warning when it is another one). |
 | The hooks | Need Git Bash (`doctor` checks it). The hook launch path itself is the hook work in `claude-code-contract.md`. |
 | The portal | Opens the person's browser with `cmd.exe /c start "" <url>`. |
 | `sessions` | Lists sessions. `--open` brings sessions back in a **Windows Terminal** window each (`wt.exe`), else it says what to do by hand. Old saved tabs are left alone. |
 | Everything back at sign-in | `signin on` registers the Scheduled Task `cc-smart-dev-kit-signin`: Herdr's sessions and the plain Claude sessions come back by themselves after a restart. `setup` asks once. See [Sessions and worktrees](design/sessions.md) § Everything back at sign-in (Windows). |
-| `worktrees` | The scan and the removal are already Windows-aware (a PowerShell process scan, `hostPath`, move-before-delete). |
+| `worktrees` | The scan and the removal work on Windows: a PowerShell process scan, folder links, Claude's locks, move-before-delete ([below](#sessions-worktrees-and-the-portal)). |
 | The gateway service | A per-user **Scheduled Task**, `cc-smart-dev-kit-router`, instead of the systemd units: `gateway setup` writes its definition and registers it, `doctor` reads its state, `restore` stops and removes it. No socket activation and no journal (`windows-gateway.md`). |
+| OmniRoute | A second per-user Scheduled Task, `cc-smart-dev-kit-omniroute`, when `gateway.json` names an OmniRoute on this PC and you say yes in `gateway setup`. `omniroute update` stops it, installs and starts it again (`windows-gateway.md` § OmniRoute's task). |
 | The heavy-job queue | As many heavy runs at once as `job set max` allows (default 1). A named-file run bypasses the queue; no CPU or memory limits, no priority settings. See [Windows jobs](windows-jobs.md). |
 | Notifications | No custom kit desktop, sound or terminal notifications. Claude Code and other plugins keep their own behaviour. |
 | **The always-on guard** (`job-route`) | **Works.** Shell form through Git Bash. The hook is wired on **Bash and PowerShell** and reads a line in the dialect of the tool that runs it (`src/hooks/job-route.ts`); its queue rewrite stays Bash-only, because the rewritten line is a `sh` line the PowerShell tool cannot run, so with the route on a heavy PowerShell line is refused with the Bash line to run instead (`src/hooks/job-route.ts` § `jobRoute`; the live check is owed, `docs/windows-jobs.md`). |
@@ -38,8 +39,9 @@ changes. No GUI is launched and no preferences are changed. See `README.md` § H
 consent, dry-run, preservation and download boundaries. Real Windows installation is unproved.
 
 The background self-update still uses the detached Windows trampoline
-(`src/hooks/detached.ts`); it records its result without sending a toast. Native proof that
-the child survives its hook, including odd paths and `.cmd` resolution, is still owed.
+(`src/hooks/detached.ts`); it records its result without sending a toast. Before 7.6.0 it never
+started on Windows: its command was wrapped twice, and refused. `src/update/update.test.ts` now runs
+the real hook there and waits for the check it starts.
 
 ## Where things live: one folder, three shells
 
@@ -119,6 +121,8 @@ Every test whether one path is inside another goes through one function, `isInsi
 on Windows only. A `${folder}/` prefix test never matches a Windows path, which is what kept the
 instructions' copy "not installed" there (doctor failed, and a restore left the copy's empty
 folders). The tests give it `path.win32` paths, so a Linux run checks the Windows case too.
+`withSlashes` in the same file writes a path with `/` for text a person or a shell reads: on Windows
+only, since elsewhere `\` is a letter of a name.
 
 **A path Claude Code reads is written with `/`.** The `@` import in `~/.claude/CLAUDE.md` is
 `@~/.claude/cc-smart-dev-kit/instructions/core.md` on Windows too (`claudeImportPath`): Claude
@@ -209,11 +213,33 @@ The gateway and the heavy-job queue have Windows answers of their own (`windows-
   So one session alone is told from one closed with `/exit` or with the X. A session with no record
   (older than the hook) is judged by times, as before: several sessions that closed in the same
   moment before the machine started were closed by the shutdown.
-- **`worktrees`** already branches for Windows where it matters: the process scan goes through
+- **`worktrees`** differs on Windows where it matters: the process scan goes through
   PowerShell, `hostPath()` converts drive-letter paths, and a worktree is **moved** before it is
   deleted, because a folder a program still uses cannot be renamed on Windows — so the move
   fails and nothing is touched, where a plain removal would delete files up to the first one in
-  use and leave half a folder nobody tracks.
+  use and leave half a folder nobody tracks. The line names the programs whose command line holds
+  that folder.
+  - **Folder links.** A junction or a mounted disk that leads out of the worktree keeps it. Git for
+    Windows before 2.54 empties what a junction points to in `git worktree remove`, so the kit takes
+    every link out before it runs git, those inside `node_modules` too, and never touches what a link
+    points to. A link that cannot be taken out keeps the folder, and git is not run. A symbolic link
+    that git tracks stays for git, which removes it as a link.
+  - **Socket files.** A Unix socket file, which a dev server or a daemon may leave, is a reparse
+    point that Node cannot read. The kit asks Windows for its tag: a socket goes with the
+    worktree, and anything else that cannot be read keeps it.
+  - **Long paths.** Git for Windows stops at 260 characters: past that it leaves a file out of its
+    listings and cannot delete it. So every git call that judges or removes a worktree runs with
+    `core.longpaths=true`, the session-start note's too. A deep dependency folder goes with the rest, and a deep file no commit
+    holds keeps the worktree.
+  - **OneDrive.** Its folders are read as ordinary folders, from how Node reads them. This is not
+    tested on a real OneDrive folder.
+  - **Locks.** Claude Code writes no start time in its lock there, so the time of the lock file
+    stands in: a process that started more than 2 seconds after it only got the same number. So
+    a removal that fails puts the lock back with the time it had. A
+    lock with a start time that is no Windows one was written by another system (WSL, a
+    container): it cannot be judged here, so the worktree stays.
+  - **Docker.** With its engine off, the worktrees stay: a container may mount their files, and
+    only a running engine can say. `docker` may be a `.cmd` file, so the kit passes it no quote.
 - **Ctrl+C**: Windows has no POSIX signals. Pressing Ctrl+C in a console is a console event,
   which Bun maps to `SIGINT` for the process, so the portal's own handler runs there too and
   `cc-smart-dev-kit portal` ends with **130** — the shell's code for "ended by SIGINT", and the
@@ -315,5 +341,4 @@ check`; `README.md` § The browser), `worktrees --clean` with a program still us
 the file-mode readers on a real profile (`gateway status`, `browser mcp`, the Tavily key),
 Git Bash deliberately absent (`doctor` `✗`, a hook errors visibly), the browser's MCP server
 through `cmd.exe /c` (`claude mcp get playwright`), and one `launch --no-gateway` from cmd and
-from PowerShell: the CLI writes the settings file, then `cmd.exe` carries its path to a
-`claude.cmd` (`docs/gateway.md` § One session — the argv is tested, the live session is not).
+from PowerShell: the CLI writes the settings file, then starts `claude` with its path (`docs/gateway.md` § One session — the argv is tested, the live session is not).

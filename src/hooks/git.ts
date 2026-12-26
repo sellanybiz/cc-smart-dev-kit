@@ -67,6 +67,23 @@ export function runGitRaw(
   return spawnGit(cwd, args, env, timeoutMs, own, false);
 }
 
+/**
+ * `env` with `core.longpaths` on, on Windows, as one more pair of git's configuration
+ * variables. Git for Windows stops at 260 characters without it: past that it leaves a file out
+ * of its listings, so a folder reads as clean, and cannot delete it. So every git call that
+ * judges or removes a worktree takes this environment.
+ */
+export function longPathsEnv(env: Env, platform: NodeJS.Platform = process.platform): Env {
+  if (platform !== "win32") return env;
+  const at = Number(env.GIT_CONFIG_COUNT ?? 0);
+  return {
+    ...env,
+    GIT_CONFIG_COUNT: String(at + 1),
+    [`GIT_CONFIG_KEY_${at}`]: "core.longpaths",
+    [`GIT_CONFIG_VALUE_${at}`]: "true",
+  };
+}
+
 /** Paths per git call, so a long list stays far below the system's argument limit. */
 const PATHS_PER_GIT_CALL = 200;
 

@@ -43,6 +43,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type CliPaths, tildify } from "../cli/paths";
 import type { Runner } from "../gateway/service";
+import { processListCommand } from "../machine/windows-process";
 import type { CommandRunner } from "../update/apply";
 
 /** The shared profile folder 0.3.0 kept under the data folder: `<dataDir>/playwright`. */
@@ -147,16 +148,11 @@ function parsedLines(result: { exitCode: number; output: string }): null | Proce
   return processes;
 }
 
-/** Prints `<pid><space><command line>` for every running process, in UTF-8. Read only. */
-const WINDOWS_LIST =
-  "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " +
-  "Get-CimInstance Win32_Process | Where-Object CommandLine | " +
-  'ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }';
-
 /** The listing command per platform, one home for both readers of it. */
 const PROCESS_LIST_ARGV: Record<"darwin" | "win32", string[]> = {
   darwin: ["ps", "-ww", "-axo", "pid=,command="],
-  win32: ["powershell", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_LIST],
+  // Prints `<pid><space><command line>` for every running process. Read only.
+  win32: processListCommand("| Where-Object CommandLine", "$($_.ProcessId) $($_.CommandLine)"),
 };
 
 /**
@@ -221,8 +217,7 @@ function killCommand(pid: number, platform: NodeJS.Platform): string {
 /**
  * The line for the profile folder — and the picker beside it, when that is there too. Both
  * commands name the paths as the platform's shell takes them: `rm -rf ~/…` on macOS and Linux,
- * PowerShell's `Remove-Item` with the full path on Windows (`~` means nothing there, and
- * `tildify` leaves a Windows path alone for the same reason).
+ * PowerShell's `Remove-Item` with the full path on Windows, where not every shell reads `~`.
  */
 function leftoverLine(
   profile: string,
@@ -230,7 +225,7 @@ function leftoverLine(
   platform: NodeJS.Platform,
   home: string,
 ): string {
-  const shown = (path: string) => tildify(path, home);
+  const shown = (path: string) => (platform === "win32" ? path : tildify(path, home));
   const andPicker =
     picker === null ? "" : `, and its file picker is at ${shown(picker)} (harmless on its own)`;
   const it = picker === null ? "it" : "them";

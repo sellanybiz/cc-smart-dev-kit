@@ -4,14 +4,15 @@
  * about it. Reservations and the held set are in `reserve.test.ts`.
  */
 import { Database } from "bun:sqlite";
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { COMMAND } from "../../build-info/names";
 import { cliPaths } from "../../cli/paths";
 import { commitConfig, hookEnv, makeClone, makeRepo, writeClaudeFile } from "../../testing/hooks";
 import { overlapNotes, sharedWords, warned } from "../../testing/overlap-lines";
-import { git, tempDir } from "../../testing/temp";
+import { closedWithTemp, git, tempDir } from "../../testing/temp";
+import { PROCESS_TEST_TIMEOUT_MS } from "../../testing/timeouts";
 import { normalizeMergeFile, workflowSchema } from "../../workflow/schema";
 import { folderProject } from "../context";
 import { planFilesCheck } from "../files-check";
@@ -21,6 +22,9 @@ import { allTasks, eventsOf, filesOverlap, normalizePlanFile, planFiles } from "
 import { readWorkStore } from "./read";
 import { createTask, deleteTask, reservePlan, updateTask } from "./store";
 import type { Result } from "./types";
+
+// Git runs in real repositories, and is slow to start on Windows.
+setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
 
 const LEAD = { sessionId: "lead", pid: 4101, procStart: "41010" };
 
@@ -38,7 +42,7 @@ function refused(answer: TaskAnswer): string {
 }
 function setup() {
   const paths = { stateDir: tempDir() };
-  return { paths, db: openWorkDb(workDbFile(paths), { mode: "write" }) };
+  return { paths, db: closedWithTemp(openWorkDb(workDbFile(paths), { mode: "write" })) };
 }
 function plan(
   db: ReturnType<typeof setup>["db"],
@@ -296,7 +300,7 @@ test("a schema 5 store moves to the current schema: the table and columns appear
   expect(
     readWorkStore(paths, (hook) => allTasks(hook, "p").map((t) => [t.subject, t.files, t.lead])),
   ).toEqual({ state: "ready", value: [["alpha", [], null]] });
-  const moved = openWorkDb(workDbFile(paths), { mode: "write" });
+  const moved = closedWithTemp(openWorkDb(workDbFile(paths), { mode: "write" }));
   try {
     expect(moved.sqlite.query("PRAGMA user_version").get()).toEqual({ user_version: 7 });
     expect(
@@ -440,7 +444,7 @@ test("plans.appendOnly counts only as committed on origin/<base>, and lets two p
     cwd: () => repo,
     caller: () => ({ ...LEAD, cwd: repo }),
   });
-  const db = openWorkDb(workDbFile({ stateDir }), { mode: "write" });
+  const db = closedWithTemp(openWorkDb(workDbFile({ stateDir }), { mode: "write" }));
   const reserve = (plan: string) =>
     ok(
       reservePlan(db, {
@@ -523,7 +527,7 @@ function generatedWorld(options: { mergeFiles?: string[]; more?: number; named?:
     createTaskOps({ stateDir, env, cwd: () => repo, caller: () => ({ ...who, cwd: repo }) });
   /** The `Overlap:` notes of the task numbered `number`, oldest first. */
   const notes = (number: number) => {
-    const db = openWorkDb(workDbFile({ stateDir }), { mode: "write" });
+    const db = closedWithTemp(openWorkDb(workDbFile({ stateDir }), { mode: "write" }));
     try {
       const task = allTasks(db, folderProject(repo)).find((t) => t.number === number);
       return overlapNotes(db, task?.id ?? "");
@@ -665,7 +669,7 @@ function plainWorld() {
       filesCheck: () => ({ ignore: [], caseFold: false }),
     });
   const notes = (number: number) => {
-    const db = openWorkDb(workDbFile({ stateDir }), { mode: "write" });
+    const db = closedWithTemp(openWorkDb(workDbFile({ stateDir }), { mode: "write" }));
     try {
       const task = allTasks(db, folderProject(repo)).find((t) => t.number === number);
       return overlapNotes(db, task?.id ?? "");

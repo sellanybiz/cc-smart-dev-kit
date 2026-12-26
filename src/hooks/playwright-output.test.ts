@@ -13,13 +13,14 @@
  */
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { cliPaths } from "../cli/paths";
 import { markMcpServerPending, recordMcpServer } from "../mcp/records";
 import { hookEnv, runEntry } from "../testing/hooks";
 import { outputFilename, playwrightIsOurs, playwrightOutputAnswer } from "./playwright-output";
 
-const OUTPUT = "/data/cc-smart-dev-kit/playwright-output";
+// Absolute in this system's own spelling, as the real output folder is (`cliPaths`).
+const OUTPUT = resolve("/data/cc-smart-dev-kit/playwright-output");
 
 /** What the hook answered, parsed. */
 function hookOutput(result: { stdout?: string }): {

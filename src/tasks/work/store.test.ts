@@ -3,7 +3,7 @@ import { statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { legacyCreateTask as createTask } from "../../testing/legacy-tasks";
 import { subprocessGuard } from "../../testing/port-guard";
-import { cleanGitEnv, tempDir } from "../../testing/temp";
+import { cleanGitEnv, closedWithTemp, tempDir } from "../../testing/temp";
 import { NEWER_STORE, openWorkDb, workDbFile, writeWork } from "./db";
 import {
   claimHeldBy,
@@ -33,12 +33,12 @@ function value<T>(result: Result<T>): T {
 }
 function setup() {
   const paths = { stateDir: tempDir() };
-  return { paths, db: openWorkDb(workDbFile(paths), { mode: "write" }) };
+  return { paths, db: closedWithTemp(openWorkDb(workDbFile(paths), { mode: "write" })) };
 }
 for (const kind of ["task", "phase"] as const) {
   test(`a second connection closing a selected plan prevents a ${kind} insert`, () => {
     const { db, paths } = setup();
-    const writer = openWorkDb(workDbFile(paths), { mode: "write" });
+    const writer = closedWithTemp(openWorkDb(workDbFile(paths), { mode: "write" }));
     try {
       const plan = value(
         ensurePlanTask(db, { project: "p", plan: "race", subject: "Plan" }, who, 1),
@@ -111,8 +111,11 @@ test("store rules, tree, dependencies, notes, and exact timestamps", () => {
   ).toBe(false);
   expect(addNote(db, root.id, "", who, 1).ok).toBe(false);
   expect(addNote(db, root.id, "x".repeat(64001), who, 1).ok).toBe(false);
-  expect(statSync(workDbFile(paths)).mode & 0o777).toBe(0o600);
-  expect(statSync(join(paths.stateDir, "tasks")).mode & 0o777).toBe(0o700);
+  // Windows has no POSIX file modes: the profile's own access rules keep the folder private there.
+  if (process.platform !== "win32") {
+    expect(statSync(workDbFile(paths)).mode & 0o777).toBe(0o600);
+    expect(statSync(join(paths.stateDir, "tasks")).mode & 0o777).toBe(0o700);
+  }
   db.close();
 });
 test("plan upserts and process claims survive a clear", () => {
@@ -182,11 +185,11 @@ test("fresh, reopened, newer, missing, broken and locked databases", () => {
   const { db, paths } = setup();
   value(createTask(db, { project: "p", subject: "x" }, who, 1));
   db.close();
-  const reopened = openWorkDb(workDbFile(paths), { mode: "write" });
+  const reopened = closedWithTemp(openWorkDb(workDbFile(paths), { mode: "write" }));
   expect(getTask(reopened, "p", "1")?.subject).toBe("x");
   reopened.sqlite.run("UPDATE meta SET value='8' WHERE key='min_compatible'");
   reopened.close();
-  const newer = openWorkDb(workDbFile(paths), { mode: "write" });
+  const newer = closedWithTemp(openWorkDb(workDbFile(paths), { mode: "write" }));
   expect(getTask(newer, "p", "1")?.subject).toBe("x");
   expect(createTask(newer, { project: "p", subject: "y" }, who, 2)).toEqual({
     ok: false,
@@ -217,11 +220,13 @@ test("ten processes allocate exactly 500 project numbers", async () => {
   const { db, paths } = setup();
   db.close();
   const script = join(tempDir(), "writer.ts");
-  const store = new URL("./store.ts", import.meta.url).pathname;
-  const dbModule = new URL("./db.ts", import.meta.url).pathname;
+  const store = join(import.meta.dir, "store.ts");
+  const dbModule = join(import.meta.dir, "db.ts");
   writeFileSync(
     script,
-    `import {openWorkDb} from ${JSON.stringify(dbModule)}; import {createTask} from ${JSON.stringify(store)}; const db=openWorkDb(process.argv[2],{mode:'write'}); for(let i=0;i<50;i++){ const r=createTask(db,{project:'p',subject:'task'}, {sessionId:null,pid:null,procStart:null},1); if(!r.ok) throw Error(r.why); } db.close();`,
+    // Ten processes that write without a pause can hold one back past the store's own limit on a slow
+    // disk: it is told that the store is locked, and asks again, as a caller does.
+    `import {openWorkDb} from ${JSON.stringify(dbModule)}; import {createTask} from ${JSON.stringify(store)}; const locked=/database is locked/; const turn=(ask)=>{ for(;;){ try{ const got=ask(); if(!locked.test(got.why)) return got; }catch(error){ if(!locked.test(error.message)) throw error; } } }; const db=turn(()=>openWorkDb(process.argv[2],{mode:'write'})); for(let i=0;i<50;i++){ const r=turn(()=>createTask(db,{project:'p',subject:'task'}, {sessionId:null,pid:null,procStart:null},1)); if(!r.ok) throw Error(r.why); } db.close();`,
   );
   const guard = subprocessGuard();
   const children = Array.from({ length: 10 }, () =>
@@ -240,7 +245,7 @@ test("ten processes allocate exactly 500 project numbers", async () => {
     const stderr = await new Response(child.stderr).text();
     expect(await child.exited, stderr).toBe(0);
   }
-  const read = openWorkDb(workDbFile(paths), { mode: "hook" });
+  const read = closedWithTemp(openWorkDb(workDbFile(paths), { mode: "hook" }));
   const rows = read.sqlite
     .query<{ number: number }, []>("SELECT number FROM tasks ORDER BY number")
     .all();

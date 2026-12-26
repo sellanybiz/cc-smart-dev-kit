@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { join } from "node:path";
 import { world } from "../testing/fake-machine";
 import { herdrPlan } from "./herdr";
 
@@ -58,10 +59,10 @@ test("headless and unsupported platforms explain a manual skip", () => {
 test("preserves upstream platform destinations and XDG installs", () => {
   const w = world();
   for (const [platform, path, env] of [
-    ["linux", "/data/herdr-app", { XDG_DATA_HOME: "/data" }],
+    ["linux", join("/data", "herdr-app"), { XDG_DATA_HOME: "/data" }],
     ["darwin", "/Applications/Herdr.app", {}],
-    ["darwin", `${w.home}/Applications/Herdr.app`, {}],
-    ["win32", "/local/Programs/herdr-app", { LOCALAPPDATA: "/local" }],
+    ["darwin", join(w.home, "Applications", "Herdr.app"), {}],
+    ["win32", join("/local", "Programs", "herdr-app"), { LOCALAPPDATA: "/local" }],
   ] as const) {
     w.machine.platform = platform;
     w.machine.exists = (candidate) => candidate === path;

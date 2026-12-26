@@ -1,13 +1,16 @@
 /**
- * What Windows knows about a process, asked of kernel32 through `bun:ffi`: when it started,
- * which process made it, the program of one it will not open, and writing to its console. No
- * `/proc`, no `ps`, no PowerShell: a start time takes under a millisecond here, against half a
+ * What Windows knows about a process. One process is asked of kernel32 through `bun:ffi`: when it
+ * started, which process made it, the program of one it will not open, and writing to its console.
+ * No `/proc`, no `ps`, no PowerShell: a start time takes under a millisecond here, against half a
  * second or more for PowerShell.
  *
  * kernel32 is bound on the first call (`windows-ffi.ts`), so a hook that imports this module
- * pays nothing. Every answer is `null` or `false` when something fails (a missing `bun:ffi`, a
- * process it may not open, a gone process): the caller keeps its own fallback. Nothing here
- * throws.
+ * pays nothing. Every kernel32 answer is `null` or `false` when something fails (a missing
+ * `bun:ffi`, a process it may not open, a gone process): the caller keeps its own fallback.
+ * Nothing here throws.
+ *
+ * The list of every process with its command line is PowerShell's (`processListCommand`), since
+ * kernel32 gives no command line.
  */
 
 import { type Ffi, windowsLibrary } from "./windows-ffi";
@@ -52,6 +55,25 @@ export interface Kernel32 {
   ): number;
 }
 
+/** PowerShell writes a pipe in the console's code page by default, which loses other letters. */
+export const UTF8_OUTPUT = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8";
+
+/**
+ * The command that prints one line for each running process, from `Win32_Process`: the one listing
+ * every reader of Windows' processes asks with. Each reader parses its own line, and says itself
+ * what a failure means. `select` narrows the list (`-Filter …`, or a pipeline step); `line` is the
+ * line about one process `$_`, as the inside of a double-quoted PowerShell string.
+ */
+export function processListCommand(select: string, line: string): string[] {
+  return [
+    "powershell",
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    `${UTF8_OUTPUT};Get-CimInstance Win32_Process ${select} | ForEach-Object { "${line}" }`,
+  ];
+}
+
 /** The calls, or `null` where they cannot be made. */
 export type Kernel32Source = () => Kernel32 | null;
 
@@ -93,6 +115,14 @@ const FILE_SHARE_READ_WRITE = 0x3;
 const OPEN_EXISTING = 3;
 const ENABLE_PROCESSED_OUTPUT = 0x1;
 const ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x4;
+
+/** Milliseconds from 1601, where a Windows FILETIME starts, to 1970. */
+const FILETIME_EPOCH_MS = 11_644_473_600_000n;
+
+/** A decimal FILETIME (`startTicks`) as milliseconds since 1970; null for any other text. */
+export function filetimeMs(filetime: string): number | null {
+  return /^\d+$/.test(filetime) ? Number(BigInt(filetime) / 10_000n - FILETIME_EPOCH_MS) : null;
+}
 
 const utf16 = (text: string): Uint8Array => Buffer.from(text, "utf16le");
 

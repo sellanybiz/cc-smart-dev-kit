@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { checkLine } from "../cli/doctor";
 import { cliPaths } from "../cli/paths";
 import { applyManagedJson } from "../setup/managed-json";
+import { nativePath } from "../testing/native-path";
 import { git, tempDir } from "../testing/temp";
 import { claudeDefaultsMarkerFile } from "./claude-defaults";
 import { DEFAULT_ANTHROPIC_BASE_URL, saveConfig } from "./config";
@@ -85,6 +86,10 @@ function project(home: string, label: string, url: string): string {
   );
   return root;
 }
+
+/** The lines of one mark that hold `part`. */
+const found = (lines: string[], mark: string, part: string) =>
+  lines.filter((line) => line.startsWith(mark) && line.includes(part));
 
 /** The lines `doctor` prints for this machine, the router answering as `router` says. */
 async function linesFor(
@@ -228,11 +233,11 @@ describe("doctor: a project on a profile, and the router that runs", () => {
     const plain = project(m.home, "site", `http://127.0.0.1:${PORT}`);
     const lines = await linesFor(m, [root, plain], "old");
     expect(lines.filter((line) => line.startsWith("✗"))).toEqual([
-      `✗ ~/Code/app (here): its address names the profile "team", and the router running on 127.0.0.1:${PORT} is an older copy that does not know profiles, so every request through a profile's address would fail Fix: cc-smart-dev-kit gateway setup`,
+      `✗ ${nativePath("~/Code/app")} (here): its address names the profile "team", and the router running on 127.0.0.1:${PORT} is an older copy that does not know profiles, so every request through a profile's address would fail Fix: cc-smart-dev-kit gateway setup`,
     ]);
     // The project's own state line stays, as information.
     expect(lines).toContain(
-      `· ~/Code/app (here): on → http://127.0.0.1:${PORT}/p/team  (profile team)  · from the personal file ~/Code/app/.claude/settings.local.json (never committed)`,
+      `· ${nativePath("~/Code/app")} (here): on → http://127.0.0.1:${PORT}/p/team  (profile team)  · from the personal file ${nativePath("~/Code/app/.claude/settings.local.json")} (never committed)`,
     );
   });
 
@@ -274,7 +279,7 @@ describe("doctor: a linked worktree's own local file (P6, re-proved on 2.1.310)"
     const root = withWorktreeFile(m, { env: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${PORT}` } });
     const lines = await linesFor(m, [root], "current");
     expect(lines).toContain(
-      `! ~/Code/app-wt/.claude/settings.local.json holds http://127.0.0.1:${PORT}: a session started in that worktree reads it once the root's key is gone (cc-smart-dev-kit never writes or removes this copy) Fix: remove env.ANTHROPIC_BASE_URL from ~/Code/app-wt/.claude/settings.local.json by hand`,
+      `! ${nativePath("~/Code/app-wt/.claude/settings.local.json")} holds http://127.0.0.1:${PORT}: a session started in that worktree reads it once the root's key is gone (cc-smart-dev-kit never writes or removes this copy) Fix: remove env.ANTHROPIC_BASE_URL from ${nativePath("~/Code/app-wt/.claude/settings.local.json")} by hand`,
     );
   });
 
@@ -316,9 +321,6 @@ describe("doctor: a gateway.json from before the Claude defaults (D66)", () => {
 describe("doctor: what the end of auto mode's safety check does to the slots", () => {
   const WORKER = { "cc-smart-dev-kit-worker": ["omniroute:a"] };
   /** The lines that start with `mark` and hold `part`. */
-  const found = (lines: string[], mark: string, part: string) =>
-    lines.filter((line) => line.startsWith(mark) && line.includes(part));
-
   test("a slot on a backend is named, with the ways out; the date reads the clock", async () => {
     const lines = await linesFor(machine(WORKER), [], "current");
     const [warning] = found(lines, "!", "On a backend: worker");
@@ -352,5 +354,77 @@ describe("doctor: what the end of auto mode's safety check does to the slots", (
     expect(warning).toContain("cc-smart-dev-kit gateway setup");
     const current = await linesFor(machine(), [], "current");
     expect(current.filter((line) => line.includes("new message paths"))).toEqual([]);
+  });
+});
+
+describe("doctor: the router's Windows task", () => {
+  /**
+   * The lines for a machine whose task Windows holds with the arguments `args` gives for the
+   * router's copy. `holder` is Windows' answer for the port; the router answers as `router` says.
+   */
+  async function taskLines(
+    args: (copy: string) => string,
+    holder: string,
+    router: "current" | "down",
+    task: { state?: string; enabled?: string; processes?: (copy: string) => string } = {},
+  ): Promise<string[]> {
+    const m = machine();
+    writeFileSync(m.paths.routerTaskFile, "<Task />\n");
+    const checks = await gatewayChecks({
+      paths: m.paths,
+      bundle: m.bundle,
+      nowMs: BEFORE_END,
+      runner: (cmd) => ({
+        exitCode: 0,
+        output: cmd.at(-1)?.startsWith("Get-NetTCPConnection")
+          ? holder
+          : cmd.at(-1)?.includes("Win32_Process")
+            ? (task.processes?.(m.paths.routerCopy) ?? "")
+            : `registered=true\nstate=${task.state ?? "Running"}\nenabled=${task.enabled ?? "True"}\nexecute=x\narguments=${args(m.paths.routerCopy)}\n`,
+      }),
+      service: "scheduled-task",
+      fetch: healthOf(router),
+    });
+    return checks.map(checkLine);
+  }
+
+  /** The router's task as setup writes it, with no window. */
+  const headless = (copy: string) => `--headless "C:\\bun\\bun.exe" --no-env-file "${copy}"`;
+
+  test("✓ the task setup writes, its router answering", async () => {
+    const lines = await taskLines(headless, "", "current");
+    expect(found(lines, "✓", "the task definition")).toHaveLength(1);
+    expect(lines.filter((line) => line.includes("shows a window"))).toEqual([]);
+  });
+
+  test("✗ a task of an earlier version shows a window, with setup as its fix", async () => {
+    const lines = await taskLines((copy) => `--no-env-file "${copy}"`, "", "current");
+    const [check] = found(lines, "✗", "shows a window, and closing it stops the router");
+    expect(check).toContain("Fix: cc-smart-dev-kit gateway setup");
+  });
+
+  test("✗ a task that is switched off is named, even while its router runs", async () => {
+    // A plain disable ends nothing: Windows still says Running.
+    const lines = await taskLines(headless, "", "current", { enabled: "False" });
+    const [check] = found(lines, "✗", "the task cc-smart-dev-kit-router is switched off");
+    expect(check).toContain("Fix: cc-smart-dev-kit gateway setup");
+  });
+
+  test("✓ a router whose task was stopped by hand still runs", async () => {
+    const lines = await taskLines(headless, "", "current", {
+      processes: (copy) => `4321|133000000000000000|"C:\\bun\\bun.exe" --no-env-file "${copy}"`,
+      state: "Ready",
+    });
+    expect(found(lines, "✓", "the router service")).toHaveLength(1);
+    const gone = await taskLines(headless, "", "current", { state: "Ready" });
+    expect(found(gone, "✗", "the router service")).toHaveLength(1);
+  });
+
+  test("✗ a router that does not answer: the program on its port is named", async () => {
+    const lines = await taskLines(headless, "4711|node", "down");
+    const [check] = found(lines, "✗", "the port is held by node (pid 4711)");
+    expect(check).toContain("end that program if it is not the router");
+    const nobody = await taskLines(headless, "", "down");
+    expect(nobody.filter((line) => line.includes("is held by"))).toEqual([]);
   });
 });

@@ -1,9 +1,11 @@
 import { dlopen } from "bun:ffi";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import * as childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "../testing/temp";
+import { until } from "../testing/until";
 import {
   ancestorPids,
   isInsideHeavyJob,
@@ -61,6 +63,16 @@ describe("ancestry: is this job inside another one?", () => {
   });
 });
 
+/**
+ * Windows has no signals and no process groups: `spawnAndWait` ends a job's tree with `taskkill`
+ * there (the Windows block below). A test that needs a real one is skipped there, and would leave
+ * its shells running.
+ */
+const NO_SIGNALS = process.platform === "win32";
+
+/** Bun text that writes its own pid into the file it is given. */
+const WRITE_PID = `require("node:fs").writeFileSync(process.argv[1], String(process.pid))`;
+
 describe("spawnAndWait: real children", () => {
   test("returns the child's exit code, and no signal", async () => {
     expect(await spawnAndWait(["sh", "-c", "exit 3"], new EventEmitter())).toEqual({
@@ -71,14 +83,17 @@ describe("spawnAndWait: real children", () => {
     });
   });
 
-  test("returns 128 + n for a child killed by a signal, and names it", async () => {
-    expect(await spawnAndWait(["sh", "-c", "kill -TERM $$"], new EventEmitter())).toEqual({
-      code: 143,
-      leftovers: false,
-      sentOn: false, // nobody here sent it on: the job killed itself
-      signal: "SIGTERM",
-    });
-  });
+  test.skipIf(NO_SIGNALS)(
+    "returns 128 + n for a child killed by a signal, and names it",
+    async () => {
+      expect(await spawnAndWait(["sh", "-c", "kill -TERM $$"], new EventEmitter())).toEqual({
+        code: 143,
+        leftovers: false,
+        sentOn: false, // nobody here sent it on: the job killed itself
+        signal: "SIGTERM",
+      });
+    },
+  );
 
   test("returns 127 for a command that does not exist, and says why", async () => {
     const said: string[] = [];
@@ -90,18 +105,26 @@ describe("spawnAndWait: real children", () => {
     expect(said).toEqual(["could not start cc-smart-dev-kit-no-such-command-xyz: ENOENT"]);
   });
 
-  test("sends SIGTERM on to the child, and lets go of its listeners after", async () => {
-    const signals = new EventEmitter();
-    const running = spawnAndWait(["sleep", "30"], signals);
-    expect(signals.listenerCount("SIGTERM")).toBe(1);
-    signals.emit("SIGTERM");
-    expect(await running).toEqual({ code: 143, leftovers: false, sentOn: true, signal: "SIGTERM" });
-    expect(signals.listenerCount("SIGTERM")).toBe(0);
-    expect(signals.listenerCount("SIGHUP")).toBe(0);
-    expect(signals.listenerCount("SIGINT")).toBe(0);
-  });
+  test.skipIf(NO_SIGNALS)(
+    "sends SIGTERM on to the child, and lets go of its listeners after",
+    async () => {
+      const signals = new EventEmitter();
+      const running = spawnAndWait(["sleep", "30"], signals);
+      expect(signals.listenerCount("SIGTERM")).toBe(1);
+      signals.emit("SIGTERM");
+      expect(await running).toEqual({
+        code: 143,
+        leftovers: false,
+        sentOn: true,
+        signal: "SIGTERM",
+      });
+      expect(signals.listenerCount("SIGTERM")).toBe(0);
+      expect(signals.listenerCount("SIGHUP")).toBe(0);
+      expect(signals.listenerCount("SIGINT")).toBe(0);
+    },
+  );
 
-  test("sends SIGHUP on", async () => {
+  test.skipIf(NO_SIGNALS)("sends SIGHUP on", async () => {
     const signals = new EventEmitter();
     const running = spawnAndWait(["sleep", "30"], signals);
     signals.emit("SIGHUP");
@@ -110,7 +133,7 @@ describe("spawnAndWait: real children", () => {
 
   // In its own session the job no longer gets the terminal's Ctrl+C: `job run` sends it
   // on, once (a test runner reads a second one as "force quit").
-  test("sends SIGINT on, once", async () => {
+  test.skipIf(NO_SIGNALS)("sends SIGINT on, once", async () => {
     const signals: EventEmitter & SignalSource = new EventEmitter();
     const running = spawnAndWait(["sleep", "30"], signals);
     expect(signals.listenerCount("SIGINT")).toBe(1);
@@ -118,7 +141,7 @@ describe("spawnAndWait: real children", () => {
     expect(await running).toEqual({ code: 130, leftovers: false, sentOn: true, signal: "SIGINT" });
   });
 
-  test("starts the job in a process group of its own", async () => {
+  test.skipIf(NO_SIGNALS)("starts the job in a process group of its own", async () => {
     const dir = tempDir("group");
     const out = join(dir, "ids");
     // ps prints the job's pid and its group: one and the same.
@@ -133,63 +156,84 @@ describe("spawnAndWait: real children", () => {
   });
 
   // A test runner's workers, a build's helpers: they hold the memory too.
-  test("sends a signal to the whole group, workers too, and ends once they are gone", async () => {
-    const dir = tempDir("group");
-    const pidFile = join(dir, "worker");
-    const signals = new EventEmitter();
-    // A long grace: only the signal to the group can end this test in time.
-    const running = spawnAndWait(
-      ["sh", "-c", `sleep 30 & echo $! > "${pidFile}"; wait`],
-      signals,
-      () => undefined,
-      { leftoverGraceMs: 60_000 },
-    );
-    const worker = await waitForPid(pidFile);
-    signals.emit("SIGTERM");
-    expect(await running).toEqual({ code: 143, leftovers: false, sentOn: true, signal: "SIGTERM" });
-    expect(isRunning(worker)).toBe(false);
-  });
+  test.skipIf(NO_SIGNALS)(
+    "sends a signal to the whole group, workers too, and ends once they are gone",
+    async () => {
+      const dir = tempDir("group");
+      const pidFile = join(dir, "worker");
+      const signals = new EventEmitter();
+      // A long grace: only the signal to the group can end this test in time.
+      const running = spawnAndWait(
+        ["sh", "-c", `sleep 30 & echo $! > "${pidFile}"; wait`],
+        signals,
+        () => undefined,
+        { leftoverGraceMs: 60_000 },
+      );
+      const worker = await waitForPid(pidFile);
+      signals.emit("SIGTERM");
+      expect(await running).toEqual({
+        code: 143,
+        leftovers: false,
+        sentOn: true,
+        signal: "SIGTERM",
+      });
+      expect(isRunning(worker)).toBe(false);
+    },
+  );
 
-  test("a job that died of the signal it was sent, and left a process behind: both facts", async () => {
-    const dir = tempDir("group");
-    const pidFile = join(dir, "worker");
-    const signals = new EventEmitter();
-    // The job's own process dies of the SIGTERM sent on to its group; the child that
-    // ignores SIGTERM lives on, so the memory is only free once it is stopped too. A short
-    // grace: only the leftover stop can end this test in time. The child writes its own pid
-    // only once its trap is set: a SIGTERM that came sooner (a loaded machine) would end it
-    // too, and there would be no leftover to stop.
-    const running = spawnAndWait(
-      [
-        "sh",
-        "-c",
-        `sh -c 'trap "" TERM; echo $$ > "${pidFile}"; while :; do sleep 1; done' & exec sleep 30`,
-      ],
-      signals,
-      () => undefined,
-      { leftoverGraceMs: 100, killWaitMs: 2_000 },
-    );
-    const worker = await waitForPid(pidFile);
-    signals.emit("SIGTERM");
-    expect(await running).toEqual({ code: 143, leftovers: true, sentOn: true, signal: "SIGTERM" });
-    expect(isRunning(worker)).toBe(false);
-  });
+  test.skipIf(NO_SIGNALS)(
+    "a job that died of the signal it was sent, and left a process behind: both facts",
+    async () => {
+      const dir = tempDir("group");
+      const pidFile = join(dir, "worker");
+      const signals = new EventEmitter();
+      // The job's own process dies of the SIGTERM sent on to its group; the child that
+      // ignores SIGTERM lives on, so the memory is only free once it is stopped too. A short
+      // grace: only the leftover stop can end this test in time. The child writes its own pid
+      // only once its trap is set: a SIGTERM that came sooner (a loaded machine) would end it
+      // too, and there would be no leftover to stop.
+      const running = spawnAndWait(
+        [
+          "sh",
+          "-c",
+          `sh -c 'trap "" TERM; echo $$ > "${pidFile}"; while :; do sleep 1; done' & exec sleep 30`,
+        ],
+        signals,
+        () => undefined,
+        { leftoverGraceMs: 100, killWaitMs: 2_000 },
+      );
+      const worker = await waitForPid(pidFile);
+      signals.emit("SIGTERM");
+      expect(await running).toEqual({
+        code: 143,
+        leftovers: true,
+        sentOn: true,
+        signal: "SIGTERM",
+      });
+      expect(isRunning(worker)).toBe(false);
+    },
+  );
 
-  test("gives back only once the leftovers are gone: stopped after a short grace", async () => {
-    const dir = tempDir("group");
-    const pidFile = join(dir, "worker");
-    const said: string[] = [];
-    // The first process ends at once; its worker would run on for 30 s.
-    const end = await spawnAndWait(
-      ["sh", "-c", `sleep 30 & echo $! > "${pidFile}"`],
-      new EventEmitter(),
-      (line) => said.push(line),
-      { leftoverGraceMs: 100, killWaitMs: 2_000 },
-    );
-    expect(end).toEqual({ code: 0, leftovers: true, sentOn: false, signal: null });
-    expect(isRunning(Number(readFileSync(pidFile, "utf8")))).toBe(false);
-    expect(said).toEqual(["the job left processes running: stopping them, so its memory is free"]);
-  });
+  test.skipIf(NO_SIGNALS)(
+    "gives back only once the leftovers are gone: stopped after a short grace",
+    async () => {
+      const dir = tempDir("group");
+      const pidFile = join(dir, "worker");
+      const said: string[] = [];
+      // The first process ends at once; its worker would run on for 30 s.
+      const end = await spawnAndWait(
+        ["sh", "-c", `sleep 30 & echo $! > "${pidFile}"`],
+        new EventEmitter(),
+        (line) => said.push(line),
+        { leftoverGraceMs: 100, killWaitMs: 2_000 },
+      );
+      expect(end).toEqual({ code: 0, leftovers: true, sentOn: false, signal: null });
+      expect(isRunning(Number(readFileSync(pidFile, "utf8")))).toBe(false);
+      expect(said).toEqual([
+        "the job left processes running: stopping them, so its memory is free",
+      ]);
+    },
+  );
 });
 
 /**
@@ -224,13 +268,16 @@ describe("spawnAndWait in a scope", () => {
     }
   });
 
-  test("a job the kernel killed ends with 137 and its signal, with nobody's stop claimed", async () => {
-    const { scope } = fakeScope();
-    const end = await spawnAndWait(["sh", "-c", "kill -KILL $$"], new EventEmitter(), undefined, {
-      scope,
-    });
-    expect(end).toEqual({ code: 137, leftovers: false, sentOn: false, signal: "SIGKILL" });
-  });
+  test.skipIf(NO_SIGNALS)(
+    "a job the kernel killed ends with 137 and its signal, with nobody's stop claimed",
+    async () => {
+      const { scope } = fakeScope();
+      const end = await spawnAndWait(["sh", "-c", "kill -KILL $$"], new EventEmitter(), undefined, {
+        scope,
+      });
+      expect(end).toEqual({ code: 137, leftovers: false, sentOn: false, signal: "SIGKILL" });
+    },
+  );
 
   /** The job: counts each INT it gets, and ends when `stop` appears. */
   const counting = (pidFile: string, counted: string, stop: string) =>
@@ -248,99 +295,110 @@ describe("spawnAndWait in a scope", () => {
   // A signal sent to both the group and the scope would run a tool's INT handler twice, and a
   // tool that reads a second Ctrl+C as "force quit" would quit. The wrapper forwards to the
   // process group only.
-  test("one forwarded signal reaches the job once, and the scope is not signalled", async () => {
-    const dir = tempDir("scope-once");
-    const [pidFile, counted, stop] = ["pid", "count", "stop"].map((name) => join(dir, name)) as [
-      string,
-      string,
-      string,
-    ];
-    const { kills, scope } = deliveringScope(pidFile);
-    const signals = new EventEmitter();
-    const running = spawnAndWait(
-      ["sh", "-c", counting(pidFile, counted, stop)],
-      signals,
-      undefined,
-      {
-        scope,
-      },
-    );
-    await waitForPid(pidFile);
-    signals.emit("SIGINT");
-    await Bun.sleep(400); // a second delivery, if there were one, has long arrived
-    writeFileSync(stop, "");
-    expect(await running).toMatchObject({ code: 0, leftovers: false });
-    expect(kills).toEqual([]);
-    expect(readFileSync(counted, "utf8")).toBe("x\n");
-  });
+  test.skipIf(NO_SIGNALS)(
+    "one forwarded signal reaches the job once, and the scope is not signalled",
+    async () => {
+      const dir = tempDir("scope-once");
+      const [pidFile, counted, stop] = ["pid", "count", "stop"].map((name) => join(dir, name)) as [
+        string,
+        string,
+        string,
+      ];
+      const { kills, scope } = deliveringScope(pidFile);
+      const signals = new EventEmitter();
+      const running = spawnAndWait(
+        ["sh", "-c", counting(pidFile, counted, stop)],
+        signals,
+        undefined,
+        {
+          scope,
+        },
+      );
+      await waitForPid(pidFile);
+      signals.emit("SIGINT");
+      await Bun.sleep(400); // a second delivery, if there were one, has long arrived
+      writeFileSync(stop, "");
+      expect(await running).toMatchObject({ code: 0, leftovers: false });
+      expect(kills).toEqual([]);
+      expect(readFileSync(counted, "utf8")).toBe("x\n");
+    },
+  );
 
   // A nested `job run` runs inside the outer job, so the outer scope holds its processes too, and
   // its own wrapper forwards to its own group. A scope kill from the outer wrapper would reach
   // the nested job a second time.
-  test("a nested job run gets one forwarded signal once: the outer wrapper has a scope", async () => {
-    const dir = tempDir("scope-nested");
-    const [pidFile, counted, stop, relay, outerReady] = [
-      "pid",
-      "count",
-      "stop",
-      "relay",
-      "outer-ready",
-    ].map((name) => join(dir, name)) as [string, string, string, string, string];
-    // The outer scope holds the nested job: its kill reaches it.
-    const { kills, scope } = deliveringScope(pidFile);
-    const outerSignals = new EventEmitter();
-    const nestedSignals = new EventEmitter();
-    // The nested wrapper (no scope) runs the counting job in a group of its own.
-    const nested = spawnAndWait(["sh", "-c", counting(pidFile, counted, stop)], nestedSignals);
-    // The outer job holds the nested wrapper: it gets the group's INT and the wrapper catches it.
-    // The outer job says it is ready only after its INT trap is in place: a signal that reaches a
-    // shell before then ends it (the default action), and the relay below is never touched.
-    const outer = spawnAndWait(
-      [
-        "sh",
-        "-c",
-        `trap 'touch "${relay}"' INT; touch "${outerReady}"; while [ ! -e "${stop}" ]; do sleep 0.05; done`,
-      ],
-      outerSignals,
-      undefined,
-      { scope },
-    );
-    await waitForPid(pidFile);
-    expect(await until(() => existsSync(outerReady), 5_000)).toBe(true);
-    outerSignals.emit("SIGINT");
-    // The INT the outer wrapper sent to its group reaches the nested wrapper, which forwards it.
-    expect(await until(() => existsSync(relay), 5_000)).toBe(true);
-    nestedSignals.emit("SIGINT");
-    await Bun.sleep(400);
-    writeFileSync(stop, "");
-    await Promise.all([outer, nested]);
-    expect(kills).toEqual([]);
-    expect(readFileSync(counted, "utf8")).toBe("x\n");
-  });
+  test.skipIf(NO_SIGNALS)(
+    "a nested job run gets one forwarded signal once: the outer wrapper has a scope",
+    async () => {
+      const dir = tempDir("scope-nested");
+      const [pidFile, counted, stop, relay, outerReady] = [
+        "pid",
+        "count",
+        "stop",
+        "relay",
+        "outer-ready",
+      ].map((name) => join(dir, name)) as [string, string, string, string, string];
+      // The outer scope holds the nested job: its kill reaches it.
+      const { kills, scope } = deliveringScope(pidFile);
+      const outerSignals = new EventEmitter();
+      const nestedSignals = new EventEmitter();
+      // The nested wrapper (no scope) runs the counting job in a group of its own.
+      const nested = spawnAndWait(["sh", "-c", counting(pidFile, counted, stop)], nestedSignals);
+      // The outer job holds the nested wrapper: it gets the group's INT and the wrapper catches it.
+      // The outer job says it is ready only after its INT trap is in place: a signal that reaches a
+      // shell before then ends it (the default action), and the relay below is never touched.
+      const outer = spawnAndWait(
+        [
+          "sh",
+          "-c",
+          `trap 'touch "${relay}"' INT; touch "${outerReady}"; while [ ! -e "${stop}" ]; do sleep 0.05; done`,
+        ],
+        outerSignals,
+        undefined,
+        { scope },
+      );
+      await waitForPid(pidFile);
+      await until(() => existsSync(outerReady), 5_000);
+      outerSignals.emit("SIGINT");
+      // The INT the outer wrapper sent to its group reaches the nested wrapper, which forwards it.
+      await until(() => existsSync(relay), 5_000);
+      nestedSignals.emit("SIGINT");
+      await Bun.sleep(400);
+      writeFileSync(stop, "");
+      await Promise.all([outer, nested]);
+      expect(kills).toEqual([]);
+      expect(readFileSync(counted, "utf8")).toBe("x\n");
+    },
+  );
 
-  test("a process that left the group is stopped through the scope, and the job waits for it", async () => {
-    // `setsid` puts the worker in a session of its own: no signal to the job's group reaches it.
-    const dir = tempDir("scope-leftover");
-    const pidFile = join(dir, "worker");
-    const worker = () => Number(readFileSync(pidFile, "utf8"));
-    const { kills, scope } = fakeScope({
-      empty: () => existsSync(pidFile) && !isRunning(worker()),
-      alsoStops: (signal) => {
-        if (existsSync(pidFile)) process.kill(worker(), signal);
-      },
-    });
-    const said: string[] = [];
-    const end = await spawnAndWait(
-      ["sh", "-c", `setsid sleep 30 & echo $! > "${pidFile}"`],
-      new EventEmitter(),
-      (line) => said.push(line),
-      { scope, leftoverGraceMs: 100, killWaitMs: 2_000 },
-    );
-    expect(end).toEqual({ code: 0, leftovers: true, sentOn: false, signal: null });
-    expect(kills[0]).toBe("SIGTERM");
-    expect(isRunning(worker())).toBe(false);
-    expect(said).toEqual(["the job left processes running: stopping them, so its memory is free"]);
-  });
+  test.skipIf(NO_SIGNALS)(
+    "a process that left the group is stopped through the scope, and the job waits for it",
+    async () => {
+      // `setsid` puts the worker in a session of its own: no signal to the job's group reaches it.
+      const dir = tempDir("scope-leftover");
+      const pidFile = join(dir, "worker");
+      const worker = () => Number(readFileSync(pidFile, "utf8"));
+      const { kills, scope } = fakeScope({
+        empty: () => existsSync(pidFile) && !isRunning(worker()),
+        alsoStops: (signal) => {
+          if (existsSync(pidFile)) process.kill(worker(), signal);
+        },
+      });
+      const said: string[] = [];
+      const end = await spawnAndWait(
+        ["sh", "-c", `setsid sleep 30 & echo $! > "${pidFile}"`],
+        new EventEmitter(),
+        (line) => said.push(line),
+        { scope, leftoverGraceMs: 100, killWaitMs: 2_000 },
+      );
+      expect(end).toEqual({ code: 0, leftovers: true, sentOn: false, signal: null });
+      expect(kills[0]).toBe("SIGTERM");
+      expect(isRunning(worker())).toBe(false);
+      expect(said).toEqual([
+        "the job left processes running: stopping them, so its memory is free",
+      ]);
+    },
+  );
 
   test("a scope that never empties: SIGTERM, then SIGKILL, then it gives up with a line", async () => {
     const { kills, scope } = fakeScope({ empty: () => false });
@@ -410,11 +468,16 @@ describe("a process of the job's group outside the slice", () => {
     };
   }
 
-  /** A job that writes its own pid (the group's) and then runs for `seconds`. */
+  /**
+   * A job that writes its own pid (the group's) and then runs for `seconds`. One native process
+   * with no children: a faked `linux` starts the job detached, and on a real Windows each program
+   * a detached job starts opens a window of its own.
+   */
   const lasting = (dir: string, seconds: number): [string, ...string[]] => [
-    "sh",
-    "-c",
-    `echo $$ > "${join(dir, "group")}"; sleep ${seconds}`,
+    process.execPath,
+    "-e",
+    `${WRITE_PID}; await Bun.sleep(${seconds * 1000});`,
+    join(dir, "group"),
   ];
   const groupOf = (dir: string) => () => Number(readFileSync(join(dir, "group"), "utf8"));
   const memberOf = (dir: string) => () => (existsSync(join(dir, "group")) ? groupOf(dir)() : null);
@@ -631,57 +694,50 @@ describe("a process of the job's group outside the slice", () => {
 
   // The scope's kill does nothing here: only the signal to the group can end the worker, which
   // is what the leftover stop (`sendAll`) sends, so a member in a scope of its own is reached.
-  test("the leftover stop signals the group, so a member outside the slice ends with the job", async () => {
-    const dir = tempDir("escape");
-    const worker = () => Number(readFileSync(join(dir, "worker"), "utf8"));
-    const kills: NodeJS.Signals[] = [];
-    const scope: ScopeHandle = {
-      isEmpty: () => existsSync(join(dir, "worker")) && !isRunning(worker()),
-      kill: (signal) => kills.push(signal),
-    };
-    const said: string[] = [];
-    const proc = fakeProc(
-      () => (existsSync(join(dir, "worker")) ? worker() : null),
-      groupOf(dir),
-      OUTSIDE,
-    );
-    const end = await spawnAndWait(
-      [
-        "sh",
-        "-c",
-        `echo $$ > "${join(dir, "group")}"; sleep 30 & echo $! > "${join(dir, "worker")}"; sleep 0.3`,
-      ],
-      new EventEmitter(),
-      (line) => said.push(line),
-      {
-        escapeCheckMs: 20,
-        killWaitMs: 2_000,
-        leftoverGraceMs: 100,
-        platform: "linux",
-        proc,
-        scope,
-        slice: SLICE,
-      },
-    );
-    expect(end).toEqual({ code: 0, leftovers: true, sentOn: false, signal: null });
-    expect(isRunning(worker())).toBe(false);
-    expect(kills).toEqual(["SIGTERM"]);
-    expect(said).toEqual([
-      lineFor(worker(), "run-r42.scope"),
-      "the job left processes running: stopping them, so its memory is free",
-    ]);
-  });
+  test.skipIf(NO_SIGNALS)(
+    "the leftover stop signals the group, so a member outside the slice ends with the job",
+    async () => {
+      const dir = tempDir("escape");
+      const worker = () => Number(readFileSync(join(dir, "worker"), "utf8"));
+      const kills: NodeJS.Signals[] = [];
+      const scope: ScopeHandle = {
+        isEmpty: () => existsSync(join(dir, "worker")) && !isRunning(worker()),
+        kill: (signal) => kills.push(signal),
+      };
+      const said: string[] = [];
+      const proc = fakeProc(
+        () => (existsSync(join(dir, "worker")) ? worker() : null),
+        groupOf(dir),
+        OUTSIDE,
+      );
+      const end = await spawnAndWait(
+        [
+          "sh",
+          "-c",
+          `echo $$ > "${join(dir, "group")}"; sleep 30 & echo $! > "${join(dir, "worker")}"; sleep 0.3`,
+        ],
+        new EventEmitter(),
+        (line) => said.push(line),
+        {
+          escapeCheckMs: 20,
+          killWaitMs: 2_000,
+          leftoverGraceMs: 100,
+          platform: "linux",
+          proc,
+          scope,
+          slice: SLICE,
+        },
+      );
+      expect(end).toEqual({ code: 0, leftovers: true, sentOn: false, signal: null });
+      expect(isRunning(worker())).toBe(false);
+      expect(kills).toEqual(["SIGTERM"]);
+      expect(said).toEqual([
+        lineFor(worker(), "run-r42.scope"),
+        "the job left processes running: stopping them, so its memory is free",
+      ]);
+    },
+  );
 });
-
-/** Polls `check` until it holds or `ms` pass. */
-async function until(check: () => boolean, ms: number): Promise<boolean> {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    if (check()) return true;
-    await Bun.sleep(20);
-  }
-  return check();
-}
 
 /** Waits for a pid file a child writes, and returns the pid. */
 async function waitForPid(file: string): Promise<number> {
@@ -730,23 +786,40 @@ describe("spawnAndWait on Windows", () => {
       const signals = new EventEmitter();
       const { killed, facts } = windows();
       const running = spawnAndWait(
-        ["sh", "-c", `echo $$ > "${pidFile}"; exec sleep 30`],
+        [process.execPath, "-e", `${WRITE_PID}; await Bun.sleep(30_000);`, pidFile],
         signals,
         () => undefined,
         { platform: "win32", windows: facts, leftoverGraceMs: 100, killWaitMs: 2_000 },
       );
       const pid = await waitForPid(pidFile);
       signals.emit(signal);
-      // 137: the job ended by SIGKILL, which is what every Windows stop is (128 + 9). The
-      // sender is not named: what ended the tree is `taskkill`'s SIGKILL, not the signal
-      // that arrived (`endJobTree` in windows.ts).
-      expect(await running).toEqual({
-        code: 137,
-        leftovers: false,
-        sentOn: false,
-        signal: "SIGKILL",
-      });
+      // The code is what the runtime reports for a forced end: a SIGKILL death (128 + 9) where
+      // there are signals, exit 1 on Windows. The sender is not named either way: what ended the
+      // tree is `taskkill`, not the signal that arrived (`endJobTree` in windows.ts).
+      const forced =
+        process.platform === "win32"
+          ? { code: 1, signal: null }
+          : { code: 137, signal: "SIGKILL" as const };
+      expect(await running).toEqual({ ...forced, leftovers: false, sentOn: false });
       expect(killed).toEqual([pid]);
+    }
+  });
+
+  test("the job is started hidden, and never detached", async () => {
+    const spawned = spyOn(childProcess, "spawn");
+    try {
+      const end = await spawnAndWait(
+        [process.execPath, "-e", "0"],
+        new EventEmitter(),
+        () => undefined,
+        { platform: "win32", windows: windows().facts, leftoverGraceMs: 100 },
+      );
+      expect(end.code).toBe(0);
+      expect(spawned.mock.calls.map((call) => call[2])).toEqual([
+        { detached: false, stdio: "inherit", windowsHide: true },
+      ]);
+    } finally {
+      spawned.mockRestore();
     }
   });
 
@@ -768,20 +841,25 @@ describe("spawnAndWait on Windows", () => {
     const { killed, facts } = windows();
     // The first process ends at once; its worker would run on for 30 s. On Windows
     // `job run` watches the job's first process: the worker is not seen (docs/windows-jobs.md).
+    // The worker is detached, or Bun's own Windows job object would end it with its parent.
+    const worker = `const { spawn } = require("node:child_process");
+const child = spawn(process.execPath, ["-e", "await Bun.sleep(30_000)"], { detached: true, stdio: "ignore", windowsHide: true });
+child.unref();
+require("node:fs").writeFileSync(process.argv[1], String(child.pid));`;
     const end = await spawnAndWait(
-      ["sh", "-c", `sleep 30 & echo $! > "${pidFile}"`],
+      [process.execPath, "-e", worker, pidFile],
       new EventEmitter(),
       (line) => said.push(line),
       { platform: "win32", windows: facts, leftoverGraceMs: 100, killWaitMs: 2_000 },
     );
-    const worker = Number(readFileSync(pidFile, "utf8"));
+    const left = Number(readFileSync(pidFile, "utf8"));
     try {
       expect(end).toEqual({ code: 0, leftovers: false, sentOn: false, signal: null });
       expect(said).toEqual([]);
       expect(killed).toEqual([]);
-      expect(isRunning(worker)).toBe(true);
+      expect(isRunning(left)).toBe(true);
     } finally {
-      process.kill(worker, "SIGKILL");
+      process.kill(left, "SIGKILL");
     }
   });
 });
