@@ -227,7 +227,7 @@ The gateway and the heavy-job queue have Windows answers of their own (`windows-
     it is a file, and goes with the worktree.
   - **Long paths.** Git for Windows stops at 260 characters: past that it leaves a file out of its
     listings and cannot delete it. So every git call that judges or removes a worktree runs with
-    `core.longpaths=true`. A deep dependency folder goes with the rest, and a deep file no commit
+    `core.longpaths=true`, the session-start note's too. A deep dependency folder goes with the rest, and a deep file no commit
     holds keeps the worktree.
   - **OneDrive.** Its folders are read as ordinary folders, from how Node reads them. This is not
     tested on a real OneDrive folder.
