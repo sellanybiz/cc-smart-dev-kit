@@ -48,7 +48,7 @@ function repoWithConfig(): string {
  */
 interface ToolResult {
   text: string;
-  tool?: "Agent" | "Bash" | "Read";
+  tool?: "Agent" | "Bash" | "PowerShell" | "Read";
   /** True to write the result's `content` as text blocks (the shape a real Agent result has). */
   blocks?: boolean;
 }
@@ -141,6 +141,75 @@ describe("the hook", () => {
     expect(HAND_BACK_REASON).toBe(
       "Your background work is still running: wait for it or stop it, then report.",
     );
+  });
+
+  // Each wording as a 2.1.358 result has it, with what Claude Code may write around it: the
+  // command's own output before it, a note about the folder after it.
+  const MOVED: Array<[string, string]> = [
+    ["started there", "Command running in background with ID: shell1234."],
+    [
+      "moved by the person",
+      "Command was manually backgrounded by user with ID: shell1234. Output is being written to: C:\\tmp\\shell1234.output.",
+    ],
+    [
+      "moved after a time, below the output so far",
+      "ran 12 of 40 tests\nCommand was moved to the background (ID: shell1234) after running for 180s. Output is being written to: /tmp/shell1234.output.",
+    ],
+    [
+      "moved for a waiting message",
+      "Command was moved to the background (ID: shell1234) so that a message that arrived while it was running can reach you; it was not interrupted. Output is being written to: /tmp/shell1234.output.",
+    ],
+    [
+      "moved at its timeout",
+      "Command did not complete within its 178s timeout and was moved to the background (ID: shell1234). Output is being written to: /tmp/shell1234.output.\nSession cwd remains /repo — directory changes made by the background command do not apply to it.",
+    ],
+  ];
+
+  describe.each(["Bash", "PowerShell"] as const)("a %s command in the background", (tool) => {
+    test.each(MOVED)("%s: the agent's own work, so it blocks", async (_how, text) => {
+      const repo = repoWithConfig();
+      const result = await runHook(
+        subagentBackgroundHook,
+        stop(repo, {
+          agent_transcript_path: transcript({ text, tool }),
+          background_tasks: [SHELL_TASK],
+        }),
+        hookEnv(),
+      );
+      expect(result).toEqual({ stdout: BLOCK });
+    });
+  });
+
+  test("the last wording of a result is Claude Code's: an id the command's output printed is not the agent's", async () => {
+    // The command printed a log that holds another task's line, then went to the background.
+    const repo = repoWithConfig();
+    const env = hookEnv();
+    const input = stop(repo, {
+      agent_transcript_path: transcript(
+        "Command running in background with ID: mainshell. Output is being written to: /tmp/a.\nCommand was moved to the background (ID: shell1234) after running for 180s. Output is being written to: /tmp/b.",
+      ),
+      background_tasks: [SHELL_TASK, { ...SHELL_TASK, id: "mainshell" }],
+    });
+    expect(await runHook(subagentBackgroundHook, input, env)).toEqual({ stdout: BLOCK });
+    expect((await runHook(subagentBackgroundHook, input, env)).stderr).toContain(
+      "background work of this agent (shell1234) is still running",
+    );
+  });
+
+  test("a wording in the middle of a line of output is no launch: no block", async () => {
+    const repo = repoWithConfig();
+    expect(
+      await runHook(
+        subagentBackgroundHook,
+        stop(repo, {
+          agent_transcript_path: transcript(
+            'notes.md:12: "Command was moved to the background (ID: shell1234)"',
+          ),
+          background_tasks: [SHELL_TASK],
+        }),
+        hookEnv(),
+      ),
+    ).toEqual({});
   });
 
   test("none when nothing is in flight", async () => {

@@ -13,9 +13,8 @@
  * appears in its own stop's list, and a foreground subagent's stop lists the main session's
  * own background shell. So the hook keeps only the tasks the ending agent itself started: the
  * ids its own transcript (`agent_transcript_path`) names in a **tool result of its own tool
- * call**, where a Bash call's background result says `Command running in background with ID:
- * <id>` and an Agent call's result says `agentId: <id>` (the contract's row, proved on
- * 2.1.308). The ending
+ * call**: a Bash or PowerShell result says the command went to the background, in one of the
+ * wordings `BACKGROUND_ID` holds, and an Agent call's result says `agentId: <id>`. The ending
  * agent's own id is dropped first: every line of its transcript carries it as `agentId`, so a
  * background subagent would otherwise match itself.
  *
@@ -24,7 +23,7 @@
  * the agent's text (its brief quotes the task it waits on, a file it read names it), and an
  * id in prose is not work the agent started. So a line is parsed as JSON, a `tool_use` is
  * remembered by its id and tool name, and a `tool_result` is matched only against the phrase
- * its own tool writes: a Bash background launch, or an Agent launch's child. A line that is
+ * its own tool writes: a shell command sent to the background, or an Agent launch's child. A line that is
  * not JSON is skipped; an unreadable transcript is no block at all.
  *
  * **One block per background task, never two**: the stop a block caused carries
@@ -45,6 +44,7 @@ import { dirname, join } from "node:path";
 import { COMMAND } from "../build-info/names";
 import { withLock } from "../setup/lock";
 import { atomicWrite } from "../setup/write";
+import { dialectOfTool } from "../shell/command";
 import { type HookInput, type HookResult, SILENT, stringField } from "./io";
 import type { HookContext } from "./run";
 import { AGENT_TOOLS } from "./session-facts";
@@ -57,10 +57,13 @@ export const HAND_BACK_REASON =
   "Your background work is still running: wait for it or stop it, then report.";
 
 /**
- * The id a background Bash call's tool result names (2.1.308: "Command running in background
- * with ID: bp3zidk61. Output is being written to: …").
+ * The id a shell call's result names when its command went to the background: started there,
+ * moved by the person, moved after a time or for a waiting message, or moved at its timeout
+ * (read from 2.1.358 results and its binary). The wording starts a line, but not always the
+ * result: Claude Code writes it after the command's own output, so the last one counts.
  */
-const BACKGROUND_ID = /Command running in background with ID: ([A-Za-z0-9_-]+)/;
+const BACKGROUND_ID =
+  /^(?:Command running in background with ID: |Command was manually backgrounded by user with ID: |Command was moved to the background \(ID: |Command did not complete within its [^\n]* timeout and was moved to the background \(ID: )([A-Za-z0-9_-]+)/gm;
 
 /** The id an Agent call's background result names ("… agentId: <id> (internal ID …)"). */
 const AGENT_ID = /agentId: ([A-Za-z0-9_-]+)/;
@@ -121,9 +124,9 @@ function resultText(content: unknown): string {
 
 /**
  * The ones of `ids` the agent itself started: an id is counted only in a `tool_result` of the
- * agent's own Bash call (a background launch's `Command running in background with ID: <id>`)
- * or Agent call (a launched child's `agentId: <id>`). Nothing else in the transcript counts —
- * not the brief, not a file it read, and not its own `agentId` on every line.
+ * agent's own shell call (Bash or PowerShell, `BACKGROUND_ID`) or Agent call (a launched
+ * child's `agentId: <id>`). Nothing else in the transcript counts — not the brief, not a file it
+ * read, and not its own `agentId` on every line.
  */
 function startedByAgent(text: string, ids: readonly string[]): string[] {
   const wanted = new Set(ids);
@@ -150,8 +153,8 @@ function startedByAgent(text: string, ids: readonly string[]): string[] {
   const started = new Set<string>();
   for (const result of results) {
     const found =
-      result.tool === "Bash"
-        ? BACKGROUND_ID.exec(result.text)?.[1]
+      dialectOfTool(result.tool) !== undefined
+        ? [...result.text.matchAll(BACKGROUND_ID)].at(-1)?.[1]
         : result.tool !== undefined &&
           (AGENT_TOOLS as readonly string[]).includes(result.tool) &&
           AGENT_ID.exec(result.text)?.[1];
