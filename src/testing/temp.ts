@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { shellQuote } from "../shell/quote";
@@ -107,6 +107,16 @@ function runTestGit(cwd: string, args: string[], env: Record<string, string>): s
     throw new Error(`git ${args.join(" ")} failed: ${result.stderr.toString()}`);
   }
   return result.stdout.toString();
+}
+
+/**
+ * Puts the real `program` into `dir` as `name`, for a test's own PATH: a link to it, or on
+ * Windows, where a link needs a right an account may not have, a fake that runs it.
+ */
+export function linkProgram(dir: string, name: string, program: string): void {
+  if (process.platform === "win32") {
+    writeFakeProgram(dir, name, `exec ${shellQuote(program)} "$@"`);
+  } else symlinkSync(program, join(dir, name));
 }
 
 /**

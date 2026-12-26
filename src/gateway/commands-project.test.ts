@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPaths } from "../cli/paths";
 import { restore } from "../setup/restore";
+import { nativePath } from "../testing/native-path";
 import { git, tempDir } from "../testing/temp";
 import { type GatewayContext, runGateway } from "./commands";
 import { PROJECT_HELP } from "./commands-project";
@@ -712,7 +713,7 @@ describe("gateway off: the projects still on (GP4a)", () => {
     const m = machine();
     expect(await m.run(["off"])).toBe(0);
     expect(m.lines).toEqual([
-      "✓ Nothing to change: cc-smart-dev-kit set no gateway key in ~/.claude/settings.json.",
+      `✓ Nothing to change: cc-smart-dev-kit set no gateway key in ${nativePath("~/.claude/settings.json")}.`,
     ]);
   });
 });

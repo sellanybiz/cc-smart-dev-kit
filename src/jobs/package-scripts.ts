@@ -15,6 +15,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseUserJson, readUserJson } from "../setup/user-json";
+import { shellTargetPath } from "../shell/change-dir";
 import type { ScriptBodies } from "./classify";
 
 /** Read errors that mean "no package.json in this folder": the search goes on above it. */
@@ -105,10 +106,13 @@ function packageJsonAt(dir: string): object | null {
   }
 }
 
-/** True when `word` names a file (not a folder) from `folder`; anything that cannot be read is no file. */
+/**
+ * True when `word`, a word of a Bash line, names a file (not a folder) from `folder`; anything
+ * that cannot be read is no file. On Windows Git Bash's `/c/app` is `C:/app`.
+ */
 export function fileExistsIn(folder: string, word: string): boolean {
   try {
-    return statSync(resolve(folder, word)).isFile();
+    return statSync(resolve(folder, shellTargetPath(word))).isFile();
   } catch {
     return false;
   }

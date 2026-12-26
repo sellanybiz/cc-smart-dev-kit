@@ -5,7 +5,7 @@
  * worktree — with the machine's own facts given (no Docker, no processes, no sessions), so
  * nothing here reads the host.
  */
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   chmodSync,
   closeSync,
@@ -30,6 +30,7 @@ import { shellQuote } from "../shell/quote";
 import { writeFakeProgram } from "../testing/fake-program";
 import { NO_TASK_RECORDS } from "../testing/task-records";
 import { cleanGitEnv, git, tempDir, withGitVersion } from "../testing/temp";
+import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import { runAutoClean } from "./auto-clean";
 import { baseBranch, DEFAULT_BASE, runWorktrees, type WorktreesAnswer } from "./command";
 import {
@@ -60,6 +61,9 @@ import {
 } from "./scan";
 import { finishStrays, strayParkedFolders } from "./scan-parked";
 import { IDLE_MINUTES, verdict, type WorktreeFacts } from "./verdict";
+
+// Real git, many calls to a case: on Windows each new process takes long.
+setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
 
 /** A repo with a bare "origin", one commit on `main`, and one linked worktree. */
 function repo(): { main: string; origin: string; worktree: string } {

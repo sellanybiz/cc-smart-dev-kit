@@ -12,7 +12,7 @@ import { type CliPaths, cliPaths } from "../cli/paths";
 import { installGitHooksFolder } from "../jobs/hook-folder";
 import { LAUNCHER_NAME } from "../setup/launcher";
 import { shellQuote } from "../shell/quote";
-import { writeFakeProgram } from "./fake-program";
+import { writeFakeBunProgram, writeFakeProgram } from "./fake-program";
 import { cleanGitEnv, git, tempDir } from "./temp";
 
 export interface GitRun {
@@ -130,13 +130,7 @@ export function gitHookWorld(label = "git-hooks"): GitHookWorld {
     },
     fakeLauncher: ({ answer, exit = 0, strict = false }) => {
       if (strict) {
-        const script = join(paths.binDir, `${LAUNCHER_NAME}.strict.js`);
-        writeFileIn(script, strictLauncher(log, answer, exit));
-        writeFakeProgram(
-          paths.binDir,
-          LAUNCHER_NAME,
-          `exec ${shellQuote(process.execPath)} ${shellQuote(script)} "$@"`,
-        );
+        writeFakeBunProgram(paths.binDir, LAUNCHER_NAME, strictLauncher(log, answer, exit));
         return;
       }
       const hook =

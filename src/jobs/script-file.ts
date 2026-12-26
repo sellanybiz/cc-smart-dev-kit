@@ -33,8 +33,10 @@ export function readScriptText(file: string): string | null {
   let fd: number | null = null;
   try {
     fd = openSync(file, "r");
-    const size = statSync(file).size;
-    if (size > MAX_SCRIPT_BYTES) return null;
+    const stat = statSync(file);
+    // Windows opens a folder and reads it as empty text, where Linux refuses the read.
+    if (!stat.isFile() || stat.size > MAX_SCRIPT_BYTES) return null;
+    const size = stat.size;
     const buffer = Buffer.alloc(size);
     const read = readSync(fd, buffer, 0, size, 0);
     const bytes = buffer.subarray(0, read);

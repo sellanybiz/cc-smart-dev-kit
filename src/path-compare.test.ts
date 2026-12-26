@@ -56,7 +56,8 @@ describe("isInsideOnDisk and sameFolderOnDisk: one folder, two spellings", () =>
     const real = join(base, "real");
     mkdirSync(join(real, "src", "deep"), { recursive: true });
     const alias = join(base, "alias");
-    symlinkSync(real, alias, "dir");
+    // On Windows a junction: a symlink needs a right this account may not have.
+    symlinkSync(real, alias, "junction");
     const other = join(base, "other");
     mkdirSync(other);
     return { alias, other, real };

@@ -11,6 +11,7 @@
 import { describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -20,9 +21,9 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { CLAUDE_CODE_PROFILE, PLAYWRIGHT_EXTENSION_ID } from "../browser/chrome";
+import { CLAUDE_CODE_PROFILE, chromeCandidates, PLAYWRIGHT_EXTENSION_ID } from "../browser/chrome";
 import { realBrowserDoctorDeps } from "../browser/doctor";
 import {
   legacyBrowserLeftovers,
@@ -38,11 +39,15 @@ import { askLogFile } from "../hooks/ask-log";
 import { currentFileHolder } from "../jobs/store";
 import type { Machine } from "../machine/machine";
 import { realMcpDoctorDeps } from "../mcp/doctor";
+import { samePath } from "../path-compare";
 import { parseCcSmartDevKitConfig } from "../project/config";
 import { projectFolderName } from "../sessions/saved-sessions";
 import { LAUNCHER_NAME, launcherScript } from "../setup/launcher";
 import { isObject, isOwnedValue } from "../setup/managed-json";
+import { shellQuote } from "../shell/quote";
+import { systemPath, writeFakeProgram } from "../testing/fake-program";
 import { fakeDefaults, fakeWorkflow } from "../testing/fake-workflow";
+import { nativePath } from "../testing/native-path";
 import { subprocessGuard } from "../testing/port-guard";
 import { git, tempDir } from "../testing/temp";
 import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
@@ -121,21 +126,27 @@ function worldPluginFolder(): string {
  * after a merge.
  */
 function sourceCliPluginFolder(): string {
+  // Windows gets copies: a link to a file needs a right an account may not have.
+  const mirror = (from: string, to: string): void => {
+    if (process.platform === "win32") cpSync(from, to, { recursive: true });
+    else symlinkSync(from, to);
+  };
   const repoPlugin = worldPluginFolder();
   const folder = tempDir("plugin");
   for (const name of readdirSync(repoPlugin)) {
-    if (name !== "dist") symlinkSync(join(repoPlugin, name), join(folder, name));
+    if (name !== "dist") mirror(join(repoPlugin, name), join(folder, name));
   }
   mkdirSync(join(folder, "dist"));
   for (const name of readdirSync(join(repoPlugin, "dist"))) {
-    if (name !== "cli.js") symlinkSync(join(repoPlugin, "dist", name), join(folder, "dist", name));
+    if (name !== "cli.js") mirror(join(repoPlugin, "dist", name), join(folder, "dist", name));
   }
   // The live-router guard first, as every CLI subprocess of a test runs (`subprocessGuard`).
   const guard = join(import.meta.dir, "..", "testing", "port-guard-preload.ts");
   const source = join(import.meta.dir, "..", "entries", "cli.ts");
+  // `file:` URLs, so the imports resolve on Windows too.
   writeFileSync(
     join(folder, "dist", "cli.js"),
-    `import ${JSON.stringify(guard)};\nimport ${JSON.stringify(source)};\n`,
+    `import ${JSON.stringify(pathToFileURL(guard).href)};\nimport ${JSON.stringify(pathToFileURL(source).href)};\n`,
   );
   return folder;
 }
@@ -361,8 +372,11 @@ async function open(options: {
     confirm: null,
     // Real existence, under this test's temp home: the browser's card reads Chrome's profile
     // folder and the token file through it, and every path it builds starts at `home`. The
-    // Chrome CANDIDATES are system paths — read-only checks, nothing is opened.
-    exists: (path) => existsSync(path),
+    // Chrome CANDIDATES are system paths — read-only checks, nothing is opened. A Windows host
+    // has no Chrome at a Linux path, so there the Linux world says it has one.
+    exists: (path) =>
+      (process.platform === "win32" && path === chromeCandidates("linux", home)[0]) ||
+      existsSync(path),
     fetchText: async () => "",
     osRelease: () => 'NAME="Ubuntu"\n',
     platform: options.platform ?? "linux",
@@ -1215,7 +1229,7 @@ describe("every answer", () => {
       // The check reached that read and says so in the command line's own words (the world's
       // fake answers every unknown command with "no <program> here", exit 1).
       expect(body.doctor?.checks.map((check) => check.text)).toContain(
-        `the launcher ~/.local/bin/${LAUNCHER_NAME} does not run: no ${join(
+        `the launcher ${nativePath(`~/.local/bin/${LAUNCHER_NAME}`)} does not run: no ${join(
           world.paths.binDir,
           LAUNCHER_NAME,
         )} here`,
@@ -1249,7 +1263,7 @@ describe("every answer", () => {
       const legacy = api.doctor?.checks.find((check) =>
         check.text.startsWith("the 0.3.0 shared Chrome is still running"),
       );
-      expect(legacy?.text).toContain("(pid 4242, --user-data-dir=~/.local/share");
+      expect(legacy?.text).toContain(`(pid 4242, --user-data-dir=${nativePath("~/.local/share")}`);
     } finally {
       world.portal.stop();
       backend.stop();
@@ -1988,33 +2002,40 @@ describe("the actions", () => {
     }
   });
 
-  test("a router restart reads the router bundle from the plugin folder it resolves now", async () => {
-    // The bug this fixes, found live: the portal runs from a copy in
-    // `~/.local/share/cc-smart-dev-kit/`, where `dist/router.js` does not exist, so
-    // "Restart the router" threw ENOENT. The folder is resolved at the moment of the action.
-    const backend = fakeBackend(["glm-5.3-flash"]);
-    const plugin = tempDir("portal-plugin");
-    mkdirSync(join(plugin, "dist"), { recursive: true });
-    writeFileSync(join(plugin, "dist", "router.js"), "// the resolved router bundle\n");
-    const world = await open({
-      backendPort: backend.port,
-      pluginFolder: () => ({ folder: plugin }),
-      systemd: true,
-    });
-    try {
-      await world.call("/");
-      const csrf = await world.csrfOf();
-      const restarted = await world.post("router.restart", {}, csrf);
-      expect(restarted.status).toBe(200);
-      expect(JSON.parse(restarted.body).ok).toBe(true);
-      // `gateway setup` copied that folder's bundle: the file it installs is the proof that
-      // the path was resolved, not made at startup.
-      expect(readFileSync(world.paths.routerCopy, "utf8")).toBe("// the resolved router bundle\n");
-    } finally {
-      world.portal.stop();
-      backend.stop();
-    }
-  });
+  // Skipped on Windows: a systemd unit file refuses a Windows path. The Scheduled Task case
+  // below reads the same bundle there.
+  test.skipIf(process.platform === "win32")(
+    "a router restart reads the router bundle from the plugin folder it resolves now",
+    async () => {
+      // The bug this fixes, found live: the portal runs from a copy in
+      // `~/.local/share/cc-smart-dev-kit/`, where `dist/router.js` does not exist, so
+      // "Restart the router" threw ENOENT. The folder is resolved at the moment of the action.
+      const backend = fakeBackend(["glm-5.3-flash"]);
+      const plugin = tempDir("portal-plugin");
+      mkdirSync(join(plugin, "dist"), { recursive: true });
+      writeFileSync(join(plugin, "dist", "router.js"), "// the resolved router bundle\n");
+      const world = await open({
+        backendPort: backend.port,
+        pluginFolder: () => ({ folder: plugin }),
+        systemd: true,
+      });
+      try {
+        await world.call("/");
+        const csrf = await world.csrfOf();
+        const restarted = await world.post("router.restart", {}, csrf);
+        expect(restarted.status).toBe(200);
+        expect(JSON.parse(restarted.body).ok).toBe(true);
+        // `gateway setup` copied that folder's bundle: the file it installs is the proof that
+        // the path was resolved, not made at startup.
+        expect(readFileSync(world.paths.routerCopy, "utf8")).toBe(
+          "// the resolved router bundle\n",
+        );
+      } finally {
+        world.portal.stop();
+        backend.stop();
+      }
+    },
+  );
 
   test("a router restart on Windows runs gateway setup under a Scheduled Task", async () => {
     const backend = fakeBackend(["glm-5.3-flash"]);
@@ -2045,6 +2066,8 @@ describe("the actions", () => {
       );
       expect(readFileSync(world.paths.routerTaskFile, "utf8")).toContain("conhost.exe");
       expect(existsSync(world.paths.routerUnitFile)).toBe(false);
+      // The bundle it installs is the resolved folder's own.
+      expect(readFileSync(world.paths.routerCopy, "utf8")).toBe("// the resolved router bundle\n");
     } finally {
       world.portal.stop();
       backend.stop();
@@ -3904,14 +3927,17 @@ describe("the browser card", () => {
       expect(saved.status).toBe(200);
       expect(JSON.parse(saved.body)).toEqual({
         lines: [
-          `+ ${world.paths.browserTokenFile}: the browser token is set (mode 600)`,
+          `+ ${world.paths.browserTokenFile}: the browser token is set (${process.platform === "win32" ? "your user profile's permissions keep it yours" : "mode 600"})`,
           "Start a new Claude session (or restart the running one) to use it.",
         ],
         ok: true,
       });
       expect(saved.body).not.toContain(token);
       expect(readFileSync(world.paths.browserTokenFile, "utf8")).toBe(`${token}\n`);
-      expect(statSync(world.paths.browserTokenFile).mode & 0o777).toBe(0o600);
+      // Windows has no file modes: the user profile's own permissions keep the file.
+      if (process.platform !== "win32") {
+        expect(statSync(world.paths.browserTokenFile).mode & 0o777).toBe(0o600);
+      }
 
       // The page says a token is set, and still holds no value.
       const page = await world.call("/machine");
@@ -5149,22 +5175,20 @@ describe("owner bug: lag", () => {
     const bin = join(fake, "bin");
     mkdirSync(bin, { recursive: true });
     const log = join(fake, "claude.log");
-    writeFileSync(
-      join(bin, "claude"),
+    writeFakeProgram(
+      bin,
+      "claude",
       [
-        "#!/bin/sh",
-        `echo "$*" >> '${log}'`,
+        `echo "$*" >> ${shellQuote(log)}`,
         'case "$*" in',
         '  "plugin marketplace update cc-smart-dev-kit") sleep 1; echo refreshed ;;',
         "  *) echo updated ;;",
         "esac",
-        "",
       ].join("\n"),
-      { mode: 0o755 },
     );
     const world = await open({
       backendPort: backend.port,
-      env: { PATH: `${bin}:/usr/bin:/bin` },
+      env: { PATH: [bin, ...systemPath()].join(delimiter) },
     });
     try {
       // A machine with 1.0.0 installed and 1.1.0 in the marketplace's copy: `update.install`
@@ -5215,6 +5239,8 @@ describe("owner bug: lag", () => {
       // lands while the action is really in flight. With the old `Bun.spawnSync` the loop was
       // blocked here, and this sleep could not even finish until the action had.
       await Bun.sleep(100);
+      // Windows takes longer to start the fake: wait for its first line, not a fixed time.
+      while (!existsSync(log) && !settled) await Bun.sleep(20);
       expect(existsSync(log)).toBe(true);
       expect(settled).toBe(false);
       // A page request answers at once, while the action waits on the child.
@@ -5419,19 +5445,20 @@ test("worktrees: every worktree's verdict, its idle minutes, and the last auto-c
     // The temp repo has no origin: the answer says it judged against the local base.
     expect(body.note).toContain("judges against the local main");
     const main = body.worktrees.find((one) => one.kind === "main");
-    expect(main?.path).toBe(world.cwd);
+    // git writes `/` in a path on Windows too: the same place, by the one path test.
+    expect(samePath(main?.path ?? "", world.cwd)).toBe(true);
     // The main checkout is never one to clear, so it has no idle time.
     expect(main?.idleMinutes).toBe(null);
-    const one = body.worktrees.find((one) => one.path === linked);
+    const one = body.worktrees.find((one) => samePath(one.path, linked));
     expect(one).toBeDefined();
     expect(typeof one?.idleMinutes).toBe("number");
     expect(one?.idleMinutes ?? 60).toBeLessThan(60);
     // A worktree whose folder is gone has no git files to read: its idle time is unknown.
-    const missing = body.worktrees.find((one) => one.path === gone);
+    const missing = body.worktrees.find((one) => samePath(one.path, gone));
     expect(missing?.kind).toBe("gone");
     expect(missing?.idleMinutes).toBe(null);
     // So does one whose `.git` cannot be read: never a made-up 0.
-    const unread = body.worktrees.find((one) => one.path === broken);
+    const unread = body.worktrees.find((one) => samePath(one.path, broken));
     expect(unread).toBeDefined();
     expect(unread?.idleMinutes).toBe(null);
     expect(body.autoClean).toEqual({
