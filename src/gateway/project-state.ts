@@ -272,6 +272,20 @@ export function profileUrlOf(routerUrl: string, name: string): string {
 }
 
 /**
+ * The URL a state means on this machine, `urlMeaning`'s inverse: the router (with a profile),
+ * Anthropic's, or none.
+ */
+export function valueFor(
+  state: Extract<GatewayStateName, "default" | "off" | "on">,
+  profile: null | string,
+  routerUrl: string,
+): null | string {
+  if (state === "default") return null;
+  if (state === "off") return DEFAULT_ANTHROPIC_BASE_URL;
+  return profile === null ? routerUrl : profileUrlOf(routerUrl, profile);
+}
+
+/**
  * What a base URL means for a project: `default` (no key), `off` (Anthropic's own address, the
  * person's login), `on` (this machine's router, with a profile when the path names one), or
  * `other` (any other address: another gateway, another port, a name a URL could not carry).

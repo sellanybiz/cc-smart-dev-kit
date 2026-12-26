@@ -99,13 +99,38 @@ export function findClaude(deps: Pick<ClaudeDeps, "home" | "platform" | "which">
   return null;
 }
 
+/** npm's `claude.cmd`, or a `.bat`: no program on Windows, `cmd` runs it. */
+function isBatchFile(binary: string): boolean {
+  return /\.(cmd|bat)$/i.test(binary);
+}
+
+/**
+ * The argv of `claude <args>` for a host that writes the command line itself and quotes only a
+ * word with a space: Windows Terminal and `conhost`. There `cmd` reads a batch file's line with
+ * those quotes alone, so a word it would act on outside them is refused.
+ */
+export function hostedClaudeArgv(
+  binary: string,
+  args: readonly string[],
+): { argv: string[] } | { why: string } {
+  if (!isBatchFile(binary)) return { argv: [binary, ...args] };
+  const words = [binary, ...args];
+  // `%` is a variable and `call` doubles `^`, both inside quotes too.
+  const broken = words.find(
+    (word) => /[%^]/.test(word) || (!/[ \t]/.test(word) && /[&|<>]/.test(word)),
+  );
+  return broken === undefined
+    ? { argv: ["cmd.exe", "/d", "/c", "call", ...words] }
+    : { why: `cmd.exe cannot carry "${broken}"` };
+}
+
 /** The argv that runs `claude <args>` here, or why it cannot be run. */
 export function claudeArgv(
   binary: string,
   args: string[],
   platform: NodeJS.Platform,
 ): { argv: string[]; verbatim: boolean } | { why: string } {
-  if (platform !== "win32" || !/\.(cmd|bat)$/i.test(binary)) {
+  if (platform !== "win32" || !isBatchFile(binary)) {
     return { argv: [binary, ...args], verbatim: false };
   }
   const line = windowsRun([binary, ...args]);

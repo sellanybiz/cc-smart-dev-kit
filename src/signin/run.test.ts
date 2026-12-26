@@ -14,6 +14,7 @@ import { markOpened, openedRecently } from "../sessions/command";
 import {
   type OpenRecord,
   openRecordPath,
+  removeOpenRecord,
   withOpenRecords,
   writeOpenRecord,
 } from "../sessions/open-records";
@@ -145,7 +146,7 @@ function world() {
 
   let clock = NOW;
   const sleeps: number[] = [];
-  const started: { argv: string[]; cwd: string; env: Record<string, string> }[] = [];
+  const started: (Parameters<RunDeps["start"]>[1] & { argv: string[] })[] = [];
   const alive = new Set<number>();
   const router = { up: true, asked: 0 };
   const programs: Record<string, string | null> = { "wt.exe": WT, claude: CLAUDE };
@@ -170,7 +171,7 @@ function world() {
       return Response.json({ ok: true });
     },
     processes: { running: (pid) => alive.has(pid), startTicks: () => "134000000000000000" },
-    windowsFacts: { elevated: () => false, configuredShell: () => null },
+    signedInFor: () => 24 * HOUR,
   };
   const lines: RunLine[] = [];
   const run = async (dryRun = false) => {
@@ -303,6 +304,9 @@ describe("the sessions signin opens", () => {
     expect(w.started).toEqual([]);
     expect(text).toContain(`Skipped a damaged open-session record: ${damaged}`);
     expect(text).toContain("No plain Claude session to bring back.");
+    // The one left only because a process has its pid is named; a closed one is not.
+    expect(text.match(/Not opened: /g)).toHaveLength(1);
+    expect(text).toContain("a process has its recorded pid 999, or that cannot be checked.");
   });
 
   test("names a gone folder and a conversation that is not saved, and opens no tab", async () => {
@@ -347,6 +351,75 @@ describe("the sessions signin opens", () => {
     expect(w.started).toHaveLength(1);
   });
 
+  test("a marker from before this sign-in does not hold a session back", async () => {
+    const w = world();
+    await w.open();
+    markOpened(w.paths.stateDir, ID, NOW - 60_000);
+    w.deps.signedInFor = () => 30_000;
+    await w.run();
+    expect(w.started).toHaveLength(1);
+  });
+
+  test("a session closed or left while the run worked gets no tab", async () => {
+    const w = world();
+    await w.open();
+    await w.open({ sessionId: OTHER, at: NOW - 2 * HOUR });
+    await w.open({ sessionId: THIRD, at: NOW - 3 * HOUR });
+    w.core.installed = false;
+    w.deps.sleep = async () => {
+      // `/exit` takes OTHER's record away, and the X closes THIRD's.
+      removeOpenRecord(w.paths.stateDir, OTHER);
+      await w.open({
+        sessionId: THIRD,
+        end: { at: NOW, reason: "other", shutdown: false },
+      });
+    };
+    const { text } = await w.run();
+    expect(w.started).toHaveLength(1);
+    expect(text.match(/it was closed while this run worked/g)).toHaveLength(2);
+  });
+
+  test("a folder with a % stays off Windows Terminal's line, in a window of its own", async () => {
+    const w = world();
+    const odd = join(w.project, "100% done");
+    mkdirSync(odd);
+    await w.open({ cwd: odd });
+    await w.run();
+    expect(w.started[0]?.argv).toEqual([
+      "C:\\Windows\\System32\\conhost.exe",
+      CLAUDE,
+      "--resume",
+      ID,
+    ]);
+    expect(w.started[0]).toMatchObject({ cwd: odd, ownWindow: true });
+    expect(windowsStart(w.started[0]?.argv ?? []).ok).toBe(true);
+  });
+
+  test("Windows Terminal that reopens its tabs is not used, and one line says why", async () => {
+    const w = world();
+    const local = tempDir("signin-local");
+    mkdirSync(join(local, "Microsoft", "Windows Terminal"), { recursive: true });
+    writeFileSync(
+      join(local, "Microsoft", "Windows Terminal", "settings.json"),
+      '{ "firstWindowPreference": "persistedWindowLayout" }',
+    );
+    w.deps.env = { ...w.deps.env, LOCALAPPDATA: local };
+    await w.open();
+    await w.open({ sessionId: OTHER });
+    const { text } = await w.run();
+    expect(w.started.map((one) => one.argv[0]?.endsWith("conhost.exe"))).toEqual([true, true]);
+    expect(text.match(/Windows Terminal reopens its last tabs/g)).toHaveLength(1);
+  });
+
+  test("a claude.cmd cmd would split is named, not started", async () => {
+    const w = world();
+    w.programs.claude = "C:\\Users\\R&D\\npm\\claude.cmd";
+    await w.open();
+    const { text } = await w.run();
+    expect(w.started).toEqual([]);
+    expect(text).toContain('cmd.exe cannot carry "C:\\Users\\R&D\\npm\\claude.cmd"');
+  });
+
   test("opens a few at a time", async () => {
     const w = world();
     const ids = ["1", "2", "3", "4", "5"].map((n) => `${n.repeat(8)}-1111-2222-3333-444444444444`);
@@ -371,6 +444,7 @@ describe("the sessions signin opens", () => {
       "--permission-mode",
       "auto",
     ]);
+    expect(w.started[0]?.ownWindow).toBe(true);
     expect(w.started[0]?.cwd).toBe(w.project);
   });
 
@@ -435,7 +509,7 @@ describe("the sessions signin opens", () => {
     expect(w.settingsOf(w.started[0]?.argv ?? [])?.env.ANTHROPIC_BASE_URL).toBe(
       "http://127.0.0.1:20100/p/cheap",
     );
-    expect(text).toContain("it ran on another address, which cannot be set again");
+    expect(text).toContain("it ran on another base URL, which cannot be set again here");
     expect(text).toContain('it ran on the gateway profile "removed", which is not there now');
   });
 
@@ -508,6 +582,7 @@ describe("Herdr at signin", () => {
     await w.open({ sessionId: THIRD });
     const { text } = await w.run();
     expect(text).toContain("Herdr's core did not answer in 60 seconds");
+    expect(text).toContain(`Waits for Herdr's core: t5 (helper), session ${ID}.`);
     expect(text).toContain("Herdr did not answer, and it may bring the session back");
     expect(w.started.map((one) => one.argv.includes(THIRD))).toEqual([true]);
   });
@@ -537,20 +612,7 @@ describe("Herdr at signin", () => {
       `t5 (helper): a Claude session ran here before and is not running now. To bring it back, run there: claude --resume ${OTHER}`,
     );
     expect(text).toContain("run in its lead's session: cc-smart-dev-kit herdr resume t6");
-    expect(text).not.toContain("administrator");
     expect(w.hcCalls.filter((call) => /^(send|run|kill|rm|keep)\b/.test(call))).toEqual([]);
-  });
-
-  test("says first that the core runs as administrator, in doctor's words", async () => {
-    const w = world();
-    w.deps.windowsFacts = { elevated: () => true, configuredShell: () => null };
-    await w.resume();
-    w.core.terminals.set("t5", [terminal("t5", "shell")]);
-    const { text } = await w.run();
-    const admin = text.indexOf("Herdr's core runs as administrator");
-    expect(admin).toBeGreaterThan(-1);
-    expect(text).toContain("start it from a window that is not run as administrator");
-    expect(admin).toBeLessThan(text.indexOf("t5 (helper)"));
   });
 
   test("with Herdr not installed, only the plain sessions come back", async () => {
@@ -637,11 +699,11 @@ describe("what signin starts programs with", () => {
   });
 
   test("npm's claude.cmd runs through cmd, and every semicolon is escaped", () => {
-    const argv = tabArgv("C:\\a;b\\claude.cmd", ["--resume", ID], "C:\\x;y", {
+    const tab = tabArgv("C:\\a;b\\claude.cmd", ["--resume", ID], "C:\\x;y", {
       wt: WT,
       systemRoot: "C:\\Windows",
     });
-    expect(windowsTerminalReads(argv.slice(1))).toEqual([
+    expect(windowsTerminalReads("argv" in tab ? tab.argv.slice(1) : [])).toEqual([
       [
         "-w",
         "cc-smart-dev-kit",

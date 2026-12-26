@@ -452,7 +452,7 @@ export interface WriteResult {
 }
 
 /** The file's text now, or null when it does not exist. */
-function readCurrent(file: string): string | null {
+export function readCurrent(file: string): string | null {
   return existsSync(file) ? readFileSync(file, "utf8") : null;
 }
 

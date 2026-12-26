@@ -2,8 +2,10 @@
 import { COMMAND } from "../build-info/names";
 import { SIGNIN_TASK_NAME } from "./task";
 
-export const SIGNIN_USAGE = `Usage: ${COMMAND} signin on | off | status | skip
-       ${COMMAND} signin run [--dry-run]
+export const SIGNIN_USAGE_LINE = `Usage: ${COMMAND} signin on | off | status | skip
+       ${COMMAND} signin run [--dry-run]`;
+
+export const SIGNIN_USAGE = `${SIGNIN_USAGE_LINE}
 
 Windows only. At your sign-in, Herdr's sessions and the Claude sessions that were open in
 a terminal come back by themselves. A turn that was cut off goes on.

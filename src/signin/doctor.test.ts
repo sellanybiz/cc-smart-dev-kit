@@ -20,18 +20,19 @@ function world() {
     systemRoot: "C:\\Windows",
   });
   const task = { registered: true, state: "Ready", arguments: wanted.arguments, broken: false };
+  const result = { last: 0 };
   let asked = 0;
   const runner: Runner = () => {
     asked += 1;
     if (task.broken) return { exitCode: 1, output: "Access is denied" };
     const output = task.registered
-      ? `registered=true\nstate=${task.state}\nexecute=${wanted.execute}\narguments=${task.arguments}\nworking=${wanted.workingDirectory}`
+      ? `registered=true\nstate=${task.state}\nlast=${result.last}\nexecute=${wanted.execute}\narguments=${task.arguments}\nworking=${wanted.workingDirectory}`
       : "registered=false";
     return { exitCode: 0, output };
   };
   const lines = (platform: NodeJS.Platform = "win32") =>
     signinChecks(paths, { SystemRoot: "C:\\Windows" }, { platform, runner }).map(checkLine);
-  return { asked: () => asked, lines, paths, task };
+  return { asked: () => asked, lines, paths, result, task };
 }
 
 describe("doctor: the sign-in task", () => {
@@ -62,6 +63,16 @@ describe("doctor: the sign-in task", () => {
     w.task.state = "Ready";
     w.task.arguments = "something else";
     expect(w.lines()[0]).toContain("does not run what this version writes");
+  });
+
+  test("a last run that failed is a warning; running and not yet run are none", () => {
+    const w = world();
+    w.result.last = 2147942402;
+    expect(w.lines()[0]).toStartWith("! Sign-in: on, but its last run failed (result 0x80070002).");
+    for (const last of [0x41301, 0x41303]) {
+      w.result.last = last;
+      expect(w.lines()[0]).toStartWith("✓ Sign-in: on.");
+    }
   });
 
   test("a task that cannot be read is not checked, and another system has no line", () => {

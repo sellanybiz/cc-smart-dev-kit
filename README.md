@@ -2578,9 +2578,10 @@ and never reopened.
 last went down, or when their window closed**, and that nobody has resumed since.
 
 The kit keeps a small private record of each session you start in a plain terminal, and how it
-ended. A session you left with `/exit`, or whose window you closed with the X on Windows, stays
-closed. One that a shutdown, a power cut or a crash ended comes back, for up to 14 days. It comes back
-with its permission mode and its model path. A session with no record (it started before the kit had
+ended. A session you left with `/exit` stays closed. So does one whose window you closed with the X
+on Windows, unless two or more closed together since the machine started: `--open` brings those back.
+One that a shutdown, a power cut or a crash ended comes back, for up to 14 days, with its permission
+mode and its model path. A session with no record (it started before the kit had
 them) is judged by its file:
 
 - a **power cut or a crash** kills a session: its file never gets Claude Code's end marker
@@ -2618,7 +2619,9 @@ cc-smart-dev-kit signin status   # what came back last time, and what did not
 ```
 
 It is a Scheduled Task of your own user, `cc-smart-dev-kit-signin`; it needs no administrator. A session
-you left with `/exit`, or whose window you closed with the X, stays closed. A turn is continued only
+you left with `/exit`, or whose window you closed with the X, stays closed. With no Windows Terminal,
+with one set to reopen its last tabs when it starts, or for a folder with a `%` in its name, a session
+gets a console window of its own instead of a tab. A turn is continued only
 once: when it never finished after that, the session comes back and waits for you. A Herdr terminal where
 Claude ran before and only a shell is left is not touched: `signin status` names it, with the command to
 type. On Linux and macOS there is no such task; use `sessions --open`.

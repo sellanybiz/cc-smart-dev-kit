@@ -8,7 +8,7 @@ import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPaths } from "../cli/paths";
 import { tempDir } from "../testing/temp";
-import { runSessions, type SessionsDeps } from "./command";
+import { markOpened, runSessions, type SessionsDeps } from "./command";
 import { type OpenRecord, openRecordPath, withOpenRecords, writeOpenRecord } from "./open-records";
 import {
   projectFolderName,
@@ -30,12 +30,19 @@ function world() {
   const home = tempDir("open-sessions");
   const paths = cliPaths({ CLAUDE_CONFIG_DIR: join(home, ".claude"), HOME: home });
   const project = tempDir("open-project");
-  const folder = join(paths.projectsDir, projectFolderName(project));
-  mkdirSync(folder, { recursive: true });
-  /** The saved conversation of one session, last written at `writtenAt`. */
-  const saved = (id: string, writtenAt: number, name = "Fix the login bug") => {
-    const file = join(folder, `${id}.jsonl`);
-    writeFileSync(file, `${JSON.stringify({ type: "agent-name", agentName: name })}\n`);
+  /**
+   * The saved conversation of one session, last written at `writtenAt`. `closed` ends it as
+   * Claude Code ends a file it closes; `into` is the project folder's path it is saved for.
+   */
+  const saved = (id: string, writtenAt: number, { closed = false, into = project } = {}) => {
+    const dir = join(paths.projectsDir, projectFolderName(into));
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, `${id}.jsonl`);
+    const entries = [
+      { type: "agent-name", agentName: "Fix the login bug" },
+      ...(closed ? [{ type: "cost-state" }] : []),
+    ];
+    writeFileSync(file, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
     utimesSync(file, new Date(writtenAt), new Date(writtenAt));
   };
   const record = (over: Partial<OpenRecord> = {}) =>
@@ -250,9 +257,69 @@ describe("sessions --open with open-session records", () => {
     // One never prompted has nothing to bring back, and is not named.
     await w.record({ sessionId: OTHER, name: "empty", finished: false });
     const { opened, text } = await w.run(true);
-    expect(text).toContain(`Not opened: kit work was open in ${w.project}`);
+    expect(text).toContain(
+      `Not opened: kit work (${w.project}): no conversation of it is saved for ${w.project}.`,
+    );
     expect(text).not.toContain("empty");
     expect(opened).toEqual([]);
+  });
+
+  test("a session started in a subfolder opens there, over that folder's route", async () => {
+    const w = world();
+    const sub = join(w.project, "packages");
+    mkdirSync(join(sub, ".claude"), { recursive: true });
+    writeFileSync(
+      join(sub, ".claude", "settings.local.json"),
+      JSON.stringify({ env: { ANTHROPIC_BASE_URL: ROUTER } }),
+    );
+    w.saved(ID, STARTED - 1000, { into: sub });
+    await w.record({ cwd: sub });
+    const { opened, text } = await w.run(true);
+    expect(text).not.toContain("Not opened");
+    expect(opened).toEqual([window(sub, `cc-smart-dev-kit launch --no-gateway -- --resume ${ID}`)]);
+  });
+
+  test("two windows closed together with the X since the start come back, one alone does not", async () => {
+    const w = world();
+    const end = { at: NOW - 600_000, reason: "other", shutdown: false };
+    w.saved(ID, NOW - 600_000, { closed: true });
+    await w.record({ at: NOW - 600_000, end });
+    const alone = await w.run(true);
+    expect(alone.opened).toEqual([]);
+    w.saved(OTHER, NOW - 600_000, { closed: true });
+    await w.record({ sessionId: OTHER, at: NOW - 600_000, end });
+    const both = await w.run(true);
+    expect(both.text).toContain("CLOSED with its window — not resumed yet");
+    expect(both.opened).toHaveLength(2);
+  });
+
+  test("a process seen gone while the PC stayed on stays closed, however many went", async () => {
+    const w = world();
+    for (const sessionId of [ID, OTHER]) {
+      w.saved(sessionId, NOW - 600_000, { closed: true });
+      await w.record({ sessionId, end: { at: NOW - 600_000, reason: "gone", shutdown: false } });
+    }
+    const { opened } = await w.run(true);
+    expect(opened).toEqual([]);
+  });
+
+  test("a session another command opened while this one worked is left alone", async () => {
+    const w = world();
+    w.saved(ID, STARTED - 1000);
+    w.saved(OTHER, STARTED - 2000);
+    await w.record();
+    await w.record({ sessionId: OTHER });
+    const opened: string[][] = [];
+    const { text } = await w.run(true, {
+      spawnDetached: (argv) => {
+        opened.push(argv);
+        // The sign-in run opens the other one meanwhile.
+        markOpened(w.paths.stateDir, OTHER, NOW + 500);
+        return { exited: Promise.resolve(0) };
+      },
+    });
+    expect(opened).toHaveLength(1);
+    expect(text).toContain("Left alone: Fix the login bug: it was opened a moment ago.");
   });
 
   test("a window keeps the person's own variables and drops a session's and a terminal's", () => {

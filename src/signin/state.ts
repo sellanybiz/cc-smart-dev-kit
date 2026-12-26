@@ -3,9 +3,9 @@
  * question, the task's definition, the pass-over mark, the cut-off turns it continued, the last
  * run's lines and one log. The kit's own files, not the person's: written whole, no backup.
  */
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { atomicWrite } from "../setup/write";
+import { atomicWrite, readCurrent } from "../setup/write";
 import { appendLogLine } from "../update/state";
 
 export function signinFiles(stateDir: string) {
@@ -25,16 +25,6 @@ export function signinFiles(stateDir: string) {
   };
 }
 
-/** A file's text, or null when there is none. Any other read error is the caller's. */
-export function textOf(file: string): string | null {
-  try {
-    return readFileSync(file, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw error;
-  }
-}
-
 function write(file: string, text: string): void {
   atomicWrite(file, text, 0o600);
 }
@@ -42,7 +32,7 @@ function write(file: string, text: string): void {
 export type Answer = "no" | "yes";
 
 export function readAnswer(stateDir: string): Answer | null {
-  const text = textOf(signinFiles(stateDir).answer)?.trim();
+  const text = readCurrent(signinFiles(stateDir).answer)?.trim();
   return text === "yes" || text === "no" ? text : null;
 }
 
@@ -68,7 +58,7 @@ export function clearSkip(stateDir: string): void {
  * worst case is one session continued once more.
  */
 export function readContinued(stateDir: string): Map<string, number> {
-  const text = textOf(signinFiles(stateDir).continued);
+  const text = readCurrent(signinFiles(stateDir).continued);
   if (text === null) return new Map();
   let parsed: unknown;
   try {
@@ -105,7 +95,7 @@ function runLineOf(value: unknown): value is RunLine {
 
 /** The last run, `damaged` for a file that is none, or null before the first run. */
 export function readLastRun(stateDir: string): LastRun | "damaged" | null {
-  const text = textOf(signinFiles(stateDir).lastRun);
+  const text = readCurrent(signinFiles(stateDir).lastRun);
   if (text === null) return null;
   let parsed: unknown;
   try {
@@ -117,6 +107,11 @@ export function readLastRun(stateDir: string): LastRun | "damaged" | null {
   const { at, lines } = parsed as Record<string, unknown>;
   if (typeof at !== "number" || !Array.isArray(lines) || !lines.every(runLineOf)) return "damaged";
   return { at, lines };
+}
+
+/** When a run was, as `status` and `doctor` print it. */
+export function lastRunDate(at: number): string {
+  return new Date(at).toLocaleString("en-GB");
 }
 
 /** Keeps a run for `status`. */

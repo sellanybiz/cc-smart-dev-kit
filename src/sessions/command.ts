@@ -18,6 +18,7 @@ import type { CliPaths } from "../cli/paths";
 import { createOut } from "../cli/ui/out";
 import { terminalPrompts } from "../cli/ui/prompt";
 import { currentTerminal } from "../cli/ui/terminal";
+import { messageOf } from "../error-message";
 import {
   type ProjectGatewayState,
   projectGatewayState,
@@ -39,7 +40,7 @@ import {
   listResumeRecords,
   modelToken,
   type ResumeRecord,
-  restorableMode,
+  resumeArgv,
   resumeCommandOf,
 } from "../herdr/resume";
 import { type ListedWorktree, listWorktrees, realPath } from "../hooks/git";
@@ -60,11 +61,13 @@ import {
   type OpenRecord,
   openProcessGone,
   openRecordExpired,
+  readOpenRecord,
   returnOf,
 } from "./open-records";
 import {
   belongsToRepo,
   closedWithWindow,
+  damagedRecordLine,
   describeSession,
   desktopLaunch,
   HERDR_HOLD_WORDS,
@@ -72,6 +75,7 @@ import {
   isSessionId,
   pickReopenTerminal,
   projectFolderName,
+  ROUTE_LOST,
   type SavedSession,
   sessionLabel,
   sessionsToReopen,
@@ -269,6 +273,33 @@ export function launchRoute(
 }
 
 /**
+ * A recorded session's resume, taken from Herdr's own contract (`resumeArgv`): the words after
+ * `claude`, and the variables its resume sets. Without `continueIt` it comes back idle, with no
+ * variable and no turn on the background note.
+ */
+export function resumeParts(
+  id: string,
+  record: OpenRecord | undefined,
+  continueIt: boolean,
+): { args: string[]; env: Record<string, string> } {
+  const command =
+    record === undefined
+      ? { background: false, mode: null, model: null }
+      : resumeCommandOf({ ...record, model: modelToken(record.model), child: null });
+  const words = resumeArgv("win32", id, null, {
+    ...command,
+    background: continueIt && command.background,
+  }).slice(1);
+  // Windows carries the variables in `--settings`: each caller sets them its own way.
+  const at = words.indexOf("--settings");
+  if (at === -1) return { args: words, env: {} };
+  return {
+    args: [...words.slice(0, at), ...words.slice(at + 2)],
+    env: continueIt ? { ...JSON.parse(words[at + 1] ?? "{}").env } : {},
+  };
+}
+
+/**
  * What reopens a session: Claude's own resume, through `launch` when `route` names one. A record
  * gives the permission mode back, and the model of a session cut before its first turn finished.
  * Every word is a plain token: they go into a command line.
@@ -279,18 +310,37 @@ function resumeWords(
   route: readonly string[],
   command: string,
 ): string[] {
-  const mode = restorableMode(record?.mode);
-  const model =
-    record === undefined ? null : modelToken(resumeCommandOf({ ...record, child: null }).model);
-  const claude = [
-    "--resume",
-    id,
-    ...(model === null ? [] : ["--model", model]),
-    ...(mode === null ? [] : ["--permission-mode", mode]),
-  ];
+  const claude = resumeParts(id, record, false).args;
   return route.length === 0
     ? ["claude", ...claude]
     : [command, "launch", ...route, "--", ...claude];
+}
+
+/**
+ * The folder to resume a recorded session in: the one whose project folder holds its
+ * conversation. The record's own folder first, then the main checkout.
+ */
+export function resumePlace(
+  projectsDir: string,
+  record: OpenRecord,
+): { folder: string; file: string } | { why: string } {
+  const folders = [record.cwd, record.mainCheckout].filter((one): one is string => one !== null);
+  let gone: string | null = null;
+  for (const folder of folders) {
+    const file = [...worktreeProjectFolders([folder])]
+      .map((name) => join(projectsDir, name, `${record.sessionId}.jsonl`))
+      .find((path) => existsSync(path));
+    if (file === undefined) continue;
+    if (existsSync(folder)) return { folder, file };
+    gone ??= folder;
+  }
+  if (gone === null && !folders.some((folder) => existsSync(folder))) gone = record.cwd;
+  return {
+    why:
+      gone === null
+        ? `no conversation of it is saved for ${record.cwd}`
+        : `its folder ${gone} is gone`,
+  };
 }
 
 /** Time allowed for the terminal to hand a window to an existing process. */
@@ -342,6 +392,32 @@ export function markOpened(stateDir: string, id: string, now: number): void {
     if (name === id || openedRecently(stateDir, name, now)) continue;
     rmSync(join(dir, name), { force: true });
   }
+}
+
+/**
+ * Why a session must not be opened now, in the words that say it, or null. `sessions --open` and
+ * the sign-in run ask it again right before each window: the other one may be opening the same
+ * sessions. A marker counts for `markerMinutes`. Throws when a running session's record does not
+ * read.
+ */
+export function openElsewhere(
+  paths: CliPaths,
+  sessionId: string,
+  facts: OpenProcessFacts,
+  now: number,
+  markerMinutes = OPENED_AGAIN_MINUTES,
+): string | null {
+  const record = readOpenRecord(paths.stateDir, sessionId);
+  // With no start time, a pid alone says it only on Windows, where the run has nothing better.
+  const held =
+    record !== null &&
+    (record.procStart !== null || facts.platform === "win32") &&
+    !openProcessGone(record, facts);
+  if (held || liveSessions(paths.claudeConfigDir, facts).some((one) => one.sessionId === sessionId))
+    return "it is open now";
+  return openedRecently(paths.stateDir, sessionId, now, markerMinutes)
+    ? "it was opened a moment ago"
+    : null;
 }
 
 /**
@@ -681,7 +757,7 @@ export async function runSessions(
   }
   const facts: OpenProcessFacts = { ...deps.processes, platform: deps.platform };
   const open = listOpenRecords(paths.stateDir);
-  for (const file of open.damaged) console.log(`Skipped a damaged open-session record: ${file}`);
+  for (const file of open.damaged) console.log(damagedRecordLine(file));
   const recorded = projectRecords(open.records, mainCheckout, listed, facts, deps.now);
   // The ones a record says to bring back are listed however long ago they were used.
   const owed = [...recorded.values()].filter(
@@ -695,6 +771,29 @@ export async function runSessions(
     listed,
     new Map(owed.map((record) => [record.sessionId, record.name])),
   );
+  // A session started in a subfolder keeps its conversation outside the project's own folders.
+  const elsewhere = new Map<string, string>();
+  const notPlaced = new Map<string, string>();
+  const inProject = new Set(sessions.map((session) => session.id));
+  for (const record of owed) {
+    if (inProject.has(record.sessionId)) continue;
+    const place = resumePlace(projectsDir, record);
+    if ("why" in place) {
+      notPlaced.set(record.sessionId, place.why);
+      continue;
+    }
+    const stat = statSync(place.file);
+    const session = readSession({
+      id: record.sessionId,
+      path: place.file,
+      lastWrite: stat.mtimeMs,
+      size: stat.size,
+    });
+    sessions.push({ ...session, name: session.name ?? record.name });
+    elsewhere.set(record.sessionId, place.folder);
+  }
+  sessions.sort((a, b) => b.lastWrite - a.lastWrite);
+  const folderOf = (id: string): string => elsewhere.get(id) ?? mainCheckout;
 
   /**
    * The sessions running right now, from Claude Code's own records. A resumed session may not
@@ -728,6 +827,21 @@ export async function runSessions(
     return returnOf(record, deps.platform);
   }
 
+  const withWindow = new Set(
+    running === null
+      ? []
+      : closedWithWindow(
+          sessions.filter((session) => !running.has(session.id)),
+          machineStartedAt,
+        ),
+  );
+  /**
+   * A session closed together with others since the machine started: its window went. The sign-in
+   * run leaves a window closed with the X alone; `--open` is the person asking for it back.
+   */
+  const closedWithItsWindow = (session: SavedSession) =>
+    withWindow.has(session) && recorded.get(session.id)?.end?.reason !== "gone";
+
   // The record decides first, the guess for the rest. A session this command opened a moment ago
   // is left out: it is running now, or starting, and opening it again starts a second copy of it.
   const held = new Set(herdr.holds.keys());
@@ -737,22 +851,31 @@ export async function runSessions(
       : [
           ...sessions.filter((one) => recordSays(one.id) === "back" && !held.has(one.id)),
           ...sessionsToReopen(sessions, running, held, machineStartedAt, RESTORE_HOURS).filter(
-            (one) => (recordSays(one.id) ?? "guess") === "guess",
+            (one) => {
+              const says = recordSays(one.id) ?? "guess";
+              return says === "guess" || (says === "closed" && closedWithItsWindow(one));
+            },
           ),
         ].filter((session) => !openedRecently(paths.stateDir, session.id, deps.now));
 
   // What a new window inherits: nothing of the session this command may run in.
   const windowEnv = withoutSessionVariables(deps.env ?? process.env);
-  let gateway: ProjectGatewayState | null = null;
+  const gateways = new Map<string, ProjectGatewayState>();
   /** What reopens a session; `blocked` when it ran on a base URL nothing here can set again. */
   function reopening(id: string): { words: string[]; blocked: boolean } {
     const record = recorded.get(id);
     if (record === undefined)
       return { words: resumeWords(id, record, [], deps.command), blocked: false };
-    gateway ??= projectGatewayState(mainCheckout, {
-      configPath: paths.gatewayConfigFile,
-      settingsFile: paths.settingsFile,
-    });
+    // The settings of the folder it resumes in are the ones Claude Code reads.
+    const folder = folderOf(id);
+    let gateway = gateways.get(folder);
+    if (gateway === undefined) {
+      gateway = projectGatewayState(folder, {
+        configPath: paths.gatewayConfigFile,
+        settingsFile: paths.settingsFile,
+      });
+      gateways.set(folder, gateway);
+    }
     const shell = windowEnv.ANTHROPIC_BASE_URL || null;
     const route = launchRoute(record.baseUrl, gateway.effective.url ?? shell, gateway.routerUrl);
     return { words: resumeWords(id, record, route ?? [], deps.command), blocked: route === null };
@@ -763,22 +886,14 @@ export async function runSessions(
   const toOpen = plain.filter((session) => !reopening(session.id).blocked);
   const blocked = plain.length - toOpen.length;
   const toResume = stoppedToOpen.filter((session) => herdr.linked.has(session.id));
-  // A session that had a turn and was open, with no conversation in this project's folders (it
-  // started in a subfolder): said, never dropped in silence.
+  // A session that had a turn and was open, with no conversation to resume: said, never dropped
+  // in silence.
   const listedIds = new Set(sessions.map((session) => session.id));
   const unfound = owed.filter(
     (record) =>
       !listedIds.has(record.sessionId) &&
       running?.has(record.sessionId) === false &&
       (record.finished || record.turn),
-  );
-  const withWindow = new Set(
-    running === null
-      ? []
-      : closedWithWindow(
-          sessions.filter((session) => !running.has(session.id)),
-          machineStartedAt,
-        ),
   );
   const stopped = new Set(
     running === null
@@ -792,7 +907,7 @@ export async function runSessions(
 
   for (const record of unfound) {
     console.log(
-      `Not opened: ${record.name} was open in ${record.cwd}, and no conversation of it is in this project's folders.`,
+      `Not opened: ${record.name} (${record.cwd}): ${notPlaced.get(record.sessionId) ?? ""}.`,
     );
   }
   if (sessions.length === 0) {
@@ -807,7 +922,7 @@ export async function runSessions(
     const hold = herdr.holds.get(session.id);
     if (hold !== undefined) return HERDR_HOLD_WORDS[hold];
     const says = recordSays(session.id);
-    if (says === "closed") return "closed";
+    if (says === "closed" && !closedWithItsWindow(session)) return "closed";
     if (says === "back") {
       return recorded.get(session.id)?.end?.shutdown === true
         ? "CLOSED by the shutdown — not resumed yet"
@@ -842,11 +957,9 @@ export async function runSessions(
         );
       } else {
         const again = reopening(session.id);
-        console.log(`      ${again.words.join(" ")}     (run it in ${mainCheckout})`);
+        console.log(`      ${again.words.join(" ")}     (run it in ${folderOf(session.id)})`);
         if (again.blocked) {
-          console.log(
-            "      --open leaves it alone: it ran on another base URL, which cannot be set again here.",
-          );
+          console.log(`      --open leaves it alone: ${ROUTE_LOST}.`);
         }
       }
     }
@@ -894,11 +1007,24 @@ export async function runSessions(
 
   let failed = false;
   for (const session of toOpen) {
+    let already: string | null;
+    try {
+      already = openElsewhere(paths, session.id, facts, deps.now);
+    } catch (error) {
+      console.log(`Opened no more: ${messageOf(error)}.`);
+      failed = true;
+      break;
+    }
+    if (already !== null) {
+      console.log(`Left alone: ${sessionLabel(session)}: ${already}.`);
+      continue;
+    }
     const { words } = reopening(session.id);
+    const folder = folderOf(session.id);
     const argv =
       reopenIn === "windows-terminal"
-        ? windowsTerminalCommand(session, mainCheckout, words)
-        : xfceTerminalCommand(session, mainCheckout, words);
+        ? windowsTerminalCommand(session, folder, words)
+        : xfceTerminalCommand(session, folder, words);
     const opened =
       argv !== null && (await openOnDesktop(argv, windowEnv, { outlivesCommand: false }, deps));
     failed ||= !opened;

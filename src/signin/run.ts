@@ -9,15 +9,14 @@ import { join, win32 } from "node:path";
 import { COMMAND } from "../build-info/names";
 import type { CliPaths } from "../cli/paths";
 import { messageOf } from "../error-message";
-import { DEFAULT_ANTHROPIC_BASE_URL, profileNames } from "../gateway/config";
+import { profileNames } from "../gateway/config";
 import { type HealthFetch, waitForRouter } from "../gateway/health";
 import {
-  profileUrlOf,
   projectGatewayState,
   readGatewayConfig,
   urlMeaning,
+  valueFor,
 } from "../gateway/project-state";
-import { herdrChecks, type WindowsResumeFacts } from "../herdr/doctor";
 import {
   coreStatus,
   HcError,
@@ -28,26 +27,19 @@ import {
   terminalEnded,
 } from "../herdr/hc";
 import { leftShell, paneLife } from "../herdr/pane-life";
-import {
-  listResumeRecords,
-  modelToken,
-  RESUME_PROMPT_ENV,
-  RESUME_TURN_ENV,
-  type ResumeRecord,
-  recordWorking,
-  resumeArgv,
-  resumeCommandOf,
-} from "../herdr/resume";
+import { listResumeRecords, type ResumeRecord, recordWorking } from "../herdr/resume";
 import { liveSessions } from "../hooks/sessions";
 import { tailLines } from "../hooks/transcript";
-import { findClaude } from "../machine/claude";
+import { findClaude, hostedClaudeArgv } from "../machine/claude";
 import {
   hcOnSocket,
   launchRoute,
   markOpened,
   OPENED_AGAIN_MINUTES,
-  openedRecently,
+  openElsewhere,
   readHerdr,
+  resumeParts,
+  resumePlace,
 } from "../sessions/command";
 import {
   listOpenRecords,
@@ -58,9 +50,15 @@ import {
   readOpenRecord,
   returnOf,
 } from "../sessions/open-records";
-import { withoutSessionVariables, worktreeProjectFolders } from "../sessions/saved-sessions";
+import {
+  damagedRecordLine,
+  ROUTE_LOST,
+  windowsTerminalArgv,
+  withoutSessionVariables,
+} from "../sessions/saved-sessions";
 import { LockBusyError, withLock } from "../setup/lock";
 import { atomicWrite } from "../setup/write";
+import { signedInFor } from "./logon";
 import {
   appendLog,
   clearSkip,
@@ -73,6 +71,7 @@ import {
   writeLastRun,
 } from "./state";
 import { systemRootOf } from "./task";
+import { restoresTabs } from "./window";
 
 /** How long Herdr's core gets to answer and to bring its terminals back. */
 const CORE_WAIT_MS = 60_000;
@@ -95,16 +94,25 @@ export interface RunDeps {
   sleep: (ms: number) => Promise<void>;
   /** The full path of a program on PATH, or null. */
   which: (name: string) => string | null;
-  /** Starts a program that outlives this run; why it could not, or null. */
-  start: (argv: string[], options: { cwd: string; env: Env }) => string | null;
+  /**
+   * Starts a program that outlives this run; why it could not, or null. `ownWindow`: it is a
+   * console program that needs a window of its own.
+   */
+  start: (argv: string[], options: StartOptions) => string | null;
   /** hc with this environment. */
   hc: typeof hcRunnerWith;
   /** Asks the router's health page. */
   fetch: HealthFetch;
   /** What judges a recorded process; left out, the machine is asked. */
   processes?: Omit<OpenProcessFacts, "platform">;
-  /** What doctor's check reads of this Windows account; left out, the machine is asked. */
-  windowsFacts?: WindowsResumeFacts;
+  /** How long ago this sign-in began, in milliseconds; left out, the machine is asked. */
+  signedInFor?: () => number | null;
+}
+
+interface StartOptions {
+  cwd: string;
+  env: Env;
+  ownWindow: boolean;
 }
 
 export interface RunOptions {
@@ -151,42 +159,6 @@ function turnEndedSince(file: string, since: number): boolean {
   });
 }
 
-/**
- * The folder to resume a session in: the one whose project folder holds its conversation. The
- * record's own folder first, then the main checkout.
- */
-function resumePlace(
-  projectsDir: string,
-  record: OpenRecord,
-): { folder: string; file: string } | { why: string } {
-  const folders = [record.cwd, record.mainCheckout].filter((one): one is string => one !== null);
-  let gone: string | null = null;
-  for (const folder of folders) {
-    const file = [...worktreeProjectFolders([folder])]
-      .map((name) => join(projectsDir, name, `${record.sessionId}.jsonl`))
-      .find((path) => existsSync(path));
-    if (file === undefined) continue;
-    if (existsSync(folder)) return { folder, file };
-    gone ??= folder;
-  }
-  if (gone === null && !folders.some((folder) => existsSync(folder))) gone = record.cwd;
-  return {
-    why:
-      gone === null
-        ? `no conversation of it is saved for ${record.cwd}`
-        : `its folder ${gone} is gone`,
-  };
-}
-
-/** The address a `launch` option would set, for the settings file that replaces `launch` here. */
-function routeAddress(route: readonly string[], routerUrl: string): string | null {
-  const [option, profile] = route;
-  if (option === "--no-gateway") return DEFAULT_ANTHROPIC_BASE_URL;
-  if (option === "--gateway") return routerUrl;
-  if (option === "--profile" && profile !== undefined) return profileUrlOf(routerUrl, profile);
-  return null;
-}
-
 /** What one session's tab needs from the gateway: the address to set, and the one it ends up on. */
 interface Route {
   /** `ANTHROPIC_BASE_URL` for the settings file; null when the settings already give it. */
@@ -221,14 +193,19 @@ function gatewayReader(paths: CliPaths, env: Env) {
       const { routerUrl } = stateOf(folder);
       const plain = plainUrl(folder);
       const options = launchRoute(had, plain, routerUrl);
-      if (options === null) return { why: "it ran on another address, which cannot be set again" };
+      if (options === null) return { why: ROUTE_LOST };
       const [option, profile] = options;
       if (option === "--profile" && profile !== undefined) {
         const { config } = readGatewayConfig(paths.gatewayConfigFile);
         if (config === null || !profileNames(config).includes(profile))
           return { why: `it ran on the gateway profile "${profile}", which is not there now` };
       }
-      const set = routeAddress(options, routerUrl);
+      // No option: the settings give the route already. Else it is the router or Anthropic.
+      const was = urlMeaning(had, routerUrl);
+      const set =
+        options.length === 0
+          ? null
+          : valueFor(was.state === "on" ? "on" : "off", was.profile, routerUrl);
       return { set, router: throughRouter(set ?? plain, folder) };
     },
   };
@@ -241,6 +218,27 @@ function terminalOf(hcOn: (socket: string) => HcRunner, record: ResumeRecord) {
   } catch (error) {
     if (!(error instanceof HcError)) throw error;
     return terminalEnded(error) ? null : "down";
+  }
+}
+
+/** Names the sessions of every terminal whose core does not answer. */
+function nameWaiting(
+  records: readonly ResumeRecord[],
+  hcOn: (socket: string) => HcRunner,
+  say: RunOptions["say"],
+): void {
+  const seen = new Set<string>();
+  // A core that did not answer once is not asked again: each question may run to its time limit.
+  const down = new Set<string>();
+  for (const record of [...records].sort((a, b) => b.at - a.at)) {
+    if (seen.has(record.sessionId)) continue;
+    if (!down.has(record.socket) && terminalOf(hcOn, record) !== "down") continue;
+    down.add(record.socket);
+    seen.add(record.sessionId);
+    say({
+      mark: "info",
+      text: `Waits for Herdr's core: ${record.address} (${record.name ?? "no name"}), session ${record.sessionId}.`,
+    });
   }
 }
 
@@ -280,6 +278,7 @@ async function bringHerdrBack(
           mark: "warn",
           text: `Herdr's core did not answer in ${CORE_WAIT_MS / 1000} seconds${why}: its sessions are left as they are.`,
         });
+        nameWaiting(records, hcOn, say);
         return;
       }
       await deps.sleep(1_000);
@@ -313,17 +312,12 @@ function reportShells(
   skip: ReadonlySet<string>,
   linked: ReadonlyMap<string, string>,
   hcOn: (socket: string) => HcRunner,
-  env: Env,
-  deps: RunDeps,
   say: RunOptions["say"],
 ): void {
   const seen = new Set<string>();
-  const shells: string[] = [];
-  let answered: ResumeRecord | null = null;
   for (const record of [...records].sort((a, b) => b.at - a.at)) {
     const terminal: Terminal | "down" | null = terminalOf(hcOn, record);
     if (terminal === "down" || terminal === null) continue;
-    answered ??= record;
     if (skip.has(record.sessionId) || seen.has(record.sessionId) || !leftShell(terminal)) continue;
     seen.add(record.sessionId);
     const name = terminal.name ?? record.name ?? "no name";
@@ -332,20 +326,11 @@ function reportShells(
       child === undefined
         ? `run there: claude --resume ${record.sessionId}`
         : `run in its lead's session: ${COMMAND} herdr resume ${child}`;
-    shells.push(
-      `${record.address} (${name}): a Claude session ran here before and is not running now. To bring it back, ${how}`,
-    );
+    say({
+      mark: "info",
+      text: `${record.address} (${name}): a Claude session ran here before and is not running now. To bring it back, ${how}`,
+    });
   }
-  if (answered === null) return;
-  // Doctor's own check, asked as from inside that terminal.
-  const admin = herdrChecks(
-    hcOn(answered.socket),
-    { ...env, HC_TERMINAL_ID: answered.address, HC_TERMINAL_SOCKET: answered.socket },
-    undefined,
-    deps.windowsFacts,
-  ).find((check) => check.text.includes("runs as administrator"));
-  if (admin !== undefined) say({ mark: "warn", text: `${admin.text} ${admin.fix ?? ""}`.trim() });
-  for (const text of shells) say({ mark: "info", text });
 }
 
 /** A session owed a tab: where it resumes and over which route, or why it cannot. */
@@ -384,43 +369,35 @@ function claudeWords(
   continueIt: boolean,
   address: string | null,
 ): string[] {
-  const command = resumeCommandOf({ ...record, model: modelToken(record.model), child: null });
-  const words = resumeArgv("win32", record.sessionId, null, {
-    ...command,
-    background: continueIt && command.background,
-  }).slice(1);
-  const at = words.indexOf("--settings");
-  const env: Env = at === -1 ? {} : { ...JSON.parse(words[at + 1] ?? "{}").env };
-  if (!continueIt) {
-    delete env[RESUME_TURN_ENV];
-    delete env[RESUME_PROMPT_ENV];
-  }
+  const { args, env } = resumeParts(record.sessionId, record, continueIt);
   if (address !== null) env.ANTHROPIC_BASE_URL = address;
-  const rest = at === -1 ? words : [...words.slice(0, at), ...words.slice(at + 2)];
-  if (Object.keys(env).length === 0) return rest;
+  if (Object.keys(env).length === 0) return args;
   // A file, not the JSON: Windows Terminal does not keep a double quote in an argument.
   const file = join(signinFiles(paths.stateDir).settings, `${record.sessionId}.json`);
   atomicWrite(file, `${JSON.stringify({ env })}\n`, 0o600);
-  return ["--resume", record.sessionId, "--settings", file, ...rest.slice(2)];
+  return [...args.slice(0, 2), "--settings", file, ...args.slice(2)];
 }
 
 /**
- * The program that opens one tab: Windows Terminal, in one window for them all, or a console
- * window of its own. Windows Terminal splits its line at `;`, so each one is escaped.
+ * The program that opens one session, or why none can: a tab of Windows Terminal, in one window
+ * for them all, or a console window of its own.
  */
 export function tabArgv(
   claude: string,
   words: readonly string[],
   folder: string,
   terminal: { wt: string | null; systemRoot: string },
-): string[] {
-  // npm's `claude.cmd` is no program: `cmd` runs it, and `call` keeps its quotes.
-  const program = /\.(cmd|bat)$/i.test(claude) ? ["cmd.exe", "/d", "/c", "call", claude] : [claude];
-  if (terminal.wt === null) {
-    return [win32.join(terminal.systemRoot, "System32", "conhost.exe"), ...program, ...words];
+): { argv: string[]; ownWindow: boolean } | { why: string } {
+  const program = hostedClaudeArgv(claude, words);
+  if ("why" in program) return program;
+  // Windows Terminal is started through `cmd`, which cannot carry a `%`: that folder stays off
+  // the line, and the window starts in it.
+  if (terminal.wt === null || folder.includes("%")) {
+    const conhost = win32.join(terminal.systemRoot, "System32", "conhost.exe");
+    return { argv: [conhost, ...program.argv], ownWindow: true };
   }
-  const line = ["-w", COMMAND, "new-tab", "-d", folder, ...program, ...words];
-  return [terminal.wt, ...line.map((one) => one.replaceAll(";", "\\;"))];
+  const line = ["-w", COMMAND, "new-tab", "-d", folder, ...program.argv];
+  return { argv: windowsTerminalArgv(terminal.wt, line), ownWindow: false };
 }
 
 /**
@@ -447,10 +424,20 @@ async function openPlainSessions(
     });
     return false;
   }
-  const terminal = { wt: deps.which("wt.exe"), systemRoot: systemRootOf(env) };
-  if (terminal.wt === null) {
+  let wt = deps.which("wt.exe");
+  if (wt === null) {
     say({ mark: "info", text: "Windows Terminal is not installed: each session gets a window." });
+  } else if (restoresTabs(env)) {
+    wt = null;
+    say({
+      mark: "info",
+      text: "Windows Terminal reopens its last tabs when it starts, which would open a session twice: each session gets a window of its own.",
+    });
   }
+  const terminal = { wt, systemRoot: systemRootOf(env) };
+  // A mark from before this sign-in is of a tab that went with the last one.
+  const age = (deps.signedInFor ?? signedInFor)();
+  const signedInAt = age === null ? null : deps.now() - age;
   const facts = { ...deps.processes, platform: deps.platform };
   // A mark is kept only while its session still has a record.
   const continued = new Map(
@@ -483,28 +470,31 @@ async function openPlainSessions(
     if (opened > 0 && !dryRun) {
       await deps.sleep(opened % TABS_AT_ONCE === 0 ? BATCH_PAUSE_MS : TAB_PAUSE_MS);
     }
-    // Looked at right before the tab: never two copies of one session.
-    let live: Set<string>;
+    // Looked at right before the tab: never two copies of one session, and none that the person
+    // closed while this run worked.
+    const current = readOpenRecord(paths.stateDir, id);
+    // A marker older than the record's last word is of a session that did start.
+    const markerMinutes = Math.min(
+      OPENED_AGAIN_MINUTES,
+      (deps.now() - (current ?? record).at) / 60_000,
+      signedInAt === null ? Number.POSITIVE_INFINITY : (deps.now() - signedInAt) / 60_000,
+    );
+    let already: string | null;
     try {
-      live = new Set(liveSessions(paths.claudeConfigDir, facts).map((one) => one.sessionId));
+      already = openElsewhere(paths, id, facts, deps.now(), markerMinutes);
     } catch (error) {
       say({ mark: "warn", text: `No more sessions opened: ${messageOf(error)}.` });
       break;
     }
-    const current = readOpenRecord(paths.stateDir, id);
-    if (live.has(id) || (current !== null && !openProcessGone(current, facts))) {
-      say({ mark: "info", text: `${name}: it is open now.` });
+    if (already !== null) {
+      say({ mark: "info", text: `${name}: ${already}.` });
       continue;
     }
-    // A marker older than the record's last word is of a session that did start.
-    const sinceRecord = (deps.now() - record.at) / 60_000;
-    if (
-      openedRecently(paths.stateDir, id, deps.now(), Math.min(OPENED_AGAIN_MINUTES, sinceRecord))
-    ) {
-      say({ mark: "info", text: `${name}: it was opened a moment ago.` });
+    if (current === null || returnOf(current, deps.platform) !== "back") {
+      say({ mark: "info", text: `${name}: it was closed while this run worked.` });
       continue;
     }
-    const cutOff = record.turn || recordWorking(record);
+    const cutOff = current.turn || recordWorking(current);
     const mark = continued.get(id);
     const stuck = cutOff && mark !== undefined && !turnEndedSince(one.file, mark);
     if (dryRun) {
@@ -512,11 +502,13 @@ async function openPlainSessions(
       opened += 1;
       continue;
     }
-    const words = claudeWords(paths, record, cutOff && !stuck, one.route.set);
-    const problem = deps.start(tabArgv(claude, words, one.folder, terminal), {
-      cwd: one.folder,
-      env,
-    });
+    const words = claudeWords(paths, current, cutOff && !stuck, one.route.set);
+    const tab = tabArgv(claude, words, one.folder, terminal);
+    if ("why" in tab) {
+      leave(tab.why);
+      continue;
+    }
+    const problem = deps.start(tab.argv, { cwd: one.folder, env, ownWindow: tab.ownWindow });
     if (problem !== null) {
       say({ mark: "warn", text: `Could not open ${name}: ${problem}` });
       started = false;
@@ -539,6 +531,34 @@ async function openPlainSessions(
   return started;
 }
 
+/**
+ * Names the sessions left only because their process looks alive: it runs, or nothing can be read
+ * of it, and Claude Code lists no running session of that id.
+ */
+function nameHeld(
+  paths: CliPaths,
+  back: readonly OpenRecord[],
+  waiting: readonly OpenRecord[],
+  facts: OpenProcessFacts,
+  say: RunOptions["say"],
+): void {
+  const held = back.filter((record) => !waiting.includes(record));
+  if (held.length === 0) return;
+  let live = new Set<string>();
+  try {
+    live = new Set(liveSessions(paths.claudeConfigDir, facts).map((one) => one.sessionId));
+  } catch (error) {
+    say({ mark: "warn", text: messageOf(error) });
+  }
+  for (const record of held) {
+    if (live.has(record.sessionId)) continue;
+    say({
+      mark: "warn",
+      text: `Not opened: ${record.name} (${record.cwd}): a process has its recorded pid ${String(record.pid)}, or that cannot be checked.`,
+    });
+  }
+}
+
 /** The whole run, once the lock is held; false when a session could not be opened. */
 async function run(paths: CliPaths, deps: RunDeps, options: RunOptions): Promise<boolean> {
   const { say, dryRun } = options;
@@ -547,18 +567,19 @@ async function run(paths: CliPaths, deps: RunDeps, options: RunOptions): Promise
   const facts = { ...deps.processes, platform: deps.platform };
   const { records, damaged } = listOpenRecords(paths.stateDir);
   for (const file of damaged) {
-    say({ mark: "warn", text: `Skipped a damaged open-session record: ${file}` });
+    say({ mark: "warn", text: damagedRecordLine(file) });
   }
-  const waiting = records
+  const back = records
     .filter(
       (record) =>
         returnOf(record, deps.platform) === "back" &&
-        openProcessGone(record, facts) &&
         !openRecordExpired(record, deps.now()) &&
         // A session with no turn yet has no conversation to resume.
         (record.finished || record.turn || recordWorking(record)),
     )
     .sort((a, b) => b.at - a.at);
+  const waiting = back.filter((record) => openProcessGone(record, facts));
+  nameHeld(paths, back, waiting, facts, say);
   const herdrHere = deps.which("hc") !== null;
   const resumable = listResumeRecords(paths.stateDir);
 
@@ -599,7 +620,7 @@ async function run(paths: CliPaths, deps: RunDeps, options: RunOptions): Promise
     try {
       live = liveSessions(paths.claudeConfigDir, facts).map((one) => one.sessionId);
       const skip = new Set([...holds.keys(), ...live, ...waiting.map((one) => one.sessionId)]);
-      reportShells(resumable, skip, herdr.linked, hcOn, env, deps, say);
+      reportShells(resumable, skip, herdr.linked, hcOn, say);
     } catch (error) {
       say({ mark: "warn", text: `Herdr's shell terminals were not checked: ${messageOf(error)}` });
     }
