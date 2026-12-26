@@ -26,6 +26,8 @@ const env = process.env;
 const paths = cliPaths(env);
 
 if (process.argv.includes("--background")) {
+  // Nobody asked for this check: Git Credential Manager must fail, never open a sign-in window.
+  env.GCM_INTERACTIVE = "0";
   const which = (command: string) => Bun.which(command, { PATH: env.PATH ?? "" });
   const run = capturingRunner(env, paths.home);
   await backgroundCheck({

@@ -244,6 +244,7 @@ function machine(options: MachineOptions = {}) {
   ]);
   script("claude", [
     `echo "$*" >> ${q(join(fake, "claude.log"))}`,
+    `echo "$GCM_INTERACTIVE" >> ${q(join(fake, "gcm.log"))}`,
     // Where it runs, and git's repo variables it was given.
     `echo "cwd=${pwd} GIT_DIR=\${GIT_DIR-unset} GIT_WORK_TREE=\${GIT_WORK_TREE-unset} GIT_INDEX_FILE=\${GIT_INDEX_FILE-unset}" >> ${q(join(fake, "claude-env.log"))}`,
     'case "$*" in',
@@ -360,6 +361,8 @@ describe("the SessionStart hook and the background check, end to end", () => {
     );
     expect(m.installedVersion()).toBe("1.1.0");
     expect(m.read("notify.log")).toBe("");
+    // No sign-in window from a check nobody asked for.
+    expect(m.read("gcm.log")).toBe("0\n0\n");
     // git: the remote head (no password prompt), then the copy's head.
     expect(m.read("git.log")).toBe(
       [

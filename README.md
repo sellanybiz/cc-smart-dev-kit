@@ -882,8 +882,8 @@ writes `autoUpdate: false`, and each background check turns an older setup's `tr
 most once an hour**, in the background, and never makes the session wait or prints anything:
 
 1. It compares the marketplace's remote head (`git ls-remote`, with no password prompt
-   in a terminal: `GIT_TERMINAL_PROMPT=0` and ssh `BatchMode`; a git credential helper
-   that opens a window of its own may still show it) with Claude Code's local copy, and
+   in a terminal: `GIT_TERMINAL_PROMPT=0` and ssh `BatchMode`, and no sign-in window from Git
+   Credential Manager; another credential helper with a window of its own may still show it) with Claude Code's local copy, and
    the installed version with the copy's. A local copy whose head git cannot read counts as
    not behind: only the two versions decide then.
 2. When either is behind, it runs the same two commands as `cc-smart-dev-kit update`, in your
