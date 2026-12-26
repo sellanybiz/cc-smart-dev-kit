@@ -8910,11 +8910,29 @@ describe("paths under /v1/messages/", () => {
       Array.from({ length: 60 }, () => ok),
       {},
     );
+    // Two letters each: a part with a digit is an id, and counts once.
+    const letters = "abcdefghijklmnopqrstuvwxyz";
     for (let at = 0; at < 60; at += 1) {
-      await handle(clientRequest({ method: "GET", path: `/v1/messages/new_${at}` }));
+      const name = `${letters[Math.floor(at / 26)]}${letters[at % 26]}`;
+      await handle(clientRequest({ method: "GET", path: `/v1/messages/new_${name}` }));
     }
     const named = logs.filter((line) => line.endsWith("(logged once per path)"));
     expect(named).toHaveLength(50);
-    expect(named.at(-1)).toStartWith("/v1/messages/new_49 ");
+    expect(named.at(-1)).toStartWith("/v1/messages/new_bx ");
+  });
+
+  it("a path's ids are one name in the list, so ids cannot fill it", async () => {
+    const { handle, logs } = router(
+      Array.from({ length: 60 }, () => ok),
+      {},
+    );
+    for (let at = 0; at < 60; at += 1) {
+      await handle(clientRequest({ method: "GET", path: `/v1/messages/threads/thread_0${at}` }));
+    }
+    await handle(clientRequest({ method: "GET", path: "/v1/messages/something_new" }));
+    expect(logs.filter((line) => line.endsWith("(logged once per path)"))).toEqual([
+      "/v1/messages/threads/{id} goes to Anthropic as sent, on your Claude login: no slot takes this path (logged once per path)",
+      "/v1/messages/something_new goes to Anthropic as sent, on your Claude login: no slot takes this path (logged once per path)",
+    ]);
   });
 });

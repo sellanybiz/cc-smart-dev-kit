@@ -179,7 +179,7 @@ import {
   stateKeyFor,
 } from "./limit-state";
 import { inheritedListenFd, innerSocketPath, LISTEN_VARS, listenOnFd, serveUnix } from "./listen";
-import { isModelCall, messagePathKind } from "./message-paths";
+import { isModelCall, messagePathKind, pathWithoutIds } from "./message-paths";
 import type { RouterPaths } from "./paths";
 import { maskedLine, oneLine } from "./plain-text";
 import { backendCost, claudeCost, type ModelPrice, priceFromModels } from "./prices";
@@ -3645,7 +3645,7 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
 
   /** A path under `/v1/messages/` that no slot takes: one log line each, for the first ones. */
   function noteSlotlessPath(pathname: string): void {
-    const path = printable(pathname);
+    const path = printable(pathWithoutIds(pathname));
     if (slotlessPathsLogged.has(path) || slotlessPathsLogged.size >= NAMED_PATHS_MAX) return;
     slotlessPathsLogged.add(path);
     deps.log(

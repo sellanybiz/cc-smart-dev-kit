@@ -4,7 +4,12 @@
  * `evaluate_safeguards`) and the ones that only look like them.
  */
 import { describe, expect, it } from "bun:test";
-import { isModelCall, type MessagePathKind, messagePathKind } from "./message-paths";
+import {
+  isModelCall,
+  type MessagePathKind,
+  messagePathKind,
+  pathWithoutIds,
+} from "./message-paths";
 
 const KINDS: [string, MessagePathKind, boolean][] = [
   // path, kind, is it a model call (a model answers it)
@@ -47,5 +52,16 @@ describe("messagePathKind", () => {
   it.each(KINDS)("%p is %p", (path, kind, modelCall) => {
     expect(messagePathKind(path)).toBe(kind);
     expect(isModelCall(path)).toBe(modelCall);
+  });
+});
+
+describe("pathWithoutIds", () => {
+  it.each([
+    ["/v1/messages", "/v1/messages"],
+    ["/v1/messages/evaluate_safeguards", "/v1/messages/evaluate_safeguards"],
+    ["/v1/messages/threads/thread_01/messages/msg_01Ab", "/v1/messages/threads/{id}/messages/{id}"],
+    ["/v1/messages/5f0c9a1e-7b2d-4c3a-9e8f-1a2b3c4d5e6f", "/v1/messages/{id}"],
+  ])("%p is %p", (path, named) => {
+    expect(pathWithoutIds(path)).toBe(named);
   });
 });
