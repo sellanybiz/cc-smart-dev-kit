@@ -1532,6 +1532,17 @@ describe("the worktrees command", () => {
       expect(existsSync(worktree)).toBe(true);
     });
 
+    test("one beside a listed worktree in the default folder is found once", () => {
+      const { main } = repo();
+      const folders = join(main, ".claude", "worktrees");
+      // git lists this one with `/`, where the default folder is joined with the host's separator.
+      git(main, "worktree", "add", "-q", "-b", "other", join(folders, "other"));
+      const folder = leftover(folders);
+      expect(strayParkedFolders(main, cleanGitEnv())).toEqual([
+        { parkedAt: PARKED_AT, path: folder },
+      ]);
+    });
+
     test("--clean removes it when nothing runs from it and nothing was written after the move", async () => {
       const { main } = repo();
       const folder = leftover(dirname(main));
