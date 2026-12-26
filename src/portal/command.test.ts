@@ -11,6 +11,7 @@ import { cliPaths } from "../cli/paths";
 import type { Machine } from "../machine/machine";
 import { DEFAULT_PORTAL_PORT } from "../ports";
 import { readChanged } from "../setup/write";
+import { nativePath } from "../testing/native-path";
 import { tempDir } from "../testing/temp";
 import {
   installedPluginFolder,
@@ -343,7 +344,7 @@ describe("the Windows start", () => {
     expect(portalServerArgv("bun", "/d/portal.js", "/p")).toEqual([
       "bun",
       "--no-env-file",
-      "--config=/p/bunfig.toml",
+      `--config=${nativePath("/p/bunfig.toml")}`,
       "/d/portal.js",
       "--serve",
       "--plugin-dir",
@@ -352,7 +353,7 @@ describe("the Windows start", () => {
     expect(portalStarterArgv("bun", "/p/dist/portal.js", "/p")).toEqual([
       "bun",
       "--no-env-file",
-      "--config=/p/bunfig.toml",
+      `--config=${nativePath("/p/bunfig.toml")}`,
       "/p/dist/portal.js",
       "--ensure",
     ]);

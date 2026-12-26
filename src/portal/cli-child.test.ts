@@ -178,13 +178,17 @@ describe("the CLI child", () => {
 
   test("a child a signal ended says that, not a timeout; one past its time is timed out", async () => {
     // A person's `kill`, or an OOM kill: the line names the signal and does not blame slowness.
-    const killed = world({ CHILD_MODE: "kill" });
-    expect(await runCliChild(killed.ctx, ["worktrees", "--clean"], { cwd: null })).toEqual({
-      error: "the command was ended by a signal (SIGKILL) before it finished",
-      exitCode: null,
-      lines: [],
-      timedOut: false,
-    });
+    // Windows has no signals: a killed child there just has an exit code, so only the time limit
+    // is checked.
+    if (process.platform !== "win32") {
+      const killed = world({ CHILD_MODE: "kill" });
+      expect(await runCliChild(killed.ctx, ["worktrees", "--clean"], { cwd: null })).toEqual({
+        error: "the command was ended by a signal (SIGKILL) before it finished",
+        exitCode: null,
+        lines: [],
+        timedOut: false,
+      });
+    }
     // Past its own limit Bun ends it with SIGTERM, and that is the timeout.
     const slow = world({ CHILD_MODE: "sleep" });
     const started = performance.now();

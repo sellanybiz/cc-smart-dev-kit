@@ -513,8 +513,8 @@ describe("the session-start part", () => {
         argv: [
           "/opt/bun/bin/bun",
           "--no-env-file",
-          `--config=${installedFolder}/bunfig.toml`,
-          `${installedFolder}/dist/portal.js`,
+          `--config=${join(installedFolder, "bunfig.toml")}`,
+          join(installedFolder, "dist", "portal.js"),
           "--ensure",
         ],
         options: { cwd: "/home/user", env: { HOME: "/home/user" } },
