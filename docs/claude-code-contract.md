@@ -562,7 +562,7 @@ into a table above.
   user scope keeps `mcp__<server>__*`; a user-scope server is what a session uses, unless a
   project's `.mcp.json` or a "local" copy names the same server (the docs say a project file
   wins by name). Phase 4 registered `playwright`, `serena` (retired in 0.6.0),
-  `sequential-thinking` and `tavily-websearch` at user scope for exactly that reason, and
+  `sequential-thinking` (retired in 7.5.0) and `tavily-websearch` at user scope for exactly that reason, and
   `doctor` checks each one's scope, so a copy that wins over the user's is visible rather
   than silent. (Prove both in
   one session that loads the plugin in a project with an `.mcp.json`, and one without.)
