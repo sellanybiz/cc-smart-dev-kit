@@ -391,7 +391,8 @@ in a new process, so its in-progress claims name a process that is gone. A claim
 **resumed claim** (`resumedClaim` in `queries.ts`): the caller has a process and a session id,
 the claim carries that session id, the caller's process does not hold it, and the claim's
 process is proved gone (`claimGone` in `identity.ts`: its pid no longer runs, or on Linux and
-Windows the pid now has another start time). A claim whose process may still run is never the caller's, even
+Windows the pid now has another start time, or Windows will not open the pid and it is no program
+that can be Claude; `docs/design/sessions.md` § Which plain sessions are open). A claim whose process may still run is never the caller's, even
 when its liveness cannot be proved (a record with no start time): two processes that opened one
 conversation never pass a claim between them. The price: where there is no start time to compare
 (macOS, or a record without one), a dead claim whose pid an unrelated program now runs stays

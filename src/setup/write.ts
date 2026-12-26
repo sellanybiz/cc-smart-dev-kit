@@ -40,10 +40,15 @@ const RENAME_RETRY_MS = [10, 20, 40, 80, 160, 320];
 /** What Windows answers while the target is held open. */
 const RENAME_HELD = new Set(["EPERM", "EACCES", "EBUSY"]);
 
-/** The rename and the platform it runs on; tests fake them. */
+/** How the rename is made. The platform and the rename itself are what tests fake. */
 export interface RenameFacts {
   platform?: NodeJS.Platform;
   rename?: (from: string, to: string) => void;
+  /**
+   * `false` for a process that serves requests: a refused rename throws at once instead of
+   * sleeping on its thread, and the caller tries again with `retryByTimer`.
+   */
+  retry?: false;
 }
 
 /** A UTC stamp that sorts by time as text: 20261015T143005123Z. */
@@ -111,6 +116,42 @@ function writeTemp(file: string, content: string, mode: number): string {
   return temp;
 }
 
+/** The waits before each new try of a refused rename: none where no open file holds one off. */
+function renameWaits(platform: NodeJS.Platform = process.platform): readonly number[] {
+  return platform === "win32" ? RENAME_RETRY_MS : [];
+}
+
+function targetHeld(error: unknown): boolean {
+  return RENAME_HELD.has((error as NodeJS.ErrnoException).code ?? "");
+}
+
+/**
+ * Runs `write` now and, while Windows refuses it because its target is held, again after each of
+ * the waits, by a timer: for a process that serves requests and must not sleep on its thread.
+ * `settle` is called once, with the last error when no try worked.
+ *
+ * Similar to `src/setup/write.ts:renameOver`; not shared yet: that one sleeps between tries and
+ * returns when done, this one gives the thread back (code-structure § 5).
+ */
+export function retryByTimer(
+  write: () => void,
+  settle: (failed?: { error: unknown }) => void,
+  platform?: NodeJS.Platform,
+): void {
+  const attempt = (waits: readonly number[]): void => {
+    try {
+      write();
+    } catch (error) {
+      const [wait, ...rest] = waits;
+      if (wait !== undefined && targetHeld(error)) setTimeout(attempt, wait, rest);
+      else settle({ error });
+      return;
+    }
+    settle();
+  };
+  attempt(renameWaits(platform));
+}
+
 /**
  * Renames `from` over `to`. Windows cannot replace a file another process holds open (a second
  * hook reading the record, a virus scanner), so there a refusal is normal and passes in
@@ -118,13 +159,13 @@ function writeTemp(file: string, content: string, mode: number): string {
  */
 function renameOver(from: string, to: string, facts: RenameFacts): void {
   const rename = facts.rename ?? renameSync;
-  const waits = (facts.platform ?? process.platform) === "win32" ? RENAME_RETRY_MS : [];
+  const waits = facts.retry === false ? [] : renameWaits(facts.platform);
   for (const wait of waits) {
     try {
       rename(from, to);
       return;
     } catch (error) {
-      if (!RENAME_HELD.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      if (!targetHeld(error)) throw error;
       Bun.sleepSync(wait);
     }
   }

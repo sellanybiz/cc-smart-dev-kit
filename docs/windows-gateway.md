@@ -72,6 +72,10 @@ per-user socket activation on Windows, so:
   (`AllowHardTerminate`), so the router's SIGTERM drain never runs: an answer being
   streamed when the task is stopped ends there, and Claude Code retries. The limit state
   file is written atomically, so a cut never leaves it half-written.
+- **A state file another program holds open** (a virus scanner) refuses the rename that ends a
+  write. The router's one thread relays every answer, so it never sleeps there: it tries again by
+  timers, for under a second, then logs one line and writes at the next change. Hooks and commands
+  wait and try again in place (`atomicWrite`, `src/setup/write.ts`).
 - **There is no journal.** A task has no console, so the router's log goes nowhere;
   `doctor`'s hint is to stop the task and run `cc-smart-dev-kit gateway serve` in a
   terminal, and the task's own last result code is what doctor shows otherwise.

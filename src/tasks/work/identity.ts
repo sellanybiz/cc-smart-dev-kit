@@ -1,8 +1,8 @@
 import { cliPaths } from "../../cli/paths";
 import {
-  isRunning,
   liveSessions,
-  processStart,
+  type ProcessFacts,
+  processGone,
   type SessionRecord,
   sessionIdentityProved,
   sessionRecordOf,
@@ -15,6 +15,7 @@ import {
   type StatReader,
   type WindowsAncestry,
 } from "../../jobs/ancestry";
+import { startedAfter, startTicks } from "../../machine/windows-process";
 import { type RunningProgram, runningPrograms } from "../../worktrees/machine-facts";
 import type { ClaimProcess, Who, WorkClaim } from "./types";
 
@@ -34,20 +35,13 @@ function listedParentOf(platform: NodeJS.Platform): ParentReader {
   };
 }
 
-export interface ClaimFacts {
-  platform?: NodeJS.Platform;
-  readStat?: StatReader;
-  startTicks?: (pid: number) => string | null;
-  running?: (pid: number) => boolean;
-}
-
 /**
  * Whether a claim's Claude process still runs: the one test the server, the command and the
  * hooks use. On Linux the process's start time must match, so a reused pid is not the claimer.
  * Elsewhere a claim is live until its end is proved (`claimGone`): Windows compares start times
- * too, and there an unreadable one proves nothing; macOS has none, so the pid alone answers.
+ * too, and macOS has none, so there the pid alone answers.
  */
-export function claimLive(claim: WorkClaim, facts: ClaimFacts = {}): boolean {
+export function claimLive(claim: WorkClaim, facts: ProcessFacts = {}): boolean {
   if ((facts.platform ?? process.platform) !== "linux") return !claimGone(claim, facts);
   return (
     claim.procStart !== null &&
@@ -64,19 +58,14 @@ export function claimLive(claim: WorkClaim, facts: ClaimFacts = {}): boolean {
   );
 }
 /**
- * Whether a claim's Claude process is proved to have ended: its pid no longer runs, or on Linux
- * and Windows the pid now has another start time (a reused pid). A running pid whose start time
- * cannot be compared (none on the claim, or none readable) is not gone: only a proved end lets a
- * resumed session move the claim (`resumedClaim`), so two live processes of one conversation
- * never pass a claim back and forth.
+ * Whether a claim's Claude process is proved to have ended (`processGone`; a claim carries no
+ * time). Only a proved end lets a resumed session move the claim (`resumedClaim`), so two live
+ * processes of one conversation never pass a claim back and forth.
  */
-export function claimGone(claim: WorkClaim, facts: ClaimFacts = {}): boolean {
-  if (!(facts.running ?? isRunning)(claim.pid)) return true;
-  if (claim.procStart === null) return false;
-  const start = processStart(claim.pid, facts);
-  return start !== undefined && start !== claim.procStart;
+export function claimGone(claim: WorkClaim, facts: ProcessFacts = {}): boolean {
+  return processGone(claim, facts);
 }
-export interface SessionEndFacts extends ClaimFacts {
+export interface SessionEndFacts extends ProcessFacts {
   claudeConfigDir?: string;
   env?: Record<string, string | undefined>;
   /** The records of the running sessions in a Claude config folder (`liveSessions`; faked in tests). */
@@ -147,7 +136,10 @@ export function callerOf(
       return;
     }
     const parent = facts.ppid ?? process.ppid;
-    yield parent;
+    // A newer process with the dead parent's number may be another session: not the caller's.
+    if (platform !== "win32" || !startedAfter(parent, pid, facts.startTicks ?? startTicks)) {
+      yield parent;
+    }
     if (platform === "win32") {
       yield* processAncestors(pid, platform, facts.programs, {
         ...facts,

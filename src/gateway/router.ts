@@ -103,7 +103,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 // From ./names, not the index: the index bakes in the version (bundles-and-releases.md).
 import { COMMAND } from "../build-info/names";
-import { atomicWrite } from "../setup/write";
+import { atomicWrite, type RenameFacts, retryByTimer } from "../setup/write";
 import type { ListedModel } from "./backends";
 import { listModels as listBackendModels } from "./backends";
 import {
@@ -297,6 +297,8 @@ export interface RouterDeps {
   now: () => number;
   /** The port the server is bound to; the `Host` guard checks it. */
   port: number;
+  /** The system the state files are written on; a test passes its own. Absent: this one. */
+  platform?: NodeJS.Platform;
   /**
    * Writes the safety-check counts' text (`safety-checks.ts`). Called in the background,
    * never before an answer; it may throw, and the router logs that once. Absent: no file.
@@ -1162,9 +1164,10 @@ function withoutEmptyChecksDown(state: LimitState): void {
 
 /**
  * A state file the router writes in the background: one write for any number of changes in
- * a row, after the answer went out (a timer, never a microtask). `what` names the file in a
- * failure line, which is logged once per distinct error. With no writer for it, every call
- * is a no-op.
+ * a row, after the answer went out (a timer, never a microtask). A file Windows holds open is
+ * tried again by timers, never by sleeping (`retryByTimer`): the router's one thread relays
+ * every session's answers. `what` names the file in a failure line, which is logged once per
+ * distinct error. With no writer for it, every call is a no-op.
  */
 function stateWriter(deps: RouterDeps, what: string, save: undefined | (() => void)): () => void {
   if (save === undefined) return () => {};
@@ -1174,18 +1177,18 @@ function stateWriter(deps: RouterDeps, what: string, save: undefined | (() => vo
     if (queued) return;
     queued = true;
     const task = new Promise<void>((resolve) => {
-      setTimeout(() => {
+      const settle = (failed?: { error: unknown }) => {
         queued = false;
-        try {
-          save();
-          lastError = "";
-        } catch (error) {
-          const message = messageOf(error);
+        if (failed === undefined) lastError = "";
+        else {
+          const message = messageOf(failed.error);
           if (message !== lastError) deps.log(`ERROR cannot write ${what}: ${message}`);
           lastError = message;
         }
         resolve();
-      }, 0);
+      };
+      // `save` reads the state as it is at each try, so a change made in between is written.
+      setTimeout(() => retryByTimer(save, settle, deps.platform), 0);
     });
     deps.background?.(task);
   };
@@ -3745,6 +3748,16 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
 }
 
 /**
+ * One try at writing a state file, for the served router: a target that is held throws at once,
+ * and `stateWriter` tries again. Mode 600 in an owner-only folder: these files name models,
+ * times and counts, nothing secret, but they are the person's own state.
+ */
+export function writeStateFile(file: string, text: string, facts?: RenameFacts): void {
+  mkdirSync(dirname(file), { mode: 0o700, recursive: true });
+  atomicWrite(file, text, 0o600, undefined, { ...facts, retry: false });
+}
+
+/**
  * Serve the router on 127.0.0.1: `cc-smart-dev-kit gateway serve`, and the systemd unit.
  *
  * Under the unit, systemd's `cc-smart-dev-kit-router.socket` holds the port and passes it in
@@ -3766,12 +3779,6 @@ export async function startRouter(
   // (every slot off: each Claude model as sent) and picks the file up once it is fixed.
   const source = watchConfig(configPath, log);
   const configPort = source.get().port;
-  // Mode 600 in an owner-only folder: they name models, times and counts, nothing secret,
-  // but they are the person's own state.
-  const writeState = (file: string, text: string) => {
-    mkdirSync(dirname(file), { mode: 0o700, recursive: true });
-    atomicWrite(file, text, 0o600);
-  };
   // A state file's text, read when the router starts. A file that is not there yet is the
   // first run on this machine, not a failure (null); anything else (a mode, a folder that
   // is not one) throws, and the router says so once itself.
@@ -3812,8 +3819,8 @@ export async function startRouter(
       log,
       now: () => Date.now(),
       port,
-      saveSafetyChecks: (text) => writeState(paths.safetyChecksFile, text),
-      saveState: (text) => writeState(statePath, text),
+      saveSafetyChecks: (text) => writeStateFile(paths.safetyChecksFile, text),
+      saveState: (text) => writeStateFile(statePath, text),
       shutdown: shutdown.signal,
     });
 

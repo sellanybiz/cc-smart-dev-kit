@@ -168,6 +168,7 @@ test("sessionEnded: a record that cannot be read is not an end, and no session i
 
 /** A creation time as Claude Code writes it on Windows: FILETIME units, no prefix. */
 const WINDOWS_START = "134091234567890123";
+const OTHER_START = "134091234567899999";
 
 /**
  * A Windows caller: pid 20 under process 10, 10 under 9, and so on up. `records` are the
@@ -236,6 +237,14 @@ test("a parent that is the session asks Windows for no snapshot", () => {
   expect(world.listings()).toBe(0);
 });
 
+test("a parent that started after this process took a dead parent's pid: not the session", () => {
+  const world = windowsCaller([10], {});
+  // This process (20) is older than 10, so the process that made it had 10's number before.
+  const startTicks = (pid: number) => (pid === 20 ? "134091234500000000" : WINDOWS_START);
+  expect(callerOf({ ...world.facts, startTicks })).toBeNull();
+  expect(world.snapshots()).toBe(1);
+});
+
 test("an inherited CLAUDE_PID of a session outside a whole chain is refused", () => {
   const world = windowsCaller([77], { 20: 10, 10: 9 });
   // The top of the chain (9, the desktop) is older than the session.
@@ -247,7 +256,7 @@ test("an inherited CLAUDE_PID of a session outside a whole chain is refused", ()
 test("a chain cut by Git Bash is joined to the session CLAUDE_PID names", () => {
   // 10 is the script's shell; its parent (9) has ended.
   const world = windowsCaller([77], { 20: 10, 10: 9 });
-  const startTicks = (pid: number) => (pid === 77 ? WINDOWS_START : "134091234567899999");
+  const startTicks = (pid: number) => (pid === 77 ? WINDOWS_START : OTHER_START);
   const facts = {
     ...world.facts,
     startTicks,
@@ -281,22 +290,27 @@ test("on Windows a claim is live or gone by its process's start time, as on Linu
     platform: "win32" as const,
     running: () => true,
     startTicks: () => start,
+    refusedProgram: () => null,
   });
   // The same start: the claimer's own process.
   expect(claimLive(claim, windows(WINDOWS_START))).toBe(true);
   expect(claimGone(claim, windows(WINDOWS_START))).toBe(false);
   // Another start: the pid was reused.
-  expect(claimLive(claim, windows("1"))).toBe(false);
-  expect(claimGone(claim, windows("1"))).toBe(true);
+  expect(claimLive(claim, windows(OTHER_START))).toBe(false);
+  expect(claimGone(claim, windows(OTHER_START))).toBe(true);
   // Unreadable is unknown, never gone.
   expect(claimLive(claim, windows(null))).toBe(true);
   expect(claimGone(claim, windows(null))).toBe(false);
   // An older claim holds no start time: judged by its pid.
   const older = { ...claim, procStart: null };
-  expect(claimLive(older, windows("1"))).toBe(true);
-  expect(claimGone(older, windows("1"))).toBe(false);
-  expect(claimLive(older, { ...windows("1"), running: () => false })).toBe(false);
-  expect(claimGone(older, { ...windows("1"), running: () => false })).toBe(true);
+  expect(claimLive(older, windows(OTHER_START))).toBe(true);
+  expect(claimGone(older, windows(OTHER_START))).toBe(false);
+  expect(claimLive(older, { ...windows(OTHER_START), running: () => false })).toBe(false);
+  expect(claimGone(older, { ...windows(OTHER_START), running: () => false })).toBe(true);
+  // Windows refuses to open the pid: a system program took it.
+  const refused = (program: string) => ({ ...windows(null), refusedProgram: () => program });
+  expect(claimGone(claim, refused("svchost.exe"))).toBe(true);
+  expect(claimGone(claim, refused("claude.exe"))).toBe(false);
 });
 
 test("on Windows a claim stays with its process across /clear, and moves to a resumed one", () => {
@@ -305,9 +319,9 @@ test("on Windows a claim stays with its process across /clear, and moves to a re
   expect(claimHeldBy(claim, cleared)).toBe(true);
   // A resume keeps the session id in a new process. Here Windows gave it no new pid to tell
   // them apart, only the start time.
-  const resumed = { sessionId: "before", pid: 7, procStart: "2", crewId: null };
+  const resumed = { sessionId: "before", pid: 7, procStart: OTHER_START, crewId: null };
   const isGone = (one: Parameters<typeof claimGone>[0]) =>
-    claimGone(one, { platform: "win32", running: () => true, startTicks: () => "2" });
+    claimGone(one, { platform: "win32", running: () => true, startTicks: () => OTHER_START });
   expect(claimHeldBy(claim, resumed)).toBe(false);
   expect(resumedClaim(claim, resumed, isGone)).toBe(true);
 });
@@ -317,7 +331,7 @@ test("sessionEnded on Windows: a reused pid ends the claim, unless the session r
   const facts = (folder: ReturnType<typeof sessionsFolder>) => ({
     ...folder,
     platform: "win32" as const,
-    startTicks: () => "1",
+    startTicks: () => OTHER_START,
   });
   expect(sessionEnded(claim, facts(sessionsFolder([], [5])))).toBe(true);
   expect(sessionEnded(claim, facts(sessionsFolder([[77, "child"]], [5, 77])))).toBe(false);

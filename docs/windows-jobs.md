@@ -18,8 +18,8 @@ A lease names its writer: a pid, that process's start time, the host name, the p
 Windows has neither, so (`src/jobs/windows.ts`):
 
 - **The start time comes from Windows itself** (`GetProcessTimes` in `kernel32.dll`, through
-  `bun:ffi`: `src/machine/windows-process.ts`), with no program to start. Where Bun has no
-  `bun:ffi` (Windows on ARM), PowerShell answers, one call per check:
+  `bun:ffi`: `src/machine/windows-process.ts`), with no program to start. Where `bun:ffi` cannot
+  bind (Bun throws there when its JIT is off), PowerShell answers, one call per check:
 
   ```text
   (Get-Process -Id <pid> -ErrorAction Stop).StartTime.ToFileTimeUtc()

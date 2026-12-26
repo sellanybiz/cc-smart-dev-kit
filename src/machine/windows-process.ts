@@ -1,7 +1,8 @@
 /**
  * What Windows knows about a process, asked of kernel32 through `bun:ffi`: when it started,
- * which process made it, and writing to its console. No `/proc`, no `ps`, no PowerShell: a
- * start time takes under a millisecond here, against half a second or more for PowerShell.
+ * which process made it, the program of one it will not open, and writing to its console. No
+ * `/proc`, no `ps`, no PowerShell: a start time takes under a millisecond here, against half a
+ * second or more for PowerShell.
  *
  * `bun:ffi` is required only on the first call, and only on Windows, so a hook that imports
  * this module pays nothing and Linux never loads it. Every answer is `null` or `false` when
@@ -60,7 +61,7 @@ export function kernel32Source(platform: NodeJS.Platform, bind: () => Kernel32):
       try {
         loaded = platform === "win32" ? bind() : null;
       } catch {
-        // Windows on ARM has no `bun:ffi`: every caller falls back.
+        // `bun:ffi` cannot bind (Bun throws when its JIT is off): every caller falls back.
         loaded = null;
       }
     }
@@ -96,10 +97,13 @@ const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 /** The exit code of a process that has not ended. */
 const STILL_ACTIVE = 259;
 const TH32CS_SNAPPROCESS = 0x2;
-/** `PROCESSENTRY32W` in a 64-bit program: its size, and where the two pids sit in it. */
+/** `PROCESSENTRY32W` in a 64-bit program: its size, and where the pids and the name sit in it. */
 const ENTRY_BYTES = 568;
 const ENTRY_PID = 8;
 const ENTRY_PARENT_PID = 32;
+/** The program's file name: 260 UTF-16 units, ended by a zero. */
+const ENTRY_NAME = 44;
+const ENTRY_NAME_BYTES = 520;
 const GENERIC_READ_WRITE = 0xc0000000;
 const FILE_SHARE_READ_WRITE = 0x3;
 const OPEN_EXISTING = 3;
@@ -136,54 +140,95 @@ export function startTicks(pid: number, load: Kernel32Source = realKernel32): st
   }
 }
 
-/** The parent pid Windows recorded for each process, from one snapshot; null when it gives none. */
-function recordedParents(kernel: Kernel32): Map<number, number> | null {
+/**
+ * The program of a process Windows will not open (another account's, or a protected one), from a
+ * snapshot, which names a process without opening it. Null for a process that opens, and where
+ * nothing can be told: no such process, or no kernel32.
+ */
+export function refusedProgram(pid: number, load: Kernel32Source = realKernel32): string | null {
+  const kernel = load();
+  if (kernel === null) return null;
+  try {
+    const handle = kernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if (handle !== NO_HANDLE) {
+      kernel.CloseHandle(handle);
+      return null;
+    }
+    return snapshotProcesses(kernel)?.get(pid)?.program ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** What a snapshot says of one process. */
+interface ListedProcess {
+  parent: number;
+  program: string;
+}
+
+/** Each running process, from one snapshot; null when it gives none. */
+function snapshotProcesses(kernel: Kernel32): Map<number, ListedProcess> | null {
   const snapshot = kernel.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
   if (snapshot === INVALID_HANDLE) return null;
   try {
     const bytes = new Uint8Array(ENTRY_BYTES);
     const entry = new DataView(bytes.buffer);
     entry.setUint32(0, ENTRY_BYTES, true);
-    const parents = new Map<number, number>();
+    const name = Buffer.from(bytes.buffer, ENTRY_NAME, ENTRY_NAME_BYTES);
+    const listed = new Map<number, ListedProcess>();
     for (
       let more = kernel.Process32FirstW(snapshot, bytes);
       more;
       more = kernel.Process32NextW(snapshot, bytes)
     ) {
-      parents.set(entry.getUint32(ENTRY_PID, true), entry.getUint32(ENTRY_PARENT_PID, true));
+      listed.set(entry.getUint32(ENTRY_PID, true), {
+        parent: entry.getUint32(ENTRY_PARENT_PID, true),
+        program: name.toString("utf16le").split("\0", 1)[0] ?? "",
+      });
     }
-    return parents.size === 0 ? null : parents;
+    return listed.size === 0 ? null : listed;
   } finally {
     kernel.CloseHandle(snapshot);
   }
 }
 
 /**
+ * Whether `parent` started after `child`. Windows keeps a parent's number after the parent ends
+ * and then gives it to a new process, so such a "parent" is that newer process, not the one that
+ * made the child. A start that cannot be read proves nothing.
+ */
+export function startedAfter(
+  parent: number,
+  child: number,
+  ticksOf: (pid: number) => string | null,
+): boolean {
+  const own = ticksOf(child);
+  const other = ticksOf(parent);
+  return own !== null && other !== null && BigInt(other) > BigInt(own);
+}
+
+/**
  * Which process made each process, from one snapshot taken now, so a whole chain costs one.
- * The answer is `null` for a parent that cannot be told. Windows keeps the number after the
- * parent ends and then gives it to a new process: a "parent" that started after its child is
- * that newer process, so it is no parent. No reader at all where Windows cannot be asked.
+ * The answer is `null` for a parent that cannot be told, or that is a newer process with the
+ * parent's number (`startedAfter`). No reader at all where Windows cannot be asked.
  */
 export function parentReader(
   load: Kernel32Source = realKernel32,
 ): ((pid: number) => number | null) | null {
   const kernel = load();
   if (kernel === null) return null;
-  let recorded: Map<number, number> | null;
+  let taken: Map<number, ListedProcess> | null;
   try {
-    recorded = recordedParents(kernel);
+    taken = snapshotProcesses(kernel);
   } catch {
     return null;
   }
-  if (recorded === null) return null;
-  const parents = recorded;
+  if (taken === null) return null;
+  const listed = taken;
   return (pid) => {
-    const parent = parents.get(pid);
+    const parent = listed.get(pid)?.parent;
     if (parent === undefined || parent === 0) return null;
-    const child = startTicks(pid, load);
-    const older = startTicks(parent, load);
-    if (child !== null && older !== null && BigInt(older) > BigInt(child)) return null;
-    return parent;
+    return startedAfter(parent, pid, (one) => startTicks(one, load)) ? null : parent;
   };
 }
 
