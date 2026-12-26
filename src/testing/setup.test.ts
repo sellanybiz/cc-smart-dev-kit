@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, realpathSync } from "node:fs";
 import * as os from "node:os";
 import osDefault, { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { cliPaths } from "../cli/paths";
 import { routerPaths } from "../gateway/paths";
 import { childEnv, realHomeDir, realOsModule, testHome, testHomeEnv } from "./test-home";
@@ -33,13 +33,13 @@ describe("the preload's home folder", () => {
     expect(process.env.CLAUDE_CONFIG_DIR).toBe(join(process.env.HOME ?? "", ".claude"));
     expect(process.env.USERPROFILE).toBe(process.env.HOME);
     for (const name of ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"]) {
-      expect(process.env[name]?.startsWith(`${process.env.HOME}/`)).toBe(true);
+      expect(process.env[name]?.startsWith(`${process.env.HOME}${sep}`)).toBe(true);
     }
   });
 
   test("the temp home still exists in a late test: it lives for the whole run", () => {
     expect(existsSync(testHome())).toBe(true);
-    expect(testHome().startsWith(realpathSync(tmpdir()))).toBe(true);
+    expect(testHome().startsWith(realpathSync.native(tmpdir()))).toBe(true);
   });
 
   test("the paths from no env, and from the process env, are not the real home", () => {
