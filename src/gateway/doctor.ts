@@ -509,26 +509,16 @@ async function autoModeChecks(options: {
   const checks: DoctorCheck[] = [];
   const needs = `auto mode: ${claudeSessionWords(nowMs)}`;
   const version = await claudeVersion(options.read);
-  if (version === null) {
-    checks.push({
-      ok: true,
-      info: true,
-      text: `${needs}. Claude Code did not say which version it is`,
-    });
-  } else if (isOlder(version, SERVER_CHECK_MIN_VERSION)) {
-    checks.push({
-      ok: true,
-      warn: true,
-      text: `${needs}. This machine has Claude Code ${version}`,
-      fix: "claude update",
-    });
-  } else {
-    checks.push({
-      ok: true,
-      info: true,
-      text: `${needs}. This machine has Claude Code ${version}`,
-    });
-  }
+  const has =
+    version === null
+      ? "Claude Code did not say which version it is"
+      : `This machine has Claude Code ${version}`;
+  const tooOld = version !== null && isOlder(version, SERVER_CHECK_MIN_VERSION);
+  checks.push({
+    ok: true,
+    text: `${needs}. ${has}`,
+    ...(tooOld ? { warn: true, fix: "claude update" } : { info: true }),
+  });
   const off = [
     ...(options.env[SERVER_CHECK_ENV] === "0" ? ["this environment"] : []),
     ...(settingsTurnServerCheckOff(paths) ? [tildify(paths.settingsFile, paths.home)] : []),
