@@ -1,7 +1,7 @@
 # Windows: the rest of the kit works there
 
 > **Status: approved by the owner on 2026-12-26 and built, not released yet: the Windows CI run,
-the live proofs and the release (7.6.0) are open.** Two second reads are worked in
+> the live proofs and the release (7.6.0) are open.** Two second reads are worked in
 > (2026-12-25). It is stacked on `claude-code-2-1-358`. What was proved and what was not: `.claude/research/archive/2026-12-25-claude-code-and-windows.md`.
 
 **Summary.** Two audits and a full test run on Windows found where the kit still behaves as if it
