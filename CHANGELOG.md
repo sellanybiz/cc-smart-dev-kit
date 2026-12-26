@@ -10,9 +10,13 @@ child sessions through Herdr. Linux and macOS get the better `sessions --open`.
 
 - **Everything back at sign-in (Windows).** After a restart or a power cut, you sign in and your work is
   there: Herdr's sessions in their terminals, and your plain Claude sessions of every project in one
-  Windows Terminal window, a tab each. A turn that was cut off goes on by itself, once. `setup` asks if
-  you want it, and Enter means yes. Turn it off with `cc-smart-dev-kit signin off`, pass over one
-  sign-in with `signin skip`, and see what came back with `signin status`.
+  Windows Terminal window, a tab each. A turn that was cut off goes on by itself, but only once: one that
+  never finishes after that is not started again at each sign-in. `setup` asks if you want this, and
+  Enter means yes. Turn it off with `cc-smart-dev-kit signin off`, pass over one sign-in with
+  `signin skip`, and see what came back with `signin status`; it and `doctor` also warn when Windows
+  switched the task off or its last run failed. `restore` removes all of it.
+- **A console window in place of a tab.** Where Windows Terminal is missing or set to reopen its last
+  tabs, or for a folder with a `%` in its name, each session gets a console window of its own.
 - **Herdr sessions work on native Windows.** `cc-smart-dev-kit herdr start` starts child sessions there,
   their reports reach the lead, and a session that the PC or Herdr's core stopped comes back in its
   own terminal and goes on. The kit needs hc 0.1.23 or newer for this, a PowerShell terminal, and a
@@ -21,13 +25,18 @@ child sessions through Herdr. Linux and macOS get the better `sessions --open`.
 - **`sessions --open` knows which sessions were open.** The kit now keeps a small private record of each
   session in a plain terminal and how it ended. One you left with `/exit`, or whose window you closed
   with the X on Windows, stays closed; one that a shutdown, a power cut or a crash ended comes back, with
-  its permission mode and its model path. Before, the kit guessed from file times. Sessions that started
+  its permission mode and its model path. A session started in a subfolder comes back there. On
+  Windows, `--open` also offers the sessions whose windows closed together. Before, the kit guessed from file times. Sessions that started
   before this version are still guessed.
-- **Who holds what, on Windows.** Task claims, locks and worktree locks now check a process's start time
+- **Who holds what, on Windows.** Task claims and the kit's locks now check a process's start time
   there, as on Linux. A number that Windows gave to another program no longer counts as your old
   session.
 - **"Access is denied" while saving a file.** On Windows a virus scanner can hold a file for a moment.
   The kit now tries such a save again for up to 0.6 seconds, and fails with the real error after that.
+- **No text typed into an empty PowerShell.** When Claude was killed in a Herdr terminal, `herdr send`
+  and `herdr report` could type into the PowerShell prompt left there. They now see that Claude is gone.
+- **The `cc-smart-dev-kit` command works from a home folder with letters outside English** (such as é or
+  ü) in a console on another code page.
 - **Not proved yet:** a real restart, a held power button and a shutdown overnight. The steps to try them
   are in `docs/windows-setup.md` § The owner's checklist, step 6.
 - **What to run:** on Windows, `cc-smart-dev-kit setup` in your own terminal, and answer its question

@@ -1,7 +1,15 @@
 # Windows: Herdr and Claude sessions, and everything back at sign-in
 
-> **Status: draft, not approved.** Two second reads are worked in (2026-12-25), and the proofs on the
-> owner's Windows 11 PC (2026-12-26). The owner still has to approve it. What was proved and what was not: `.claude/research/2026-12-25-claude-code-and-windows.md`.
+> **Status: approved by the owner on 2026-12-26 and built (7.4.0).** The proofs:
+> `.claude/research/archive/2026-12-25-claude-code-and-windows.md`.
+>
+> **Changed while building:** sessions and locks have no PowerShell fallback when `bun:ffi` cannot
+> load (they then work as before 7.4.0); the variables in `--settings` are written with JSON escapes, not
+> in a file, for a Herdr start; a hook also trusts `CLAUDE_PID` when that process is outside its own
+> chain; a cut-off turn is continued once only.
+>
+> **Still owed, with the owner:** a real restart, a held power button, a shutdown overnight and the
+> logon trigger itself (`docs/windows-setup.md` § The owner's checklist, step 6).
 
 **Summary.** On native Windows the kit cannot start or resume a Herdr session today: the start goes
 through `sh`, the resume through `env`, and the resume hook is switched off there. This plan makes
