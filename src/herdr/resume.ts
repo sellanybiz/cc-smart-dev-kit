@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { isOlder } from "../build-info/semver";
+import { plainVersionAtLeast } from "../build-info/semver";
 import { messageOf } from "../error-message";
 import { stringField } from "../hooks/io";
 import { LockBusyError, withLock } from "../setup/lock";
@@ -17,14 +17,9 @@ import { type ClaudeLaunch, launchArgv } from "./launch-argv";
 /** The first hc core that resumes a program from an OSC 7577 report. `hc.ts` re-exports it. */
 export const RESUME_HC_VERSION = "0.1.23";
 
-/** Whether `version` is a plain `x.y.z` that is `minimum` or newer: the one version gate for hc. */
-export function hcVersionAtLeast(version: string, minimum: string): boolean {
-  return /^\d+\.\d+\.\d+$/.test(version) && !isOlder(version, minimum);
-}
-
 /** Resume needs hc's report, from a core at `RESUME_HC_VERSION` or newer. */
 export function resumeSupported(coreVersion: string): boolean {
-  return hcVersionAtLeast(coreVersion, RESUME_HC_VERSION);
+  return plainVersionAtLeast(coreVersion, RESUME_HC_VERSION);
 }
 
 /** What hc reads: at most this many bytes of one report, and this many argv elements. */

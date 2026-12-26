@@ -30,7 +30,7 @@
  * backend target with a pinned effort (D64, `gateway effort`), the pinned one is shown: the one
  * that really answers.
  */
-import { isOlder } from "../build-info/semver";
+import { isOlder, plainVersionAtLeast } from "../build-info/semver";
 import { effortPin, fallbackOn, type GatewayConfig } from "../gateway/config";
 import { currentFallbacks, type LimitState, scopeOfStateKey } from "../gateway/limit-state";
 import {
@@ -40,7 +40,6 @@ import {
   targetsInUse,
   withoutContextSuffix,
 } from "../gateway/targets";
-import { hcVersionAtLeast } from "../herdr/resume";
 
 /** From this Claude Code, `used_percentage` counts against the auto-compact window. */
 const WINDOW_SHARE_SINCE = "2.1.336";
@@ -98,7 +97,7 @@ export function contextUseOf(input: unknown): ContextUse | null {
   // `isOlder` takes a version it cannot read for a new one: without a share, only a plain one is.
   const ownShare =
     percent !== null ||
-    (typeof input.version === "string" && hcVersionAtLeast(input.version, WINDOW_SHARE_SINCE));
+    (typeof input.version === "string" && plainVersionAtLeast(input.version, WINDOW_SHARE_SINCE));
   return { ownShare, percent, size, tokens };
 }
 
