@@ -20,6 +20,7 @@ import {
   registerWindowsTask,
   removeWindowsTask,
   renderTaskXml,
+  systemRootOf,
   type TaskAction,
   type TaskFacts,
   taskLabel,
@@ -38,11 +39,6 @@ export interface SigninAccount {
   home: string;
   /** `%SystemRoot%`. */
   systemRoot: string;
-}
-
-/** `%SystemRoot%`, where `conhost.exe` and `cmd.exe` are. */
-export function systemRootOf(env: Record<string, string | undefined>): string {
-  return env.SystemRoot ?? "C:\\Windows";
 }
 
 /** What the definition needs, from the three places it comes from. */

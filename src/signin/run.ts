@@ -4,6 +4,7 @@
  * each in its own tab. It asks nothing and types into no terminal. Every step is bounded, and
  * every session it leaves is named with why.
  */
+
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { join, win32 } from "node:path";
 import { COMMAND } from "../build-info/names";
@@ -36,6 +37,7 @@ import {
 import { liveSessions } from "../hooks/sessions";
 import { STOP_FEEDBACK, stopFeedbackTexts, tailLines } from "../hooks/transcript";
 import { findClaude, hostedClaudeArgv } from "../machine/claude";
+import { systemRootOf } from "../machine/windows-task";
 import {
   hcOnSocket,
   launchRoute,
@@ -76,7 +78,6 @@ import {
   skipAsked,
   writeLastRun,
 } from "./state";
-import { systemRootOf } from "./task";
 import { restoresTabs } from "./window";
 
 /** How long Herdr's core gets to answer and to bring its terminals back. */
