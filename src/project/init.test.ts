@@ -10,7 +10,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { VERSION } from "../build-info";
-import { CAN_SYMLINK, tempDir } from "../testing/temp";
+import { CAN_LINK_FILES } from "../testing/links";
+import { tempDir } from "../testing/temp";
 import { parseCcSmartDevKitConfig } from "./config";
 import {
   applyProjectInit,
@@ -750,7 +751,7 @@ describe("applyProjectInit", () => {
   });
 
   // Skipped on an account that may not make a file link (Windows without that right).
-  test.skipIf(!CAN_SYMLINK)(
+  test.skipIf(!CAN_LINK_FILES)(
     "a symlinked project file keeps its link: the target gets the change",
     () => {
       // A `.claude/cc-smart-dev-kit.json` linked into a dotfiles repo is a person's own file: an

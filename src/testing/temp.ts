@@ -2,7 +2,7 @@ import { mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { shellQuote } from "../shell/quote";
-import { writeFakeProgram } from "./fake-program";
+import { systemPath, writeFakeProgram } from "./fake-program";
 
 const created: string[] = [];
 
@@ -11,26 +11,6 @@ export function tempDir(label = "test"): string {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), `cc-smart-dev-kit-${label}-`)));
   created.push(dir);
   return dir;
-}
-
-/**
- * True where this account may make a symbolic link to a file. Windows keeps that right from a
- * plain account (Developer Mode or an administrator has it), so a test of a file link skips
- * without it. A link to a folder needs none there when made as a "junction".
- */
-export const CAN_SYMLINK = canSymlink();
-
-function canSymlink(): boolean {
-  const dir = mkdtempSync(join(tmpdir(), "cc-smart-dev-kit-link-"));
-  try {
-    symlinkSync("target", join(dir, "link"));
-    return true;
-  } catch (error) {
-    if ((error as { code?: string }).code !== "EPERM") throw error;
-    return false;
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 }
 
 /**
@@ -76,6 +56,19 @@ export function withoutTempFolder<T>(run: () => T): T {
       else process.env[name] = value;
     }
   }
+}
+
+/**
+ * A PATH with `dir` first and, of the system's programs, git: `gh` is not found. Linux and macOS
+ * link git into `dir`, since its own folder may hold a real `gh`. On Windows git comes with the
+ * system's basics (`systemPath`): it starts its own helpers through `sh`.
+ */
+export function pathWithGit(dir: string): string {
+  if (process.platform === "win32") return [dir, ...systemPath()].join(delimiter);
+  const git = Bun.which("git");
+  if (git === null) throw new Error("this test needs git");
+  symlinkSync(git, join(dir, "git"));
+  return dir;
 }
 
 /**

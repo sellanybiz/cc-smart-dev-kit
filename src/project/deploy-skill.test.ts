@@ -13,7 +13,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { BLOCK_BEGIN, BLOCK_END } from "../setup/managed-markdown";
-import { CAN_SYMLINK, tempDir } from "../testing/temp";
+import { CAN_LINK_FILES } from "../testing/links";
+import { tempDir } from "../testing/temp";
 import { deployBlockBody, deploySkillStarter } from "./deploy-block";
 import {
   applyDeploySkill,
@@ -299,7 +300,7 @@ describe("refusals", () => {
     expect(plan.problem).toBe("../elsewhere.md is outside this checkout: not changed");
   });
 
-  test.skipIf(!CAN_SYMLINK)(
+  test.skipIf(!CAN_LINK_FILES)(
     "a symlink that points outside the checkout is refused, in the plan and in the write",
     () => {
       const { root, stateDir } = world();
@@ -321,7 +322,7 @@ describe("refusals", () => {
     },
   );
 
-  test.skipIf(!CAN_SYMLINK)(
+  test.skipIf(!CAN_LINK_FILES)(
     "a symlink to a file inside the checkout is followed and the target changes",
     () => {
       const { root, stateDir } = world();

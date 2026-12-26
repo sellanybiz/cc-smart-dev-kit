@@ -3,7 +3,8 @@ import { mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync
 import { join } from "node:path";
 import { loadCcSmartDevKitConfig } from "../project/config";
 import { CONFIG_PATH } from "../project/config-facts";
-import { CAN_SYMLINK, cleanGitEnv, git, gitAt, slashPath, tempDir } from "../testing/temp";
+import { CAN_LINK_FILES } from "../testing/links";
+import { cleanGitEnv, git, gitAt, slashPath, tempDir } from "../testing/temp";
 import { scanWorktrees } from "../worktrees/scan";
 import { localFiles, rebuildableGlobs, safeEntry } from "./local-files";
 
@@ -171,11 +172,14 @@ test("a directory named cli-latest is not a disposable version-cache file", () =
 });
 
 // Skipped on an account that may not make a file link (Windows without that right).
-test.skipIf(!CAN_SYMLINK)("a link named cli-latest is not a disposable version-cache file", () => {
-  const { cache, state } = cacheWorld();
-  symlinkSync("../config.toml", cache);
-  expect(state()).toMatchObject({ finished: false });
-});
+test.skipIf(!CAN_LINK_FILES)(
+  "a link named cli-latest is not a disposable version-cache file",
+  () => {
+    const { cache, state } = cacheWorld();
+    symlinkSync("../config.toml", cache);
+    expect(state()).toMatchObject({ finished: false });
+  },
+);
 
 // Fixed historical times keep setup-copy tests independent of the test runner's speed.
 const SETUP_SECONDS = 1_700_000_000;
@@ -268,7 +272,7 @@ test("folders do not gain timestamp permission", () => {
 });
 
 // Skipped on an account that may not make a file link (Windows without that right).
-test.skipIf(!CAN_SYMLINK)("symbolic links do not gain timestamp permission", () => {
+test.skipIf(!CAN_LINK_FILES)("symbolic links do not gain timestamp permission", () => {
   const { main, worktree } = privateFolders();
   symlinkSync("private/notes", join(worktree, ".env.local"));
   writeFileSync(join(main, ".env.local"), "main");
