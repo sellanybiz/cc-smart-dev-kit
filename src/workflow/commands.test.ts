@@ -1,30 +1,31 @@
 /** `cc-smart-dev-kit workflow`: what `show` prints, and where `set` and `unset` write. */
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 import { PLUGIN_UPDATE_COMMAND, VERSION } from "../build-info";
 import { COMMAND } from "../build-info/names";
 import { cliPaths, tildify } from "../cli/paths";
 import { taskContext } from "../tasks/context";
 import { openWorkDb, workDbFile } from "../tasks/work/db";
 import { createTask } from "../tasks/work/store";
+import { writeFakeProgram } from "../testing/fake-program";
 import { hookEnv, makeClone, makeRepo, writeClaudeFile } from "../testing/hooks";
 import { subprocessGuard } from "../testing/port-guard";
-import { git, tempDir } from "../testing/temp";
+import { git, pathWithGit, slashPath, tempDir } from "../testing/temp";
 import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import { runWorkflow, WORKFLOW_USAGE, type WorkflowContext } from "./commands";
 import { personalWorkflowFile } from "./resolve";
 import { APPEND_ONLY_RULE, MERGE_FILES_RULE, WORKFLOW_KEYS } from "./schema";
 import { writePersonalSetting, writeProjectSetting } from "./write";
+
+/** Windows has no POSIX file modes: the profile's own access rules keep a file private there. */
+const NO_POSIX_MODES = process.platform === "win32";
+
+/** The person's own files as a line shows them: home as `~`, with the system's separator. */
+const OWN = join("~", ".config", "cc-smart-dev-kit", "workflow.json");
+const SETTINGS_SHOWN = join("~", ".claude", "settings.json");
+const HOLD_SHOWN = join("~", ".claude", "cc-smart-dev-kit", "update-hold");
 
 // This file starts the CLI as a real process: its own speed limit (src/testing/timeouts.ts).
 setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
@@ -67,7 +68,7 @@ describe("workflow show", () => {
     expect(await runWorkflow(["show"], run.context)).toBe(0);
     expect(run.errors).toEqual([]);
     expect(run.lines).toEqual([
-      "your own defaults: ~/.config/cc-smart-dev-kit/workflow.json; a project's .claude/cc-smart-dev-kit.json wins field by field",
+      `your own defaults: ${OWN}; a project's .claude/cc-smart-dev-kit.json wins field by field`,
       "allowCommit = false (default)",
       "allowPush = false (default)",
       "openPr = off (default)",
@@ -183,9 +184,9 @@ describe("workflow set and unset", () => {
     const run = context(tempDir("not-git"), env);
     expect(await runWorkflow(["set", "allowCommit", "true"], run.context)).toBe(0);
     const file = cliPaths(env).workflowConfigFile;
-    expect(run.lines).toEqual([`+ ~/.config/cc-smart-dev-kit/workflow.json: allowCommit = true`]);
+    expect(run.lines).toEqual([`+ ${OWN}: allowCommit = true`]);
     expect(readFileSync(file, "utf8")).toBe(`${JSON.stringify({ allowCommit: true }, null, 2)}\n`);
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    if (!NO_POSIX_MODES) expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
   test("D16: a write that leaves a clash names it after the write, with the fix", async () => {
@@ -196,14 +197,11 @@ describe("workflow set and unset", () => {
     // A setting that works with the others names no clash.
     const fine = context(tempDir("not-git"), env);
     expect(await runWorkflow(["set", "openPr", "ready"], fine.context)).toBe(0);
-    expect(fine.lines).toEqual(["~ ~/.config/cc-smart-dev-kit/workflow.json: openPr = ready"]);
+    expect(fine.lines).toEqual([`~ ${OWN}: openPr = ready`]);
     // Taking allowPush away leaves openPr waiting for a person: the clash comes with the write.
     const off = context(tempDir("not-git"), env);
     expect(await runWorkflow(["set", "allowPush", "false"], off.context)).toBe(0);
-    expect(off.lines).toEqual([
-      "~ ~/.config/cc-smart-dev-kit/workflow.json: allowPush = false",
-      OPEN_PR_DRAFT_CLASH,
-    ]);
+    expect(off.lines).toEqual([`~ ${OWN}: allowPush = false`, OPEN_PR_DRAFT_CLASH]);
   });
 
   test("a second value keeps the first, and the file's own indentation", async () => {
@@ -216,16 +214,14 @@ describe("workflow set and unset", () => {
     expect(readFileSync(file, "utf8")).toBe(
       `{\n    "allowCommit": true,\n    "alerts": {\n        "usagePercent": 70\n    }\n}\n`,
     );
-    expect(run.lines).toEqual([
-      "~ ~/.config/cc-smart-dev-kit/workflow.json: alerts.usagePercent = 70",
-    ]);
+    expect(run.lines).toEqual([`~ ${OWN}: alerts.usagePercent = 70`]);
   });
 
   test("plans.maxPhases: set writes the number, unset brings the default back", async () => {
     const env = hookEnv();
     const run = context(tempDir("not-git"), env);
     expect(await runWorkflow(["set", "plans.maxPhases", "12"], run.context)).toBe(0);
-    expect(run.lines).toEqual(["+ ~/.config/cc-smart-dev-kit/workflow.json: plans.maxPhases = 12"]);
+    expect(run.lines).toEqual([`+ ${OWN}: plans.maxPhases = 12`]);
     expect(readFileSync(cliPaths(env).workflowConfigFile, "utf8")).toBe(
       `${JSON.stringify({ plans: { maxPhases: 12 } }, null, 2)}\n`,
     );
@@ -274,7 +270,7 @@ describe("workflow set and unset", () => {
     const again = context(tempDir("not-git"), env);
     expect(await runWorkflow(["set", "openPr", "draft"], again.context)).toBe(0);
     expect(again.lines).toEqual([
-      "= ~/.config/cc-smart-dev-kit/workflow.json: openPr = draft (already set)",
+      `= ${OWN}: openPr = draft (already set)`,
       // The clash is still there: it is about the settings, not about this write (D16).
       OPEN_PR_DRAFT_CLASH,
     ]);
@@ -286,9 +282,7 @@ describe("workflow set and unset", () => {
     await runWorkflow(["set", "alerts.usagePercent", "70"], run.context);
     const off = context(tempDir("not-git"), env);
     expect(await runWorkflow(["unset", "alerts.usagePercent"], off.context)).toBe(0);
-    expect(off.lines).toEqual([
-      "- ~/.config/cc-smart-dev-kit/workflow.json: alerts.usagePercent unset",
-    ]);
+    expect(off.lines).toEqual([`- ${OWN}: alerts.usagePercent unset`]);
     const shown = context(tempDir("not-git"), env);
     await runWorkflow(["show"], shown.context);
     expect(shown.lines).toContain("alerts.usagePercent = 85 (default)");
@@ -521,9 +515,7 @@ describe("workflow set and unset", () => {
     const paths = cliPaths(env);
     const run = context(tempDir("not-git"), env);
     expect(await runWorkflow(["set", "switches.leadHint", "false"], run.context)).toBe(0);
-    expect(run.lines).toEqual([
-      "+ ~/.config/cc-smart-dev-kit/workflow.json: switches.leadHint = false",
-    ]);
+    expect(run.lines).toEqual([`+ ${OWN}: switches.leadHint = false`]);
     expect(JSON.parse(readFileSync(paths.workflowConfigFile, "utf8"))).toEqual({
       switches: { leadHint: false },
     });
@@ -553,7 +545,10 @@ describe("workflow set and unset", () => {
     const settings = JSON.parse(readFileSync(paths.settingsFile, "utf8")) as {
       statusLine?: { command?: string; type?: string };
     };
-    expect(settings.statusLine?.command).toBe(`${paths.binDir}/cc-smart-dev-kit statusline`);
+    // Forward slashes on Windows too, where the drive's colon then gets the word quoted.
+    const launcher = `${slashPath(paths.binDir)}/cc-smart-dev-kit`;
+    const word = process.platform === "win32" ? `'${launcher}'` : launcher;
+    expect(settings.statusLine?.command).toBe(`${word} statusline`);
     expect(settings.statusLine?.type).toBe("command");
     const off = context(tempDir("not-git"), env);
     expect(await runWorkflow(["unset", "switches.statusLine"], off.context)).toBe(0);
@@ -588,7 +583,7 @@ describe("workflow set and unset", () => {
     const run = context(tempDir("not-git"), env);
     expect(await runWorkflow(["unset", "switches.statusLine"], run.context)).toBe(0);
     expect(run.lines).toEqual([
-      "= ~/.claude/settings.json: the cc-smart-dev-kit status line is not on (not owned by cc-smart-dev-kit; left alone)",
+      `= ${SETTINGS_SHOWN}: the cc-smart-dev-kit status line is not on (not owned by cc-smart-dev-kit; left alone)`,
     ]);
     expect(JSON.parse(readFileSync(paths.settingsFile, "utf8"))).toEqual({
       statusLine: { command: "mine" },
@@ -601,9 +596,7 @@ describe("workflow set and unset", () => {
     const run = context(tempDir("not-git"), env);
     expect(await runWorkflow(["set", "switches.updateHold", "true"], run.context)).toBe(0);
     expect(existsSync(join(paths.stateDir, "update-hold"))).toBe(true);
-    expect(run.lines).toEqual([
-      "+ ~/.claude/cc-smart-dev-kit/update-hold: background updates are on hold",
-    ]);
+    expect(run.lines).toEqual([`+ ${HOLD_SHOWN}: background updates are on hold`]);
     const off = context(tempDir("not-git"), env);
     expect(await runWorkflow(["unset", "switches.updateHold"], off.context)).toBe(0);
     expect(existsSync(join(paths.stateDir, "update-hold"))).toBe(false);
@@ -657,7 +650,7 @@ describe("workflow review-done", () => {
       `+ ${tildify(file, env.HOME ?? "")}: the review of ${head.slice(0, 7)} is recorded`,
     ]);
     expect(Object.keys(JSON.parse(readFileSync(file, "utf8")) as object)).toEqual([head]);
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    if (!NO_POSIX_MODES) expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
   test("show says whether the commit here has one", async () => {
@@ -764,9 +757,7 @@ describe("the writers, called directly (the portal does this)", () => {
     const env = hookEnv();
     const paths = cliPaths(env);
     writePersonalSetting(paths, "allowPush", true);
-    expect(writePersonalSetting(paths, "openPr", "ready")).toBe(
-      "~ ~/.config/cc-smart-dev-kit/workflow.json: openPr = ready",
-    );
+    expect(writePersonalSetting(paths, "openPr", "ready")).toBe(`~ ${OWN}: openPr = ready`);
     expect(JSON.parse(readFileSync(paths.workflowConfigFile, "utf8"))).toEqual({
       allowPush: true,
       openPr: "ready",
@@ -796,12 +787,8 @@ describe("the writers, called directly (the portal does this)", () => {
   test("the person's own file is theirs: a second value changes what cc-smart-dev-kit wrote", () => {
     const env = hookEnv();
     const paths = cliPaths(env);
-    expect(writePersonalSetting(paths, "openPr", "draft")).toBe(
-      "+ ~/.config/cc-smart-dev-kit/workflow.json: openPr = draft",
-    );
-    expect(writePersonalSetting(paths, "openPr", "ready")).toBe(
-      "~ ~/.config/cc-smart-dev-kit/workflow.json: openPr = ready",
-    );
+    expect(writePersonalSetting(paths, "openPr", "draft")).toBe(`+ ${OWN}: openPr = draft`);
+    expect(writePersonalSetting(paths, "openPr", "ready")).toBe(`~ ${OWN}: openPr = ready`);
     expect(JSON.parse(readFileSync(paths.workflowConfigFile, "utf8"))).toEqual({ openPr: "ready" });
   });
 
@@ -809,7 +796,7 @@ describe("the writers, called directly (the portal does this)", () => {
     const env = hookEnv();
     const paths = cliPaths(env);
     expect(writePersonalSetting(paths, "allowCommit", undefined)).toBe(
-      "= ~/.config/cc-smart-dev-kit/workflow.json: allowCommit was not set",
+      `= ${OWN}: allowCommit was not set`,
     );
   });
 });
@@ -838,9 +825,7 @@ describe("the command itself, as Claude Code runs it", () => {
       },
     );
     expect(result.exitCode).toBe(0);
-    expect(result.stdout.toString()).toBe(
-      `+ ~/.config/cc-smart-dev-kit/workflow.json: openPr = draft\n${OPEN_PR_DRAFT_CLASH}\n`,
-    );
+    expect(result.stdout.toString()).toBe(`+ ${OWN}: openPr = draft\n${OPEN_PR_DRAFT_CLASH}\n`);
     expect(
       JSON.parse(readFileSync(join(home, ".config", "cc-smart-dev-kit", "workflow.json"), "utf8")),
     ).toEqual({
@@ -977,9 +962,7 @@ describe("the review gate (CM-1)", () => {
     writeClaudeFile(repo, "cc-smart-dev-kit.json", SETTINGS);
     const run = context(repo, env);
     expect(await runWorkflow(["set", "issues.enabled", "true"], run.context)).toBe(0);
-    expect(run.lines).toEqual([
-      "+ ~/.config/cc-smart-dev-kit/workflow.json: issues.enabled = true",
-    ]);
+    expect(run.lines).toEqual([`+ ${OWN}: issues.enabled = true`]);
     const shown = context(repo, env);
     await runWorkflow(["show"], shown.context);
     expect(shown.lines).toContain("issues.enabled = true (personal)");
@@ -1029,7 +1012,7 @@ describe("the review gate (CM-1)", () => {
     const run = context(tempDir("not-git"), { ...env, CLAUDECODE: "1" });
     expect(await runWorkflow(["set", "openPr", "draft"], run.context)).toBe(0);
     expect(run.lines).toEqual([
-      "+ ~/.config/cc-smart-dev-kit/workflow.json: openPr = draft",
+      `+ ${OWN}: openPr = draft`,
       // D16: the write leaves two settings that cannot work together, and says so.
       OPEN_PR_DRAFT_CLASH,
     ]);
@@ -1188,11 +1171,7 @@ function branchWorld(): { repo: string; env: Record<string, string>; reviewed: s
 
 /** `env` with only git on PATH: a test reaches no real gh, and so no network. */
 function envWithoutGh(env: Record<string, string>): Record<string, string> {
-  const bin = tempDir("no-gh");
-  const realGit = Bun.which("git");
-  if (realGit === null) throw new Error("this test needs git");
-  symlinkSync(realGit, join(bin, "git"));
-  return { ...env, PATH: bin };
+  return { ...env, PATH: pathWithGit(tempDir("no-gh")) };
 }
 
 describe("workflow merge-check", () => {
@@ -1278,10 +1257,10 @@ describe("workflow merge-check", () => {
     const bin = tempDir("fake-gh");
     const log = join(bin, "calls.log");
     const head = "a".repeat(40);
-    writeFileSync(
-      join(bin, "gh"),
+    writeFakeProgram(
+      bin,
+      "gh",
       [
-        "#!/bin/sh",
         `echo "$*" >> "${log}"`,
         'case "$1 $2" in',
         `  "pr view") echo '{"baseRefName":"main","headRefName":"feat","headRefOid":"${head}","number":'"$3"'}' ;;`,
@@ -1291,11 +1270,9 @@ describe("workflow merge-check", () => {
         // Each head's own commits: the two share none, so neither is stacked.
         `  api*) case "$2" in *compare/main...${head}*) printf "1\\n${head}\\n" ;; *) printf "1\\n${"c".repeat(40)}\\n" ;; esac ;;`,
         "esac",
-        "",
       ].join("\n"),
-      { mode: 0o755 },
     );
-    const run = context(repo, { ...env, PATH: `${bin}:${env.PATH ?? ""}` });
+    const run = context(repo, { ...env, PATH: `${bin}${delimiter}${env.PATH ?? ""}` });
     expect(await runWorkflow(["merge-check", "7", "8"], run.context)).toBe(0);
     expect(run.lines).toHaveLength(2);
     const calls = readFileSync(log, "utf8").trim().split("\n");
@@ -1396,9 +1373,7 @@ describe("plans.runMode and plans.mergeFiles", () => {
     const env = hookEnv();
     const run = context(tempDir("not-git"), env);
     expect(await runWorkflow(["set", "plans.runMode", "lead-children"], run.context)).toBe(0);
-    expect(run.lines).toEqual([
-      "+ ~/.config/cc-smart-dev-kit/workflow.json: plans.runMode = lead-children",
-    ]);
+    expect(run.lines).toEqual([`+ ${OWN}: plans.runMode = lead-children`]);
     expect(readFileSync(cliPaths(env).workflowConfigFile, "utf8")).toBe(
       `${JSON.stringify({ plans: { runMode: "lead-children" } }, null, 2)}\n`,
     );
@@ -1931,7 +1906,7 @@ describe("workflow slop", () => {
       "Plans: alpha (1 bypassed, 0 drifted)",
       "Areas: scripts/build, src/workflow",
     ]);
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    if (!NO_POSIX_MODES) expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
   test("a clean plan that touched only prose is not counted; one with a finding is", async () => {

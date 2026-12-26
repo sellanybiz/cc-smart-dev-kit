@@ -1,5 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { COMMAND } from "../build-info";
 import { writeSessionRecord } from "../testing/hooks";
 import { subprocessGuard } from "../testing/port-guard";
@@ -20,7 +20,7 @@ test("task command creates, lists, completes and checks as a process", async () 
     ...guard.env,
     HOME: home,
     CLAUDE_CONFIG_DIR: join(home, ".claude"),
-    PATH: `${dirname(process.execPath)}:${dirname(Bun.which("git") ?? "/usr/bin/git")}`,
+    PATH: [dirname(process.execPath), dirname(Bun.which("git") ?? "/usr/bin/git")].join(delimiter),
   };
   async function run(...args: string[]) {
     const process = Bun.spawn([Bun.which("bun") ?? "bun", ...guard.args, CLI, "task", ...args], {
@@ -148,7 +148,7 @@ test("task command holds the plan shape: a phase starts with tasks, a step close
     ...guard.env,
     HOME: home,
     CLAUDE_CONFIG_DIR: join(home, ".claude"),
-    PATH: `${dirname(process.execPath)}:${dirname(Bun.which("git") ?? "/usr/bin/git")}`,
+    PATH: [dirname(process.execPath), dirname(Bun.which("git") ?? "/usr/bin/git")].join(delimiter),
   };
   async function run(...args: string[]) {
     const process = Bun.spawn([Bun.which("bun") ?? "bun", ...guard.args, CLI, "task", ...args], {
@@ -204,7 +204,7 @@ function taskCli(session?: string) {
     ...guard.env,
     HOME: home,
     CLAUDE_CONFIG_DIR: join(home, ".claude"),
-    PATH: `${dirname(process.execPath)}:${dirname(Bun.which("git") ?? "/usr/bin/git")}`,
+    PATH: [dirname(process.execPath), dirname(Bun.which("git") ?? "/usr/bin/git")].join(delimiter),
   };
   if (session !== undefined) writeSessionRecord(env, { sessionId: session, cwd, name: session });
   return async (...args: string[]) => {

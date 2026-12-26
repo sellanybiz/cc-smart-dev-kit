@@ -9,7 +9,7 @@ import { COMMAND } from "../../build-info/names";
 import { cliPaths } from "../../cli/paths";
 import { hookEnv, makeRepo } from "../../testing/hooks";
 import { overlapLines, overlapNotes, sharedWords } from "../../testing/overlap-lines";
-import { tempDir } from "../../testing/temp";
+import { closedWithTemp, tempDir } from "../../testing/temp";
 import { folderProject } from "../context";
 import { type OverlapCheck, warnOverlaps } from "../files-check";
 import { createTaskOps, type TaskAnswer } from "../ops";
@@ -57,7 +57,7 @@ function refused(answer: TaskAnswer): string {
 /** One store file, a project key and a plan maker; connections open on demand. */
 function setup() {
   const paths = { stateDir: tempDir() };
-  const open = () => openWorkDb(workDbFile(paths), { mode: "write" });
+  const open = () => closedWithTemp(openWorkDb(workDbFile(paths), { mode: "write" }));
   return { paths, db: open(), open };
 }
 type Db = ReturnType<typeof setup>["db"];
@@ -359,7 +359,7 @@ function world() {
       caller: () => ({ ...who, cwd: repo }),
       filesCheck: () => ({ ignore: [], caseFold: false }),
     });
-  const store = () => openWorkDb(workDbFile(paths), { mode: "write" });
+  const store = () => closedWithTemp(openWorkDb(workDbFile(paths), { mode: "write" }));
   return { repo, env, paths, project, ops, store };
 }
 
@@ -501,7 +501,7 @@ test("task_update files on a held plan works with the real git read of the check
     cwd: () => repo,
     caller: () => ({ ...LEAD, cwd: repo }),
   });
-  const db = openWorkDb(workDbFile({ stateDir }), { mode: "write" });
+  const db = closedWithTemp(openWorkDb(workDbFile({ stateDir }), { mode: "write" }));
   try {
     said(lead.call("create", { subject: "Alpha", plan: "alpha", files: ["src/a/"] }));
     said(lead.call("create", { subject: "Beta", plan: "beta", files: ["src/b/"] }));
@@ -959,7 +959,7 @@ test("L1 and L2: the merge files are read for every list, and a read that fell s
       return { ignore: [], caseFold: false, reason: "no ref origin/main was found" };
     },
   });
-  const db = openWorkDb(workDbFile({ stateDir }), { mode: "write" });
+  const db = closedWithTemp(openWorkDb(workDbFile({ stateDir }), { mode: "write" }));
   try {
     said(ops.call("create", { subject: "Alpha", plan: "alpha", files: ["src/a/"] }));
     said(ops.call("create", { subject: "Beta", plan: "beta" }));

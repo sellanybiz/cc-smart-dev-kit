@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { NO_TASK_RECORDS } from "../testing/task-records";
-import { cleanGitEnv, git, tempDir } from "../testing/temp";
+import { cleanGitEnv, git, slashPath, tempDir } from "../testing/temp";
 import { removeWorktree, scanWorktrees } from "../worktrees/scan";
 import { folderFingerprint, hasUnsavedChanges, savedFingerprint } from "./unsaved-changes";
 
@@ -269,7 +269,9 @@ describe("worktrees removes a folder whose edits the base holds", () => {
     facts: { containers: [], mounts: [], programs: [], sessions: [] },
   });
   const listedOf = (main: string, worktree: string) => {
-    const found = scanWorktrees(main, options(main)).find((one) => one.listed.path === worktree);
+    const found = scanWorktrees(main, options(main)).find(
+      (one) => one.listed.path === slashPath(worktree),
+    );
     if (found === undefined) throw new Error("the worktree is not listed");
     return found.listed;
   };
@@ -313,7 +315,7 @@ describe("worktrees judges saved edits as finished", () => {
       env: cleanGitEnv(),
       idleLimit: 0,
       facts: { containers: [], mounts: [], programs: [], sessions: [] },
-    }).find((one) => one.listed.path === worktree)?.state;
+    }).find((one) => one.listed.path === slashPath(worktree))?.state;
   }
 
   test("a folder whose every edit the base holds is finished", () => {

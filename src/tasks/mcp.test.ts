@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { realpathSync } from "node:fs";
+import { join } from "node:path";
 import { InMemoryTransport, type JSONRPCMessage } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { hookEnv } from "../testing/hooks";
@@ -175,7 +176,7 @@ test("the server refuses to drop a blocking deploy task, and says who can", asyn
         await request("tools/call", { name: "task_done", arguments: { task: id, evidence: "ok" } }),
       ),
     ).toBe(
-      `${id} "Gate" · done · .claude/tasks/prod/archive/${id}-gate.md · written in ${realpathSync(cwd)}: commit the file with your branch`,
+      `${id} "Gate" · done · ${join(".claude", "tasks", "prod", "archive", `${id}-gate.md`)} · written in ${realpathSync(cwd)}: commit the file with your branch`,
     );
   } finally {
     await kit.close();

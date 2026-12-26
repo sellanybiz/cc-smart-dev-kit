@@ -2,7 +2,7 @@ import { mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { shellQuote } from "../shell/quote";
-import { writeFakeProgram } from "./fake-program";
+import { systemPath, writeFakeProgram } from "./fake-program";
 
 const created: string[] = [];
 
@@ -13,9 +13,62 @@ export function tempDir(label = "test"): string {
   return dir;
 }
 
+/**
+ * A path with `/` on Windows too: how git prints one, so what a note or a message built from
+ * `git worktree list` or `rev-parse` holds, and how Claude Code names a plugin folder to a hook.
+ */
+export function slashPath(path: string): string {
+  return process.platform === "win32" ? path.replaceAll("\\", "/") : path;
+}
+
+const opened: { close(): void }[] = [];
+
+/**
+ * Closes `handle` (a database in a temp folder) before the temp folders go, when the test did not:
+ * Windows cannot delete a file that is still open.
+ */
+export function closedWithTemp<T extends { close(): void }>(handle: T): T {
+  opened.push(handle);
+  return handle;
+}
+
 /** Removes every temp folder made so far. Runs after each test (bunfig.toml preloads setup.ts). */
 export function removeTempDirs(): void {
+  for (const handle of opened.splice(0)) handle.close();
   for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true });
+}
+
+/**
+ * Runs `run` while no temp folder can be made: the variable that names it points at a folder
+ * that is not there (TMPDIR on Linux and macOS, TEMP and TMP on Windows).
+ */
+export function withoutTempFolder<T>(run: () => T): T {
+  const names = ["TMPDIR", "TEMP", "TMP"];
+  const before = names.map((name) => process.env[name]);
+  const missing = join(tempDir("tmp"), "missing");
+  for (const name of names) process.env[name] = missing;
+  try {
+    return run();
+  } finally {
+    for (const [at, name] of names.entries()) {
+      const value = before[at];
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+}
+
+/**
+ * A PATH with `dir` first and, of the system's programs, git: `gh` is not found. Linux and macOS
+ * link git into `dir`, since its own folder may hold a real `gh`. On Windows git comes with the
+ * system's basics (`systemPath`): it starts its own helpers through `sh`.
+ */
+export function pathWithGit(dir: string): string {
+  if (process.platform === "win32") return [dir, ...systemPath()].join(delimiter);
+  const git = Bun.which("git");
+  if (git === null) throw new Error("this test needs git");
+  linkProgram(dir, "git", git);
+  return dir;
 }
 
 /**

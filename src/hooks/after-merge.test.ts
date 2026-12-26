@@ -1,13 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 import { cliPaths } from "../cli/paths";
 import { escapeRegex } from "../regex-escape";
 import { RUNNER_PROGRAM_NAMES } from "../shell/command";
+import { shellQuote } from "../shell/quote";
 import { projectKey } from "../tasks/context";
 import { openWorkDb, workDbFile } from "../tasks/work/db";
 import { createTask, reservePlan, updateTask } from "../tasks/work/store";
 import type { Who } from "../tasks/work/types";
+import { writeFakeProgram } from "../testing/fake-program";
 import {
   hookEnv,
   makeClone,
@@ -17,7 +19,7 @@ import {
   writeSessionRecord,
 } from "../testing/hooks";
 import { sessionProcessIdentity } from "../testing/session-record";
-import { git, tempDir } from "../testing/temp";
+import { git, slashPath, tempDir } from "../testing/temp";
 import {
   clearWorktreeNote,
   mergeOutcome,
@@ -374,11 +376,11 @@ describe("the hook", () => {
     const env = hookEnv();
     const bin = tempDir("fake-gh");
     const log = join(bin, "calls.log");
-    writeFileSync(
-      join(bin, "gh"),
+    writeFakeProgram(
+      bin,
+      "gh",
       [
-        "#!/bin/sh",
-        `echo "$*" >> "${log}"`,
+        `echo "$*" >> ${shellQuote(log)}`,
         ...(aliases === undefined
           ? []
           : [
@@ -390,11 +392,9 @@ describe("the hook", () => {
               "fi",
             ]),
         view === null ? "exit 1" : `cat <<'EOF'\n${JSON.stringify(view)}\nEOF`,
-        "",
       ].join("\n"),
     );
-    chmodSync(join(bin, "gh"), 0o755);
-    return { ...env, PATH: `${bin}:${env.PATH ?? ""}`, GH_LOG: log };
+    return { ...env, PATH: `${bin}${delimiter}${env.PATH ?? ""}`, GH_LOG: log };
   }
 
   function project(bases?: Record<string, string>, workflow?: Record<string, unknown>) {
@@ -407,7 +407,8 @@ describe("the hook", () => {
     const worktree = join(repo, "..", "app-wt-fix-a");
     git(repo, "worktree", "add", "-q", "-b", "fix/a", worktree);
     mkdirSync(join(worktree, "src"));
-    return { repo, worktree };
+    // `listed` is the worktree as the hook's note names it: git's own spelling of it.
+    return { repo, worktree, listed: slashPath(worktree) };
   }
 
   const ran = (cwd: string, command: string, event = "PostToolUse") => ({
@@ -429,7 +430,7 @@ describe("the hook", () => {
   };
 
   test("after merging its own branch from a worktree: the clear note only, never a message for other sessions", async () => {
-    const { worktree } = project();
+    const { worktree, listed } = project();
     const env = fakeGh(merged);
     const first = await runHook(
       afterMergeHook,
@@ -440,7 +441,7 @@ describe("the hook", () => {
       stdout: JSON.stringify({
         hookSpecificOutput: {
           hookEventName: "PostToolUse",
-          additionalContext: clearWorktreeNote(worktree, "fix/a", true),
+          additionalContext: clearWorktreeNote(listed, "fix/a", true),
         },
       }),
     });
@@ -530,35 +531,33 @@ describe("the hook", () => {
     };
 
     test("on by default", async () => {
-      const { worktree } = project();
-      expect(await noteOf(fakeGh(merged), worktree)).toBe(
-        clearWorktreeNote(worktree, "fix/a", true),
-      );
+      const { worktree, listed } = project();
+      expect(await noteOf(fakeGh(merged), worktree)).toBe(clearWorktreeNote(listed, "fix/a", true));
     });
 
     test("off in the project file", async () => {
-      const { worktree } = project(undefined, { clearWorktreeAfterMerge: false });
+      const { worktree, listed } = project(undefined, { clearWorktreeAfterMerge: false });
       expect(await noteOf(fakeGh(merged), worktree)).toBe(
-        clearWorktreeNote(worktree, "fix/a", false),
+        clearWorktreeNote(listed, "fix/a", false),
       );
     });
 
     test("off in the person's own file", async () => {
-      const { worktree } = project();
+      const { worktree, listed } = project();
       const env = fakeGh(merged);
       const file = cliPaths(env).workflowConfigFile;
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, JSON.stringify({ clearWorktreeAfterMerge: false }));
-      expect(await noteOf(env, worktree)).toBe(clearWorktreeNote(worktree, "fix/a", false));
+      expect(await noteOf(env, worktree)).toBe(clearWorktreeNote(listed, "fix/a", false));
     });
 
     test("a broken personal file: the folder is kept, the person decides", async () => {
-      const { worktree } = project();
+      const { worktree, listed } = project();
       const env = fakeGh(merged);
       const file = cliPaths(env).workflowConfigFile;
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, "{ not json");
-      expect(await noteOf(env, worktree)).toBe(clearWorktreeNote(worktree, "fix/a", false));
+      expect(await noteOf(env, worktree)).toBe(clearWorktreeNote(listed, "fix/a", false));
     });
   });
 
@@ -574,7 +573,7 @@ describe("the hook", () => {
 
     /** The hook's project, its environment, and the task store open for writing. */
     function lead(workflow?: Record<string, unknown>) {
-      const { repo, worktree } = project(undefined, workflow);
+      const { repo, worktree, listed } = project(undefined, workflow);
       const env = fakeGh(merged);
       writeSessionRecord(env, {
         sessionId: SESSION,
@@ -594,7 +593,7 @@ describe("the hook", () => {
         if (!made.ok) throw new Error(made.why);
         return made.value;
       };
-      return { db, env, key, plan, worktree };
+      return { db, env, key, listed, plan, worktree };
     }
 
     const noteIn = async (env: Record<string, string>, worktree: string) =>
@@ -649,7 +648,7 @@ describe("the hook", () => {
       if (!closed.ok) throw new Error(closed.why);
       w.db.close();
       expect(contextOf(await noteIn(w.env, w.worktree))).toBe(
-        clearWorktreeNote(w.worktree, "fix/a", true),
+        clearWorktreeNote(w.listed, "fix/a", true),
       );
     });
 
@@ -660,7 +659,7 @@ describe("the hook", () => {
       if (!started.ok) throw new Error(started.why);
       w.db.close();
       expect(contextOf(await noteIn(w.env, w.worktree))).toBe(
-        clearWorktreeNote(w.worktree, "fix/a", true),
+        clearWorktreeNote(w.listed, "fix/a", true),
       );
     });
 
@@ -669,7 +668,7 @@ describe("the hook", () => {
       w.db.close();
       writeFileSync(workDbFile(cliPaths(w.env)), "not a database");
       const result = await noteIn(w.env, w.worktree);
-      expect(contextOf(result)).toBe(clearWorktreeNote(w.worktree, "fix/a", true));
+      expect(contextOf(result)).toBe(clearWorktreeNote(w.listed, "fix/a", true));
       expect(result.stderr).toStartWith("cc-smart-dev-kit after-merge: ");
     });
   });
@@ -746,7 +745,7 @@ describe("the hook", () => {
   });
 
   test("a merge written `gh pr -R <repo> merge`: the same note, and --repo in the lookup", async () => {
-    const { worktree } = project();
+    const { worktree, listed } = project();
     const env = fakeGh(merged);
     const result = await runHook(
       afterMergeHook,
@@ -754,7 +753,7 @@ describe("the hook", () => {
       env,
     );
     expect(JSON.parse(result.stdout ?? "{}").hookSpecificOutput.additionalContext).toBe(
-      clearWorktreeNote(worktree, "fix/a", true),
+      clearWorktreeNote(listed, "fix/a", true),
     );
     expect(readFileSync(env.GH_LOG ?? "", "utf8")).toBe(
       "pr view --repo example-org/app --json number,title,baseRefName,headRefName,state,url,mergedAt\n",

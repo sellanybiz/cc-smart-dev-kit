@@ -11,7 +11,7 @@ import {
   writeClaudeFile,
   writeSessionRecord,
 } from "../testing/hooks";
-import { git, gitAt, tempDir } from "../testing/temp";
+import { git, gitAt, slashPath, tempDir } from "../testing/temp";
 import { makeWorktreeIdle, worktreeAdmin } from "../testing/worktree-idle";
 import { autoCleanFiles, recordRun, recordStart } from "../worktrees/auto-state";
 import { worktreeLeftoversHook } from "./specs";
@@ -180,7 +180,7 @@ describe("worktree-leftovers", () => {
           hookEventName: "SessionStart",
           additionalContext: [
             "1 finished worktree is left in this repo: app-wt-done. Each has every commit on origin/main, nothing uncommitted, no running session, and no git use for an hour. Tell the user, and when they agree, clear them in the main checkout with `cc-smart-dev-kit worktrees --clean` — it judges each one again, Docker containers and running programs included, before it removes anything.",
-            `1 worktree is still listed, but its folder is gone: ${gone}. \`git worktree prune\` in the main checkout forgets it.`,
+            `1 worktree is still listed, but its folder is gone: ${slashPath(gone)}. \`git worktree prune\` in the main checkout forgets it.`,
           ].join("\n"),
         },
       }),
@@ -558,7 +558,10 @@ describe("worktree-leftovers starts the background clean (D48)", () => {
     const files = autoCleanFiles(cliPaths(env).stateDir, repo);
     recordRun(files, repo, {
       base: "main",
-      kept: [{ name: "app-wt-one", path: folder, why: "a program runs from its files: vite" }],
+      // The clean records each worktree's path as git lists it.
+      kept: [
+        { name: "app-wt-one", path: slashPath(folder), why: "a program runs from its files: vite" },
+      ],
       now: Date.now() - 2 * 60 * 60_000,
       removed: [
         { branch: "old", name: "app-wt-old", path: join(repo, "..", "app-wt-old"), why: "w" },

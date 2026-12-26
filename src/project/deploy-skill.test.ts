@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { BLOCK_BEGIN, BLOCK_END } from "../setup/managed-markdown";
+import { CAN_LINK_FILES } from "../testing/links";
 import { tempDir } from "../testing/temp";
 import { deployBlockBody, deploySkillStarter } from "./deploy-block";
 import {
@@ -235,6 +236,8 @@ describe("only the deploy block counts", () => {
   });
 });
 
+// The links to folders are typed "junction": Windows needs no right for one, and other systems
+// ignore the type. A link to a file needs that right, so its tests skip without it.
 describe("refusals", () => {
   test("a symlinked folder that points outside the checkout is found and refused, naming the link", () => {
     const { root, stateDir } = world();
@@ -242,7 +245,7 @@ describe("refusals", () => {
     writeFileSync(join(outside, "SKILL.md"), AROUND_BEFORE);
     mkdirSync(join(root, ".claude", "skills"), { recursive: true });
     const link = join(root, ".claude", "skills", "deploy");
-    symlinkSync(outside, link);
+    symlinkSync(outside, link, "junction");
     const found = findDeploySkills(root);
     expect(found.named).toEqual([join(link, "SKILL.md")]);
     const plan = planDeploySkill(root, found.named[0] ?? "", "write");
@@ -261,7 +264,7 @@ describe("refusals", () => {
     mkdirSync(join(outside, "deploy"), { recursive: true });
     writeFileSync(join(outside, "deploy", "SKILL.md"), AROUND_BEFORE);
     mkdirSync(join(root, ".claude"), { recursive: true });
-    symlinkSync(outside, join(root, ".claude", "skills"));
+    symlinkSync(outside, join(root, ".claude", "skills"), "junction");
     expect(skillsFolderLink(root)).toBe(
       ".claude/skills is a link outside this checkout: not searched",
     );
@@ -273,7 +276,7 @@ describe("refusals", () => {
     mkdirSync(join(root, "shared", "deploy"), { recursive: true });
     writeFileSync(join(root, "shared", "deploy", "SKILL.md"), AROUND_BEFORE);
     mkdirSync(join(root, ".claude"), { recursive: true });
-    symlinkSync(join(root, "shared"), join(root, ".claude", "skills"));
+    symlinkSync(join(root, "shared"), join(root, ".claude", "skills"), "junction");
     expect(skillsFolderLink(root)).toBeNull();
     expect(findDeploySkills(root).named).toHaveLength(1);
   });
@@ -284,7 +287,7 @@ describe("refusals", () => {
     mkdirSync(join(real, "deploy"), { recursive: true });
     writeFileSync(join(real, "deploy", "SKILL.md"), AROUND_BEFORE);
     mkdirSync(join(root, ".claude"), { recursive: true });
-    symlinkSync(real, join(root, ".claude", "skills"));
+    symlinkSync(real, join(root, ".claude", "skills"), "junction");
     expect(skillsFolderLink(root)).toBeNull();
     const found = findDeploySkills(root);
     expect(found.named).toEqual([join(root, ".claude", "skills", "deploy", "SKILL.md")]);
@@ -297,36 +300,42 @@ describe("refusals", () => {
     expect(plan.problem).toBe("../elsewhere.md is outside this checkout: not changed");
   });
 
-  test("a symlink that points outside the checkout is refused, in the plan and in the write", () => {
-    const { root, stateDir } = world();
-    const outside = tempDir("deploy-skill-outside");
-    const target = join(outside, "SKILL.md");
-    writeFileSync(target, AROUND_BEFORE);
-    mkdirSync(join(root, ".claude", "skills", "deploy"), { recursive: true });
-    const link = join(root, ".claude", "skills", "deploy", "SKILL.md");
-    symlinkSync(target, link);
-    const plan = planDeploySkill(root, link, "write");
-    expect(plan.action).toBe("refused");
-    expect(plan.problem).toContain("outside this checkout");
-    expect(plan.changed).toBe(false);
-    expect(readFileSync(target, "utf8")).toBe(AROUND_BEFORE);
-    // A plan made before the link was swapped in is stopped by the write itself.
-    const swapped = { ...plan, changed: true, text: "x" };
-    expect(() => applyDeploySkill(root, swapped, { stateDir })).toThrow("outside this checkout");
-    expect(readFileSync(target, "utf8")).toBe(AROUND_BEFORE);
-  });
+  test.skipIf(!CAN_LINK_FILES)(
+    "a symlink that points outside the checkout is refused, in the plan and in the write",
+    () => {
+      const { root, stateDir } = world();
+      const outside = tempDir("deploy-skill-outside");
+      const target = join(outside, "SKILL.md");
+      writeFileSync(target, AROUND_BEFORE);
+      mkdirSync(join(root, ".claude", "skills", "deploy"), { recursive: true });
+      const link = join(root, ".claude", "skills", "deploy", "SKILL.md");
+      symlinkSync(target, link);
+      const plan = planDeploySkill(root, link, "write");
+      expect(plan.action).toBe("refused");
+      expect(plan.problem).toContain("outside this checkout");
+      expect(plan.changed).toBe(false);
+      expect(readFileSync(target, "utf8")).toBe(AROUND_BEFORE);
+      // A plan made before the link was swapped in is stopped by the write itself.
+      const swapped = { ...plan, changed: true, text: "x" };
+      expect(() => applyDeploySkill(root, swapped, { stateDir })).toThrow("outside this checkout");
+      expect(readFileSync(target, "utf8")).toBe(AROUND_BEFORE);
+    },
+  );
 
-  test("a symlink to a file inside the checkout is followed and the target changes", () => {
-    const { root, stateDir } = world();
-    mkdirSync(join(root, "docs"), { recursive: true });
-    const target = join(root, "docs", "deploy.md");
-    writeFileSync(target, AROUND_BEFORE);
-    mkdirSync(join(root, ".claude", "skills", "deploy"), { recursive: true });
-    const link = join(root, ".claude", "skills", "deploy", "SKILL.md");
-    symlinkSync(target, link);
-    applyDeploySkill(root, planDeploySkill(root, link, "write"), { stateDir });
-    expect(readFileSync(target, "utf8")).toContain(BLOCK_BEGIN);
-  });
+  test.skipIf(!CAN_LINK_FILES)(
+    "a symlink to a file inside the checkout is followed and the target changes",
+    () => {
+      const { root, stateDir } = world();
+      mkdirSync(join(root, "docs"), { recursive: true });
+      const target = join(root, "docs", "deploy.md");
+      writeFileSync(target, AROUND_BEFORE);
+      mkdirSync(join(root, ".claude", "skills", "deploy"), { recursive: true });
+      const link = join(root, ".claude", "skills", "deploy", "SKILL.md");
+      symlinkSync(target, link);
+      applyDeploySkill(root, planDeploySkill(root, link, "write"), { stateDir });
+      expect(readFileSync(target, "utf8")).toContain(BLOCK_BEGIN);
+    },
+  );
 
   test("a broken marker pair is named and nothing is written", () => {
     const { root, stateDir } = world();
@@ -390,7 +399,7 @@ describe("staleBlocks", () => {
     const outside = tempDir("deploy-skill-outside");
     writeFileSync(join(outside, "SKILL.md"), `x\n${BLOCK}\n`);
     mkdirSync(join(root, ".claude", "skills"), { recursive: true });
-    symlinkSync(outside, join(root, ".claude", "skills", "deploy"));
+    symlinkSync(outside, join(root, ".claude", "skills", "deploy"), "junction");
     const [only] = staleBlocks(root);
     expect(only?.fix).toBe("by-hand");
     expect(only?.why).toContain("outside this checkout");
@@ -488,7 +497,7 @@ describe("a new deploy skill (planNewDeploySkill)", () => {
   test("a dangling link at the path counts as there", () => {
     const { root } = world();
     mkdirSync(join(root, ".claude", "skills", "deploy"), { recursive: true });
-    symlinkSync(join(root, "nowhere.md"), join(root, NEW));
+    symlinkSync(join(root, "nowhere.md"), join(root, NEW), "junction");
     expect(planNewDeploySkill(root)).toEqual({
       note: `${NEW} already exists: not overwritten; --deploy-skill <path> names the deploy skill`,
     });
@@ -498,7 +507,7 @@ describe("a new deploy skill (planNewDeploySkill)", () => {
     const { root } = world();
     const outside = tempDir("deploy-skill-outside");
     mkdirSync(join(root, ".claude"), { recursive: true });
-    symlinkSync(outside, join(root, ".claude", "skills"));
+    symlinkSync(outside, join(root, ".claude", "skills"), "junction");
     expect(planNewDeploySkill(root)).toEqual({
       note: ".claude/skills is a link outside this checkout: not searched",
     });
@@ -509,7 +518,7 @@ describe("a new deploy skill (planNewDeploySkill)", () => {
     const { root } = world();
     const outside = tempDir("deploy-skill-outside");
     mkdirSync(join(root, ".claude", "skills"), { recursive: true });
-    symlinkSync(outside, join(root, ".claude", "skills", "deploy"));
+    symlinkSync(outside, join(root, ".claude", "skills", "deploy"), "junction");
     const result = planNewDeploySkill(root);
     expect("note" in result && result.note).toContain("outside this checkout");
     expect(readdirSync(outside)).toEqual([]);

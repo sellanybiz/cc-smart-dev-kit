@@ -45,7 +45,8 @@ describe("plansFolders", () => {
     const repo = makeRepo();
     const env = hookEnv();
     mkdirSync(join(repo, "real-plans"));
-    symlinkSync(join(repo, "real-plans"), join(repo, "linked-plans"), "dir");
+    // A junction on Windows, which needs no right there; other systems ignore the type.
+    symlinkSync(join(repo, "real-plans"), join(repo, "linked-plans"), "junction");
     writeClaudeFile(repo, "settings.json", { plansDirectory: "linked-plans" });
     expect(plansFolders(repo, env)[0]).toBe(realPath(join(repo, "real-plans")));
   });

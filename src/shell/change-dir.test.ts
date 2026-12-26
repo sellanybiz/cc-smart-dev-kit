@@ -29,13 +29,17 @@ describe("movedTo on Windows: Git Bash names the drive C: as /c", () => {
 });
 
 describe("FolderTracker: a cd inside a group ends at its close", () => {
-  /** The folder each command of `line` runs in, from `/code/app` (the empty pieces left out). */
+  /**
+   * The folder each command of `line` runs in, from `/code/app` (the empty pieces left out).
+   * The paths are POSIX ones, so they are read by those rules on every system.
+   */
   function folders(line: string): [string, string | null][] {
     const tracker = new FolderTracker("/code/app");
     return shellSteps(line).flatMap((step): [string, string | null][] => {
       const folder = tracker.enter(step.subshell);
       const words = step.text.trim().split(/\s+/);
-      if (words[0] === "cd") tracker.moveTo(movedTo("cd", folder, words.slice(1)));
+      if (words[0] === "cd")
+        tracker.moveTo(movedTo("cd", folder, words.slice(1), { platform: "linux" }));
       return step.text.trim() === "" ? [] : [[step.text.trim(), folder]];
     });
   }
