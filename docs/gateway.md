@@ -118,6 +118,10 @@ ignored, so `/v1/messagesx` is no message path and a trailing slash makes anothe
 
 The router names the safeguards path and each unknown path in its log, once per path, so a
 new path is seen.
+
+A router that already runs keeps its old copy until `gateway setup`. Its health page then lists
+no `message-paths` feature, and `doctor`, `gateway status` and one line at the start of each
+session that goes through it say so, with the date and that command.
 On every path under `/v1/messages/` but batches, a request to a Claude target loses the
 thinking blocks the router marked (§ Model slots), and nothing else.
 
@@ -962,13 +966,35 @@ know a check by its name, once Claude Code documents that it may.
 ordinary model call, so neither the judge slot nor the safety-check count sees it
 (`docs/claude-code-contract.md` § The gateway).
 
+### The end of Claude Code's own check
+
+Claude Code's own safety check, the client-side one and the only one that reaches the judge slot,
+ends on 16 February 2027 at 18:00 UTC. From then only Anthropic's check inside the request
+decides (`docs/claude-code-contract.md` § The gateway).
+
+- **A session on Claude** needs Claude Code 2.1.345 or newer and no
+  `CLAUDE_CODE_AUTO_MODE_SERVER=0` (Claude Code ignores it from that date, outside cloud
+  sessions). The router sends a Claude target the check's `anthropic-beta` header and
+  `safeguards` field as they came, and passes `safeguard_results` back as sent.
+- **A main session or a tier on a backend** has no check from then: auto mode asks you before
+  each action it would check, or refuses it where nobody can answer. The ways out are Claude
+  for that slot (`gateway slot <slot> claude`), or another permission mode.
+- **The judge slot and its stand-ins** judge nothing from then.
+
+`src/gateway/checks-end.ts` is the one home of the date and its words. `doctor` checks the
+machine's Claude Code version and that variable (in its environment and your user settings),
+and warns about slots on a backend. `gateway status` and the portal's Gateway warnings name the
+slots too, and `gateway slot judge` says that the judge stops.
+
 ### The checks that fail
 
 When a safety check fails for want of capacity (the statuses a chain moves on for: 408, 429, any
-5xx, 529, or no answer at all) and nothing stood in, auto mode approves nothing. Claude Code, on
-2.1.310, denies the action and tells the model that the checker "is temporarily unavailable …
-Wait a moment and then try this action again" (`docs/claude-code-contract.md` § The gateway). The
-model cannot fix that, and with nothing else to read it guessed ("fix the Sonnet limit first",
+5xx, 529, or no answer at all) and nothing stood in, auto mode approves nothing by itself. In
+most cases Claude Code then asks the person, a background agent's action too; `claude -p` cannot
+ask, so it refuses and ends as an error. When it denies the action instead, it tells the model
+that the checker "is temporarily unavailable … Wait a moment and then try this action again"
+(`docs/claude-code-contract.md` § The gateway). The model cannot fix that, and on 2.1.310, which
+always denied, with nothing else to read it guessed ("fix the Sonnet limit first",
 "the judge is not working"). So the router records the failure, and four places say it once,
 with the exact fix (the owner, 2026-10-27).
 

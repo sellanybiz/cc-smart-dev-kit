@@ -176,8 +176,8 @@ which target passed and which failed; a failed or untested target never judges, 
 does not fail on it. `cc-smart-dev-kit gateway fallback judge off` is the person's way to keep
 Claude alone. There is no hidden Claude step after a judge chain's targets.
 
-**When the checks fail with nothing standing in**, Claude Code denies every tool call that needs
-a check. The status line, `gateway status` and `doctor` say so with the one fix; a session is
+**When the checks fail with nothing standing in**, auto mode approves nothing by itself: Claude
+Code asks the person in most cases, and `claude -p` refuses and ends as an error. The status line, `gateway status` and `doctor` say so with the one fix; a session is
 told once. Tell the person that fix once, then
 wait: no retry, no workaround.
 

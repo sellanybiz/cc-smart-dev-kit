@@ -30,6 +30,9 @@ An optional local router between Claude Code and the model providers
   thread's turn is a model call (a backend's one is refused by its path, so Claude Code resends
   it whole), and `evaluate_safeguards` and unknown paths go to Anthropic as sent. No request
   passes a slot by because of its path. `docs/gateway.md` § The paths under /v1/messages/.
+- **The date Claude Code's own safety check ends has one home** (`checks-end.ts`, never in the
+  router's bundle): `doctor`, `gateway status`, `gateway slot judge` and the portal take its
+  words from there. `docs/gateway.md` § The end of Claude Code's own check.
 - **A backend target can keep one effort in its slot (D64).** `gateway effort` sends a test
   before saving the pin; `effortPinForBackend` applies it after the thinking-off translation.
   A Claude target is never pinned. Details: `docs/gateway.md` § A backend target's effort pin.
