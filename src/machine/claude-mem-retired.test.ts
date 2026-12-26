@@ -62,7 +62,8 @@ function machine() {
   const owned = () => JSON.parse(readFileSync(join(paths.stateDir, "owned.json"), "utf8"));
   /** A path the way setup prints it. */
   const short = (path: string) => path.replace(home, "~");
-  const backups = `${short(paths.stateDir)}/backups/${encodeURIComponent(file)}/`;
+  // The folder in the system's own form; setup ends it with a `/`.
+  const backups = `${join(short(paths.stateDir), "backups", encodeURIComponent(file))}/`;
   /** The newest backup of `target`, the way setup prints it: the copy a real run just made. */
   const newestBackup = (target = file) => {
     const newest = listBackups(paths.stateDir, target).at(-1)?.path;
@@ -89,7 +90,10 @@ function machine() {
   };
 }
 
-const SHORT = "~/.claude-mem/settings.json";
+// As setup prints them: `~`, then the system's own separator.
+const SHORT = join("~", ".claude-mem", "settings.json");
+const OWNED = join("~", ".claude", "cc-smart-dev-kit", "owned.json");
+const CHOICES = join("~", ".claude", "cc-smart-dev-kit", "claude-mem-choices.json");
 const START_BLOCKS = [
   "CLAUDE_MEM_WORK_STATE_ENABLED",
   "CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED",
@@ -346,7 +350,7 @@ describe("taking back the keys setup wrote", () => {
     expect(back).toEqual({
       changed: false,
       changes: [
-        "- ~/.claude/cc-smart-dev-kit/claude-mem-choices.json: removed (the choices made in claude-mem's card of the portal; cc-smart-dev-kit no longer has it)",
+        `- ${CHOICES}: removed (the choices made in claude-mem's card of the portal; cc-smart-dev-kit no longer has it)`,
       ],
       incomplete: false,
       info: [],
@@ -502,7 +506,8 @@ describe("taking back what a take-over recorded", () => {
       expect([...back.changes, ...back.info].join("\n")).not.toContain(OWN_KEY);
       expect([...back.changes, ...back.info].join("\n")).not.toContain(KIT_KEY);
       expect(w.settings()).toEqual({ [BASE_URL]: OWN_URL, [API_KEY]: OWN_KEY });
-      expect(statSync(w.file).mode & 0o777).toBe(0o600);
+      // Windows makes a mode up, so there is none to check there (src/setup/file-mode.ts).
+      if (process.platform !== "win32") expect(statSync(w.file).mode & 0o777).toBe(0o600);
       expect(w.owned()).toEqual({});
     });
 
@@ -664,9 +669,7 @@ describe("a file that is gone, or cannot be read", () => {
     expect(back.changes[2]).toBe(
       `- ${w.short(third)}: ${START_BLOCKS[0]}: removed (cc-smart-dev-kit set it)`,
     );
-    expect(
-      back.changes[3]?.startsWith("- ~/.claude/cc-smart-dev-kit/claude-mem-choices.json: removed"),
-    ).toBe(true);
+    expect(back.changes[3]?.startsWith(`- ${CHOICES}: removed`)).toBe(true);
     expect(w.settings(w.file)).toEqual({});
     expect(w.settings(third)).toEqual({});
     expect(existsSync(w.choicesFile)).toBe(false);
@@ -701,7 +704,7 @@ describe("a file that is gone, or cannot be read", () => {
     const check = claudeMemLeftoverCheck(w.paths);
 
     expect(back.changes[0]).toStartWith(
-      "! ~/.claude/cc-smart-dev-kit/owned.json: cannot be read (~/.claude/cc-smart-dev-kit/owned.json is not valid JSON (JSON Parse error: Unexpected identifier …)),",
+      `! ${OWNED}: cannot be read (${OWNED} is not valid JSON (JSON Parse error: Unexpected identifier …)),`,
     );
     expect(back.changes.join("\n")).not.toContain(token);
     expect(check?.text).not.toContain(token);
@@ -717,18 +720,14 @@ describe("a file that is gone, or cannot be read", () => {
     expect(back.incomplete).toBe(true);
     expect(back.changes).toHaveLength(2);
     const [line, choices] = back.changes;
-    expect(line?.startsWith("! ~/.claude/cc-smart-dev-kit/owned.json: cannot be read (")).toBe(
-      true,
-    );
+    expect(line?.startsWith(`! ${OWNED}: cannot be read (`)).toBe(true);
     expect(
       line?.endsWith(
-        "), so what an older cc-smart-dev-kit left in claude-mem's settings stays; repair ~/.claude/cc-smart-dev-kit/owned.json by hand (it lists the keys cc-smart-dev-kit owns; cc-smart-dev-kit restore needs it).",
+        `), so what an older cc-smart-dev-kit left in claude-mem's settings stays; repair ${OWNED} by hand (it lists the keys cc-smart-dev-kit owns; cc-smart-dev-kit restore needs it).`,
       ),
     ).toBe(true);
     expect(line).not.toContain(w.home);
-    expect(
-      choices?.startsWith("- ~/.claude/cc-smart-dev-kit/claude-mem-choices.json: removed"),
-    ).toBe(true);
+    expect(choices?.startsWith(`- ${CHOICES}: removed`)).toBe(true);
     expect(existsSync(w.choicesFile)).toBe(false);
     expect(readFileSync(join(w.paths.stateDir, "owned.json"), "utf8")).toBe("[1]");
   });
@@ -746,11 +745,7 @@ describe("a file that is gone, or cannot be read", () => {
     expect(back.changes[0]).toBe(
       `- ${SHORT}: ${START_BLOCKS[0]}: removed (cc-smart-dev-kit set it)`,
     );
-    expect(
-      back.changes[1]?.startsWith(
-        "! ~/.claude/cc-smart-dev-kit/claude-mem-choices.json: could not be removed (",
-      ),
-    ).toBe(true);
+    expect(back.changes[1]?.startsWith(`! ${CHOICES}: could not be removed (`)).toBe(true);
     expect(w.settings()).toEqual({});
   });
 
@@ -916,7 +911,7 @@ describe("the dry run, and a second run", () => {
       `- ${SHORT}: ${START_BLOCKS[0]}: removed (cc-smart-dev-kit set it)`,
       `~ ${SHORT}: ${BASE_URL}: put back as it was before cc-smart-dev-kit took it over`,
       `! ${SHORT}: ${API_KEY}: removed: cc-smart-dev-kit wrote it for another address than yours, and no backup is known to hold the key you set before (earlier copies, if any, are in the backups folder).`,
-      "- ~/.claude/cc-smart-dev-kit/claude-mem-choices.json: removed (the choices made in claude-mem's card of the portal; cc-smart-dev-kit no longer has it)",
+      `- ${CHOICES}: removed (the choices made in claude-mem's card of the portal; cc-smart-dev-kit no longer has it)`,
     ]);
     expect(w.state()).not.toEqual(before);
     expect(w.backupFiles()).toHaveLength(2);
@@ -984,7 +979,7 @@ describe("doctor's line", () => {
     expect(claudeMemLeftoverCheck(w.paths)).toEqual({
       fix: "cc-smart-dev-kit setup",
       ok: false,
-      text: "cc-smart-dev-kit no longer manages claude-mem (7.0.0), and setup has not taken back the choices file ~/.claude/cc-smart-dev-kit/claude-mem-choices.json yet",
+      text: `cc-smart-dev-kit no longer manages claude-mem (7.0.0), and setup has not taken back the choices file ${CHOICES} yet`,
     });
     writeOwnedRecords(w.paths.stateDir, { [w.file]: [wrote(START_BLOCKS[0], "false")] });
     expect(claudeMemLeftoverCheck(w.paths)?.text).toContain(
@@ -1006,7 +1001,7 @@ describe("doctor's line", () => {
     expect(check?.ok).toBe(false);
     // Deleting owned.json would drop the kit's claim on every key it owns, and restore with it.
     expect(check?.ok === false && check.fix).toBe(
-      "repair ~/.claude/cc-smart-dev-kit/owned.json by hand (it lists the keys cc-smart-dev-kit owns; cc-smart-dev-kit restore needs it), then run cc-smart-dev-kit setup",
+      `repair ${OWNED} by hand (it lists the keys cc-smart-dev-kit owns; cc-smart-dev-kit restore needs it), then run cc-smart-dev-kit setup`,
     );
     expect(check?.ok === false && check.text).not.toContain(w.home);
   });
