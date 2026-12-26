@@ -74,7 +74,7 @@ a step that failed, and running it again goes on from there.
   A key that cannot be checked (OmniRoute not running, a 5xx) is saved with a warning, never
   silently. With no OmniRoute at all, nothing is asked and the gateway goes on the list at the end.
 - **An MCP server of yours.** If one of the plugin's server names (`playwright`,
-  `sequential-thinking`, `shadcn`, `tavily-websearch`) is registered at user scope by something else — a
+  `shadcn`, `tavily-websearch`) is registered at user scope by something else — a
   project's own script, say — setup leaves it alone, as it must. The installer then shows what
   runs instead and asks whether to replace it, one server at a time. A yes runs
   `claude mcp remove <name> --scope user` and then setup again, so the plugin's own server is
@@ -233,7 +233,7 @@ Its task system is the ledger; the optional gateway supplies model choices.
 | The portal | A page on this machine with the same facts and actions as the commands, always up with your sessions: [The portal](#the-portal). |
 | The hooks and the one guard | Small programs at the moments that matter: the heavy-job queue's guard (`job-route`), notes for Claude, stops for a turn that would end with work undone, the self-update: [The hooks](#the-hooks). |
 | The browser | Claude Code's browser tools on **your own** Google Chrome, in a profile of its own: [The browser](#the-browser). |
-| MCP servers | `playwright`, `sequential-thinking`, `shadcn` and `tavily-websearch`, registered for your user: [MCP servers](#mcp-servers). |
+| MCP servers | `playwright`, `shadcn` and `tavily-websearch`, registered for your user: [MCP servers](#mcp-servers). |
 | The task system | The kit's own task list: the ledger of plans, phases and steps that the main session and its subagents share: [Tasks](#tasks-1100), [Subagent-driven parallel development](#subagent-driven-parallel-development). |
 | The heavy-job queue | One queue for the machine's type checks, lints, tests and builds, so only the chosen number of full runs go at a time (default 1): [Heavy jobs](#heavy-jobs-one-queue-for-the-machine). |
 | Worktrees and sessions | Claude Code's own worktrees, a command that clears the finished ones, and one that brings a session back: [Worktrees](#worktrees), [Sessions](#sessions). |
@@ -1135,8 +1135,8 @@ as one JSON object instead: `format`, `version`, `ok`, `counts`, and `groups`, e
   command or the click that fixes it; without the token nothing runs at all
   ([The browser](#the-browser)). Whether the `playwright` server is registered and starts is the
   MCP servers' own line, just below;
-- the MCP servers setup registers (the `playwright` browser, `sequential-thinking`, `shadcn`,
-  `tavily-websearch`): each is registered at user scope and starts
+- the MCP servers setup registers (the `playwright` browser, `shadcn`, `tavily-websearch`):
+  each is registered at user scope and starts
   (`claude mcp get`, which starts it once). ✗ when one is missing (fix: `cc-smart-dev-kit setup`);
   `!` when another copy of it wins — a project's `.mcp.json`, or the local scope — naming
   what to remove. A project's own `shadcn` copy (what `shadcn mcp init` writes) is the one
@@ -2490,7 +2490,6 @@ folders. Registered for the user, the names stay and the servers stay.
 | Server | What it is |
 |---|---|
 | `playwright` | The browser ([The browser](#the-browser)): the launcher, `browser mcp`, on your own Chrome through the Playwright extension. On Windows it starts the `.cmd` launcher through `cmd.exe /c` — Claude Code starts the server as a program, and a program there cannot run the `sh` launcher. |
-| `sequential-thinking` | `@modelcontextprotocol/server-sequential-thinking`, at a pinned version, through `bunx`. |
 | `shadcn` | The official shadcn/ui CLI's server (`shadcn mcp`), at a pinned version, through `bunx`: it lists, searches and shows registry components and their examples, and gives the add command. It reads `components.json` from the folder the session started in and does not follow a worktree, so run the add command it gives in the worktree you work in. That command names `shadcn@latest`; `react-best-practices` tells Claude to run the pinned version instead. That command names `shadcn@latest`; `react-best-practices` tells Claude to run the pinned version instead. A project's own `shadcn` server (what `shadcn mcp init` writes) wins, and stays. |
 | `tavily-websearch` | [Tavily](https://tavily.com)'s remote web-search server (`https://mcp.tavily.com/mcp/`). Its key is **never** written into a registration or printed: the header carries `Bearer ${TAVILY_API_KEY}`, which Claude Code fills in from its own environment at connect time. |
 
@@ -2533,12 +2532,12 @@ folders. Registered for the user, the names stay and the servers stay.
   cc-smart-dev-kit did not write is left alone, with a note saying how to hand it back
   (`claude mcp remove <name> --scope user`, then setup). One setup wrote and you re-pointed
   since is yours too, and `restore` leaves it.
-- **A server the plugin retired** (`serena`, in 0.6.0): the next setup takes back the
-  registration it made, by the same rule — only while the record says it is setup's and it
-  still holds exactly that — and never one of yours under that name. `mcp status` no longer
-  lists the name, so the installer never offers to replace yours
-  ([0.6.0](#060-serena-is-removed)).
-- **`cc-smart-dev-kit mcp status [--json]`** answers, read-only, which of the three are the
+- **A server the plugin retired** (`serena` in 0.6.0, `sequential-thinking` in 7.5.0): the
+  next setup takes back the registration it made, by the same rule — only while the record
+  says it is setup's and it still holds exactly that — and never one of yours under that name.
+  `mcp status` no longer lists the name, so the installer never offers to replace yours
+  (Serena left files too: [0.6.0](#060-serena-is-removed)).
+- **`cc-smart-dev-kit mcp status [--json]`** answers, read-only, which of these are the
   plugin's and which are registered by something else: `! playwright: registered by something
   else (node /opt/tools/server.js). To let setup manage it: claude mcp remove playwright
   --scope user, then cc-smart-dev-kit setup`. The command and its arguments are shown; an

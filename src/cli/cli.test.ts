@@ -18,7 +18,6 @@ import { type Companion, companionChecks, companionPlan } from "../machine/compa
 import { type Machine, TEST_HOST_VAR } from "../machine/machine";
 import { recordMcpServer } from "../mcp/records";
 import { serenaLeftoverPaths } from "../mcp/retired";
-import { MCP_VERSIONS } from "../mcp/versions";
 import { TEST_PORTAL_VAR } from "../portal/health";
 import { versionStampFile } from "../setup/instructions";
 import { installLauncher } from "../setup/launcher";
@@ -403,7 +402,6 @@ const INSTRUCTIONS_CREATED = [
  */
 const MCP_REGISTERED = [
   "  + MCP server playwright registered for your user",
-  "  + MCP server sequential-thinking registered for your user",
   "  + MCP server shadcn registered for your user",
   "  + MCP server cc-smart-dev-kit-tasks registered for your user",
 ];
@@ -450,14 +448,13 @@ const MCP_TAVILY_ONLY = ["! MCP servers           1 warning", TAVILY_SKIPPED];
 
 /**
  * The `claude mcp add-json` lines a dry run prints, written by hand from `home`. These
- * temp machines have no `bunx` anywhere on PATH, so the sequential-thinking registration
+ * temp machines have no `bunx` anywhere on PATH, so the shadcn registration
  * keeps the bare name; a machine with one gets that `bunx`'s absolute path (§ MCP servers).
  */
 function mcpDryRunLines(home: string): string[] {
   const launcher = join(home, ".local", "bin", "cc-smart-dev-kit");
   return [
     `  $ claude mcp add-json --scope user playwright {"command":"${launcher}","args":["browser","mcp"]}`,
-    `  $ claude mcp add-json --scope user sequential-thinking {"args":["-y","@modelcontextprotocol/server-sequential-thinking@${MCP_VERSIONS.sequentialThinking}"],"command":"bunx"}`,
     `  $ claude mcp add-json --scope user shadcn {"args":["-y","shadcn@4.23.0","mcp"],"command":"bunx"}`,
     `  $ claude mcp add-json --scope user cc-smart-dev-kit-tasks {"command":"${launcher}","args":["task","mcp"],"alwaysLoad":true}`,
   ];
@@ -509,7 +506,6 @@ const tavilyDoctorSkipped = (home: string): string =>
 /** doctor's lines for the MCP servers, after a setup registered them. */
 const MCP_DOCTOR_OK = [
   '✓ MCP server "playwright": Connected',
-  '✓ MCP server "sequential-thinking": Connected',
   '✓ MCP server "shadcn": Connected',
   '✓ MCP server "cc-smart-dev-kit-tasks": Connected',
 ];
@@ -573,11 +569,11 @@ describe("cc-smart-dev-kit setup", () => {
           AUTO_MEMORY_NOTE,
           "✓ Instructions          3 changes",
           ...INSTRUCTIONS_CREATED,
-          "! MCP servers           4 changes, 1 warning",
+          "! MCP servers           3 changes, 1 warning",
           ...MCP_REGISTERED,
           TAVILY_SKIPPED,
         ],
-        [`! Done: 22 changes, with 1 warning to read above. ${BACKUPS}`],
+        [`! Done: 21 changes, with 1 warning to read above. ${BACKUPS}`],
         [RESTART_STEP],
       ),
     );
@@ -729,11 +725,11 @@ describe("cc-smart-dev-kit setup", () => {
           AUTO_MEMORY_DRY_NOTE,
           "· Instructions          3 to change",
           ...INSTRUCTIONS_CREATED,
-          "! MCP servers           4 to change, 1 warning",
+          "! MCP servers           3 to change, 1 warning",
           ...mcpDryRunLines(home),
           TAVILY_SKIPPED,
         ],
-        ["· A real run makes 22 changes.", "Dry run: nothing was written or run."],
+        ["· A real run makes 21 changes.", "Dry run: nothing was written or run."],
       ),
     );
     expect(readFileSync(settingsFile, "utf8")).toBe(before);
@@ -1060,11 +1056,11 @@ describe("cc-smart-dev-kit setup: the instructions", () => {
           AUTO_MEMORY_NOTE,
           "✓ Instructions          1 change",
           OPT_OUT_STORED,
-          "! MCP servers           4 changes, 1 warning",
+          "! MCP servers           3 changes, 1 warning",
           ...MCP_REGISTERED,
           TAVILY_SKIPPED,
         ],
-        [`! Done: 20 changes, with 1 warning to read above. ${BACKUPS}`],
+        [`! Done: 19 changes, with 1 warning to read above. ${BACKUPS}`],
         [RESTART_STEP],
       ),
     );
@@ -1239,7 +1235,7 @@ describe("cc-smart-dev-kit doctor", () => {
         // The self-update has not checked yet: information, not a failure.
         "  · background update: no check yet (a new Claude session checks, at most once an hour)",
         "✓ Companion plugins  1 passed",
-        "✓ MCP servers        4 passed, 1 note",
+        "✓ MCP servers        3 passed, 1 note",
         // Tavily is optional: without a key its server is skipped, never a failure.
         `  ${tavilyDoctorSkipped(home)}`,
         "✓ Browser            6 passed, 1 note",
@@ -1260,8 +1256,8 @@ describe("cc-smart-dev-kit doctor", () => {
         "· Herdr sessions     1 note",
         "  · Herdr: hc is not installed; session orchestration is optional.",
         "",
-        "! Nothing to fix: 22 passed, and 1 warning to read above.",
-        "To see the 21 lines that passed too: cc-smart-dev-kit doctor --verbose",
+        "! Nothing to fix: 21 passed, and 1 warning to read above.",
+        "To see the 20 lines that passed too: cc-smart-dev-kit doctor --verbose",
         "",
       ].join("\n"),
     );
@@ -1297,7 +1293,7 @@ describe("cc-smart-dev-kit doctor", () => {
       expect(verbose).toContain(`\n  ${line}\n`);
     }
     expect(verbose).not.toContain("--verbose");
-    expect(verbose).toEndWith("\n! Nothing to fix: 22 passed, and 1 warning to read above.\n");
+    expect(verbose).toEndWith("\n! Nothing to fix: 21 passed, and 1 warning to read above.\n");
     // git is asked which project the folder is in (this fake git says: none) by auto memory's
     // line, which reads the project's settings files. Then for the user's own ssh command, and
     // told never to ask for a password. Then which project again, once for the project group,
@@ -2101,11 +2097,11 @@ describe("cc-smart-dev-kit setup: the companion plugin", () => {
           ...INSTRUCTIONS_CREATED,
           "✓ Companion plugins     1 change",
           COMPANION_MARKETPLACE_ADDED,
-          "! MCP servers           4 changes, 1 warning",
+          "! MCP servers           3 changes, 1 warning",
           ...MCP_REGISTERED,
           TAVILY_SKIPPED,
         ],
-        [`! Done: 23 changes, with 1 warning to read above. ${BACKUPS}`],
+        [`! Done: 22 changes, with 1 warning to read above. ${BACKUPS}`],
         [RESTART_STEP],
       ),
     );
@@ -2208,9 +2204,8 @@ describe("cc-smart-dev-kit setup: the companion plugin", () => {
           "✗ Companion plugins     1 to fix",
           "  ✗ The claude command is not on PATH, so setup skipped these steps. Run them once it is:",
           "    $ claude plugin marketplace add anthropics/claude-plugins-official",
-          "! MCP servers           5 warnings",
+          "! MCP servers           4 warnings",
           "  ! The claude command is not on PATH, so playwright was not registered. Run it once it is.",
-          "  ! The claude command is not on PATH, so sequential-thinking was not registered. Run it once it is.",
           "  ! The claude command is not on PATH, so shadcn was not registered. Run it once it is.",
           TAVILY_SKIPPED,
           "  ! The claude command is not on PATH, so cc-smart-dev-kit-tasks was not registered. Run it once it is.",
@@ -3487,7 +3482,6 @@ describe("cc-smart-dev-kit setup: the MCP servers", () => {
     expect(Object.keys(userConfig.mcpServers).sort()).toEqual([
       "cc-smart-dev-kit-tasks",
       "playwright",
-      "sequential-thinking",
       "shadcn",
     ]);
     expect(userConfig.mcpServers.playwright).toEqual({
@@ -3498,7 +3492,7 @@ describe("cc-smart-dev-kit setup: the MCP servers", () => {
     // doctor: each one is registered and starts (the fake `claude mcp get` says Connected).
     const checked = run(["doctor", "--verbose"]);
     expect(checked.stdout).toContain('✓ MCP server "playwright": Connected\n');
-    expect(checked.stdout).toContain('✓ MCP server "sequential-thinking": Connected\n');
+    expect(checked.stdout).toContain('✓ MCP server "shadcn": Connected\n');
 
     // restore: removed from Claude Code's config, and no record left.
     const restored = run(["restore"]);
@@ -3582,7 +3576,6 @@ describe("cc-smart-dev-kit setup: the MCP servers", () => {
     expect(Object.keys(readJson(userConfigFile).mcpServers).sort()).toEqual([
       "cc-smart-dev-kit-tasks",
       "playwright",
-      "sequential-thinking",
       "shadcn",
     ]);
     expect(existsSync(where.folder)).toBe(false);
@@ -3617,7 +3610,7 @@ describe("cc-smart-dev-kit setup: the MCP servers", () => {
     expect(checked.stdout).not.toContain("✗ Serena");
   });
 
-  test("a bunx on PATH: sequential-thinking is registered by its absolute path", () => {
+  test("a bunx on PATH: shadcn is registered by its absolute path", () => {
     // Claude Code may be started with a PATH that has no bun (the reason the launcher and
     // the hooks' shim find bun themselves): a bare `bunx` would not start there. The
     // machine's own `bunx`, as setup found it, is what the registration names.
@@ -3628,21 +3621,15 @@ describe("cc-smart-dev-kit setup: the MCP servers", () => {
     const result = run(["setup"]);
     expect(result.exitCode).toBe(0);
     expect(claudeCalls()).toContain(
-      `mcp add-json --scope user sequential-thinking {"args":["-y","@modelcontextprotocol/server-sequential-thinking@${MCP_VERSIONS.sequentialThinking}"],"command":"${bunx}"}`,
-    );
-    expect(claudeCalls()).toContain(
       `mcp add-json --scope user shadcn {"args":["-y","shadcn@4.23.0","mcp"],"command":"${bunx}"}`,
     );
   });
 
-  test("no bunx on the machine: sequential-thinking keeps the bare name", () => {
+  test("no bunx on the machine: shadcn keeps the bare name", () => {
     // Nothing to point at: the registration says `bunx`, and Claude Code's own PATH decides.
     const { run, claudeCalls } = setup();
     const result = run(["setup"]);
     expect(result.exitCode).toBe(0);
-    expect(claudeCalls()).toContain(
-      `mcp add-json --scope user sequential-thinking {"args":["-y","@modelcontextprotocol/server-sequential-thinking@${MCP_VERSIONS.sequentialThinking}"],"command":"bunx"}`,
-    );
     expect(claudeCalls()).toContain(
       'mcp add-json --scope user shadcn {"args":["-y","shadcn@4.23.0","mcp"],"command":"bunx"}',
     );

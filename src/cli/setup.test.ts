@@ -307,7 +307,6 @@ describe("setup and the MCP servers' record", () => {
     expect(readFileSync(seen, "utf8")).toBe(
       [
         "playwright locked recorded",
-        "sequential-thinking locked recorded",
         "shadcn locked recorded",
         "cc-smart-dev-kit-tasks locked recorded",
         "",
@@ -889,5 +888,47 @@ describe("setup on Windows: the sign-in task", () => {
     await s.setup({ machine: world().machine });
     expect(s.questions).toEqual([]);
     expect(s.scripts).toEqual([]);
+  });
+});
+
+describe("setup and a retired MCP server", () => {
+  test("sequential-thinking it registered: a dry run only says it, setup takes it back, a second run changes nothing", async () => {
+    const w = world();
+    const config = w.paths.userConfigFile;
+    const registered = {
+      args: ["-y", "@modelcontextprotocol/server-sequential-thinking@1.0.0"],
+      command: "bunx",
+    };
+    recordMcpServer(w.paths.stateDir, "sequential-thinking", JSON.stringify(registered), "then");
+    writeFileSync(config, JSON.stringify({ mcpServers: { "sequential-thinking": registered } }));
+    // `claude mcp` in JavaScript: the world's fakes are `sh` scripts, which Windows cannot start.
+    const removed: string[] = [];
+    const { run, which } = w.machine;
+    w.machine.which = (command) => (command === "claude" ? command : which(command));
+    w.machine.run = (argv, options) => {
+      const [program, group, verb] = argv;
+      if (program !== "claude" || group !== "mcp") return run(argv, options);
+      const servers = readJson(config).mcpServers;
+      if (verb === "remove") {
+        removed.push(argv[3] ?? "");
+        delete servers[argv[3] ?? ""];
+      } else servers[argv[5] ?? ""] = JSON.parse(argv[6] ?? "");
+      writeFileSync(config, JSON.stringify({ mcpServers: servers }));
+      return { exitCode: 0, output: "" };
+    };
+
+    expect(await w.setup({ dryRun: true })).toBe(0);
+    expect(printed).toContain("  $ claude mcp remove sequential-thinking --scope user");
+    expect(removed).toEqual([]);
+
+    expect(await w.setup()).toBe(0);
+    expect(removed).toEqual(["sequential-thinking"]);
+    expect(readJson(config).mcpServers["sequential-thinking"]).toBeUndefined();
+    expect(readMcpRecords(w.paths.stateDir)["sequential-thinking"]).toBeUndefined();
+
+    printed.length = 0;
+    expect(await w.setup()).toBe(0);
+    expect(printed.join("\n")).not.toContain("sequential-thinking");
+    expect(removed).toHaveLength(1);
   });
 });

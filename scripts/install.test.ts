@@ -1509,19 +1509,19 @@ describe("install.sh: what only the person has", () => {
   test("a foreign MCP server, answered no: kept, and it is in what is left", () => {
     const w = world({
       answers: ["n", ...browserAnswers("n", "n")],
-      mcpForeign: [{ name: "sequential-thinking", runsWhat: "node /opt/tools/thinking.js" }],
+      mcpForeign: [{ name: "shadcn", runsWhat: "node /opt/tools/shadcn.js" }],
     });
     const { code, out } = w.run();
     expect(code).toBe(0);
     expect(out).toContain(
-      '6/8 The "sequential-thinking" server is registered by something else (node /opt/tools/thinking.js)',
+      '6/8 The "shadcn" server is registered by something else (node /opt/tools/shadcn.js)',
     );
     expect(w.callsOf("claude").filter((call) => call.startsWith("mcp remove")).length).toBe(0);
     expect(out).toContain(
-      `  - the "sequential-thinking" MCP server (registered by something else): claude mcp remove sequential-thinking --scope user && ${w.launcher} setup\n`,
+      `  - the "shadcn" MCP server (registered by something else): claude mcp remove shadcn --scope user && ${w.launcher} setup\n`,
     );
     expect(out).toContain(
-      `· 6/8 the "sequential-thinking" server was left as it is: run \`claude mcp remove sequential-thinking --scope user\`, then \`${w.launcher} setup\`\n`,
+      `· 6/8 the "shadcn" server was left as it is: run \`claude mcp remove shadcn --scope user\`, then \`${w.launcher} setup\`\n`,
     );
     // `setup` ran once only: nothing was replaced, so nothing is registered again.
     expect(w.callsOf("bun").filter((call) => call === `${w.cli} setup`).length).toBe(1);
