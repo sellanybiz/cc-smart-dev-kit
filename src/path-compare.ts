@@ -89,3 +89,22 @@ export function sameFolderOnDisk(a: string, b: string, ignoreCase = IGNORE_CASE)
 export function isStrictlyInside(path: string, folder: string, ignoreCase = IGNORE_CASE): boolean {
   return isInside(path, folder, ignoreCase) && !isInside(folder, path, ignoreCase);
 }
+
+/**
+ * Does a command line name `folder` — the folder itself, or a path inside it? A command line
+ * is not a path, so the folder has to appear with a boundary after it: `/work/app-wt-x` in
+ * `/work/app-wt-x/server.ts` counts, and the same text in `/work/app-wt-xyz` does not. A
+ * doubled separator, as npm's shims write one, reads as one.
+ */
+export function namesFolder(line: string, folder: string): boolean {
+  const form = (text: string) => text.replace(/[\\/]+/g, "/").toLowerCase();
+  const text = form(line);
+  const at = form(folder).replace(/\/$/, "");
+  for (let index = text.indexOf(at); index !== -1; index = text.indexOf(at, index + 1)) {
+    const after = text[index + at.length];
+    if (after === undefined || after === "/" || after === " " || after === "'" || after === '"') {
+      return true;
+    }
+  }
+  return false;
+}

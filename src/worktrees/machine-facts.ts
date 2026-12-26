@@ -39,7 +39,7 @@ import { dirname, join, resolve } from "node:path";
 import { IGNORE_CASE, isInside, realPath } from "../hooks/git";
 import { procPids } from "../machine/proc";
 import { processListCommand } from "../machine/windows-process";
-import { isInsideOnDisk } from "../path-compare";
+import { isInsideOnDisk, namesFolder } from "../path-compare";
 import { programName as shellName } from "../shell/program-name";
 import { entryKind } from "./folder-links";
 
@@ -224,25 +224,6 @@ export function parseCommandLines(lines: string): RunningProgram[] {
 }
 
 /**
- * Does a command line name `folder` — the folder itself, or a path inside it? A command line
- * is not a path, so the folder has to appear with a boundary after it: `/work/app-wt-x` in
- * `/work/app-wt-x/server.ts` counts, and the same text in `/work/app-wt-xyz` does not.
- */
-export function mentions(line: string, folder: string): boolean {
-  const form = (text: string) => text.replace(/\\/g, "/");
-  const inFolder = form(line);
-  const at = form(folder).replace(/\/+$/, "").toLowerCase();
-  const lower = inFolder.toLowerCase();
-  for (let index = lower.indexOf(at); index !== -1; index = lower.indexOf(at, index + 1)) {
-    const after = inFolder[index + at.length];
-    if (after === undefined || after === "/" || after === " " || after === "'" || after === '"') {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
  * The pids of `pid` and of every process that started it, up to pid 1, as far as the listing
  * says — the chain one command runs in. A pid that appears twice ends the walk (a reused pid
  * is no descent), and a process the listing does not hold contributes nothing.
@@ -378,7 +359,8 @@ export function programsUsing(
   const forms = real === worktree ? [worktree] : [worktree, real];
   const found: RunningProgram[] = [];
   for (const program of programs) {
-    const named = program.path !== null && forms.some((form) => mentions(program.path ?? "", form));
+    const named =
+      program.path !== null && forms.some((form) => namesFolder(program.path ?? "", form));
     const working = program.cwd !== undefined && isInside(realPath(program.cwd), real, ignoreCase);
     if (!named && !working) continue;
     // The chain that asked names the worktree only in its command line — unless one of them

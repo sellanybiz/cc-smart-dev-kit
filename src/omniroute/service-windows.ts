@@ -56,6 +56,7 @@ import {
   whileTaskIsOff,
   windowsTaskFacts,
 } from "../machine/windows-task";
+import { namesFolder } from "../path-compare";
 import { atomicWrite, writeManagedFile } from "../setup/write";
 import { signinAccount } from "../signin/task";
 import { configuredBackend, findOmniroute, localPort, NAME } from "./install";
@@ -150,12 +151,6 @@ function kitProgram(task: TaskFacts): TaskProgram | null {
   return program?.arguments.startsWith(`${KIT_FLAG} `) ? program : null;
 }
 
-/** Whether a command line names a file in `folder`; npm's shims write a doubled backslash. */
-function runsFrom(commandLine: string, folder: string): boolean {
-  const plain = (text: string) => comparableLine(text).replaceAll(/\\{2,}/g, "\\");
-  return plain(commandLine).includes(`${plain(folder)}\\`);
-}
-
 /**
  * The task's program and everything it started, the program first. The console host of a
  * hidden child is left out: it holds no port, and ends with the child.
@@ -205,7 +200,7 @@ export function lookAtOmniroute(
   const mine = new Set(own.map((one) => one.pid));
   const others = table.filter(
     (row) =>
-      !mine.has(row.pid) && /^(node|bun)\.exe$/i.test(row.name) && runsFrom(row.command, folder),
+      !mine.has(row.pid) && /^(node|bun)\.exe$/i.test(row.name) && namesFolder(row.command, folder),
   );
   const answer = port === null ? null : runner(portHolderQuery(port));
   const holder = answer === null ? null : portHolderFrom(answer);
@@ -231,7 +226,7 @@ export function taskRestarts(look: WindowsLook): boolean {
 
 /** The task points at another install, or at a Node that is gone. */
 function stale(program: TaskProgram, folder: string): boolean {
-  return !runsFrom(program.arguments, folder) || !existsSync(program.execute);
+  return !namesFolder(program.arguments, folder) || !existsSync(program.execute);
 }
 
 function processList(rows: readonly ProcessRow[]): string {
@@ -244,7 +239,7 @@ function processList(rows: readonly ProcessRow[]): string {
  */
 function runsWhat(commandLine: string, folder: string): string {
   const words = [...commandLine.matchAll(/"([^"]*)"|(\S+)/g)].map((one) => one[1] ?? one[2] ?? "");
-  const at = words.findIndex((word) => runsFrom(word, folder));
+  const at = words.findIndex((word) => namesFolder(word, folder));
   if (at < 0) return "";
   const [next = ""] = (words[at + 1] ?? "").split("=");
   const file = win32.basename(words[at]?.replaceAll("/", "\\") ?? "");

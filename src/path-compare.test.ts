@@ -5,6 +5,7 @@ import {
   isInside,
   isInsideOnDisk,
   isStrictlyInside,
+  namesFolder,
   sameFolderOnDisk,
   samePath,
 } from "./path-compare";
@@ -84,5 +85,27 @@ describe("isInsideOnDisk and sameFolderOnDisk: one folder, two spellings", () =>
     expect(sameFolderOnDisk(join(alias, "src"), real)).toBe(false);
     expect(sameFolderOnDisk(other, real)).toBe(false);
     expect(sameFolderOnDisk(join(real, "missing"), join(other, "missing"))).toBe(false);
+  });
+});
+
+describe("a command line that names a folder", () => {
+  const folder = "C:\\Users\\me\\npm\\node_modules\\omniroute";
+
+  test.each([
+    ["a file in it", `node "${folder}\\bin\\omniroute.mjs" serve`],
+    [
+      "the doubled backslash of npm's shims",
+      `node  "C:\\Users\\me\\npm\\\\node_modules\\omniroute\\bin\\x.mjs"`,
+    ],
+    ["a line that ends at the folder", `node ${folder}`],
+    ["another case and separator", "node c:/users/ME/npm/node_modules/omniroute/bin/x.mjs"],
+  ])("%s", (_what, line) => {
+    expect(namesFolder(line, folder)).toBe(true);
+    expect(namesFolder(line, `${folder}\\`)).toBe(true);
+  });
+
+  test("a longer name is another folder", () => {
+    expect(namesFolder(`node ${folder}-old\\bin\\x.mjs`, folder)).toBe(false);
+    expect(namesFolder("node /work/app-wt-xyz/server.ts", "/work/app-wt-x")).toBe(false);
   });
 });
