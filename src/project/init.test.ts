@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { VERSION } from "../build-info";
-import { tempDir } from "../testing/temp";
+import { CAN_SYMLINK, tempDir } from "../testing/temp";
 import { parseCcSmartDevKitConfig } from "./config";
 import {
   applyProjectInit,
@@ -749,25 +749,29 @@ describe("applyProjectInit", () => {
     expect(applyProjectInit(again, { stateDir })).toEqual([]);
   });
 
-  test("a symlinked project file keeps its link: the target gets the change", () => {
-    // A `.claude/cc-smart-dev-kit.json` linked into a dotfiles repo is a person's own file: an
-    // atomic write straight at the link would replace it with a plain file, and the link would
-    // be gone (the managed writers follow the link; this one did too little at first).
-    const root = tempDir("project-init");
-    const target = join(tempDir("dotfiles"), "cc-smart-dev-kit.json");
-    writeFileSync(target, "{}\n");
-    mkdirSync(join(root, ".claude"), { recursive: true });
-    const file = fileOf(root);
-    symlinkSync(target, file);
+  // Skipped on an account that may not make a file link (Windows without that right).
+  test.skipIf(!CAN_SYMLINK)(
+    "a symlinked project file keeps its link: the target gets the change",
+    () => {
+      // A `.claude/cc-smart-dev-kit.json` linked into a dotfiles repo is a person's own file: an
+      // atomic write straight at the link would replace it with a plain file, and the link would
+      // be gone (the managed writers follow the link; this one did too little at first).
+      const root = tempDir("project-init");
+      const target = join(tempDir("dotfiles"), "cc-smart-dev-kit.json");
+      writeFileSync(target, "{}\n");
+      mkdirSync(join(root, ".claude"), { recursive: true });
+      const file = fileOf(root);
+      symlinkSync(target, file);
 
-    const plan = planProjectInit(input({ root, existing: "{}\n" }));
-    expect(plan.changed).toBe(true);
-    const writes = applyProjectInit(plan, { stateDir: tempDir("project-init-state") });
-    expect(writes.some((write) => write.file === file)).toBe(true);
+      const plan = planProjectInit(input({ root, existing: "{}\n" }));
+      expect(plan.changed).toBe(true);
+      const writes = applyProjectInit(plan, { stateDir: tempDir("project-init-state") });
+      expect(writes.some((write) => write.file === file)).toBe(true);
 
-    expect(lstatSync(file).isSymbolicLink()).toBe(true);
-    expect(readFileSync(target, "utf8")).toBe(plan.text);
-  });
+      expect(lstatSync(file).isSymbolicLink()).toBe(true);
+      expect(readFileSync(target, "utf8")).toBe(plan.text);
+    },
+  );
 
   test("a dry run writes nothing", () => {
     const root = tempDir("project-init");

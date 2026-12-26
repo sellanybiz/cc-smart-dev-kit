@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { VERSION } from "../build-info";
+import { writeFakeProgram } from "../testing/fake-program";
 import { slowGitEnv } from "../testing/hooks";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
 import {
@@ -388,12 +389,12 @@ function fakeGitEnv(answers: Record<string, string>): Record<string, string | un
   const cases = Object.entries(answers)
     .map(([first, body]) => `  ${first}) ${body} ;;`)
     .join("\n");
-  writeFileSync(
-    join(dir, "git"),
-    `#!/bin/sh\ncase "$1" in\n${cases}\n  *) exec ${JSON.stringify(realGit)} "$@" ;;\nesac\n`,
+  writeFakeProgram(
+    dir,
+    "git",
+    `case "$1" in\n${cases}\n  *) exec ${JSON.stringify(realGit)} "$@" ;;\nesac`,
   );
-  chmodSync(join(dir, "git"), 0o755);
-  return { ...cleanGitEnv(), PATH: `${dir}:${process.env.PATH ?? ""}` };
+  return { ...cleanGitEnv(), PATH: `${dir}${delimiter}${process.env.PATH ?? ""}` };
 }
 
 describe("resolveProject: git problems give clear errors", () => {
@@ -508,8 +509,8 @@ describe("readCommittedConfig: the file as committed on origin/<branch> (CM-1)",
     expect(checkoutFailure("no folder")).toBe("no folder");
   });
 
-  // A fake git that hangs on the call named stands in for a stuck one. POSIX only (`slowGitEnv`).
-  describe.skipIf(process.platform === "win32")("a git that hangs", () => {
+  // A fake git that hangs on the call named stands in for a stuck one (`slowGitEnv`).
+  describe("a git that hangs", () => {
     /** The environment of a hung `git <on>…`, with a budget that stops a call at 300 ms. */
     function hung(on: string) {
       return {
