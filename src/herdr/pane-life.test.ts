@@ -6,6 +6,7 @@ import {
   holdsSession,
   isLiveClaude,
   leftShell,
+  maybeRecovering,
   notRunningCounts,
   paneIs,
   paneLife,
@@ -266,4 +267,28 @@ test("Claude's status counts while another process than the PowerShell at the ro
   expect(running({ argv: ["node", "cli.js"], pid: 6052 })).toBe(true);
   // No foreground read: the status is all there is.
   expect(isLiveClaude(terminal({ pid: 6052, status: left }))).toBe(true);
+});
+
+test("hc's Windows recovery line is a launch without -NoExit, and with it a shell worth a second look", () => {
+  const line = "function global:prompt { }; & 'C:\\hc.exe' __resume 'C:\\state\\resume-3.json'";
+  const at = (argv: string[]) =>
+    terminal({
+      keep: true,
+      pid: 9112,
+      argv: ["powershell.exe"],
+      foreground: { name: "powershell.exe", argv, pid: 9112 },
+    });
+  // The first form ends with its program: it is never a prompt that was left behind.
+  const first = at(["powershell.exe", "-Command", `${line} --first; exit $LASTEXITCODE`]);
+  expect(paneLife(first)).toBe("claude");
+  expect(leftShell(first)).toBe(false);
+  expect(maybeRecovering(first)).toBe(false);
+  const later = at(["powershell.exe", "-NoExit", "-Command", line]);
+  expect(paneLife(later)).toBe("shell");
+  expect(maybeRecovering(later)).toBe(true);
+  // A plain prompt is no recovery.
+  expect(maybeRecovering(at(["powershell.exe", "-NoExit", "-Command", "function f { }"]))).toBe(
+    false,
+  );
+  expect(maybeRecovering(null)).toBe(false);
 });

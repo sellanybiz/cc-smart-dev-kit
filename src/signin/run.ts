@@ -26,7 +26,7 @@ import {
   type Terminal,
   terminalEnded,
 } from "../herdr/hc";
-import { leftShell, paneLife } from "../herdr/pane-life";
+import { leftShell, maybeRecovering, paneLife, RECOVERY_LOOK_MS } from "../herdr/pane-life";
 import { listResumeRecords, type ResumeRecord, recordWorking } from "../herdr/resume";
 import { liveSessions } from "../hooks/sessions";
 import { tailLines } from "../hooks/transcript";
@@ -299,6 +299,12 @@ async function bringHerdrBack(
     }
     await deps.sleep(2_000);
   }
+  // A recovery that reads as a shell has time to start Claude before its terminal is named.
+  const recovering = records.some((record) => {
+    const terminal = terminalOf(hcOn, record);
+    return terminal !== "down" && maybeRecovering(terminal);
+  });
+  if (recovering) await deps.sleep(RECOVERY_LOOK_MS);
   say({ mark: "ok", text: "Herdr's core is up and its terminals are back." });
 }
 

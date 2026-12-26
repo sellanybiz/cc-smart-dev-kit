@@ -16,10 +16,13 @@ import { tempDir } from "../testing/temp";
 import { type HerdrContext, runHerdr } from "./command";
 import type { HcRunner } from "./hc";
 import { LOGIN_SHELL_SCRIPT } from "./launch-argv";
+import { RECOVERY_LOOK_MS } from "./pane-life";
 import {
   BACKGROUND_NOTE,
   encodeChildLaunch,
   KIT_HERDR_CHILD,
+  RESUME_PROMPT_ENV,
+  RESUME_TURN_ENV,
   type ResumeRecord,
   readResumeRecord,
   resumeArgv,
@@ -764,6 +767,53 @@ test("resume of a child whose only background work was a shell takes the note's 
   w.rows.t2 = child("t2", { keep: true, pid: 7 });
   expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
   expect(launched(w)).toContain(BACKGROUND_NOTE);
+});
+
+test("resume continues a child marked as continued once: a lead asked for it, so it does not wait", async () => {
+  const w = world();
+  w.ctx.env[TEST_HOST_VAR] = JSON.stringify({ platform: "win32" });
+  await gone(w, recordOf(w, { turn: true, continued: true }));
+  w.rows.t2 = child("t2", { keep: true, pid: 7 });
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
+  const words = launched(w).join(" ");
+  expect(words).toContain(RESUME_TURN_ENV);
+  expect(words).toContain(RESUME_PROMPT_ENV);
+});
+
+/** A Windows pane on the line hc brings it back with: PowerShell in front, Claude not yet there. */
+function recovering(): Row {
+  const argv = [
+    "powershell.exe",
+    "-NoExit",
+    "-Command",
+    "function global:prompt { }; & 'C:\\hc.exe' __resume 'C:\\state\\resume-2.json'",
+  ];
+  return child("t2", { keep: true, pid: 7, argv, foreground: { pid: 7, argv } });
+}
+
+test("resume looks again at a pane on Herdr's recovery line, and leaves it once Claude has started", async () => {
+  const w = world();
+  await gone(w);
+  w.rows.t2 = recovering();
+  w.ctx.sleep = async () => {
+    w.rows.t2 = child("t2", { status: CLAUDE, pid: 7 });
+  };
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(1);
+  expect(w.text()).toContain("t2 is running: there is nothing to resume.");
+  for (const verb of ["run", "kill", "rm"]) expect(w.ran(verb)).toHaveLength(0);
+});
+
+test("resume clears a pane that is still on the recovery line after the second look", async () => {
+  const w = world();
+  await gone(w);
+  w.rows.t2 = recovering();
+  const waited: number[] = [];
+  w.ctx.sleep = async (ms) => {
+    waited.push(ms);
+  };
+  expect(await runHerdr(["resume", "t2"], w.ctx)).toBe(0);
+  expect(waited).toContain(RECOVERY_LOOK_MS);
+  expect(w.ran("kill")).toHaveLength(1);
 });
 
 test("resume of a finished child removes it and runs, without a kill", async () => {
