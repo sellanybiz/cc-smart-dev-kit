@@ -39,6 +39,9 @@ Windows machine runs the whole test suite. On Linux and macOS little changes.
 - **Smaller fixes on Windows:** a second `setup` with nothing to change changes nothing; `install.ps1`
   reads names with letters outside English; the status line's path works in every shell; `doctor`
   warns when the `git` on PATH is not Git for Windows.
+- **Smaller fixes everywhere:** a portal page that needs more than about 10 seconds, such as one with
+  many worktrees, loads instead of failing. A task write waits up to 15 seconds for the other agents'
+  writes; it gave up after 3.
 - **What to run:** `cc-smart-dev-kit update`, then `cc-smart-dev-kit setup`, then restart Claude Code.
   On a machine that uses the gateway also `cc-smart-dev-kit gateway setup`: on Windows it replaces the
   router's task and restarts the router once, which cuts an answer that is still being written, so run

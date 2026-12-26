@@ -13394,7 +13394,7 @@ function writeWork(db, body, options = {}) {
     return { ok: false, why: error instanceof Error ? error.message : String(error) };
   }
 }
-var WORK_SCHEMA_VERSION = 7, LEGACY_LIFT_REASON = "lift legacy nested task", WRITE_TIMEOUT_MS = 3000, HOOK_TIMEOUT_MS = 200, NEWER_STORE, SCHEMA = `
+var WORK_SCHEMA_VERSION = 7, LEGACY_LIFT_REASON = "lift legacy nested task", WRITE_TIMEOUT_MS = 15000, HOOK_TIMEOUT_MS = 200, NEWER_STORE, SCHEMA = `
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 INSERT INTO meta VALUES ('min_compatible','1');
 CREATE TABLE tasks(id TEXT PRIMARY KEY, project TEXT NOT NULL, number INTEGER NOT NULL,
@@ -52235,10 +52235,10 @@ async function startPortal(ctx, options) {
     });
     if (gate.kind === "refused")
       return refused2();
+    bunServer.timeout(request, 0);
     if (url.pathname === "/events") {
       if (method !== "GET")
         return refused2();
-      bunServer.timeout(request, 0);
       const opened = hub.open(request);
       if (opened.kind === "refused") {
         return json2({ error: `the portal serves ${hub.streamsOpen} streams at once; close another tab` }, 429);

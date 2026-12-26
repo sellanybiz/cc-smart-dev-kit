@@ -9535,7 +9535,7 @@ import { chmodSync as chmodSync2, existsSync as existsSync7, mkdirSync as mkdirS
 import { dirname as dirname5, join as join9 } from "path";
 var WORK_SCHEMA_VERSION = 7;
 var LEGACY_LIFT_REASON = "lift legacy nested task";
-var WRITE_TIMEOUT_MS = 3000;
+var WRITE_TIMEOUT_MS = 15000;
 var HOOK_TIMEOUT_MS = 200;
 var NEWER_STORE = `the task store was made by a newer kit version: update the kit (${COMMAND} update)`;
 function workDbFile(paths) {

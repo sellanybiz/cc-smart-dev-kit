@@ -63,6 +63,8 @@ const onPosixModes = test.skipIf(process.platform === "win32");
  * `#!/bin/sh` file that Windows cannot start by itself, so doctor marks it ✗.
  */
 const onShLauncher = test.skipIf(process.platform === "win32");
+/** doctor's exit code when all is well: on Windows it always marks that launcher ✗. */
+const ALL_WELL = process.platform === "win32" ? 1 : 0;
 
 /** Does a memory file of this machine sit in the temp folder or above it? */
 function memoryAboveTemp(): boolean {
@@ -1496,8 +1498,8 @@ describe("cc-smart-dev-kit doctor", () => {
       // After setup: the same shape, and ok.
       run(["setup"]);
       const fine = run(["doctor", "--json"]);
-      expect(fine.exitCode).toBe(0);
-      expect((JSON.parse(fine.stdout) as DoctorReport).ok).toBe(true);
+      expect(fine.exitCode).toBe(ALL_WELL);
+      expect((JSON.parse(fine.stdout) as DoctorReport).ok).toBe(ALL_WELL === 0);
     },
   );
 
@@ -2111,7 +2113,7 @@ describe("cc-smart-dev-kit doctor: the instructions", () => {
     expect(instructionLines(result.stdout)).toEqual([
       "· instructions: left out (cc-smart-dev-kit setup --no-instructions). To add them: cc-smart-dev-kit setup --instructions",
     ]);
-    expect(result.exitCode).toBe(0);
+    expect(result.exitCode).toBe(ALL_WELL);
   });
 
   onCleanAncestors("never installed: ✗ with the setup command", () => {
@@ -2207,7 +2209,7 @@ describe("cc-smart-dev-kit doctor: a project's imports of cc-smart-dev-kit files
     expect(projectLines(result.stdout)).toEqual([
       "✓ the project's CLAUDE.md imports ~/.claude/cc-smart-dev-kit/instructions/optin/worktrees.md, and it is there",
     ]);
-    expect(result.exitCode).toBe(0);
+    expect(result.exitCode).toBe(ALL_WELL);
   });
 
   onCleanAncestors("a missing one: ✗, it loads nothing, exit 1", () => {
@@ -2235,7 +2237,7 @@ describe("cc-smart-dev-kit doctor: a project's imports of cc-smart-dev-kit files
       expect(projectLines(result.stdout)).toEqual([
         `· ${nativePath("~/my-app/CLAUDE.md")} imports ~/.claude/cc-smart-dev-kit/instructions/optin/worktrees.md, which is missing: it loads nothing while the instructions are left out here. To add them: cc-smart-dev-kit setup --instructions`,
       ]);
-      expect(result.exitCode).toBe(0);
+      expect(result.exitCode).toBe(ALL_WELL);
     },
   );
 

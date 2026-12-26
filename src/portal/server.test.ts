@@ -2217,6 +2217,28 @@ describe("the actions", () => {
     }
   });
 
+  test("a page that takes longer than the server's idle time still arrives", async () => {
+    // Bun's own limit is 10 seconds; one here, which it checks every 4, so the test is short.
+    const serve = Bun.serve;
+    const short = spyOn(Bun, "serve").mockImplementation(((options: object) =>
+      serve({ ...options, idleTimeout: 1 } as Parameters<typeof serve>[0])) as typeof serve);
+    const backend = fakeBackend(["glm-5.3-flash"]);
+    const world = await open({
+      backendPort: backend.port,
+      doctor: async () => {
+        await Bun.sleep(6_000);
+        throw new Error("slow, and then broken");
+      },
+    });
+    try {
+      expect((await world.call("/machine")).body).toBe("Internal Server Error");
+    } finally {
+      short.mockRestore();
+      world.portal.stop();
+      backend.stop();
+    }
+  });
+
   test("the auto-mode rules need the in-page yes, and write nothing without it", async () => {
     const backend = fakeBackend(["glm-5.3-flash"]);
     const world = await open({ backendPort: backend.port });

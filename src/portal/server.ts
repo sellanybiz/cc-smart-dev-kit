@@ -417,13 +417,15 @@ export async function startPortal(
       port,
     });
     if (gate.kind === "refused") return refused();
+    // Bun closes a GET that is quiet for about 10 seconds, also while its answer is being made: a
+    // look at many worktrees, or a page's first doctor run, can take longer. `/events` is quiet
+    // too, between its pings.
+    bunServer.timeout(request, 0);
 
     // The live stream: a GET, admitted by the network rules alone (D9: no sign-in, and this
-    // changes nothing). `timeout(request, 0)` keeps Bun's own idle clock from closing a stream
-    // that is quiet between pings.
+    // changes nothing).
     if (url.pathname === "/events") {
       if (method !== "GET") return refused();
-      bunServer.timeout(request, 0);
       const opened = hub.open(request);
       if (opened.kind === "refused") {
         return json(

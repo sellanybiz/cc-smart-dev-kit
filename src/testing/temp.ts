@@ -33,10 +33,29 @@ export function closedWithTemp<T extends { close(): void }>(handle: T): T {
   return handle;
 }
 
+/** How long a folder may stay in use after its test: Windows holds a program's file as it ends. */
+const BUSY_FOLDER_MS = 5_000;
+
+/** Bun's `rmSync` ignores `maxRetries`, so the wait is written here. */
+function removeFolder(dir: string): void {
+  const end = Date.now() + BUSY_FOLDER_MS;
+  for (;;) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const busy =
+        process.platform === "win32" && (error as NodeJS.ErrnoException).code === "EBUSY";
+      if (!busy || Date.now() >= end) throw error;
+      Bun.sleepSync(50);
+    }
+  }
+}
+
 /** Removes every temp folder made so far. Runs after each test (bunfig.toml preloads setup.ts). */
 export function removeTempDirs(): void {
   for (const handle of opened.splice(0)) handle.close();
-  for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true });
+  for (const dir of created.splice(0)) removeFolder(dir);
 }
 
 /**
