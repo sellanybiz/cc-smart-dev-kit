@@ -2043,6 +2043,8 @@ describe("the actions", () => {
           live: null,
           local: { cwd: "/tmp", instructionsSource: join(worldPluginFolder(), "instructions") },
           project: null,
+          // No command of this machine runs (`claude --version`).
+          read: async () => ({ exitCode: 1, output: "" }),
         };
       },
     });

@@ -14,16 +14,21 @@ a date: new request paths (5 January 2027 or later) and the end of auto mode's o
   line could say 31% right before a compaction. The window is named beside it only when it is known:
   `ctx 312k · 62% of 500k`, or `ctx 312k · 85%`.
 - **A heavy command cannot skip the queue through Monitor.** The kit's hook could not see that a
-  command came from Monitor, and its change had no effect there, so such a command ran at once. It is refused now, with the line to send instead.
+  command came from Monitor, and its change had no effect there, so such a command ran at once. It is
+  refused now, with the line to send instead.
 - **A subagent cannot report while its own work still runs,** also when Claude Code moved its command
   to the background by itself (after 3 minutes, at a timeout, or for a waiting message), when the
   command ran in PowerShell, and when it is a Monitor.
 - **Auto mode's own safety check ends on 16 February 2027 at the latest.** From then a session on Claude
   needs Claude Code 2.1.345 or newer. A session on another model has no check: auto mode asks you before
   each action it would check, or refuses it where nobody can answer (`claude -p`, a background session).
-  The judge slot judges nothing. Behind a gateway, Anthropic can already refuse that check today. `doctor`, `gateway status`, `gateway slot judge` and
-  the portal say which of this touches your machine. The words about a check that fails are right again
-  too: Claude Code now asks you in most cases, where it used to refuse.
+  The judge slot judges nothing. Behind a gateway, Anthropic can already refuse that check today.
+  `doctor` says it on every machine, with or without the gateway; `gateway status`, `gateway slot judge`
+  and the portal say what it does to your slots. The words about a check that fails are right again too:
+  Claude Code now asks you in most cases, where it used to refuse.
+- **A conversation can move between Claude models through the gateway.** Newer Claude Code keeps parts of
+  a conversation at Anthropic, for one model only. When a slot moved such a turn to another Claude model,
+  Anthropic refused it. The router now has Claude Code send that turn whole.
 - **The router knows the new paths under `/v1/messages/`.** Claude Code already uses them in
   some sessions with a custom certificate, and may use them on every paid plan behind a proxy or a custom
   certificate from 5 January 2027. Without this, such a request would pass your slots by.

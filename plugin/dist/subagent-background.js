@@ -858,7 +858,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "c125d3ea72165207a2f347cbbf13e981d594c60bd5a7c8982f29dd65f31cafa4";
+var PARSER_FINGERPRINT = "60a7b921bf921b6b388b9fc80ab910d6472b5ac842e61f777768d1fd1e573333";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -1185,6 +1185,7 @@ function dialectOfTool(tool) {
     return "powershell";
   return;
 }
+var MONITOR_TOOL = "Monitor";
 var MAX_NESTING = 3;
 var ESCAPE = { bash: "\\", powershell: "`" };
 var SINGLE = { bash: "'", powershell: "'\u2018\u2019\u201A\u201B" };
@@ -9311,7 +9312,7 @@ function startedBy(tool, text) {
     return;
   if (dialectOfTool(tool) !== undefined)
     return [...text.matchAll(BACKGROUND_ID)].at(-1)?.[1];
-  if (tool === "Monitor")
+  if (tool === MONITOR_TOOL)
     return MONITOR_ID.exec(text)?.[1];
   return AGENT_TOOLS.includes(tool) ? AGENT_ID.exec(text)?.[1] : undefined;
 }

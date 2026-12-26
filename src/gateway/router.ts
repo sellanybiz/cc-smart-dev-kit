@@ -149,6 +149,7 @@ import {
   profileNames,
   profileNamesSlot,
   profileView,
+  profileViews,
   streamIdleMs,
   watchConfig,
   workerJudgeTargets,
@@ -1538,11 +1539,7 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
   function dropRemovedFallbacks(config: GatewayConfig): void {
     if (config === checkedConfig) return;
     checkedConfig = config;
-    const scopes = new Map<null | string, GatewayConfig>([[null, config]]);
-    for (const name of profileNames(config)) {
-      const view = profileView(config, name);
-      if (view !== null) scopes.set(name, view);
-    }
+    const scopes = new Map<null | string, GatewayConfig>([[null, config], ...profileViews(config)]);
     let changed = false;
     for (const key of Object.keys(limitState.fallbacks)) {
       const { profile, slot } = scopeOfStateKey(key);

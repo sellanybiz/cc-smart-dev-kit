@@ -585,7 +585,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "c125d3ea72165207a2f347cbbf13e981d594c60bd5a7c8982f29dd65f31cafa4";
+var PARSER_FINGERPRINT = "60a7b921bf921b6b388b9fc80ab910d6472b5ac842e61f777768d1fd1e573333";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -951,11 +951,14 @@ function familyFirstTarget(gateway, family) {
     return null;
   return gateway.config.slots[slot]?.[0] ?? null;
 }
+function overrideNames(model, family, env) {
+  const override = stringField(env[familyEnv(family)]);
+  return override !== null && withoutContextSuffix(override.trim()) === withoutContextSuffix(model.trim());
+}
 function tierOfMappedId(model, gateway, env, order) {
   const id = withoutContextSuffix(model.trim());
   for (const premium of order) {
-    const override = stringField(env[familyEnv(premium)]);
-    if (override !== null && withoutContextSuffix(override.trim()) === id)
+    if (overrideNames(id, premium, env))
       return premium;
     const first = familyFirstTarget(gateway, premium);
     if (first !== null && withoutContextSuffix(first.trim()) === id)
@@ -9375,14 +9378,19 @@ function sessionGatewayOf(paths, env) {
   const raw = env.ANTHROPIC_BASE_URL;
   const url = raw === undefined || raw === "" ? null : raw;
   const config = gatewayConfigOf(paths);
-  if (!baseUrlPointsAtGateway(url))
-    return { config, gatewayOn: false, profile: null };
-  const profile = config === null ? null : urlMeaning(url, routerBaseUrl(config.port)).profile;
-  if (config === null || profile === null)
-    return { config, gatewayOn: true, profile: null };
+  if (!baseUrlPointsAtGateway(url)) {
+    return { config, gatewayOn: false, ownRouterPort: null, profile: null };
+  }
+  if (config === null)
+    return { config, gatewayOn: true, ownRouterPort: null, profile: null };
+  const { profile, state } = urlMeaning(url, routerBaseUrl(config.port));
+  const ownRouterPort = state === "on" ? config.port : null;
+  if (profile === null)
+    return { config, gatewayOn: true, ownRouterPort, profile };
   return {
     config: profileView(config, profile) ?? plainClaudeView(config),
     gatewayOn: true,
+    ownRouterPort,
     profile
   };
 }
@@ -9439,8 +9447,7 @@ function leadVerdict(real) {
   return "lead";
 }
 function stoppedOn(model, env) {
-  const opus = stringField(env[familyEnv("opus")]);
-  return opus !== null && withoutContextSuffix(opus) === withoutContextSuffix(model) ? "opus" : model;
+  return overrideNames(model, "opus", env) ? "opus" : model;
 }
 function currentModel(event, input, env) {
   const asked = (model) => model === null ? null : { model, served: false };

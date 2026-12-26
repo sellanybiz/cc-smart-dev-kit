@@ -6733,6 +6733,12 @@ function profileView(config, name) {
     view.breaker = breaker;
   return view;
 }
+function profileViews(config) {
+  return profileNames(config).flatMap((name) => {
+    const view = profileView(config, name);
+    return view === null ? [] : [[name, view]];
+  });
+}
 function plainClaudeView(config) {
   const view = { ...config, aliases: {}, slots: {} };
   delete view.breaker;
@@ -8001,6 +8007,9 @@ function messagePathKind(path) {
   }
   return "other-messages";
 }
+function pathWithoutIds(path) {
+  return path.split("/").map((part, at) => at > 2 && /\d/.test(part) ? "{id}" : part).join("/");
+}
 function isModelCall(path) {
   const kind = messagePathKind(path);
   return kind === "messages" || kind === "thread-messages";
@@ -8366,13 +8375,31 @@ function threadUnsupportedRefusal() {
     type: "error"
   }, { status: 400 });
 }
-function threadContinueRefusal(body) {
+function threadType(body) {
   const thread = body.thread;
   if (typeof thread !== "object" || thread === null || Array.isArray(thread))
-    return null;
-  if (thread.type !== "continue")
-    return null;
-  return threadUnsupportedRefusal();
+    return;
+  return thread.type;
+}
+function isThreadCreate(body) {
+  return threadType(body) === "create";
+}
+function isThreadTurn(path, body) {
+  return messagePathKind(path) === "thread-messages" || threadType(body) === "continue";
+}
+var THREAD_MODELS_MAX = 1000;
+function threadModels(max = THREAD_MODELS_MAX) {
+  const made = new Map;
+  return {
+    madeOn: (thread) => made.get(thread),
+    record(thread, model) {
+      made.delete(thread);
+      made.set(thread, model);
+      const [oldest] = made.keys();
+      if (made.size > max && oldest !== undefined)
+        made.delete(oldest);
+    }
+  };
 }
 
 // src/gateway/router.ts
@@ -8909,6 +8936,7 @@ function createRouter(deps) {
   const markedLogged = new Set;
   const restoredLogged = new Set;
   const threadRefusedLogged = new Set;
+  const threadMadeBy = threadModels();
   const slotlessPathsLogged = new Set;
   let checkedConfig = null;
   const openBreakers = new Map;
@@ -9045,12 +9073,7 @@ function createRouter(deps) {
     if (config === checkedConfig)
       return;
     checkedConfig = config;
-    const scopes = new Map([[null, config]]);
-    for (const name of profileNames(config)) {
-      const view = profileView(config, name);
-      if (view !== null)
-        scopes.set(name, view);
-    }
+    const scopes = new Map([[null, config], ...profileViews(config)]);
     let changed = false;
     for (const key of Object.keys(limitState.fallbacks)) {
       const { profile, slot } = scopeOfStateKey(key);
@@ -9355,6 +9378,35 @@ function createRouter(deps) {
       statusText: upstream.statusText
     });
   }
+  function threadKey(req, requested) {
+    return JSON.stringify([
+      sessionIdOf(req.headers),
+      sessionIdOf(req.headers, "x-claude-code-agent-id"),
+      withoutContextSuffix(requested)
+    ]);
+  }
+  function threadTurnRefusal(req, url, body, target, requested, first, name) {
+    if (!isThreadTurn(url.pathname, body))
+      return null;
+    let why = "keeps no message thread";
+    if (target.kind === "anthropic") {
+      const madeBy = threadMadeBy.madeOn(threadKey(req, requested)) ?? (requested.startsWith("claude-") ? requested : formatTarget(first));
+      if (sameModel(target.model, madeBy))
+        return null;
+      why = `did not make this message thread (${printable(madeBy)} did)`;
+    }
+    const label = formatTarget(target);
+    if (!threadRefusedLogged.has(label)) {
+      threadRefusedLogged.add(label);
+      deps.log(`WARN ${printable(name)}: ${printable(label)} ${why}; a thread continue is answered 400 ${THREAD_UNSUPPORTED_CODE} and Claude Code resends the turn whole (logged once per target)`);
+    }
+    return threadUnsupportedRefusal();
+  }
+  function noteThreadMade(req, url, body, requested, model, response) {
+    if (!response.ok || !isModelCall(url.pathname) || !isThreadCreate(body))
+      return;
+    threadMadeBy.record(threadKey(req, requested), model);
+  }
   function anthropicUpstream(req, url, config, body) {
     return {
       body: forClaude(url, body),
@@ -9478,6 +9530,7 @@ function createRouter(deps) {
   }
   async function chainAttempt(req, url, config, body, targets, name, guard, asked, hold, sentPins) {
     const standsInFor = guard ? null : asked?.model ?? null;
+    const requested = asked?.model ?? String(body.model);
     const failures = [];
     const records = [];
     const note = (label, status, reason, capacity, until = cooling.get(label) ?? deps.now()) => {
@@ -9555,12 +9608,8 @@ function createRouter(deps) {
       const waitMs = probeWaitMs ?? lastWaitMs ?? firstByteWait;
       const deadlineAt = waitMs === null ? null : deps.now() + waitMs;
       const holdCutShort = hold?.holding === true && target.kind === "backend" && hold.leftMs < budgetMs;
-      const threadRefusal = target.kind !== "backend" ? null : messagePathKind(url.pathname) === "thread-messages" ? threadUnsupportedRefusal() : threadContinueRefusal(body);
+      const threadRefusal = threadTurnRefusal(req, url, body, target, requested, targets[0] ?? target, name);
       if (threadRefusal !== null) {
-        if (!threadRefusedLogged.has(label)) {
-          threadRefusedLogged.add(label);
-          deps.log(`WARN ${printable(name)}: ${printable(label)} keeps no message thread; a thread continue is answered 400 ${THREAD_UNSUPPORTED_CODE} and Claude Code resends the turn whole (logged once per target)`);
-        }
         return { fallbacks, response: threadRefusal, skipped, target: label };
       }
       const pin = effortPin(config, name, label);
@@ -9580,6 +9629,7 @@ function createRouter(deps) {
           return closed(result, label);
         if (target.kind === "anthropic" && "response" in result) {
           observeClaude(target.model, result.response, url.pathname);
+          noteThreadMade(req, url, body, requested, target.model, result.response);
         }
         if ("response" in result && (!last || guard || lastWaitMs !== null) && target.kind === "backend" && result.response.ok && (result.response.headers.get("content-type") ?? "").includes("text/event-stream")) {
           result = await holdFirstEvent(result.response, deadlineAt, {
@@ -10219,7 +10269,7 @@ function createRouter(deps) {
       const decided = resolveRequestRoute(body, config, guard);
       if (decided.kind === "anthropic") {
         const named = typeof body.model === "string" && body.model.startsWith("claude-");
-        return direct(bytes, named ? String(body.model) : null);
+        return named ? directClaude(String(body.model)) : direct(bytes, null);
       }
       if (decided.kind === "anthropic-as-sent")
         return direct(sent);
@@ -10229,7 +10279,7 @@ function createRouter(deps) {
         const message = family === undefined ? `cc-smart-dev-kit-router: "${decided.slot}" is not a slot in ${deps.configPath} (slots: ${slots.length > 0 ? slots.join(", ") : `none \u2014 run ${COMMAND} gateway setup`})` : `cc-smart-dev-kit-router: ${decided.slot} is off (no chain in ${deps.configPath}), and this request names the slot, not a Claude model: Claude Code's settings still send ${family} work to it. Run: ${COMMAND} gateway on (it stops that), or give the slot a chain: ${COMMAND} gateway slot ${decided.slot.replace(/^cc-smart-dev-kit-/, "")} <targets>`;
         return Promise.resolve({
           fallbacks: 0,
-          response: anthropicError(REFUSAL_STATUS, "invalid_request_error", message),
+          response: anthropicError(guard ? 400 : REFUSAL_STATUS, "invalid_request_error", message),
           skipped: 0,
           target: "none"
         });
@@ -10248,6 +10298,20 @@ function createRouter(deps) {
         });
       }
       return chain(req, url, config, body, [target], model.name, guard);
+    }
+    function directClaude(name) {
+      const target = { kind: "anthropic", model: name };
+      const refused = threadTurnRefusal(req, url, body, target, name, target, name);
+      if (refused !== null) {
+        return Promise.resolve({ fallbacks: 0, response: refused, skipped: 0, target: name });
+      }
+      const answered = direct(bytes, name);
+      if (!isThreadCreate(body))
+        return answered;
+      return answered.then((outcome) => {
+        noteThreadMade(req, url, body, name, name, outcome.response);
+        return outcome;
+      });
     }
   }
   const backendListings = new Map;
@@ -10293,7 +10357,7 @@ function createRouter(deps) {
     return null;
   }
   function noteSlotlessPath(pathname) {
-    const path = printable(pathname);
+    const path = printable(pathWithoutIds(pathname));
     if (slotlessPathsLogged.has(path) || slotlessPathsLogged.size >= NAMED_PATHS_MAX)
       return;
     slotlessPathsLogged.add(path);

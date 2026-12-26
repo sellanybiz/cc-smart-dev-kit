@@ -9921,7 +9921,7 @@ function fillOfStep(step, words, dialect, inherited) {
   const filled = words.filter((word) => all || word.filled).map((word) => word.text);
   return { filled: [...new Set(filled)], passes: all || own || piped };
 }
-var DIALECTS, MAX_NESTING = 3, ESCAPE, SINGLE, DOUBLE, oneOf = (chars, char) => char !== "" && chars.includes(char), CONTINUATION, SEPARATORS, HERE_STRING, ARRAY_ASSIGNMENT, MAX_INNER = 8, isBlank = (char) => char === " " || char === "\t", ANSI_ESCAPES, POWERSHELL_ESCAPES, EXPANDS, KEYWORDS, BEFORE_BRACE, ASSIGNMENT, CHANGE_DIR, REDIRECTION, ANY_REDIRECTION, textOf = (word) => typeof word === "string" ? word : word.text, DURATION = (word) => /^\d+(?:\.\d+)?[smhd]?$/.test(word), CPU_MASK = (word) => /^(?:0x)?[0-9a-f]+(?:[,-][0-9a-f]+)*$/i.test(word), WRAPPERS, SHELLS, CLAUDE_PACKAGE, PACKAGE_RUNNERS, START_PROCESS_PARAMETERS, START_PROCESS = "start-process", WRITING_REDIRECTIONS, VALUED_SHELL_OPTION, VALUED_SHELL_LONG_OPTIONS, RUNNER_PROGRAM_NAMES, AS_ANOTHER_USER_NAMES, FIND_EXEC, FIND_VALUED, WATCH_LONG, WATCH_VALUED, SU_LONG, SU_VALUED, PARALLEL_VALUED, PARALLEL_SWITCHES, PARALLEL_SOURCES, PARALLEL_LONG, anyFill = (word) => /[$`]/.test(word);
+var MONITOR_TOOL = "Monitor", DIALECTS, MAX_NESTING = 3, ESCAPE, SINGLE, DOUBLE, oneOf = (chars, char) => char !== "" && chars.includes(char), CONTINUATION, SEPARATORS, HERE_STRING, ARRAY_ASSIGNMENT, MAX_INNER = 8, isBlank = (char) => char === " " || char === "\t", ANSI_ESCAPES, POWERSHELL_ESCAPES, EXPANDS, KEYWORDS, BEFORE_BRACE, ASSIGNMENT, CHANGE_DIR, REDIRECTION, ANY_REDIRECTION, textOf = (word) => typeof word === "string" ? word : word.text, DURATION = (word) => /^\d+(?:\.\d+)?[smhd]?$/.test(word), CPU_MASK = (word) => /^(?:0x)?[0-9a-f]+(?:[,-][0-9a-f]+)*$/i.test(word), WRAPPERS, SHELLS, CLAUDE_PACKAGE, PACKAGE_RUNNERS, START_PROCESS_PARAMETERS, START_PROCESS = "start-process", WRITING_REDIRECTIONS, VALUED_SHELL_OPTION, VALUED_SHELL_LONG_OPTIONS, RUNNER_PROGRAM_NAMES, AS_ANOTHER_USER_NAMES, FIND_EXEC, FIND_VALUED, WATCH_LONG, WATCH_VALUED, SU_LONG, SU_VALUED, PARALLEL_VALUED, PARALLEL_SWITCHES, PARALLEL_SOURCES, PARALLEL_LONG, anyFill = (word) => /[$`]/.test(word);
 var init_command = __esm(() => {
   init_kit_invocation();
   init_powershell();
@@ -14668,6 +14668,9 @@ function isOlder(a, b) {
     return false;
   }
 }
+function plainVersionAtLeast(version, minimum) {
+  return /^\d+\.\d+\.\d+$/.test(version) && !isOlder(version, minimum);
+}
 
 // src/entries/portal.ts
 init_paths2();
@@ -15448,6 +15451,12 @@ function profileView(config, name) {
   else
     view.breaker = breaker;
   return view;
+}
+function profileViews(config) {
+  return profileNames(config).flatMap((name) => {
+    const view = profileView(config, name);
+    return view === null ? [] : [[name, view]];
+  });
 }
 function plainClaudeView(config) {
   const view = { ...config, aliases: {}, slots: {} };
@@ -16912,6 +16921,9 @@ function messagePathKind(path) {
   }
   return "other-messages";
 }
+function pathWithoutIds(path) {
+  return path.split("/").map((part, at) => at > 2 && /\d/.test(part) ? "{id}" : part).join("/");
+}
 function isModelCall(path) {
   const kind = messagePathKind(path);
   return kind === "messages" || kind === "thread-messages";
@@ -17293,13 +17305,31 @@ function threadUnsupportedRefusal() {
     type: "error"
   }, { status: 400 });
 }
-function threadContinueRefusal(body) {
+function threadType(body) {
   const thread = body.thread;
   if (typeof thread !== "object" || thread === null || Array.isArray(thread))
-    return null;
-  if (thread.type !== "continue")
-    return null;
-  return threadUnsupportedRefusal();
+    return;
+  return thread.type;
+}
+function isThreadCreate(body) {
+  return threadType(body) === "create";
+}
+function isThreadTurn(path, body) {
+  return messagePathKind(path) === "thread-messages" || threadType(body) === "continue";
+}
+var THREAD_MODELS_MAX = 1000;
+function threadModels(max = THREAD_MODELS_MAX) {
+  const made = new Map;
+  return {
+    madeOn: (thread) => made.get(thread),
+    record(thread, model) {
+      made.delete(thread);
+      made.set(thread, model);
+      const [oldest] = made.keys();
+      if (made.size > max && oldest !== undefined)
+        made.delete(oldest);
+    }
+  };
 }
 
 // src/gateway/router.ts
@@ -17836,6 +17866,7 @@ function createRouter(deps) {
   const markedLogged = new Set;
   const restoredLogged = new Set;
   const threadRefusedLogged = new Set;
+  const threadMadeBy = threadModels();
   const slotlessPathsLogged = new Set;
   let checkedConfig = null;
   const openBreakers = new Map;
@@ -17972,12 +18003,7 @@ function createRouter(deps) {
     if (config === checkedConfig)
       return;
     checkedConfig = config;
-    const scopes = new Map([[null, config]]);
-    for (const name of profileNames(config)) {
-      const view = profileView(config, name);
-      if (view !== null)
-        scopes.set(name, view);
-    }
+    const scopes = new Map([[null, config], ...profileViews(config)]);
     let changed = false;
     for (const key of Object.keys(limitState.fallbacks)) {
       const { profile, slot } = scopeOfStateKey(key);
@@ -18282,6 +18308,35 @@ function createRouter(deps) {
       statusText: upstream.statusText
     });
   }
+  function threadKey(req, requested) {
+    return JSON.stringify([
+      sessionIdOf(req.headers),
+      sessionIdOf(req.headers, "x-claude-code-agent-id"),
+      withoutContextSuffix(requested)
+    ]);
+  }
+  function threadTurnRefusal(req, url, body, target, requested, first, name) {
+    if (!isThreadTurn(url.pathname, body))
+      return null;
+    let why = "keeps no message thread";
+    if (target.kind === "anthropic") {
+      const madeBy = threadMadeBy.madeOn(threadKey(req, requested)) ?? (requested.startsWith("claude-") ? requested : formatTarget(first));
+      if (sameModel(target.model, madeBy))
+        return null;
+      why = `did not make this message thread (${printable(madeBy)} did)`;
+    }
+    const label = formatTarget(target);
+    if (!threadRefusedLogged.has(label)) {
+      threadRefusedLogged.add(label);
+      deps.log(`WARN ${printable(name)}: ${printable(label)} ${why}; a thread continue is answered 400 ${THREAD_UNSUPPORTED_CODE} and Claude Code resends the turn whole (logged once per target)`);
+    }
+    return threadUnsupportedRefusal();
+  }
+  function noteThreadMade(req, url, body, requested, model, response) {
+    if (!response.ok || !isModelCall(url.pathname) || !isThreadCreate(body))
+      return;
+    threadMadeBy.record(threadKey(req, requested), model);
+  }
   function anthropicUpstream(req, url, config, body) {
     return {
       body: forClaude(url, body),
@@ -18405,6 +18460,7 @@ function createRouter(deps) {
   }
   async function chainAttempt(req, url, config, body, targets, name, guard, asked, hold, sentPins) {
     const standsInFor = guard ? null : asked?.model ?? null;
+    const requested = asked?.model ?? String(body.model);
     const failures = [];
     const records = [];
     const note = (label, status, reason, capacity, until = cooling.get(label) ?? deps.now()) => {
@@ -18482,12 +18538,8 @@ function createRouter(deps) {
       const waitMs = probeWaitMs ?? lastWaitMs ?? firstByteWait;
       const deadlineAt = waitMs === null ? null : deps.now() + waitMs;
       const holdCutShort = hold?.holding === true && target.kind === "backend" && hold.leftMs < budgetMs;
-      const threadRefusal = target.kind !== "backend" ? null : messagePathKind(url.pathname) === "thread-messages" ? threadUnsupportedRefusal() : threadContinueRefusal(body);
+      const threadRefusal = threadTurnRefusal(req, url, body, target, requested, targets[0] ?? target, name);
       if (threadRefusal !== null) {
-        if (!threadRefusedLogged.has(label)) {
-          threadRefusedLogged.add(label);
-          deps.log(`WARN ${printable(name)}: ${printable(label)} keeps no message thread; a thread continue is answered 400 ${THREAD_UNSUPPORTED_CODE} and Claude Code resends the turn whole (logged once per target)`);
-        }
         return { fallbacks, response: threadRefusal, skipped, target: label };
       }
       const pin = effortPin(config, name, label);
@@ -18507,6 +18559,7 @@ function createRouter(deps) {
           return closed(result, label);
         if (target.kind === "anthropic" && "response" in result) {
           observeClaude(target.model, result.response, url.pathname);
+          noteThreadMade(req, url, body, requested, target.model, result.response);
         }
         if ("response" in result && (!last || guard || lastWaitMs !== null) && target.kind === "backend" && result.response.ok && (result.response.headers.get("content-type") ?? "").includes("text/event-stream")) {
           result = await holdFirstEvent(result.response, deadlineAt, {
@@ -19146,7 +19199,7 @@ function createRouter(deps) {
       const decided = resolveRequestRoute(body, config, guard);
       if (decided.kind === "anthropic") {
         const named = typeof body.model === "string" && body.model.startsWith("claude-");
-        return direct(bytes, named ? String(body.model) : null);
+        return named ? directClaude(String(body.model)) : direct(bytes, null);
       }
       if (decided.kind === "anthropic-as-sent")
         return direct(sent);
@@ -19156,7 +19209,7 @@ function createRouter(deps) {
         const message = family === undefined ? `cc-smart-dev-kit-router: "${decided.slot}" is not a slot in ${deps.configPath} (slots: ${slots.length > 0 ? slots.join(", ") : `none \u2014 run ${COMMAND} gateway setup`})` : `cc-smart-dev-kit-router: ${decided.slot} is off (no chain in ${deps.configPath}), and this request names the slot, not a Claude model: Claude Code's settings still send ${family} work to it. Run: ${COMMAND} gateway on (it stops that), or give the slot a chain: ${COMMAND} gateway slot ${decided.slot.replace(/^cc-smart-dev-kit-/, "")} <targets>`;
         return Promise.resolve({
           fallbacks: 0,
-          response: anthropicError(REFUSAL_STATUS, "invalid_request_error", message),
+          response: anthropicError(guard ? 400 : REFUSAL_STATUS, "invalid_request_error", message),
           skipped: 0,
           target: "none"
         });
@@ -19175,6 +19228,20 @@ function createRouter(deps) {
         });
       }
       return chain(req, url, config, body, [target], model.name, guard);
+    }
+    function directClaude(name) {
+      const target = { kind: "anthropic", model: name };
+      const refused = threadTurnRefusal(req, url, body, target, name, target, name);
+      if (refused !== null) {
+        return Promise.resolve({ fallbacks: 0, response: refused, skipped: 0, target: name });
+      }
+      const answered = direct(bytes, name);
+      if (!isThreadCreate(body))
+        return answered;
+      return answered.then((outcome) => {
+        noteThreadMade(req, url, body, name, name, outcome.response);
+        return outcome;
+      });
     }
   }
   const backendListings = new Map;
@@ -19220,7 +19287,7 @@ function createRouter(deps) {
     return null;
   }
   function noteSlotlessPath(pathname) {
-    const path = printable(pathname);
+    const path = printable(pathWithoutIds(pathname));
     if (slotlessPathsLogged.has(path) || slotlessPathsLogged.size >= NAMED_PATHS_MAX)
       return;
     slotlessPathsLogged.add(path);
@@ -19449,7 +19516,7 @@ function routerLacksProfiles(port) {
   return `the router running on 127.0.0.1:${port} is an older copy that does not know profiles, so every request through a profile's address would fail`;
 }
 function routerLacksMessagePaths(port) {
-  return `the router running on 127.0.0.1:${port} is an older copy without the new message paths (/v1/messages/\u2026), which Claude Code may use from 5 January 2027: they would pass your slots by`;
+  return `the router running on 127.0.0.1:${port} is an older copy without the new message paths (/v1/messages/\u2026). Claude Code already uses them in some sessions with a custom certificate, and may use them on all paid plans behind a proxy or a custom certificate from 5 January 2027: they would pass your slots by`;
 }
 function routerLacksClaudeSlotAliases(port, alias) {
   return `the router running on 127.0.0.1:${port} is an older copy that refuses an alias to a slot that is Claude (alias "${alias[0]}" \u2192 ${alias[1]}), so it would keep its old config and ignore this change`;
@@ -21072,6 +21139,9 @@ var JUDGE_WARNING = "a judge other than Claude decides worse: it can block good 
 function standInTradeOff(config) {
   return !Object.hasOwn(config.slots, JUDGE_SLOT) && fallbackOn(config, JUDGE_SLOT) && workerJudgeTargets(config).length > 0;
 }
+function judgeOtherThanClaude(config) {
+  return Object.hasOwn(config.slots, JUDGE_SLOT) || standInTradeOff(config);
+}
 function judgeSwitchWords(now) {
   return now ? "The worker's tested targets answer when Claude is limited or down." : "Only Claude judges; when it is limited or down, its error goes back to Claude Code.";
 }
@@ -21691,11 +21761,8 @@ function launchArgv(platform, launch) {
 
 // src/herdr/resume.ts
 var RESUME_HC_VERSION = "0.1.23";
-function hcVersionAtLeast(version, minimum) {
-  return /^\d+\.\d+\.\d+$/.test(version) && !isOlder(version, minimum);
-}
 function resumeSupported(coreVersion) {
-  return hcVersionAtLeast(coreVersion, RESUME_HC_VERSION);
+  return plainVersionAtLeast(coreVersion, RESUME_HC_VERSION);
 }
 var MAX_FRAME_BYTES = 8192;
 var MAX_ARGV = 64;
@@ -22065,7 +22132,7 @@ function hcVersion(runner) {
   return match[1];
 }
 function hcNewEnough(version) {
-  return hcVersionAtLeast(version, MIN_HC_VERSION);
+  return plainVersionAtLeast(version, MIN_HC_VERSION);
 }
 function coreStatusOf(status) {
   return { id: status.core.id, version: status.version };
@@ -25142,7 +25209,7 @@ import {
   unlinkSync as unlinkSync4
 } from "fs";
 import { dirname as dirname16, join as join36 } from "path";
-var PARSER_FINGERPRINT = "c125d3ea72165207a2f347cbbf13e981d594c60bd5a7c8982f29dd65f31cafa4";
+var PARSER_FINGERPRINT = "60a7b921bf921b6b388b9fc80ab910d6472b5ac842e61f777768d1fd1e573333";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -25330,6 +25397,13 @@ function readLiveRecord(stateDir) {
 }
 function parseClaudeVersion(output) {
   return /(\d+\.\d+\.\d+)/.exec(output)?.[1] ?? null;
+}
+async function installedClaudeVersion(read) {
+  try {
+    return parseClaudeVersion((await read(["claude", "--version"])).output);
+  } catch {
+    return null;
+  }
 }
 var LIVE_PROMPT = `Call the EnterWorktree tool with name "${LIVE_NAME}". Then run the Bash command ` + '`git status`. Then call the ExitWorktree tool with action "remove" and discard_changes ' + "true. Then reply with the single word done. Do nothing else.";
 function readLog(file) {
@@ -25527,30 +25601,25 @@ function clientCheckEnded(nowMs) {
   return nowMs >= CLIENT_CHECK_END_MS;
 }
 function checkEndWords(nowMs) {
-  const ends = clientCheckEnded(nowMs) ? "ended" : "ends";
-  return `Claude Code's own safety check for auto mode ${ends} on ${END_DATE}`;
+  const ends = clientCheckEnded(nowMs) ? `ended on ${END_DATE}` : `ends on ${END_DATE} at the latest`;
+  return `Claude Code's own safety check for auto mode ${ends}`;
 }
 function claudeSessionWords(nowMs) {
   const needs = `needs Claude Code ${SERVER_CHECK_MIN_VERSION} or newer`;
-  return clientCheckEnded(nowMs) ? `${checkEndWords(nowMs)}. A session on Claude ${needs}` : `${checkEndWords(nowMs)}. From then a session on Claude ${needs} and no ${SERVER_CHECK_ENV}=0`;
+  const from = clientCheckEnded(nowMs) ? "A" : "From that date a";
+  return `${checkEndWords(nowMs)}. ${from} session on Claude ${needs}`;
 }
 function judgeEndWords(nowMs) {
-  return clientCheckEnded(nowMs) ? `${checkEndWords(nowMs)}, and only that check reached the judge slot and its stand-ins: they judge nothing now` : `${checkEndWords(nowMs)}, and only that check reaches the judge slot and its stand-ins: from then they judge nothing`;
-}
-function profileViews(config) {
-  return Object.keys(config.profiles ?? {}).sort().flatMap((name) => {
-    const view = profileView(config, name);
-    return view === null ? [] : [[name, view]];
-  });
+  return clientCheckEnded(nowMs) ? `${checkEndWords(nowMs)}, and only that check reached the judge slot and its stand-ins: they judge nothing now` : `${checkEndWords(nowMs)}, and only that check reaches the judge slot and its stand-ins: without it they judge nothing`;
 }
 function judgeInUse(config) {
-  return [config, ...profileViews(config).map(([, view]) => view)].some((view) => Object.hasOwn(view.slots, JUDGE_SLOT) || judgeStandInState(view) === "ready");
+  return [config, ...profileViews(config).map(([, view]) => view)].some(judgeOtherThanClaude);
 }
 function backendSlots(config) {
   return Object.entries(config.slots).filter(([slot, targets]) => {
     if (slot === JUDGE_SLOT)
       return false;
-    return (fallbackOn(config, slot) ? targets : targets.slice(0, 1)).some((text) => {
+    return targetsInUse(targets, fallbackOn(config, slot)).some((text) => {
       const parsed = parseTarget(text);
       return "target" in parsed && parsed.target.kind === "backend";
     });
@@ -25565,11 +25634,11 @@ function backendCheckWarning(config, nowMs) {
   const listed = [...machine.length === 0 ? [] : [machine.join(", ")], ...inProfiles];
   if (listed.length === 0)
     return null;
-  const then = clientCheckEnded(nowMs) ? "" : " then";
+  const lost = clientCheckEnded(nowMs) ? "A session on a model that is not Claude has no check" : "Behind a gateway Anthropic can already refuse it for an organization, and with telemetry or feature flags off there may be none now. Without it, a session on a model that is not Claude has no check";
   const forProfile = inProfiles.length === 0 ? "" : `; in a profile: ${COMMAND} gateway profile <name> slot <slot> claude`;
   return {
     fix: `use Claude for that slot (${COMMAND} gateway slot <slot> claude${forProfile}), or another permission mode`,
-    text: `${checkEndWords(nowMs)}. A session on a model that is not Claude${then} has no check: auto mode asks you before each action it would check, or refuses it where nobody can answer. On a backend: ${listed.join("; ")}`
+    text: `${checkEndWords(nowMs)}. ${lost}: auto mode asks you before each action it would check, or refuses it where nobody can answer. On a backend: ${listed.join("; ")}`
   };
 }
 
@@ -25801,9 +25870,6 @@ var SWITCH_WORDS = {
     off: "In this profile, only the first target answers; when it fails, its error goes back to Claude Code."
   }
 };
-function judgeOtherThanClaude(view) {
-  return Object.hasOwn(view.slots, JUDGE_SLOT) || standInTradeOff(view);
-}
 function slotNowWords(plan, current) {
   if (plan.next === "claude" && plan.key === JUDGE_SLOT) {
     const view = profileView(plan.config, plan.name);
@@ -28726,10 +28792,10 @@ async function commandStatus(ctx) {
     out.verdict("fail", "The router does not answer.");
   else if (pointsElsewhere) {
     out.verdict("warn", "Claude Code points at another address than this router.");
-  } else if (olderRouter) {
-    out.verdict("warn", "The router that runs is an older copy.");
   } else if (!backendsAnswer) {
     out.verdict("warn", "The router answers, and a backend does not.");
+  } else if (olderRouter && pointsAtGateway) {
+    out.verdict("warn", "The router that runs is an older copy.");
   } else if (!pointsAtGateway) {
     out.verdict("info", `The gateway is off: the router answers, and Claude Code does not use it. ${COMMAND} gateway on points every Claude Code session on this machine at it.`);
   } else
@@ -29331,10 +29397,10 @@ ${USAGE}`);
 
 // src/gateway/doctor.ts
 init_build_info();
-import { existsSync as existsSync36, readFileSync as readFileSync43 } from "fs";
 init_paths2();
 init_managed_json();
 init_write();
+import { existsSync as existsSync36, readFileSync as readFileSync43 } from "fs";
 
 // src/gateway/claude-defaults.ts
 init_build_info();
@@ -29579,61 +29645,13 @@ async function gatewayChecks(options) {
       fix: checksDownFix(record, profile, nowMs)
     });
   }
-  checks.push(...await autoModeChecks({
-    config,
-    env: options.env ?? process.env,
-    nowMs,
-    paths,
-    read
-  }));
+  checks.push(...checkEndChecks(config, nowMs));
   const router = "error" in health ? null : { port: config.port, profiles: healthHasFeature(health.body, "profiles") };
   checks.push(...await projectChecks(options, config, router));
   return checks;
 }
-async function claudeVersion2(read) {
-  try {
-    return parseClaudeVersion((await read(["claude", "--version"])).output);
-  } catch {
-    return null;
-  }
-}
-function settingsTurnServerCheckOff(paths) {
-  try {
-    const found = getKey(readJsonObject(paths.settingsFile).data, ["env", SERVER_CHECK_ENV]);
-    return found.found && found.value === "0";
-  } catch {
-    return false;
-  }
-}
-async function autoModeChecks(options) {
-  const { config, nowMs, paths } = options;
+function checkEndChecks(config, nowMs) {
   const checks = [];
-  const needs = `auto mode: ${claudeSessionWords(nowMs)}`;
-  const version = await claudeVersion2(options.read);
-  const has = version === null ? "Claude Code did not say which version it is" : `This machine has Claude Code ${version}`;
-  const tooOld = version !== null && isOlder(version, SERVER_CHECK_MIN_VERSION);
-  checks.push({
-    ok: true,
-    text: `${needs}. ${has}`,
-    ...tooOld ? { warn: true, fix: "claude update" } : { info: true }
-  });
-  const off = [
-    ...options.env[SERVER_CHECK_ENV] === "0" ? ["this environment"] : [],
-    ...settingsTurnServerCheckOff(paths) ? [tildify(paths.settingsFile, paths.home)] : []
-  ];
-  if (off.length > 0) {
-    const set = `${SERVER_CHECK_ENV}=0 is set in ${off.join(" and ")}`;
-    checks.push(clientCheckEnded(nowMs) ? {
-      ok: true,
-      info: true,
-      text: `${set}: ${checkEndWords(nowMs)}, and Claude Code ignores it since then, so you can remove it`
-    } : {
-      ok: true,
-      warn: true,
-      text: `${set}: it keeps Claude Code on its own safety check. ${checkEndWords(nowMs)}`,
-      fix: `remove ${SERVER_CHECK_ENV} from ${off.join(" and ")}`
-    });
-  }
   const backends = backendCheckWarning(config, nowMs);
   if (backends !== null)
     checks.push({ ok: true, warn: true, ...backends });
@@ -32627,7 +32645,7 @@ function switchFacts(ctx, config) {
   const nowMs = ctx.now();
   const backends = backendCheckWarning(config, nowMs);
   if (backends !== null)
-    warnings.push(`${backends.text}. To keep the check: ${backends.fix}.`);
+    warnings.push(`${backends.text}. What you can do: ${backends.fix}.`);
   if (judgeInUse(config))
     warnings.push(`${judgeEndWords(nowMs)}.`);
   const judgeTargets = config.slots[JUDGE_SLOT] ?? [];
@@ -36886,6 +36904,9 @@ function isSet(value) {
     return false;
   return !["", "0", "false", "no", "off"].includes(value.trim().toLowerCase());
 }
+function isTurnedOff(value) {
+  return typeof value === "string" && value.trim() !== "" && !isSet(value);
+}
 function settingsEnv(settingsFile) {
   try {
     const parsed = readUserJson(settingsFile);
@@ -38904,7 +38925,7 @@ function isOwnTaskNotice(origin, text, ownCalls) {
   if (monitor === null)
     return false;
   const tool = ownCalls.get(monitor[1] ?? "");
-  return tool === "Monitor" || dialectOfTool(tool) !== undefined;
+  return tool === MONITOR_TOOL || dialectOfTool(tool) !== undefined;
 }
 var USER_WORD = '"user"';
 var TOOL_USE_WORD = '"tool_use"';
@@ -39235,11 +39256,14 @@ function familyFirstTarget(gateway, family) {
     return null;
   return gateway.config.slots[slot]?.[0] ?? null;
 }
+function overrideNames(model, family, env) {
+  const override = stringField(env[familyEnv(family)]);
+  return override !== null && withoutContextSuffix(override.trim()) === withoutContextSuffix(model.trim());
+}
 function tierOfMappedId(model, gateway, env, order) {
   const id = withoutContextSuffix(model.trim());
   for (const premium of order) {
-    const override = stringField(env[familyEnv(premium)]);
-    if (override !== null && withoutContextSuffix(override.trim()) === id)
+    if (overrideNames(id, premium, env))
       return premium;
     const first = familyFirstTarget(gateway, premium);
     if (first !== null && withoutContextSuffix(first.trim()) === id)
@@ -39340,14 +39364,19 @@ function sessionGatewayOf(paths, env) {
   const raw = env.ANTHROPIC_BASE_URL;
   const url = raw === undefined || raw === "" ? null : raw;
   const config = gatewayConfigOf(paths);
-  if (!baseUrlPointsAtGateway(url))
-    return { config, gatewayOn: false, profile: null };
-  const profile = config === null ? null : urlMeaning(url, routerBaseUrl(config.port)).profile;
-  if (config === null || profile === null)
-    return { config, gatewayOn: true, profile: null };
+  if (!baseUrlPointsAtGateway(url)) {
+    return { config, gatewayOn: false, ownRouterPort: null, profile: null };
+  }
+  if (config === null)
+    return { config, gatewayOn: true, ownRouterPort: null, profile: null };
+  const { profile, state } = urlMeaning(url, routerBaseUrl(config.port));
+  const ownRouterPort = state === "on" ? config.port : null;
+  if (profile === null)
+    return { config, gatewayOn: true, ownRouterPort, profile };
   return {
     config: profileView(config, profile) ?? plainClaudeView(config),
     gatewayOn: true,
+    ownRouterPort,
     profile
   };
 }
@@ -39470,8 +39499,7 @@ function leadVerdict(real) {
   return "lead";
 }
 function stoppedOn(model, env) {
-  const opus = stringField(env[familyEnv("opus")]);
-  return opus !== null && withoutContextSuffix(opus) === withoutContextSuffix(model) ? "opus" : model;
+  return overrideNames(model, "opus", env) ? "opus" : model;
 }
 function currentModel(event, input, env) {
   const asked = (model) => model === null ? null : { model, served: false };
@@ -40380,7 +40408,7 @@ function quoted(text) {
   const line = text.replace(/\s+/g, " ");
   return line.length <= QUOTED_MAX ? line : `${line.slice(0, QUOTED_MAX)}\u2026`;
 }
-function mixedLineDenial(command, kinds, source) {
+function mixedLineDenial(command, kinds, source, monitor = false) {
   const mixed = mixedHeavyLine(command, kinds, source);
   if (mixed === null)
     return null;
@@ -40388,16 +40416,20 @@ function mixedLineDenial(command, kinds, source) {
   const cannotTakeWhole = mixed.queued ? "That command already runs through the job queue, and the queue cannot take the whole line: a job inside a job would wait for the slot its own parent holds" : "The job queue cannot take the whole line without hiding those commands from your permission rules";
   return toolDecision("deny", [
     `This line runs heavy work (${heavy}) beside other commands (${quoted(mixed.other)}). ${cannotTakeWhole}, and run raw the heavy part would not wait for a free slot; ${MANY_HEAVY_RUNS}.`,
-    `Run the heavy command on its own line, where it waits for a slot in the queue: it may keep a cd before it, a redirection, echo or printf around it, and a pipe into tail, head or grep with plain words (no $VAR or $(\u2026) in the reader's words, and no file for it to read). Then run the other commands in a separate call. To keep the exit code on one line, write { cmd; echo "exit $?"; } 2>&1 | tail -20.`
+    `Run the heavy command on its own line, where it waits for a slot in the queue: it may keep a cd before it, a redirection, echo or printf around it, and a pipe into tail, head or grep with plain words (no $VAR or $(\u2026) in the reader's words, and no file for it to read). Then run the other commands in a separate call. To keep the exit code on one line, write { cmd; echo "exit $?"; } 2>&1 | tail -20.`,
+    ...monitor ? [sendWithBash()] : []
   ].join(`
 `));
+}
+function sendWithBash(setting = "") {
+  return `Send the heavy command with the Bash tool, not Monitor${setting}: a Monitor is stopped at its deadline (5 minutes by default, 30 at most), and the wait for a slot counts against it.`;
 }
 function timeoutAsk(timeoutMs, monitor) {
   if (timeoutMs === null)
     return [];
   const timeout = `a timeout of ${timeoutMs} ms (the Bash tool's longest)`;
   return [
-    monitor ? `Send it with the Bash tool, not Monitor, with ${timeout}: a Monitor ends at its deadline, and the job may wait for a free slot.` : `Give that call ${timeout}: it may wait for a free slot.`
+    monitor ? sendWithBash(`, with ${timeout}`) : `Give that call ${timeout}: it may wait for a free slot.`
   ];
 }
 function wrappedQueuedLine(wrapped, shell) {
@@ -40414,8 +40446,9 @@ function wrappedLineDenial(command, kinds, env, source, timeoutMs = null, monito
     return null;
   const why = `This line hands heavy work (${wrapped.kind}: ${quoted(wrapped.wrapper)}) to a script file. Run raw, it does not wait for a free slot, and ${MANY_HEAVY_RUNS}.`;
   if (wrapped.joined && wrapped.insertAt === null) {
-    return toolDecision("deny", `${why}
-Write it on one line and send it again.`);
+    const oneLine = [why, "Write it on one line and send it again."];
+    return toolDecision("deny", [...oneLine, ...monitor ? [sendWithBash()] : []].join(`
+`));
   }
   const { keepsScript, line } = wrappedQueuedLine(wrapped, routedShell(env));
   return toolDecision("deny", [
@@ -40452,7 +40485,7 @@ function jobRoute(context, personal, bashTool = bashToolExists, platform = proce
   if (!jobRouteFrom(personal, context.project.config).value)
     return SILENT;
   const dialect = inputDialect(context.input);
-  const monitor = context.input.tool_name === "Monitor";
+  const monitor = context.input.tool_name === MONITOR_TOOL;
   const kinds = mergeKinds(context.project.config?.jobs?.kinds);
   const source = diskWeightSource(context.cwd, context.paths.home);
   if (dialect !== "bash") {
@@ -40463,7 +40496,7 @@ function jobRoute(context, personal, bashTool = bashToolExists, platform = proce
   const ask = timeoutGiven(fields, timeoutMs);
   let routed = routeHeavyCommand(command, kinds, routedShell(context.env), source);
   if (routed === null) {
-    const refused = wrappedLineDenial(command, kinds, context.env, source, ask, monitor) ?? mixedLineDenial(command, kinds, source);
+    const refused = wrappedLineDenial(command, kinds, context.env, source, ask, monitor) ?? mixedLineDenial(command, kinds, source, monitor);
     if (refused !== null)
       return refused;
     routed = routeGitHooks(command, context, kinds, platform);
@@ -40788,7 +40821,7 @@ function startedBy(tool, text) {
     return;
   if (dialectOfTool(tool) !== undefined)
     return [...text.matchAll(BACKGROUND_ID)].at(-1)?.[1];
-  if (tool === "Monitor")
+  if (tool === MONITOR_TOOL)
     return MONITOR_ID.exec(text)?.[1];
   return AGENT_TOOLS.includes(tool) ? AGENT_ID.exec(text)?.[1] : undefined;
 }
@@ -41047,26 +41080,20 @@ function tierNoteUnknown() {
 function tierViewMark(env, sessionId) {
   return join75(namesDir(env), `${sessionId}.tiers`);
 }
-function currentNote(paths, env) {
-  const gateway = sessionGatewayOf(paths, env);
+function currentNote(paths, gateway, env) {
   if (gateway.gatewayOn && gateway.config === null && existsSync65(paths.gatewayConfigFile)) {
     return tierNoteUnknown();
   }
   return tierNote(gateway, env);
 }
-function checksNote(paths, env, nowMs) {
-  const gateway = sessionGatewayOf(paths, env);
+function checksNote(paths, gateway, nowMs) {
   if (!gateway.gatewayOn)
     return null;
   const found = checksDownNow(paths.gatewayStateFile, nowMs).find(([key]) => scopeOfStateKey(key).profile === gateway.profile);
   return found === undefined ? null : checksDownNote(found[1], gateway.profile, nowMs);
 }
-async function olderRouterNote(paths, env, fetchImpl) {
-  const port = sessionGatewayOf(paths, env).config?.port;
-  if (port === undefined)
-    return null;
-  const meaning = urlMeaning(env.ANTHROPIC_BASE_URL ?? null, routerBaseUrl(port));
-  if (meaning.state !== "on")
+async function olderRouterNote(port, fetchImpl) {
+  if (port === null)
     return null;
   const known = await routerFeature(port, "message-paths", fetchImpl);
   return "has" in known && !known.has ? `${routerLacksMessagePaths(port)}. Tell the person once: run \`${COMMAND} gateway setup\`.` : null;
@@ -41093,14 +41120,16 @@ async function tierView(input, env, paths, nowMs = Date.now(), fetchImpl = askRo
     return SILENT;
   const sessionId = input.session_id;
   const mark = isSessionId2(sessionId) ? tierViewMark(env, sessionId) : null;
-  const checks = checksNote(paths, env, nowMs);
-  const note = checks === null ? currentNote(paths, env) : [currentNote(paths, env), checks].join(`
+  const gateway = sessionGatewayOf(paths, env);
+  const checks = checksNote(paths, gateway, nowMs);
+  const tiers = currentNote(paths, gateway, env);
+  const note = checks === null ? tiers : `${tiers}
 
-`);
+${checks}`;
   if (event === "SessionStart") {
     if (mark !== null)
       keep(mark, note);
-    const older = await olderRouterNote(paths, env, fetchImpl);
+    const older = await olderRouterNote(gateway.ownRouterPort, fetchImpl);
     return addContext(event, older === null ? note : `${note}
 
 ${older}`);
@@ -43254,11 +43283,59 @@ function checkInstructions(paths, source) {
     text: `the instructions copy ${copy} is this version's${lag}, and ${claudeMd} imports it`
   };
 }
-async function checkLiveRecord(paths, read) {
+function autoModeMachineChecks(options) {
+  const { config, env, nowMs, paths, version } = options;
+  const needs = `auto mode: ${claudeSessionWords(nowMs)}.`;
+  let line;
+  if (version === null) {
+    line = { ok: true, info: true, text: `${needs} Claude Code did not say which version it is` };
+  } else if (isOlder(version, SERVER_CHECK_MIN_VERSION)) {
+    line = {
+      ok: true,
+      warn: true,
+      text: `${needs} This machine has Claude Code ${version}`,
+      fix: "claude update"
+    };
+  } else {
+    line = {
+      ok: true,
+      info: true,
+      text: `auto mode: ${checkEndWords(nowMs)}. This machine's Claude Code ${version} is new enough`
+    };
+  }
+  const off = [
+    { value: env[SERVER_CHECK_ENV], where: "this environment" },
+    {
+      value: settingsEnv(paths.settingsFile)[SERVER_CHECK_ENV],
+      where: tildify(paths.settingsFile, paths.home)
+    }
+  ].filter(({ value }) => isTurnedOff(value));
+  if (off.length === 0)
+    return [line];
+  const set = off.map(({ value, where }) => `${SERVER_CHECK_ENV}=${value} is set in ${where}`).join(", and ");
+  if (clientCheckEnded(nowMs)) {
+    const text = `${set}: ${checkEndWords(nowMs)}, and Claude Code ignores it since then, so you can remove it`;
+    return [line, { ok: true, info: true, text }];
+  }
+  if (config !== null && backendCheckWarning(config, nowMs) !== null) {
+    const text = `${set}: it keeps Claude Code's own safety check for the sessions on your backend slots. ${checkEndWords(nowMs)}; you can remove it after that`;
+    return [line, { ok: true, info: true, text }];
+  }
+  return [
+    line,
+    {
+      ok: true,
+      warn: true,
+      text: `${set}: it keeps Claude Code on its own safety check. ${checkEndWords(nowMs)}`,
+      fix: `remove ${SERVER_CHECK_ENV} from ${off.map(({ where }) => where).join(" and ")}`
+    }
+  ];
+}
+async function checkLiveRecord(paths, claudeVersion) {
   const record = readLiveRecord(paths.stateDir);
   if (record === null)
     return null;
-  const now = parseClaudeVersion((await read(["claude", "--version"])).output);
+  const now = await claudeVersion();
   if (now !== null && now !== record.claudeCode) {
     return {
       ok: true,
@@ -43488,6 +43565,12 @@ function doctorGroups(paths, env, options) {
   const runtime = checkBun(bun, paths);
   const machine = gateway.machine;
   const readCommand = read ?? syncRead;
+  const nowMs = options.nowMs ?? Date.now();
+  let asked;
+  const claudeVersion = () => {
+    asked ??= installedClaudeVersion(readCommand);
+    return asked;
+  };
   const present = (checks) => checks.filter((check) => check !== null);
   const groups = [
     {
@@ -43506,6 +43589,13 @@ function doctorGroups(paths, env, options) {
         ...taskStoreChecks(paths),
         oldTodoToolsKeyCheck(paths),
         plansDirectoryCheck(paths),
+        ...autoModeMachineChecks({
+          config: readGatewayConfig(paths.gatewayConfigFile).config,
+          env,
+          nowMs,
+          paths,
+          version: await claudeVersion()
+        }),
         checkNameClash(settings),
         checkReviewAgent(paths),
         checkWorkflowNames(paths),
@@ -43548,7 +43638,7 @@ function doctorGroups(paths, env, options) {
     {
       group: "gateway",
       run: async () => [
-        ...runtime.ok ? await gatewayChecks({ paths, folder: local.cwd, ...gateway }) : [
+        ...runtime.ok ? await gatewayChecks({ paths, folder: local.cwd, nowMs, ...gateway }) : [
           {
             ok: true,
             info: true,
@@ -43567,7 +43657,7 @@ function doctorGroups(paths, env, options) {
     },
     {
       group: "live",
-      run: async () => live === null ? present([await checkLiveRecord(paths, readCommand)]) : runLiveCheck(paths, env, live)
+      run: async () => live === null ? present([await checkLiveRecord(paths, claudeVersion)]) : runLiveCheck(paths, env, live)
     }
   ];
   return groups.map(({ group, run }) => ({

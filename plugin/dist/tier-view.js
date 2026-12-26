@@ -585,7 +585,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "c125d3ea72165207a2f347cbbf13e981d594c60bd5a7c8982f29dd65f31cafa4";
+var PARSER_FINGERPRINT = "60a7b921bf921b6b388b9fc80ab910d6472b5ac842e61f777768d1fd1e573333";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -7407,7 +7407,119 @@ async function routerFeature(port, feature, fetchImpl) {
   return "error" in health ? health : { has: healthHasFeature(health.body, feature) };
 }
 function routerLacksMessagePaths(port) {
-  return `the router running on 127.0.0.1:${port} is an older copy without the new message paths (/v1/messages/\u2026), which Claude Code may use from 5 January 2027: they would pass your slots by`;
+  return `the router running on 127.0.0.1:${port} is an older copy without the new message paths (/v1/messages/\u2026). Claude Code already uses them in some sessions with a custom certificate, and may use them on all paid plans behind a proxy or a custom certificate from 5 January 2027: they would pass your slots by`;
+}
+
+// src/models/launch-policy.ts
+function premiumTier(family) {
+  return family === "fable" || family === "opus" ? family : null;
+}
+function tierOfReading(family) {
+  return family === null ? "opus" : premiumTier(family);
+}
+function familyFirstTarget(gateway, family) {
+  if (!gateway.gatewayOn || gateway.config === null || family === null)
+    return null;
+  const slot = familySlotKey(family);
+  if (slot === null || !Object.hasOwn(gateway.config.slots, slot))
+    return null;
+  return gateway.config.slots[slot]?.[0] ?? null;
+}
+function overrideNames(model, family, env) {
+  const override = stringField(env[familyEnv(family)]);
+  return override !== null && withoutContextSuffix(override.trim()) === withoutContextSuffix(model.trim());
+}
+function tierOfMappedId(model, gateway, env, order) {
+  const id = withoutContextSuffix(model.trim());
+  for (const premium of order) {
+    if (overrideNames(id, premium, env))
+      return premium;
+    const first = familyFirstTarget(gateway, premium);
+    if (first !== null && withoutContextSuffix(first.trim()) === id)
+      return premium;
+  }
+  return null;
+}
+function answeringFamily(real) {
+  if (!real.claude)
+    return null;
+  return claudeFamily(real.model) ?? CLAUDE_FAMILIES.find((one) => one === real.model.toLowerCase()) ?? null;
+}
+function asNamed(answered, family, tier) {
+  const real = premiumTier(answeringFamily(answered) ?? answered.family);
+  return tier === null && real !== null ? { ...answered, family: real, tier: real } : { ...answered, family, tier };
+}
+function throughFamilySlot(claude, family, gateway) {
+  const tier = tierOfReading(family);
+  const first = familyFirstTarget(gateway, family);
+  if (first === null)
+    return { claude: true, family, model: claude, tier };
+  return asNamed(resolveTarget(first), family, tier);
+}
+function resolveName(text, gateway) {
+  const family = claudeFamily(text);
+  if (family !== null || text.startsWith("claude-")) {
+    return throughFamilySlot(text, family, gateway);
+  }
+  if (isSlotKey(text)) {
+    const first = gateway.config?.slots[text]?.[0];
+    const model = first === undefined ? { claude: false, family: null, model: text, tier: null } : resolveTarget(first);
+    const slotFamily = MODEL_SLOTS[text];
+    return slotFamily === "fable" || slotFamily === "opus" ? { ...model, family: slotFamily, tier: slotFamily } : model;
+  }
+  const parsed = parseTarget(text);
+  if ("target" in parsed && parsed.target.kind === "backend") {
+    return { claude: false, family: null, model: text, tier: null };
+  }
+  return { claude: true, family: null, model: text, tier: "opus" };
+}
+function resolveTarget(text) {
+  const parsed = parseTarget(text);
+  if (!("target" in parsed) || parsed.target.kind !== "anthropic") {
+    return { claude: false, family: null, model: text, tier: null };
+  }
+  const family = claudeFamily(parsed.target.model);
+  return { claude: true, family, model: parsed.target.model, tier: tierOfReading(family) };
+}
+function resolveLaunchModel(name, gateway, env) {
+  const text = withoutContextSuffix(name.trim());
+  const family = CLAUDE_FAMILIES.find((one) => one === text.toLowerCase());
+  if (family === undefined) {
+    const mapped = tierOfMappedId(text, gateway, env, ["fable", "opus"]);
+    const resolved = resolveName(text, gateway);
+    if (mapped === null || resolved.tier !== null && resolved.family !== null)
+      return resolved;
+    return { ...resolved, family: resolved.family ?? mapped, tier: mapped };
+  }
+  const tier = premiumTier(family);
+  const override = stringField(env[familyEnv(family)]);
+  if (override !== null) {
+    return asNamed(resolveName(withoutContextSuffix(override.trim()), gateway), family, tier);
+  }
+  return throughFamilySlot(text, family, gateway);
+}
+
+// src/models/tier-view.ts
+var TIERS = ["haiku", "sonnet", "opus", "fable"];
+var TIER_NOTE_HEADER = "Subagent tiers now (the Agent tool's `model`):";
+function modelName(real) {
+  if (!real.claude)
+    return `${real.model} (a backend)`;
+  const family = answeringFamily(real);
+  return family === null ? real.model : `Claude ${familyLabel(family)}`;
+}
+var TIER_NOTE_FOOTER = "Choose the tier and effort by the job (`/cc-smart-dev-kit:subagent-decision`), never by the model behind a tier.";
+function tierLine(tier, gateway, env) {
+  const real = resolveLaunchModel(tier, gateway, env);
+  return `- ${tier} \u2192 ${modelName(real)}.`;
+}
+function tierNote(gateway, env) {
+  return [
+    TIER_NOTE_HEADER,
+    ...TIERS.map((tier) => tierLine(tier, gateway, env)),
+    TIER_NOTE_FOOTER
+  ].join(`
+`);
 }
 
 // src/project/config.ts
@@ -9412,115 +9524,6 @@ function urlMeaning(url, routerUrl) {
   return { profile: null, state: "other" };
 }
 
-// src/models/launch-policy.ts
-function premiumTier(family) {
-  return family === "fable" || family === "opus" ? family : null;
-}
-function tierOfReading(family) {
-  return family === null ? "opus" : premiumTier(family);
-}
-function familyFirstTarget(gateway, family) {
-  if (!gateway.gatewayOn || gateway.config === null || family === null)
-    return null;
-  const slot = familySlotKey(family);
-  if (slot === null || !Object.hasOwn(gateway.config.slots, slot))
-    return null;
-  return gateway.config.slots[slot]?.[0] ?? null;
-}
-function tierOfMappedId(model, gateway, env, order) {
-  const id = withoutContextSuffix(model.trim());
-  for (const premium of order) {
-    const override = stringField(env[familyEnv(premium)]);
-    if (override !== null && withoutContextSuffix(override.trim()) === id)
-      return premium;
-    const first = familyFirstTarget(gateway, premium);
-    if (first !== null && withoutContextSuffix(first.trim()) === id)
-      return premium;
-  }
-  return null;
-}
-function answeringFamily(real) {
-  if (!real.claude)
-    return null;
-  return claudeFamily(real.model) ?? CLAUDE_FAMILIES.find((one) => one === real.model.toLowerCase()) ?? null;
-}
-function asNamed(answered, family, tier) {
-  const real = premiumTier(answeringFamily(answered) ?? answered.family);
-  return tier === null && real !== null ? { ...answered, family: real, tier: real } : { ...answered, family, tier };
-}
-function throughFamilySlot(claude, family, gateway) {
-  const tier = tierOfReading(family);
-  const first = familyFirstTarget(gateway, family);
-  if (first === null)
-    return { claude: true, family, model: claude, tier };
-  return asNamed(resolveTarget(first), family, tier);
-}
-function resolveName(text, gateway) {
-  const family = claudeFamily(text);
-  if (family !== null || text.startsWith("claude-")) {
-    return throughFamilySlot(text, family, gateway);
-  }
-  if (isSlotKey(text)) {
-    const first = gateway.config?.slots[text]?.[0];
-    const model = first === undefined ? { claude: false, family: null, model: text, tier: null } : resolveTarget(first);
-    const slotFamily = MODEL_SLOTS[text];
-    return slotFamily === "fable" || slotFamily === "opus" ? { ...model, family: slotFamily, tier: slotFamily } : model;
-  }
-  const parsed = parseTarget(text);
-  if ("target" in parsed && parsed.target.kind === "backend") {
-    return { claude: false, family: null, model: text, tier: null };
-  }
-  return { claude: true, family: null, model: text, tier: "opus" };
-}
-function resolveTarget(text) {
-  const parsed = parseTarget(text);
-  if (!("target" in parsed) || parsed.target.kind !== "anthropic") {
-    return { claude: false, family: null, model: text, tier: null };
-  }
-  const family = claudeFamily(parsed.target.model);
-  return { claude: true, family, model: parsed.target.model, tier: tierOfReading(family) };
-}
-function resolveLaunchModel(name, gateway, env) {
-  const text = withoutContextSuffix(name.trim());
-  const family = CLAUDE_FAMILIES.find((one) => one === text.toLowerCase());
-  if (family === undefined) {
-    const mapped = tierOfMappedId(text, gateway, env, ["fable", "opus"]);
-    const resolved = resolveName(text, gateway);
-    if (mapped === null || resolved.tier !== null && resolved.family !== null)
-      return resolved;
-    return { ...resolved, family: resolved.family ?? mapped, tier: mapped };
-  }
-  const tier = premiumTier(family);
-  const override = stringField(env[familyEnv(family)]);
-  if (override !== null) {
-    return asNamed(resolveName(withoutContextSuffix(override.trim()), gateway), family, tier);
-  }
-  return throughFamilySlot(text, family, gateway);
-}
-
-// src/models/tier-view.ts
-var TIERS = ["haiku", "sonnet", "opus", "fable"];
-var TIER_NOTE_HEADER = "Subagent tiers now (the Agent tool's `model`):";
-function modelName(real) {
-  if (!real.claude)
-    return `${real.model} (a backend)`;
-  const family = answeringFamily(real);
-  return family === null ? real.model : `Claude ${familyLabel(family)}`;
-}
-var TIER_NOTE_FOOTER = "Choose the tier and effort by the job (`/cc-smart-dev-kit:subagent-decision`), never by the model behind a tier.";
-function tierLine(tier, gateway, env) {
-  const real = resolveLaunchModel(tier, gateway, env);
-  return `- ${tier} \u2192 ${modelName(real)}.`;
-}
-function tierNote(gateway, env) {
-  return [
-    TIER_NOTE_HEADER,
-    ...TIERS.map((tier) => tierLine(tier, gateway, env)),
-    TIER_NOTE_FOOTER
-  ].join(`
-`);
-}
-
 // src/hooks/transcript.ts
 var TRANSCRIPT_TAIL_BYTES = 512 * 1024;
 var MODEL_COMMAND_SCAN_BYTES = 4 * 1024 * 1024;
@@ -9543,14 +9546,19 @@ function sessionGatewayOf(paths, env) {
   const raw = env.ANTHROPIC_BASE_URL;
   const url = raw === undefined || raw === "" ? null : raw;
   const config = gatewayConfigOf(paths);
-  if (!baseUrlPointsAtGateway(url))
-    return { config, gatewayOn: false, profile: null };
-  const profile = config === null ? null : urlMeaning(url, routerBaseUrl(config.port)).profile;
-  if (config === null || profile === null)
-    return { config, gatewayOn: true, profile: null };
+  if (!baseUrlPointsAtGateway(url)) {
+    return { config, gatewayOn: false, ownRouterPort: null, profile: null };
+  }
+  if (config === null)
+    return { config, gatewayOn: true, ownRouterPort: null, profile: null };
+  const { profile, state } = urlMeaning(url, routerBaseUrl(config.port));
+  const ownRouterPort = state === "on" ? config.port : null;
+  if (profile === null)
+    return { config, gatewayOn: true, ownRouterPort, profile };
   return {
     config: profileView(config, profile) ?? plainClaudeView(config),
     gatewayOn: true,
+    ownRouterPort,
     profile
   };
 }
@@ -9574,26 +9582,20 @@ function tierNoteUnknown() {
 function tierViewMark(env, sessionId) {
   return join8(namesDir(env), `${sessionId}.tiers`);
 }
-function currentNote(paths, env) {
-  const gateway = sessionGatewayOf(paths, env);
+function currentNote(paths, gateway, env) {
   if (gateway.gatewayOn && gateway.config === null && existsSync5(paths.gatewayConfigFile)) {
     return tierNoteUnknown();
   }
   return tierNote(gateway, env);
 }
-function checksNote(paths, env, nowMs) {
-  const gateway = sessionGatewayOf(paths, env);
+function checksNote(paths, gateway, nowMs) {
   if (!gateway.gatewayOn)
     return null;
   const found = checksDownNow(paths.gatewayStateFile, nowMs).find(([key]) => scopeOfStateKey(key).profile === gateway.profile);
   return found === undefined ? null : checksDownNote(found[1], gateway.profile, nowMs);
 }
-async function olderRouterNote(paths, env, fetchImpl) {
-  const port = sessionGatewayOf(paths, env).config?.port;
-  if (port === undefined)
-    return null;
-  const meaning = urlMeaning(env.ANTHROPIC_BASE_URL ?? null, routerBaseUrl(port));
-  if (meaning.state !== "on")
+async function olderRouterNote(port, fetchImpl) {
+  if (port === null)
     return null;
   const known = await routerFeature(port, "message-paths", fetchImpl);
   return "has" in known && !known.has ? `${routerLacksMessagePaths(port)}. Tell the person once: run \`${COMMAND} gateway setup\`.` : null;
@@ -9620,14 +9622,16 @@ async function tierView(input, env, paths, nowMs = Date.now(), fetchImpl = askRo
     return SILENT;
   const sessionId = input.session_id;
   const mark = isSessionId(sessionId) ? tierViewMark(env, sessionId) : null;
-  const checks = checksNote(paths, env, nowMs);
-  const note = checks === null ? currentNote(paths, env) : [currentNote(paths, env), checks].join(`
+  const gateway = sessionGatewayOf(paths, env);
+  const checks = checksNote(paths, gateway, nowMs);
+  const tiers = currentNote(paths, gateway, env);
+  const note = checks === null ? tiers : `${tiers}
 
-`);
+${checks}`;
   if (event === "SessionStart") {
     if (mark !== null)
       keep(mark, note);
-    const older = await olderRouterNote(paths, env, fetchImpl);
+    const older = await olderRouterNote(gateway.ownRouterPort, fetchImpl);
     return addContext(event, older === null ? note : `${note}
 
 ${older}`);
