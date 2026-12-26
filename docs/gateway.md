@@ -1250,7 +1250,7 @@ checks failing with nothing to stand in (`⛔ auto mode's safety checks are fail
 Claude is at its plan limit (five_hour) until 13:00, and no worker target has passed the judge
 test → cc-smart-dev-kit gateway setup`, from `currentChecksDown`; § The checks that fail), and the
 plan usage `5h 23% · 7d 41%`, which warns from 85 %. Right after the model it shows the session's context
-use and reasoning effort (`ctx 312k · 78% of 400k · xhigh`, SL1): when the session's slot answers
+use and reasoning effort (`ctx 312k · 62% of 500k · xhigh`, SL1): when the session's slot answers
 from a backend target with a pinned effort (D64), the effort shown is that pin, found the way the
 router finds the slot (`pinnedEffortOf`, `src/cli/statusline-context.ts`); otherwise it is the
 input's own `effort.level`. **A fallback, breaker or failing-checks line shows only in a session on
