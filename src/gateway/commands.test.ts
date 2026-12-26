@@ -21,6 +21,7 @@ import { join } from "node:path";
 import { applyManagedJson, ForeignKeyError, ownedKeys } from "../setup/managed-json";
 import { restore } from "../setup/restore";
 import { listBackups } from "../setup/write";
+import { nativePath } from "../testing/native-path";
 import { tempDir } from "../testing/temp";
 import { parseModelList } from "./backends";
 import {
@@ -110,6 +111,9 @@ describe("D64: a chain carries its effort pins", () => {
 });
 
 const NO_POSIX_MODES = process.platform === "win32";
+
+/** systemd is Linux's: a unit file refuses a Windows path (it holds a `\`), and Windows has no systemd. */
+const NO_SYSTEMD = process.platform === "win32";
 
 /** A made-up port for the fake probes: never the default one, where a real router may run. */
 const FAKE_PORT = 20999;
@@ -761,7 +765,7 @@ describe("router service install", () => {
   const ENABLED =
     "enabled and (re)started cc-smart-dev-kit-router.service and cc-smart-dev-kit-router.socket";
 
-  it("first install: the copy, the unit and the socket; reload, enable, then start both", async () => {
+  it.skipIf(NO_SYSTEMD)("first install: the copy, the unit and the socket; reload, enable, then start both", async () => {
     const m = machine();
     expect(await m.install({})).toBe("installed");
     expect(m.events).toEqual([
@@ -802,7 +806,7 @@ describe("router service install", () => {
     expect(existsSync(m.marker)).toBe(false);
   });
 
-  it("right after restore, the old router still draining: it says it waits, stops it without blocking, then starts both", async () => {
+  it.skipIf(NO_SYSTEMD)("right after restore, the old router still draining: it says it waits, stops it without blocking, then starts both", async () => {
     const m = machine();
     // restore's `stop --no-block` returned at once; the old router finishes its answers.
     m.state.idle = "deactivating";
@@ -820,7 +824,7 @@ describe("router service install", () => {
     ]);
   });
 
-  it("again with nothing changed and the socket open: no restart, only enable --now", async () => {
+  it.skipIf(NO_SYSTEMD)("again with nothing changed and the socket open: no restart, only enable --now", async () => {
     const m = machine();
     await m.install({});
     m.events.length = 0;
@@ -834,7 +838,7 @@ describe("router service install", () => {
     expect(readdirSync(join(m.home, ".local", "share", "cc-smart-dev-kit"))).toEqual(["router.js"]);
   });
 
-  it("a new bundle while the router runs on its socket: the restart warning says new requests wait; no yes, no change", async () => {
+  it.skipIf(NO_SYSTEMD)("a new bundle while the router runs on its socket: the restart warning says new requests wait; no yes, no change", async () => {
     const m = machine();
     await m.install({});
     writeFileSync(m.bundle, "// router v2\n");
@@ -852,7 +856,7 @@ describe("router service install", () => {
     expect(readFileSync(m.copyPath, "utf8")).toBe("// router v1\n");
   });
 
-  it("the person says no: nothing changes; yes: the new copy, then a restart of the service alone (the socket stays open)", async () => {
+  it.skipIf(NO_SYSTEMD)("the person says no: nothing changes; yes: the new copy, then a restart of the service alone (the socket stays open)", async () => {
     const m = machine();
     await m.install({});
     writeFileSync(m.bundle, "// router v2\n");
@@ -897,7 +901,7 @@ describe("router service install", () => {
     expect(m.events.some((event) => /(stop|restart).*\.socket/.test(event))).toBe(false);
   });
 
-  it("the move from the older unit (no socket, the router holds the port): its own warning, then stop without blocking, the port closes, both start", async () => {
+  it.skipIf(NO_SYSTEMD)("the move from the older unit (no socket, the router holds the port): its own warning, then stop without blocking, the port closes, both start", async () => {
     const m = machine();
     // The older setup: a copy and a unit without a socket, and the router running.
     mkdirSync(join(m.home, ".config", "systemd", "user"), { recursive: true });
@@ -945,7 +949,7 @@ describe("router service install", () => {
     ]);
   });
 
-  it("a socket that cannot open: said, with where to look; the router starts without it and binds the port itself", async () => {
+  it.skipIf(NO_SYSTEMD)("a socket that cannot open: said, with where to look; the router starts without it and binds the port itself", async () => {
     const m = machine();
     // systemd fails the start when the socket cannot bind its port.
     m.state.failOn = "start cc-smart-dev-kit-router.socket";
@@ -960,7 +964,7 @@ describe("router service install", () => {
     expect(existsSync(m.marker)).toBe(false);
   });
 
-  it("a socket that cannot open and a router that cannot bind either: the error names the unit's log; the marker stays", async () => {
+  it.skipIf(NO_SYSTEMD)("a socket that cannot open and a router that cannot bind either: the error names the unit's log; the marker stays", async () => {
     const m = machine();
     m.state.failOn = "start cc-smart-dev-kit-router.socket";
     m.port.answers = false;
@@ -970,7 +974,7 @@ describe("router service install", () => {
     expect(existsSync(m.marker)).toBe(true);
   });
 
-  it("a stopped socket whose unit file is there: its own warning (not the move's), then it opens again", async () => {
+  it.skipIf(NO_SYSTEMD)("a stopped socket whose unit file is there: its own warning (not the move's), then it opens again", async () => {
     const m = machine();
     await m.install({});
     // Stopped by hand, or closed by systemd after the router hit its start limit.
@@ -996,7 +1000,7 @@ describe("router service install", () => {
     ]);
   });
 
-  it("a socket unit that changed on the same port: its own warning (not the port's)", async () => {
+  it.skipIf(NO_SYSTEMD)("a socket unit that changed on the same port: its own warning (not the port's)", async () => {
     const m = machine();
     await m.install({});
     // An older text of the same socket unit (a later version changed the template).
@@ -1009,7 +1013,7 @@ describe("router service install", () => {
     expect(m.events.slice(2, 3)).toEqual([SOCKET_CHANGED_WARNING]);
   });
 
-  it("a changed port: the socket is reopened on it (stop the service without blocking, stop the socket, start both)", async () => {
+  it.skipIf(NO_SYSTEMD)("a changed port: the socket is reopened on it (stop the service without blocking, stop the socket, start both)", async () => {
     const m = machine();
     await m.install({});
     m.events.length = 0;
@@ -1036,7 +1040,7 @@ describe("router service install", () => {
     expect(socketPort(readFileSync(m.socketPath, "utf8"))).toBe(FAKE_PORT + 1);
   });
 
-  it("--yes restarts without asking", async () => {
+  it.skipIf(NO_SYSTEMD)("--yes restarts without asking", async () => {
     const m = machine();
     await m.install({});
     writeFileSync(m.bundle, "// router v2\n");
@@ -1051,7 +1055,7 @@ describe("router service install", () => {
     expect(readFileSync(m.copyPath, "utf8")).toBe("// router v2\n");
   });
 
-  it("a dry run writes nothing and runs only the is-active questions", async () => {
+  it.skipIf(NO_SYSTEMD)("a dry run writes nothing and runs only the is-active questions", async () => {
     const m = machine();
     expect(await m.install({ dryRun: true })).toBe("installed");
     expect(m.events).toEqual([
@@ -1063,7 +1067,7 @@ describe("router service install", () => {
     expect(existsSync(m.socketPath)).toBe(false);
   });
 
-  it("install stops at the first failing command", async () => {
+  it.skipIf(NO_SYSTEMD)("install stops at the first failing command", async () => {
     const m = machine();
     await m.install({});
     writeFileSync(m.bundle, "// router v2\n");
@@ -1123,7 +1127,7 @@ describe("router service install", () => {
     expect(existsSync(slow.copyPath)).toBe(false);
   });
 
-  it("no answer in time while our socket is open: its router is down, not another program; setup goes on", async () => {
+  it.skipIf(NO_SYSTEMD)("no answer in time while our socket is open: its router is down, not another program; setup goes on", async () => {
     const m = machine();
     await m.install({});
     // The socket holds the connection, and no router takes it (a crash loop, say).
@@ -1141,7 +1145,7 @@ describe("router service install", () => {
     expect(readFileSync(m.copyPath, "utf8")).toBe("// router v2\n");
   });
 
-  it("the marker is there from before the copy until the restarted router answers, then gone", async () => {
+  it.skipIf(NO_SYSTEMD)("the marker is there from before the copy until the restarted router answers, then gone", async () => {
     const m = machine();
     expect(await m.install({})).toBe("installed");
     expect(m.markerAt).toEqual([
@@ -1158,7 +1162,7 @@ describe("router service install", () => {
     expect(m.events.at(-1)).toBe(ENABLED);
   });
 
-  it("a router that never answers after the restart: an error naming the unit's state and its log; the marker stays", async () => {
+  it.skipIf(NO_SYSTEMD)("a router that never answers after the restart: an error naming the unit's state and its log; the marker stays", async () => {
     const m = machine();
     m.port.answers = false;
     await expect(m.install({})).rejects.toThrow(
@@ -1170,7 +1174,7 @@ describe("router service install", () => {
     expect(m.events.at(-1)).toBe("$ systemctl --user is-active cc-smart-dev-kit-router.service");
   });
 
-  it("a re-run that finds the marker restarts though nothing changed (asking first), and clears it", async () => {
+  it.skipIf(NO_SYSTEMD)("a re-run that finds the marker restarts though nothing changed (asking first), and clears it", async () => {
     const m = machine();
     m.port.answers = false;
     await expect(m.install({})).rejects.toThrow("did not answer");
@@ -1203,7 +1207,7 @@ describe("router service install", () => {
     expect(await m.install({})).toBe("up-to-date");
   });
 
-  it("restore removes the copy and the two units that setup created", async () => {
+  it.skipIf(NO_SYSTEMD)("restore removes the copy and the two units that setup created", async () => {
     const m = machine();
     await m.install({});
     const results = restore(join(m.home, ".claude", "cc-smart-dev-kit"));
@@ -2181,8 +2185,8 @@ describe("the router as a Windows Scheduled Task", () => {
     // `list` looks for a router that a task removed by hand left behind.
     expect(m.actions).toEqual(["query", "query", "register", "list", "start"]);
     expect(m.events).toEqual([
-      "+ ~/.local/share/cc-smart-dev-kit/router.js: router copy created",
-      "+ ~/.local/share/cc-smart-dev-kit/router-task.xml: task created",
+      `+ ${nativePath("~/.local/share/cc-smart-dev-kit/router.js")}: router copy created`,
+      `+ ${nativePath("~/.local/share/cc-smart-dev-kit/router-task.xml")}: task created`,
       STARTED,
     ]);
     expect(readFileSync(m.copyPath, "utf8")).toBe("// router v1\n");
@@ -2214,9 +2218,8 @@ describe("the router as a Windows Scheduled Task", () => {
     mkdirSync(home, { recursive: true });
     const m = taskMachine(home);
     expect(await m.install({})).toBe("installed");
-    // Written out by hand: the smart quote doubled with itself, and nothing else changed —
-    // the path this Linux test joins with `/` (Windows joins with `\`).
-    const taskPath = `${home}/.local/share/cc-smart-dev-kit/router-task.xml`;
+    // Written out by hand: the smart quote doubled with itself, and nothing else changed.
+    const taskPath = `${home}${nativePath("/.local/share/cc-smart-dev-kit/router-task.xml")}`;
     expect(m.scripts[2]).toBe(
       `Register-ScheduledTask -TaskName 'cc-smart-dev-kit-router' -Xml (Get-Content -Raw -Encoding UTF8 -LiteralPath '${taskPath.replace("’", "’’")}') -Force | Out-Null`,
     );
@@ -2334,7 +2337,7 @@ describe("the router as a Windows Scheduled Task", () => {
     ]);
     expect(m.events).toEqual([
       TASK_RESTART_WARNING,
-      "~ ~/.local/share/cc-smart-dev-kit/router.js: router copy updated",
+      `~ ${nativePath("~/.local/share/cc-smart-dev-kit/router.js")}: router copy updated`,
       RESTARTING,
       STARTED,
     ]);
