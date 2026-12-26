@@ -1178,6 +1178,11 @@ as one JSON object instead: `format`, `version`, `ok`, `counts`, and `groups`, e
   `CLAUDE_CODE_SUBAGENT_MODEL[_FORCE]` moves an agent launched without a `model` off Claude.
   cc-smart-dev-kit never writes those keys: each line says to remove it by hand
   ([docs/gateway.md](docs/gateway.md) § Per project);
+- what auto mode needs from 16 February 2027, when Claude Code's own safety check ends at the
+  latest, with or without a gateway: this machine's Claude Code is 2.1.345 or newer (`!` with
+  `claude update` when it is not), and whether `CLAUDE_CODE_AUTO_MODE_SERVER` turns the newer
+  check off (a `!` warning before the date, but not while a slot of yours is on a backend: the
+  variable is what keeps its check until then);
 - the gateway, when it is installed (the router copy, or one of its units — on Windows, its
   Scheduled Task — is there): the
   router service is active, the router copy is this plugin version's, the socket unit
@@ -1190,10 +1195,9 @@ as one JSON object instead: `format`, `version`, `ok`, `counts`, and `groups`, e
   target of your own judge chain passed the judge test (a worker target that did not is information, never a failure); a
   `!` warning, with a `Fix:`, while auto mode's safety checks are failing for want of a stand-in
   for a limited or down Claude (never a failure: nothing is broken); a `!` warning while the
-  running router is an older copy without the new message paths (`/v1/messages/…`); what auto
-  mode needs from 16 February 2027, when Claude Code's own safety check ends (this machine's
-  Claude Code version, `CLAUDE_CODE_AUTO_MODE_SERVER`, and a `!` warning for a slot on a
-  backend); and, as
+  running router is an older copy without the new message paths (`/v1/messages/…`); a `!`
+  warning for a slot on a backend, which has no safety check once Claude Code's own one is gone,
+  and a `·` line that the judge slot then judges nothing; and, as
   information, each slot's first target. Without
   `gateway.json` (set up with `--no-backend-key`), a `·` line says every slot answers on
   Claude. Doctor lists the gateway model menu rows. If user settings fix `model` to a
@@ -1492,8 +1496,11 @@ the status line, `gateway status` and `doctor` say so, since when, why, and the 
 stand-in off, or the time Claude's limit resets); every session on the gateway is told once to
 stop and wait instead of retrying.
 Claude Code's own safety check, the only one that reaches the judge slot, ends on 16 February
-2027. From then the judge judges nothing, a session on Claude needs Claude Code 2.1.345 or
-newer, and a session on a model that is not Claude is asked before each checked action
+2027 at the latest; behind a gateway Anthropic can already refuse it for an organization, and
+with telemetry or feature flags off there may be none now. Without it the judge judges nothing,
+and a session on a model that is not Claude is asked before each checked action, or refused
+where nobody can answer (`claude -p`, a background session). From the date a session on Claude
+needs Claude Code 2.1.345 or newer
 ([docs/gateway.md](docs/gateway.md) § The end of Claude Code's own check).
 You can give the judge slot a chain of your own, which wins, and a judge set before 0.5.0 must be
 tested and set again (`cc-smart-dev-kit gateway slot judge <target>[,…]`). A more affordable judge
