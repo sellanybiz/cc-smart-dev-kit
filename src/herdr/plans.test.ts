@@ -2,7 +2,7 @@
  * The live gates of plan hand-outs (D5, D7): every state `herdr plans` can print, and how
  * `prepareStart` decides a start. Real git in a temp clone; gh and hc are fakes.
  */
-import { expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { COMMAND } from "../build-info/names";
@@ -23,6 +23,7 @@ import type { ClaimProcess, Result, Who, WorkTask } from "../tasks/work/types";
 import { commitConfig, makeClone } from "../testing/hooks";
 import { sharedWords } from "../testing/overlap-lines";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
+import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import type { HcRunner } from "./hc";
 import { launchedHere, writeLaunchRecord } from "./launch-record";
 import {
@@ -44,6 +45,9 @@ import {
   showPlanLines,
 } from "./plans";
 
+// Real git in real repositories: Windows is slow to start a process.
+setDefaultTimeout(PROCESS_TEST_TIMEOUT_MS);
+
 const LEAD: Who = { sessionId: "lead", pid: 4101, procStart: "41010" };
 const CHILD: Who = { sessionId: "child", pid: 5202, procStart: "52020" };
 const OTHER: Who = { sessionId: "other", pid: 6303, procStart: "63030" };
@@ -58,11 +62,19 @@ function ok<T>(result: Result<T>): T {
   return result.value;
 }
 
+/** The stores a test opened: closed after it, or Windows keeps their files in its temp folder. */
+const opened: ReturnType<typeof openWorkDb>[] = [];
+// Runs before the preload's own `afterEach`, which removes the temp folders.
+afterEach(() => {
+  for (const db of opened.splice(0)) db.close();
+});
+
 /** A clone, a store, and fakes for gh (by branch) and hc (by agent). */
 function build() {
   const { repo } = makeClone();
   const paths = { stateDir: tempDir() };
   const db = openWorkDb(workDbFile(paths), { mode: "write" });
+  opened.push(db);
   const prs: Record<string, PrState> = {};
   const panes: Record<string, Pane> = {};
   /** A live terminal labelled `kit.plan=<slug>`, by slug: hc's answer to "who carries this label". */

@@ -49,7 +49,8 @@ test("a record found through a link to the folder still names it", async () => {
   const { repo, stateDir, worktree } = folders();
   await writeLaunchRecord(stateDir, { at: 5, branch: "feat-x", repo, worktree });
   const links = tempDir("launch-links");
-  symlinkSync(dirname(worktree), join(links, "via"));
+  // A junction on Windows, which needs no right; the type is ignored elsewhere.
+  symlinkSync(dirname(worktree), join(links, "via"), "junction");
   expect(launchedHere(stateDir, repo, join(links, "via", "feature"))).toBe(true);
 });
 
