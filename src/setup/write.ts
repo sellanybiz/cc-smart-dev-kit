@@ -129,6 +129,9 @@ function targetHeld(error: unknown): boolean {
  * Runs `write` now and, while Windows refuses it because its target is held, again after each of
  * the waits, by a timer: for a process that serves requests and must not sleep on its thread.
  * `settle` is called once, with the last error when no try worked.
+ *
+ * Similar to `src/setup/write.ts:renameOver`; not shared yet: that one sleeps between tries and
+ * returns when done, this one gives the thread back (code-structure § 5).
  */
 export function retryByTimer(
   write: () => void,
