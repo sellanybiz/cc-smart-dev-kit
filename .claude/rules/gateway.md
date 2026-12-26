@@ -409,8 +409,11 @@ block whose signature it did not issue. So, in `fallback-answer.ts`:
   with 0 whatever the router did, and the task's own restart rule never fires (all measured).
   Therefore:
   - a time trigger starts the task every minute; a running task ignores it, and a disabled
-    one never starts. Only `gateway setup` enables the task, and a restart there disables it
-    around ending the router, then enables it;
+    one never starts. Only `gateway setup` enables a task the person switched off, and says so;
+  - "switched off" is the task's own setting, never its state (`switchedOff`): a disabled task
+    whose program runs says `Running`;
+  - work that needs the program gone runs in `whileTaskIsOff`, the one order: off, stop, end the
+    program, wait for the port, work, on, start;
   - whatever ends the router (a restart, `restore`) ends the program itself
     (`endTaskProgram`): matched by its name and command line, proved by its start time, never
     by the port. One that cannot be proved is left alone and named;
