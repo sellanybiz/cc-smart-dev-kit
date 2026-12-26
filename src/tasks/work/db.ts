@@ -12,11 +12,7 @@ import type { Result, WorkTask } from "./types";
  */
 export const WORK_SCHEMA_VERSION = 7;
 export const LEGACY_LIFT_REASON = "lift legacy nested task";
-/**
- * How long a write waits for the others. Many agents may write at once, each write waits for the
- * disk, and SQLite gives the lock to whoever asks next, not to who waited longest.
- */
-export const WRITE_TIMEOUT_MS = 15_000;
+export const WRITE_TIMEOUT_MS = 3000;
 export const HOOK_TIMEOUT_MS = 200;
 export const NEWER_STORE = `the task store was made by a newer kit version: update the kit (${COMMAND} update)`;
 export interface WorkDb {

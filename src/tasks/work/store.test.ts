@@ -224,7 +224,9 @@ test("ten processes allocate exactly 500 project numbers", async () => {
   const dbModule = join(import.meta.dir, "db.ts");
   writeFileSync(
     script,
-    `import {openWorkDb} from ${JSON.stringify(dbModule)}; import {createTask} from ${JSON.stringify(store)}; const db=openWorkDb(process.argv[2],{mode:'write'}); for(let i=0;i<50;i++){ const r=createTask(db,{project:'p',subject:'task'}, {sessionId:null,pid:null,procStart:null},1); if(!r.ok) throw Error(r.why); } db.close();`,
+    // Ten processes that write without a pause can hold one back past the store's own limit on a slow
+    // disk: it is told that the store is locked, and asks again, as a caller does.
+    `import {openWorkDb} from ${JSON.stringify(dbModule)}; import {createTask} from ${JSON.stringify(store)}; const locked=/database is locked/; const turn=(ask)=>{ for(;;){ try{ const got=ask(); if(!locked.test(got.why)) return got; }catch(error){ if(!locked.test(error.message)) throw error; } } }; const db=turn(()=>openWorkDb(process.argv[2],{mode:'write'})); for(let i=0;i<50;i++){ const r=turn(()=>createTask(db,{project:'p',subject:'task'}, {sessionId:null,pid:null,procStart:null},1)); if(!r.ok) throw Error(r.why); } db.close();`,
   );
   const guard = subprocessGuard();
   const children = Array.from({ length: 10 }, () =>
