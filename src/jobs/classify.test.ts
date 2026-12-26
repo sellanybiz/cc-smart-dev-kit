@@ -1493,6 +1493,23 @@ describe("runWeight: light, heavy or none", () => {
     expect(weight("bun test --version")).toEqual(LIGHT);
   });
 
+  // Windows only: elsewhere `.\` and `C:` are part of a name, and `resolve` finds no file.
+  test.skipIf(process.platform !== "win32")(
+    "bun test on Windows: a file named with .\\ or a drive is light; a filter is not",
+    () => {
+      // Quoted, or bash reads the `\` away; the drive is this folder's own.
+      const drive = resolve("/repo").slice(0, 2);
+      const source = weightSourceOf({ "/repo": {} }, [resolve("/repo/a.test.ts")]);
+      const weight = (line: string) => runWeight(line, DEFAULT_KINDS, source);
+      expect(weight("bun test '.\\a.test.ts'")).toEqual(LIGHT);
+      expect(weight(`bun test '${drive}\\repo\\a.test.ts'`)).toEqual(LIGHT);
+      expect(weight(`bun test ${drive}/repo/a.test.ts`)).toEqual(LIGHT);
+      expect(weight("bun test '.\\app'")).toEqual(heavy("test:run"));
+      expect(weight("bun test '.\\missing.test.ts'")).toEqual(heavy("test:run"));
+      expect(weight("bun test 'app\\a.test.ts'")).toEqual(heavy("test:run"));
+    },
+  );
+
   test("a shell the route wraps a line in is read through, in the folder each command runs in", () => {
     expect(weight("zsh -c 'cd app && bunx vitest run a.test.ts'")).toEqual(LIGHT);
     expect(weight("bash -c 'cd app && bunx vitest run a.test.ts'")).toEqual(LIGHT);

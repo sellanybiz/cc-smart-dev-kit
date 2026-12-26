@@ -1,13 +1,17 @@
 /** The heavy-job command: run, status, kinds, and the git hooks' question (`hook`). */
-import { readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
 import { hostname } from "node:os";
+import { win32 } from "node:path";
 import type { ZodNumber } from "zod";
 import { COMMAND } from "../build-info";
+import { findGitBash } from "../cli/git-bash";
 import type { CliPaths } from "../cli/paths";
 import { messageOf } from "../error-message";
+import { parentReader, startedAfter, startTicks } from "../machine/windows-process";
 import { resolveProject } from "../project/resolve";
-import { shellWord } from "../shell/quote";
-import { isInsideHeavyJob, readProcStat } from "./ancestry";
+import { shellQuote, shellWord } from "../shell/quote";
+import { ancestorsBy, isInsideHeavyJob, type ParentReader, readProcStat } from "./ancestry";
 import { runWeight } from "./classify";
 import {
   DEFAULT_LIMIT_PERCENT,
@@ -160,6 +164,110 @@ export function limitsFor(ctx: JobContext): JobDeps["limits"] {
   };
 }
 
+/** How long `ps` may take to list the Git Bash processes before the check goes on without it. */
+const PS_TIMEOUT_MS = 5_000;
+
+/** Where Git Bash is, the way Claude Code finds it; null when this machine has none. */
+function gitBash(): string | null {
+  return findGitBash(process.env, { exists: existsSync, which: Bun.which }).path;
+}
+
+/**
+ * The words that start a git hook. Windows starts no script, so there Git Bash starts it and
+ * reads its `#!` line, as git does. The words go in as one quoted string: Git Bash would expand
+ * a bare argument such as `a*` as a file pattern. Git Bash not found: `sh`, which a git hook's
+ * own PATH holds.
+ */
+export function hookArgv(
+  command: readonly [string, ...string[]],
+  platform: NodeJS.Platform = process.platform,
+  shell: () => string | null = gitBash,
+): [string, ...string[]] {
+  if (platform !== "win32") return [...command];
+  return [shell() ?? "sh", "-c", `exec ${command.map(shellQuote).join(" ")}`];
+}
+
+/** Git Bash's `ps -a`: each of its processes with its parent and its Windows pid, or null. */
+function msysProcessList(): string | null {
+  const bash = gitBash();
+  if (bash === null) return null;
+  // `bash.exe` is in Git's `bin` or in `usr\bin`; `ps.exe` is in `usr\bin` alone.
+  const folder = win32.dirname(bash);
+  const ps = [win32.join(folder, "ps.exe"), win32.join(folder, "..", "usr", "bin", "ps.exe")].find(
+    existsSync,
+  );
+  if (ps === undefined) return null;
+  const run = spawnSync(ps, ["-a"], {
+    stdio: ["ignore", "pipe", "ignore"],
+    timeout: PS_TIMEOUT_MS,
+    windowsHide: true,
+  });
+  return run.status === 0 ? run.stdout.toString() : null;
+}
+
+/** A row of `ps`: a status letter or none, then PID, PPID, PGID and WINPID. */
+const PS_ROW = /^\s*[A-Z]?\s*(\d+)\s+(\d+)\s+\d+\s+(\d+)\s/;
+
+/**
+ * Git Bash's own parents over Windows'. A shell that forks and starts another Git Bash program
+ * (the kit's `sh` launcher) leaves it with a Windows parent that has ended, while Git Bash still
+ * knows the shell that started it. A parent Git Bash does not know (its `1`), or one that started
+ * after its child (a number Windows gave out again), is left to Windows.
+ */
+function msysParents(
+  listing: string,
+  windowsParent: ParentReader,
+  ticksOf: (pid: number) => string | null,
+): ParentReader {
+  const rows = listing.split("\n").flatMap((line) => {
+    const row = PS_ROW.exec(line);
+    return row === null ? [] : [{ pid: Number(row[1]), ppid: Number(row[2]), win: Number(row[3]) }];
+  });
+  const winOf = new Map(rows.map((row) => [row.pid, row.win]));
+  const parentOf = new Map(rows.map((row) => [row.win, row.ppid > 1 ? winOf.get(row.ppid) : null]));
+  return (pid) => {
+    const parent = parentOf.get(pid);
+    return parent != null && !startedAfter(parent, pid, ticksOf) ? parent : windowsParent(pid);
+  };
+}
+
+/** What the Windows nesting check asks; a test fakes it. */
+export interface WindowsNesting {
+  /** This process's own pid. */
+  pid: number;
+  /** The pids that hold a lease on this machine right now. */
+  holderPids: () => Promise<ReadonlySet<number>>;
+  /** The Windows parents, from one snapshot; null where kernel32 cannot be asked. */
+  parents?: () => ParentReader | null;
+  /** Git Bash's `ps -a`, or null when it cannot be asked. */
+  msysList?: () => string | null;
+  startTicks?: (pid: number) => string | null;
+}
+
+/**
+ * True when an ancestor of this process holds a heavy-job lease, on Windows. The parent chain
+ * comes from kernel32, and when that finds no holder, from Git Bash's process list too
+ * (`msysParents`): a wrong "no" would make a job wait for the slot its own parent holds. A parent
+ * that cannot be told, or a loop, ends the chain, and the job queues.
+ */
+export async function isInsideWindowsJob({
+  pid,
+  holderPids,
+  parents = parentReader,
+  msysList = msysProcessList,
+  startTicks: ticksOf = startTicks,
+}: WindowsNesting): Promise<boolean> {
+  const holders = await holderPids();
+  if (holders.size === 0) return false;
+  const windowsParent = parents();
+  if (windowsParent === null) return false;
+  const holds = (parentOf: ParentReader) =>
+    ancestorsBy(pid, parentOf).some((ancestor) => holders.has(ancestor));
+  if (holds(windowsParent)) return true;
+  const listing = msysList();
+  return listing !== null && holds(msysParents(listing, windowsParent, ticksOf));
+}
+
 /** A hook the queue cannot take: one line on stderr, then the hook runs as git would run it. */
 async function runHookDirect(
   command: readonly [string, ...string[]],
@@ -167,7 +275,7 @@ async function runHookDirect(
   say: (line: string) => void,
 ): Promise<number> {
   say(`${reason}; the git hook runs without the queue.`);
-  return (await spawnAndWait(command, process, say)).code;
+  return (await spawnAndWait(hookArgv(command), process, say)).code;
 }
 
 /** `job run`: returns the exit code to end with. */
@@ -209,9 +317,11 @@ async function jobRun(args: readonly string[], ctx: JobContext): Promise<number>
   // the hook's body heavy, so its slot is never lowered by reading them.
   const slot = spec !== null && (parsed.hook || !isLightRun(parsed.command, kinds, ctx.cwd));
   const exclusive = parsed.exclusive ?? undefined;
+  const launchArgv = (argv: readonly [string, ...string[]]) =>
+    parsed.hook ? hookArgv(argv) : argv;
   // A narrow run never opens or reads the lease store.
   if (!slot && exclusive === undefined)
-    return spawnAndWait(parsed.command, process, say).then((end) => end.code);
+    return spawnAndWait(launchArgv(parsed.command), process, say).then((end) => end.code);
   let stores: ReturnType<typeof openStores>["machine"][];
   try {
     stores = [openStores(ctx).machine];
@@ -238,13 +348,17 @@ async function jobRun(args: readonly string[], ctx: JobContext): Promise<number>
   let failedBeforeStart = "";
 
   try {
-    const nestedIn = (exclusiveName?: string) =>
-      isInsideHeavyJob({
-        platform: process.platform,
-        pid: process.pid,
-        readStat: readProcStat,
-        holderPids: () => pidsHolding(stores, hostname(), exclusiveName),
-      });
+    const nestedIn = (exclusiveName?: string) => {
+      const holderPids = () => pidsHolding(stores, hostname(), exclusiveName);
+      return process.platform === "win32"
+        ? isInsideWindowsJob({ pid: process.pid, holderPids })
+        : isInsideHeavyJob({
+            platform: process.platform,
+            pid: process.pid,
+            readStat: readProcStat,
+            holderPids,
+          });
+    };
     const code = await runJob(
       {
         kind: parsed.kind ?? "",
@@ -276,7 +390,7 @@ async function jobRun(args: readonly string[], ctx: JobContext): Promise<number>
         limits: limitsFor(ctx),
         run: (argv, scope) => {
           started = true;
-          return spawnAndWait(argv, process, say, { scope });
+          return spawnAndWait(launchArgv(argv), process, say, { scope });
         },
         say,
         stopped: () => stop.signal.aborted,

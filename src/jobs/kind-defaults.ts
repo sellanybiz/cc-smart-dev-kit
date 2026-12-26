@@ -405,9 +405,10 @@ const JEST_OPTIONS: ToolOptions = {
 
 /**
  * `bun test` (`bun test --help`, Bun 1.4.4, and `bun.com/docs/cli/test`). A positional word is a
- * path filter, and names a file only when it starts with `./` or `/`. Only options the help
- * lists are here. Left out on purpose: `--bail`, `--changed` and `--parallel` take optional
- * values.
+ * path filter, and names a file only when it starts with `./` or `/`, on Windows also with `.\`
+ * or a drive (`C:\`, `C:/`; Bun 1.5.0 runs that one file, and reads a bare name as a filter).
+ * Only options the help lists are here. Left out on purpose: `--bail`, `--changed` and
+ * `--parallel` take optional values.
  */
 const BUN_TEST_OPTIONS: ToolOptions = {
   valued: [
@@ -444,7 +445,7 @@ const BUN_TEST_OPTIONS: ToolOptions = {
     "-u",
   ],
   skip: ["test"],
-  isOperand: (word) => word.startsWith("./") || word.startsWith("/"),
+  isOperand: (word) => /^(?:\.?\/|\.\\|[A-Za-z]:[\\/])/.test(word),
   watch: { flags: ["--watch"] },
 };
 

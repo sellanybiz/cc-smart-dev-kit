@@ -775,12 +775,20 @@ describe("a routed call gets the Bash tool's longest timeout", () => {
 // Real git in temp repos, the kit's real folder written in a temp home, a fake launcher.
 // ---------------------------------------------------------------------------------------
 
+/** Git Bash on Windows, where a bare `bash` can be another one; else the PATH's. */
+const BASH =
+  process.platform === "win32"
+    ? (findGitBash(process.env, { exists: existsSync, which: Bun.which }).path ?? "bash")
+    : "bash";
+
+/** A path as `sh` and git write it: with `/`. */
+const forward = (path: string) => path.replaceAll("\\", "/");
+
 /**
- * Native Windows gets no prefix yet (docs/windows-jobs.md § Limits): the blocks below prove the
- * POSIX route, with `#!/bin/sh` hooks, file modes and bash, so the Windows job skips them and
- * runs the one test after them, which proves the real platform leaves the line as written.
+ * The strict fake launcher starts the hook file itself, which Windows cannot: there the `sh` one
+ * runs it, as `job run --hook` does through Git Bash.
  */
-const NATIVE_WINDOWS = process.platform === "win32";
+const STRICT = process.platform !== "win32";
 
 /** A hook that runs the tests: heavy. */
 const HEAVY_HOOK = "#!/bin/sh\nbun test\n";
@@ -797,9 +805,17 @@ function worldWithHooks(hooks: Record<string, string>, installed = true): GitHoo
   return world;
 }
 
+/**
+ * A folder as one word of the rewritten line: on Windows with `/`, and quoted for its drive's
+ * colon.
+ */
+function folderWord(folder: string): string {
+  return process.platform === "win32" ? `'${folder.replaceAll("\\", "/")}'` : folder;
+}
+
 /** The three assignments in front of a routed git command; `pair` is the number of the pair. */
 function prefixOf(world: GitHookWorld, pair = 0): string {
-  return `GIT_CONFIG_COUNT=${pair + 1} GIT_CONFIG_KEY_${pair}=core.hooksPath GIT_CONFIG_VALUE_${pair}=${world.paths.gitHooksFolder}`;
+  return `GIT_CONFIG_COUNT=${pair + 1} GIT_CONFIG_KEY_${pair}=core.hooksPath GIT_CONFIG_VALUE_${pair}=${folderWord(world.paths.gitHooksFolder)}`;
 }
 
 /** The line the hook rewrites `command` to in the world's repo, or null when it answers nothing. */
@@ -807,88 +823,84 @@ function gitRewrite(
   world: GitHookWorld,
   command: string,
   more: Parameters<typeof contextFor>[3] = {},
-  platform?: NodeJS.Platform,
 ): null | string {
   const context = contextFor(world.repo, command, "Bash", {
     ...more,
     env: { HOME: world.home, ...more.env },
   });
-  const result = jobRoute(context, {}, () => true, platform);
+  const result = jobRoute(context, {}, () => true);
   return result.stdout === undefined
     ? null
     : JSON.parse(result.stdout).hookSpecificOutput.updatedInput.command;
 }
 
-describe.skipIf(NATIVE_WINDOWS)(
-  "a git command with a heavy hook gets the hooks-folder prefix",
-  () => {
-    it("git push with a heavy pre-push: the three assignments, then the line as written", () => {
-      const world = worldWithHooks({ "pre-push": HEAVY_HOOK });
-      expect(prefixOf(world)).toBe(
-        `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=${world.home}/.local/share/cc-smart-dev-kit/git-hooks`,
-      );
-      expect(gitRewrite(world, "git push origin x")).toBe(`${prefixOf(world)} git push origin x`);
-      // The answer carries the Bash tool's longest timeout, as a routed heavy command does.
-      const answer = jobRoute(
-        contextFor(world.repo, "git push origin x", "Bash", { env: { HOME: world.home } }),
-        {},
-        () => true,
-      );
-      expect(JSON.parse(answer.stdout ?? "{}").hookSpecificOutput.updatedInput).toEqual({
-        command: `${prefixOf(world)} git push origin x`,
-        timeout: 600_000,
-      });
+describe("a git command with a heavy hook gets the hooks-folder prefix", () => {
+  it("git push with a heavy pre-push: the three assignments, then the line as written", () => {
+    const world = worldWithHooks({ "pre-push": HEAVY_HOOK });
+    expect(prefixOf(world)).toBe(
+      `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=${folderWord(`${world.home}/.local/share/cc-smart-dev-kit/git-hooks`)}`,
+    );
+    expect(gitRewrite(world, "git push origin x")).toBe(`${prefixOf(world)} git push origin x`);
+    // The answer carries the Bash tool's longest timeout, as a routed heavy command does.
+    const answer = jobRoute(
+      contextFor(world.repo, "git push origin x", "Bash", { env: { HOME: world.home } }),
+      {},
+      () => true,
+    );
+    expect(JSON.parse(answer.stdout ?? "{}").hookSpecificOutput.updatedInput).toEqual({
+      command: `${prefixOf(world)} git push origin x`,
+      timeout: 600_000,
     });
+  });
 
-    it("only the git command of a chain is prefixed; the commands before it are byte-identical", () => {
-      const world = worldWithHooks({ "pre-commit": HEAVY_HOOK });
-      expect(gitRewrite(world, 'git add -A && git commit -m "x"')).toBe(
-        `git add -A && ${prefixOf(world)} git commit -m "x"`,
-      );
-      expect(gitRewrite(world, "cd .   ;  ls | wc -l\ngit  commit -m x  # note")).toBe(
-        `cd .   ;  ls | wc -l\n${prefixOf(world)} git  commit -m x  # note`,
-      );
-      expect(gitRewrite(world, "FOO=1 git commit -m x")).toBe(
-        `${prefixOf(world)} FOO=1 git commit -m x`,
-      );
+  it("only the git command of a chain is prefixed; the commands before it are byte-identical", () => {
+    const world = worldWithHooks({ "pre-commit": HEAVY_HOOK });
+    expect(gitRewrite(world, 'git add -A && git commit -m "x"')).toBe(
+      `git add -A && ${prefixOf(world)} git commit -m "x"`,
+    );
+    expect(gitRewrite(world, "cd .   ;  ls | wc -l\ngit  commit -m x  # note")).toBe(
+      `cd .   ;  ls | wc -l\n${prefixOf(world)} git  commit -m x  # note`,
+    );
+    expect(gitRewrite(world, "FOO=1 git commit -m x")).toBe(
+      `${prefixOf(world)} FOO=1 git commit -m x`,
+    );
+  });
+
+  it("two git commands with heavy hooks in one line are both prefixed, each in its place", () => {
+    const world = worldWithHooks({ "pre-commit": HEAVY_HOOK, "pre-push": HEAVY_HOOK });
+    expect(gitRewrite(world, "git commit -m x && git push")).toBe(
+      `${prefixOf(world)} git commit -m x && ${prefixOf(world)} git push`,
+    );
+    // The one with a light hook stays as it is.
+    const mixed = worldWithHooks({ "pre-commit": LIGHT_HOOK, "pre-push": HEAVY_HOOK });
+    expect(gitRewrite(mixed, "git commit -m x && git push")).toBe(
+      `git commit -m x && ${prefixOf(mixed)} git push`,
+    );
+  });
+
+  it("the hook a command runs decides: commit-msg counts for a commit, pre-merge-commit for a merge", () => {
+    const world = worldWithHooks({
+      "commit-msg": HEAVY_HOOK,
+      "pre-merge-commit": HEAVY_HOOK,
+      "post-commit": HEAVY_HOOK,
     });
+    expect(gitRewrite(world, "git commit -m x")).toBe(`${prefixOf(world)} git commit -m x`);
+    expect(gitRewrite(world, "git merge topic")).toBe(`${prefixOf(world)} git merge topic`);
+    // A heavy hook of another command, or one this command does not run, changes nothing.
+    expect(gitRewrite(world, "git push")).toBeNull();
+    const after = worldWithHooks({ "post-commit": HEAVY_HOOK });
+    expect(gitRewrite(after, "git commit -m x")).toBeNull();
+    expect(gitRewrite(world, "git status")).toBeNull();
+  });
 
-    it("two git commands with heavy hooks in one line are both prefixed, each in its place", () => {
-      const world = worldWithHooks({ "pre-commit": HEAVY_HOOK, "pre-push": HEAVY_HOOK });
-      expect(gitRewrite(world, "git commit -m x && git push")).toBe(
-        `${prefixOf(world)} git commit -m x && ${prefixOf(world)} git push`,
-      );
-      // The one with a light hook stays as it is.
-      const mixed = worldWithHooks({ "pre-commit": LIGHT_HOOK, "pre-push": HEAVY_HOOK });
-      expect(gitRewrite(mixed, "git commit -m x && git push")).toBe(
-        `git commit -m x && ${prefixOf(mixed)} git push`,
-      );
-    });
+  it("a commit message with a here-doc is no obstacle: one prefix, the line otherwise untouched", () => {
+    const world = worldWithHooks({ "pre-commit": HEAVY_HOOK });
+    const line = "git commit -m \"$(cat <<'EOF'\nfix: x; git push\nEOF\n)\"";
+    expect(gitRewrite(world, line)).toBe(`${prefixOf(world)} ${line}`);
+  });
+});
 
-    it("the hook a command runs decides: commit-msg counts for a commit, pre-merge-commit for a merge", () => {
-      const world = worldWithHooks({
-        "commit-msg": HEAVY_HOOK,
-        "pre-merge-commit": HEAVY_HOOK,
-        "post-commit": HEAVY_HOOK,
-      });
-      expect(gitRewrite(world, "git commit -m x")).toBe(`${prefixOf(world)} git commit -m x`);
-      expect(gitRewrite(world, "git merge topic")).toBe(`${prefixOf(world)} git merge topic`);
-      // A heavy hook of another command, or one this command does not run, changes nothing.
-      expect(gitRewrite(world, "git push")).toBeNull();
-      const after = worldWithHooks({ "post-commit": HEAVY_HOOK });
-      expect(gitRewrite(after, "git commit -m x")).toBeNull();
-      expect(gitRewrite(world, "git status")).toBeNull();
-    });
-
-    it("a commit message with a here-doc is no obstacle: one prefix, the line otherwise untouched", () => {
-      const world = worldWithHooks({ "pre-commit": HEAVY_HOOK });
-      const line = "git commit -m \"$(cat <<'EOF'\nfix: x; git push\nEOF\n)\"";
-      expect(gitRewrite(world, line)).toBe(`${prefixOf(world)} ${line}`);
-    });
-  },
-);
-
-describe.skipIf(NATIVE_WINDOWS)("a git command that stays as written", () => {
+describe("a git command that stays as written", () => {
   it("--no-verify and a commit's -n skip the hook: no prefix; a push's -n is --dry-run: prefix", () => {
     const world = worldWithHooks({ "pre-commit": HEAVY_HOOK, "pre-push": HEAVY_HOOK });
     for (const line of [
@@ -922,23 +934,25 @@ describe.skipIf(NATIVE_WINDOWS)("a git command that stays as written", () => {
     const broken = worldWithHooks({ "pre-push": HEAVY_HOOK });
     expect(gitRewrite(broken, "git push")).toBe(`${prefixOf(broken)} git push`);
     expect(HOOK_NAMES).toContain("post-index-change");
-    chmodSync(join(broken.paths.gitHooksFolder, "post-index-change"), 0o644);
-    expect(gitRewrite(broken, "git push")).toBeNull();
+    // Windows has no execute bit: there only a name that is gone, or another text, breaks it.
+    if (process.platform !== "win32") {
+      chmodSync(join(broken.paths.gitHooksFolder, "post-index-change"), 0o644);
+      expect(gitRewrite(broken, "git push")).toBeNull();
+    }
     // A name that is gone is as bad.
     const gone = worldWithHooks({ "pre-push": HEAVY_HOOK });
     unlinkSync(join(gone.paths.gitHooksFolder, "pre-push"));
     expect(gitRewrite(gone, "git push")).toBeNull();
   });
 
-  it("with the route off, on native Windows, or in PowerShell: unchanged", () => {
+  it("with the route off, or in PowerShell: unchanged", () => {
     const world = worldWithHooks({ "pre-push": HEAVY_HOOK });
     const off = {
       ...contextFor(world.repo, "git push", "Bash", { env: { HOME: world.home } }),
       project: { config: { jobs: { route: false } }, mainCheckout: null, root: world.repo },
     } as unknown as HookContext;
     expect(jobRoute(off, {}, () => true)).toEqual({});
-    expect(gitRewrite(world, "git push", {}, "win32")).toBeNull();
-    expect(gitRewrite(world, "git push", {}, "darwin")).toBe(`${prefixOf(world)} git push`);
+    expect(gitRewrite(world, "git push")).toBe(`${prefixOf(world)} git push`);
     const powerShell = contextFor(world.repo, "git push", "PowerShell", {
       env: { HOME: world.home },
     });
@@ -988,7 +1002,7 @@ describe.skipIf(NATIVE_WINDOWS)("a git command that stays as written", () => {
   });
 });
 
-describe.skipIf(NATIVE_WINDOWS)("which repo's hook decides", () => {
+describe("which repo's hook decides", () => {
   it("git -C sub decides by sub's own hooks, not the folder the call started in", () => {
     const world = worldWithHooks({ "pre-commit": HEAVY_HOOK });
     const sub = join(world.repo, "sub");
@@ -1062,7 +1076,7 @@ describe.skipIf(NATIVE_WINDOWS)("which repo's hook decides", () => {
   });
 });
 
-describe.skipIf(NATIVE_WINDOWS)("an environment that already holds GIT_CONFIG pairs", () => {
+describe("an environment that already holds GIT_CONFIG pairs", () => {
   const pair = {
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: "safe.directory",
@@ -1121,7 +1135,7 @@ describe.skipIf(NATIVE_WINDOWS)("an environment that already holds GIT_CONFIG pa
   });
 });
 
-describe.skipIf(NATIVE_WINDOWS)("a line with a git command is never queued whole", () => {
+describe("a line with a git command is never queued whole", () => {
   it("git is no heavy kind, so a line of heavy commands and git has no route of its own", () => {
     const source: WeightSource = { folder: "/repo", isFile: () => false, scriptsIn: () => null };
     for (const line of [
@@ -1174,23 +1188,27 @@ describe.skipIf(NATIVE_WINDOWS)("a line with a git command is never queued whole
   });
 });
 
-describe.skipIf(NATIVE_WINDOWS)("the rewritten line, run by bash with real git", () => {
+describe("the rewritten line, run by bash with real git", () => {
   it("a heavy pre-commit runs through the launcher: job hook, then job run --hook", () => {
     const world = worldWithHooks({});
     const marker = join(world.repo, "marker");
     const hook = join(world.repo, ".git", "hooks", "pre-commit");
-    writeFileIn(hook, `#!/bin/sh\necho ran >> ${marker}\nif false; then bun test; fi\n`, 0o755);
-    world.fakeLauncher({ answer: "queue test:run", strict: true });
+    writeFileIn(
+      hook,
+      `#!/bin/sh\necho ran >> '${forward(marker)}'\nif false; then bun test; fi\n`,
+      0o755,
+    );
+    world.fakeLauncher({ answer: "queue test:run", strict: STRICT });
     stageFile(world.repo);
     const line = gitRewrite(world, 'git commit -q -m "two"');
     expect(line).toBe(`${prefixOf(world)} git commit -q -m "two"`);
-    const ran = runIn(world.repo, ["bash", "-c", line ?? "false"], cleanGitEnv());
+    const ran = runIn(world.repo, [BASH, "-c", line ?? "false"], cleanGitEnv());
     expect(ran.code).toBe(0);
     expect(git(world.repo, "log", "--format=%s", "-1")).toBe("two\n");
     expect(readFileSync(marker, "utf8")).toBe("ran\n");
     expect(world.calls()).toEqual([
       "job hook pre-commit",
-      `job run --hook --kind test:run -- ${hook}`,
+      `job run --hook --kind test:run -- ${forward(hook)}`,
     ]);
   });
 
@@ -1199,10 +1217,10 @@ describe.skipIf(NATIVE_WINDOWS)("the rewritten line, run by bash with real git",
     const seen = join(world.repo, "seen");
     writeFileIn(
       join(world.repo, ".git", "hooks", "pre-commit"),
-      `#!/bin/sh\necho "$GIT_CONFIG_COUNT $GIT_CONFIG_KEY_0=$GIT_CONFIG_VALUE_0" > ${seen}\nif false; then bun test; fi\n`,
+      `#!/bin/sh\necho "$GIT_CONFIG_COUNT $GIT_CONFIG_KEY_0=$GIT_CONFIG_VALUE_0" > '${forward(seen)}'\nif false; then bun test; fi\n`,
       0o755,
     );
-    world.fakeLauncher({ answer: "queue test:run", strict: true });
+    world.fakeLauncher({ answer: "queue test:run", strict: STRICT });
     stageFile(world.repo);
     const inherited = {
       GIT_CONFIG_COUNT: "1",
@@ -1211,7 +1229,7 @@ describe.skipIf(NATIVE_WINDOWS)("the rewritten line, run by bash with real git",
     };
     const line = gitRewrite(world, "git commit -q -m two", { env: inherited });
     expect(line).toBe(`${prefixOf(world, 1)} git commit -q -m two`);
-    const ran = runIn(world.repo, ["bash", "-c", line ?? "false"], {
+    const ran = runIn(world.repo, [BASH, "-c", line ?? "false"], {
       ...cleanGitEnv(),
       ...inherited,
     });
@@ -1225,10 +1243,10 @@ describe.skipIf(NATIVE_WINDOWS)("the rewritten line, run by bash with real git",
     const marker = join(world.repo, "marker");
     writeFileIn(
       join(world.repo, ".git", "hooks", "pre-commit"),
-      `#!/bin/sh\necho ran >> ${marker}\nbunx biome check .\nexit 0\n`,
+      `#!/bin/sh\necho ran >> '${forward(marker)}'\nbunx biome check .\nexit 0\n`,
       0o755,
     );
-    world.fakeLauncher({ answer: "queue test:run", strict: true });
+    world.fakeLauncher({ answer: "queue test:run", strict: STRICT });
     stageFile(world.repo);
     expect(gitRewrite(world, "git commit -q -m two")).toBeNull();
     expect(runIn(world.repo, ["git", "commit", "-q", "-m", "two"], cleanGitEnv()).code).toBe(0);
@@ -1237,7 +1255,7 @@ describe.skipIf(NATIVE_WINDOWS)("the rewritten line, run by bash with real git",
   });
 });
 
-describe.skipIf(NATIVE_WINDOWS)("a git command inside another git command's substitution", () => {
+describe("a git command inside another git command's substitution", () => {
   it("each command gets its own prefix, whatever order the reader lists them in", () => {
     const world = worldWithHooks({ "pre-commit": HEAVY_HOOK, "pre-push": HEAVY_HOOK });
     const p = prefixOf(world);
@@ -1258,7 +1276,7 @@ describe.skipIf(NATIVE_WINDOWS)("a git command inside another git command's subs
     const noop = "#!/bin/sh\nif false; then bun test; fi\n";
     writeFileIn(join(hooks, "pre-commit"), noop, 0o755);
     writeFileIn(join(hooks, "pre-push"), noop, 0o755);
-    world.fakeLauncher({ answer: "queue test:run", strict: true });
+    world.fakeLauncher({ answer: "queue test:run", strict: STRICT });
     const p = prefixOf(world);
     const lines = [
       [
@@ -1273,7 +1291,7 @@ describe.skipIf(NATIVE_WINDOWS)("a git command inside another git command's subs
     for (const [line, expected] of lines) {
       const rewritten = gitRewrite(world, line);
       expect(rewritten).toBe(expected);
-      const ran = runIn(world.repo, ["bash", "-c", rewritten ?? "false"], cleanGitEnv());
+      const ran = runIn(world.repo, [BASH, "-c", rewritten ?? "false"], cleanGitEnv());
       expect([line, ran.err, ran.code]).toEqual([line, "", 0]);
       const asked = world.calls().filter((call) => call.startsWith("job hook "));
       expect(asked.toSorted()).toEqual(["job hook pre-commit", "job hook pre-push"]);
@@ -1283,7 +1301,7 @@ describe.skipIf(NATIVE_WINDOWS)("a git command inside another git command's subs
   });
 });
 
-describe.skipIf(NATIVE_WINDOWS)("a git command in a bash array stays as written", () => {
+describe("a git command in a bash array stays as written", () => {
   it("the list of an array assignment holds words, not commands", () => {
     const world = worldWithHooks({ "pre-commit": HEAVY_HOOK, "pre-push": HEAVY_HOOK });
     for (const line of [
@@ -1302,40 +1320,29 @@ describe.skipIf(NATIVE_WINDOWS)("a git command in a bash array stays as written"
   });
 });
 
-describe.skipIf(NATIVE_WINDOWS)(
-  "only the kit's own folder, as this version writes it, is routed to",
-  () => {
-    it("a folder without the kit's mark, or with a stale script or a stray file: no prefix", () => {
-      const marked = worldWithHooks({ "pre-push": HEAVY_HOOK });
-      expect(gitRewrite(marked, "git push")).toBe(`${prefixOf(marked)} git push`);
-      rmSync(join(marked.paths.gitHooksFolder, OWNED_FOLDER_MARK));
-      expect(gitRewrite(marked, "git push")).toBeNull();
+describe("only the kit's own folder, as this version writes it, is routed to", () => {
+  it("a folder without the kit's mark, or with a stale script or a stray file: no prefix", () => {
+    const marked = worldWithHooks({ "pre-push": HEAVY_HOOK });
+    expect(gitRewrite(marked, "git push")).toBe(`${prefixOf(marked)} git push`);
+    rmSync(join(marked.paths.gitHooksFolder, OWNED_FOLDER_MARK));
+    expect(gitRewrite(marked, "git push")).toBeNull();
 
-      const stale = worldWithHooks({ "pre-push": HEAVY_HOOK });
-      writeFileIn(join(stale.paths.gitHooksFolder, "pre-push"), "#!/bin/sh\nexit 0\n", 0o755);
-      expect(gitRewrite(stale, "git push")).toBeNull();
+    const stale = worldWithHooks({ "pre-push": HEAVY_HOOK });
+    writeFileIn(join(stale.paths.gitHooksFolder, "pre-push"), "#!/bin/sh\nexit 0\n", 0o755);
+    expect(gitRewrite(stale, "git push")).toBeNull();
 
-      const stray = worldWithHooks({ "pre-push": HEAVY_HOOK });
-      writeFileIn(join(stray.paths.gitHooksFolder, "push-to-checkout"), "#!/bin/sh\n", 0o755);
-      expect(gitRewrite(stray, "git push")).toBeNull();
-    });
-  },
-);
+    const stray = worldWithHooks({ "pre-push": HEAVY_HOOK });
+    writeFileIn(join(stray.paths.gitHooksFolder, "push-to-checkout"), "#!/bin/sh\n", 0o755);
+    expect(gitRewrite(stray, "git push")).toBeNull();
+  });
+});
 
-describe.skipIf(NATIVE_WINDOWS)("git merge runs commit-msg too", () => {
+describe("git merge runs commit-msg too", () => {
   it("a merge whose only heavy hook is commit-msg is prefixed", () => {
     const world = worldWithHooks({ "commit-msg": HEAVY_HOOK });
     expect(gitRewrite(world, "git merge topic")).toBe(`${prefixOf(world)} git merge topic`);
     const light = worldWithHooks({ "commit-msg": LIGHT_HOOK, "pre-merge-commit": LIGHT_HOOK });
     expect(gitRewrite(light, "git merge topic")).toBeNull();
-  });
-});
-
-describe.skipIf(!NATIVE_WINDOWS)("on native Windows, the real platform", () => {
-  it("leaves a git command with a heavy hook as written: no prefix yet", () => {
-    const world = worldWithHooks({ "pre-push": HEAVY_HOOK, "pre-commit": HEAVY_HOOK });
-    expect(gitRewrite(world, "git push")).toBeNull();
-    expect(gitRewrite(world, 'git add -A && git commit -m "x"')).toBeNull();
   });
 });
 
@@ -1687,20 +1694,17 @@ describe("auto mode: a heavy line is denied with the exact queue line, never rew
     expect(reasonOf({ run_in_background: true })).not.toContain("timeout of");
   });
 
-  it.skipIf(NATIVE_WINDOWS)(
-    "a git command with a heavy hook is denied with the prefixed line too",
-    () => {
-      const world = worldWithHooks({ "pre-push": HEAVY_HOOK });
-      const context = contextFor(world.repo, "git push origin x", "Bash", {
-        env: { HOME: world.home },
-        mode: "auto",
-      });
-      const answer = decision(jobRoute(context, {}, () => true));
-      expect(answer.updatedInput).toBeUndefined();
-      expect(answer.permissionDecision).toBe("deny");
-      expect(answer.permissionDecisionReason).toContain(`\n${prefixOf(world)} git push origin x\n`);
-    },
-  );
+  it("a git command with a heavy hook is denied with the prefixed line too", () => {
+    const world = worldWithHooks({ "pre-push": HEAVY_HOOK });
+    const context = contextFor(world.repo, "git push origin x", "Bash", {
+      env: { HOME: world.home },
+      mode: "auto",
+    });
+    const answer = decision(jobRoute(context, {}, () => true));
+    expect(answer.updatedInput).toBeUndefined();
+    expect(answer.permissionDecision).toBe("deny");
+    expect(answer.permissionDecisionReason).toContain(`\n${prefixOf(world)} git push origin x\n`);
+  });
 
   it.each([
     ["default", "default"],
@@ -1819,7 +1823,7 @@ describe("a Monitor call: heavy work is refused, never rewritten", () => {
     ]);
   });
 
-  it.skipIf(NATIVE_WINDOWS)("a git command with a heavy hook is denied with the prefix", () => {
+  it("a git command with a heavy hook is denied with the prefix", () => {
     const world = worldWithHooks({ "pre-push": HEAVY_HOOK });
     const context = contextFor(world.repo, "git push origin x", "Monitor", {
       env: { HOME: world.home },
