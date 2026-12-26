@@ -67,7 +67,7 @@ export function pathWithGit(dir: string): string {
   if (process.platform === "win32") return [dir, ...systemPath()].join(delimiter);
   const git = Bun.which("git");
   if (git === null) throw new Error("this test needs git");
-  symlinkSync(git, join(dir, "git"));
+  linkProgram(dir, "git", git);
   return dir;
 }
 
