@@ -2747,7 +2747,8 @@ when removing it can lose nothing and disturb no one:
 - no Docker container, running or stopped, mounts files from inside it (with no Docker, or with its
   engine switched off, there is none to ask; one that does not answer keeps the worktree);
 - on Windows, no folder link in it (a junction, or a disk mounted on a folder) leads out of it. A
-  linked `node_modules` is fine: the link goes, what it points to stays;
+  linked `node_modules` is fine: before git removes the folder, the kit takes every link out of it,
+  and what a link points to stays;
 - the work on it is on `origin/<base>`: every commit by ancestry, every commit under another
   sha (`git cherry` — a rebase or a cherry-pick merge), a merge of the branch into the base
   that changes nothing (`git merge-tree --write-tree` — a squash merge leaves one commit of

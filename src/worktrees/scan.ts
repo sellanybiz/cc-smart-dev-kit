@@ -6,18 +6,9 @@
  * there why it leaves the machine's facts out.
  */
 
-import {
-  existsSync,
-  lstatSync,
-  mkdtempSync,
-  readdirSync,
-  rmdirSync,
-  rmSync,
-  statSync,
-  unlinkSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readlinkSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join, relative } from "node:path";
 import { COMMAND } from "../build-info";
 import { messageOf } from "../error-message";
 import { GH_TIMEOUT_MS, runGhSync } from "../hooks/gh";
@@ -28,6 +19,7 @@ import {
   listWorktrees,
   realPath,
   runGit,
+  runGitRaw,
   samePath,
 } from "../hooks/git";
 import { localFiles, rebuildableGlobs } from "../hooks/local-files";
@@ -50,6 +42,7 @@ import {
   ownsClaudeLock,
   parseClaudeLock,
 } from "./agent-lock";
+import { removeEmptyFolders, takeOutLinks } from "./folder-links";
 import { branchInProgressWhy, inProgressWhy } from "./in-progress";
 import {
   type ContainerMounts,
@@ -247,6 +240,8 @@ export interface ScanOptions {
     agentFinished?: typeof agentFinished;
     processStartTime?: typeof processStartTime;
     processIsGone?: typeof processIsGone;
+    /** Takes a folder link out before a removal (Windows). */
+    unlink?: (path: string) => void;
     platform?: NodeJS.Platform;
     pidNamespace?: string | null;
   };
@@ -893,10 +888,35 @@ export interface Removal {
   /**
    * "held": a program still works in the folder or runs from it, so nothing was touched — try
    * again once it has stopped. "kept": something in it is changed or untracked, so nothing was
-   * touched — do not try again. "failed": it was moved aside, then git could not finish
+   * touched — do not try again. "failed": it was moved aside, then the removal could not finish
    * (`said` names where it is now).
    */
   status: "failed" | "held" | "kept" | "removed";
+}
+
+/**
+ * The links a removal leaves for git: a symbolic link git made itself, which every git removes
+ * as a link, and without which git would see a deleted file. git tracks it, and its target is
+ * relative, which a junction's never is.
+ */
+function ownLinks(folder: string, env: Env): (path: string) => boolean {
+  let tracked: Set<string> | null = null;
+  return (path) => {
+    if (isAbsolute(readlinkSync(path))) return false;
+    if (tracked === null) {
+      // <mode> <blob> <stage> tab <path>. A listing git cannot give leaves every link to go.
+      const listed = runGitRaw(folder, ["ls-files", "-z", "--stage"], env);
+      tracked = new Set(
+        listed.ok
+          ? listed.out
+              .split("\0")
+              .filter((line) => line.startsWith("120000 "))
+              .map((line) => line.slice(line.indexOf("\t") + 1))
+          : [],
+      );
+    }
+    return tracked.has(relative(folder, path).replaceAll("\\", "/"));
+  };
 }
 
 /**
@@ -1024,6 +1044,17 @@ export function removeWorktree(
       });
     }
   }
+  // Every link goes before git runs, so no git can follow one (`folder-links.ts`).
+  if (look.platform === "win32") {
+    const stays = takeOutLinks(parked, {
+      stays: ownLinks(parked, options.env),
+      unlink: options.facts?.unlink,
+    });
+    if (stays !== null) {
+      const where = alreadyParked ? `kept ${parked}` : `moved ${listed.path} to ${parked}, then kept it`;
+      return keptAfterUnlock({ said: [`${where}: ${stays}`], status: "failed" }, parked);
+    }
+  }
   // git refuses a worktree with changed or untracked files without `--force` ("contains
   // modified or untracked files"). Two kinds are not work it can lose: files whose exact bytes
   // the base's history holds, and, in a folder an earlier removal stopped halfway in, the
@@ -1058,8 +1089,7 @@ export function removeWorktree(
       ? `unlocked stale Claude lock and removed ${listed.path}`
       : `removed ${listed.path}`,
   ];
-  // Git for Windows leaves a junction where it is, and so the folders above it.
-  if (look.platform === "win32" && existsSync(parked) && !removeLinks(parked)) {
+  if (look.platform === "win32" && existsSync(parked) && !removeEmptyFolders(parked)) {
     said.push(`${parked} stays: something in it is neither a link nor an empty folder`);
   }
   if (listed.branch !== null) {
@@ -1080,28 +1110,6 @@ export function removeWorktree(
     );
   }
   return { said, status: "removed" };
-}
-
-/**
- * Removes every link in `folder`, never its target, then each folder that is left empty. No
- * file is deleted. True when `folder` itself is gone.
- */
-function removeLinks(folder: string): boolean {
-  try {
-    for (const entry of readdirSync(folder, { withFileTypes: true })) {
-      const path = join(folder, entry.name);
-      if (entry.isSymbolicLink()) {
-        if (lstatSync(path).isSymbolicLink()) unlinkSync(path);
-      } else if (entry.isDirectory()) {
-        removeLinks(path);
-      }
-    }
-    rmdirSync(folder);
-    return true;
-  } catch {
-    // Not empty, or in use: it stays, and the caller says so.
-    return false;
-  }
 }
 
 /**

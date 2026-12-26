@@ -216,8 +216,12 @@ The gateway and the heavy-job queue have Windows answers of their own (`windows-
   use and leave half a folder nobody tracks. The line names the programs whose command line holds
   that folder.
   - **Folder links.** A junction or a mounted disk that leads out of the worktree keeps it. Git for
-    Windows leaves junctions behind after `git worktree remove`, so the kit then removes the links
-    and the empty folders, never a file and never what a link points to.
+    Windows before 2.54 empties what a junction points to in `git worktree remove`, so the kit takes
+    every link out before it runs git, those inside `node_modules` too, and never touches what a link
+    points to. A link that cannot be taken out keeps the folder, and git is not run. A symbolic link
+    that git tracks stays for git, which removes it as a link.
+  - **OneDrive.** Its folders are read as ordinary folders, from how Node reads them. This is not
+    tested on a real OneDrive folder.
   - **Locks.** Claude Code writes no start time in its lock there, so the time of the lock file
     stands in: a process that started more than 2 seconds after it only got the same number.
   - **Docker.** With its engine off, no container holds a worktree. `docker` may be a `.cmd` file,

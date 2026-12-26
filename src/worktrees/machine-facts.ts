@@ -33,13 +33,14 @@
  * the move that starts a removal fails and nothing is touched. Only then are the command lines
  * read too, to name who holds it (`commandLinePrograms`).
  */
-import { lstatSync, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import { platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { IGNORE_CASE, isInside, realPath } from "../hooks/git";
 import { procPids } from "../machine/proc";
 import { isInsideOnDisk } from "../path-compare";
 import { programName as shellName } from "../shell/program-name";
+import { entryKind } from "./folder-links";
 
 /** How long one docker command may take. Docker Desktop that is still starting can hang. */
 const DOCKER_TIMEOUT_MS = 5000;
@@ -590,15 +591,11 @@ export type Mounts =
   | ((folder: string) => "unknown" | readonly string[]);
 
 /**
- * Is the folder link at `path` one that removing `folder` must not take? On Windows a volume
- * mounted on a folder and a junction are both reparse points. One that Node cannot read as a
- * link is a mounted volume. A junction or a directory link counts when it leads outside, except
- * `node_modules`, the dependency link a removal takes as a link.
+ * Is the folder link at `path` one that removing `folder` must not take? A junction or a
+ * directory link counts when it leads outside, except `node_modules`, the dependency link a
+ * removal takes as a link.
  */
 function leadsOut(path: string, name: string, folder: string): boolean {
-  const stat = lstatSync(path);
-  // A file that is a reparse point (a cloud placeholder) mounts nothing.
-  if (!stat.isSymbolicLink()) return stat.isDirectory();
   if (name === "node_modules") return false;
   try {
     if (statSync(path).isFile()) return false;
@@ -610,9 +607,10 @@ function leadsOut(path: string, name: string, folder: string): boolean {
 }
 
 /**
- * The folder links inside `folder` that keep it (`leadsOut`). No link is ever followed, and a
- * real `node_modules` folder is not read: what it links to are dependencies, and neither git
- * nor the kit's own removal follows a link. "unknown" when a folder cannot be read.
+ * What inside `folder` keeps it: a mounted disk, and the folder links that lead out
+ * (`leadsOut`). No link is ever followed, and a real `node_modules` folder is not read: what it
+ * links to are dependencies, and a removal takes every link out before git runs
+ * (`takeOutLinks`). "unknown" when a folder cannot be read.
  */
 export function linksLeadingOut(folder: string): "unknown" | string[] {
   const found: string[] = [];
@@ -621,9 +619,10 @@ export function linksLeadingOut(folder: string): "unknown" | string[] {
     for (let at = folders.pop(); at !== undefined; at = folders.pop()) {
       for (const entry of readdirSync(at, { withFileTypes: true })) {
         const path = join(at, entry.name);
-        if (entry.isSymbolicLink()) {
-          if (leadsOut(path, entry.name, folder)) found.push(path);
-        } else if (entry.isDirectory() && entry.name !== "node_modules") {
+        const kind = entryKind(path, entry);
+        if (kind === "mount" || (kind === "link" && leadsOut(path, entry.name, folder))) {
+          found.push(path);
+        } else if (kind === "folder" && entry.name !== "node_modules") {
           folders.push(path);
         }
       }

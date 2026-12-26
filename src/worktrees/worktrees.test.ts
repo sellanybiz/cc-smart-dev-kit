@@ -28,6 +28,7 @@ import { pathForm } from "../path-compare";
 import { type Checkout, loadProjectConfig, locateCheckout } from "../project/resolve";
 import { shellQuote } from "../shell/quote";
 import { writeFakeProgram } from "../testing/fake-program";
+import { CAN_LINK_FILES } from "../testing/links";
 import { NO_TASK_RECORDS } from "../testing/task-records";
 import { cleanGitEnv, git, tempDir, withGitVersion } from "../testing/temp";
 import { runAutoClean } from "./auto-clean";
@@ -2509,6 +2510,108 @@ describe("removing a worktree with folder links", () => {
     });
     expect(removeWorktree(main, found.listed, options).status).toBe("kept");
     expect(existsSync(worktree)).toBe(true);
+  });
+
+  /** A git that notes, when asked to remove a worktree, each of `links` still in the folder. */
+  function watchingGit(links: readonly string[]) {
+    const bin = tempDir("watching-git");
+    const noted = pathForm(join(tempDir("noted"), "calls"), false);
+    const realGit = Bun.which("git");
+    if (realGit === null) throw new Error("test requires git");
+    writeFakeProgram(
+      bin,
+      "git",
+      [
+        'if [ "$1 $2" = "worktree remove" ]; then',
+        "  for folder; do :; done",
+        `  echo asked >> ${shellQuote(noted)}`,
+        ...links.map(
+          (link) =>
+            `  if [ -e "$folder/${link}" ] || [ -L "$folder/${link}" ]; then echo ${link} >> ${shellQuote(noted)}; fi`,
+        ),
+        "fi",
+        `exec ${shellQuote(realGit)} "$@"`,
+      ].join("\n"),
+    );
+    return {
+      env: { ...cleanGitEnv(), PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` },
+      calls: () => (existsSync(noted) ? readFileSync(noted, "utf8").trim().split("\n") : []),
+    };
+  }
+
+  /** `quietFacts`, judged as on Windows, on every system. */
+  function windowsFacts(env: Record<string, string>, over: ScanOptions["facts"] = {}) {
+    const quiet = quietFacts();
+    return { ...quiet, env, facts: { ...quiet.facts, platform: "win32" as const, ...over } };
+  }
+
+  // Git for Windows before 2.54 empties what a junction points to in `git worktree remove`.
+  // The fake git sees what any version of git would see.
+  test("every link is out before git is asked to remove the folder", () => {
+    const { main, worktree, store } = linkedWorktree();
+    mkdirSync(join(worktree, "node_modules", "@app"), { recursive: true });
+    // A tracked folder whose own `node_modules` is the link: git tracks a file beside it.
+    mkdirSync(join(worktree, "web"));
+    writeFileSync(join(worktree, "web", "app.ts"), "app\n");
+    git(worktree, "add", "web");
+    git(worktree, "commit", "-m", "web");
+    git(main, "merge", "--ff-only", "fix/login");
+    git(main, "push", "origin", "main");
+    symlinkSync(store, join(worktree, "node_modules", "@app", "pkg"), "junction");
+    symlinkSync(
+      join(worktree, "node_modules", "@app"),
+      join(worktree, "node_modules", "alias"),
+      "junction",
+    );
+    symlinkSync(store, join(worktree, "web", "node_modules"), "junction");
+    const watched = watchingGit(["node_modules/@app/pkg", "node_modules/alias", "web/node_modules"]);
+    const options = windowsFacts(watched.env);
+    const found = linked(main, options);
+    expect(removeWorktree(main, found.listed, options).status).toBe("removed");
+    expect(watched.calls()).toEqual(["asked"]);
+    expect(leftBehind(worktree)).toEqual([]);
+    expect(readFileSync(join(store, "deep", "index.js"), "utf8")).toBe("kept\n");
+  });
+
+  test("a link that cannot be taken out keeps the folder, and git is never asked", () => {
+    const { main, worktree, store } = linkedWorktree();
+    mkdirSync(join(worktree, "node_modules", "@app"), { recursive: true });
+    symlinkSync(store, join(worktree, "node_modules", "@app", "pkg"), "junction");
+    const watched = watchingGit([]);
+    const options = windowsFacts(watched.env, {
+      unlink: () => {
+        throw Object.assign(new Error("refused"), { code: "EPERM" });
+      },
+    });
+    const found = linked(main, options);
+    const removal = removeWorktree(main, found.listed, options);
+    const [parked = ""] = leftBehind(worktree);
+    const folder = join(dirname(worktree), parked);
+    expect(removal.status).toBe("failed");
+    expect(removal.said[0]).toContain(
+      `then kept it: a folder link in it could not be taken out: ${join(folder, "node_modules", "@app", "pkg")} (EPERM)`,
+    );
+    expect(watched.calls()).toEqual([]);
+    expect(existsSync(join(folder, "node_modules", "@app", "pkg", "deep", "index.js"))).toBe(true);
+  });
+
+  // A link git made itself: git removes it as a link, and without it git would see a deleted
+  // file. Windows gives the right to make one to an elevated run or Developer Mode only.
+  test.skipIf(!CAN_LINK_FILES)("a symbolic link git tracks stays for git to remove", () => {
+    const { main, worktree } = repo();
+    git(main, "config", "core.symlinks", "true");
+    mkdirSync(join(worktree, "docs"));
+    writeFileSync(join(worktree, "docs", "guide.md"), "guide\n");
+    symlinkSync(join("docs", "guide.md"), join(worktree, "GUIDE.md"), "file");
+    git(worktree, "add", ".");
+    git(worktree, "commit", "-m", "link");
+    git(main, "merge", "--ff-only", "fix/login");
+    git(main, "push", "origin", "main");
+    const options = windowsFacts(cleanGitEnv());
+    const found = linked(main, options);
+    const removal = removeWorktree(main, found.listed, options);
+    expect(removal.said).toEqual([`removed ${worktree}`, "deleted branch fix/login"]);
+    expect(leftBehind(worktree)).toEqual([]);
   });
 
   test.skipIf(process.platform !== "win32")(
