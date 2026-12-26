@@ -33,8 +33,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
-import { hostPlatform } from "../machine/host";
-import { setFileMode } from "./file-mode";
+import { keepsModes, setFileMode } from "./file-mode";
 import { atomicWrite, realTarget } from "./write";
 
 /** The record of the folders cc-smart-dev-kit owns: `<stateDir>/owned-folders.json`. */
@@ -118,7 +117,7 @@ function contentOfFiles(files: ReadonlyMap<string, string>): Content {
  */
 function sameFile(file: string, bytes: Buffer, mode: number | undefined): boolean {
   if (!existsSync(file)) return false;
-  if (mode !== undefined && hostPlatform() !== "win32" && (statSync(file).mode & 0o777) !== mode) {
+  if (mode !== undefined && keepsModes() && (statSync(file).mode & 0o777) !== mode) {
     return false;
   }
   return readFileSync(file).equals(bytes);
