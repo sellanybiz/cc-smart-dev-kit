@@ -12,27 +12,30 @@ a date: new request paths (5 January 2027 or later) and the end of auto mode's o
 - **The status line shows the real share of your context.** From Claude Code 2.1.336 the percentage is
   Claude Code's own, against the point where it compacts. Before, with no limit of your own set, the
   line could say 31% right before a compaction. The window is named beside it only when it is known:
-  `ctx 312k · 63% of 500k`, or `ctx 312k · 85%`.
-- **A heavy command cannot skip the queue through Monitor.** Claude Code ignores a hook's change to a
-  Monitor call, so such a command ran at once. It is refused now, with the line to send instead.
+  `ctx 312k · 62% of 500k`, or `ctx 312k · 85%`.
+- **A heavy command cannot skip the queue through Monitor.** The kit's hook could not see that a
+  command came from Monitor, and its change had no effect there, so such a command ran at once. It is refused now, with the line to send instead.
 - **A subagent cannot report while its own work still runs,** also when Claude Code moved its command
   to the background by itself (after 3 minutes, at a timeout, or for a waiting message), when the
   command ran in PowerShell, and when it is a Monitor.
-- **Auto mode's own safety check ends on 16 February 2027.** From then a session on Claude needs Claude Code
-  2.1.345 or newer, a session on another model has no check (auto mode asks you before each action it
-  would check), and the judge slot judges nothing. `doctor`, `gateway status`, `gateway slot judge` and
+- **Auto mode's own safety check ends on 16 February 2027 at the latest.** From then a session on Claude
+  needs Claude Code 2.1.345 or newer. A session on another model has no check: auto mode asks you before
+  each action it would check, or refuses it where nobody can answer (`claude -p`, a background session).
+  The judge slot judges nothing. Behind a gateway, Anthropic can already refuse that check today. `doctor`, `gateway status`, `gateway slot judge` and
   the portal say which of this touches your machine. The words about a check that fails are right again
   too: Claude Code now asks you in most cases, where it used to refuse.
-- **The router knows the new paths under `/v1/messages/`.** Claude Code may use them from
-  5 January 2027. Without this, such a request would pass your slots by.
+- **The router knows the new paths under `/v1/messages/`.** Claude Code already uses them in
+  some sessions with a custom certificate, and may use them on every paid plan behind a proxy or a custom
+  certificate from 5 January 2027. Without this, such a request would pass your slots by.
 - **A slot that is off says so at once.** The router's refusal is a 424 now. Claude Code sent the old
   400 five times, and then told you to start a new session.
 - **An older router is named.** After an update the router that runs stays the old copy until
   `gateway setup`. `doctor`, `gateway status` and the start of a session on the gateway now say so.
 - **The `sequential-thinking` server is gone.** Current Claude models think step by step by themselves.
   The next `setup` removes the registration it made; one you added yourself stays.
-- **What to run:** `cc-smart-dev-kit update`, then `cc-smart-dev-kit setup`, then restart Claude Code. On a machine that uses the
-  gateway also `cc-smart-dev-kit gateway setup`: the router changed.
+- **What to run:** `cc-smart-dev-kit update`, then `cc-smart-dev-kit setup`, then restart Claude Code.
+  On a machine that uses the gateway also `cc-smart-dev-kit gateway setup`: the router changed, so this
+  restarts it once. An answer that is still being written is cut, so run it when your sessions are idle.
 
 ## 7.4.0
 
