@@ -41,6 +41,7 @@ import {
   lockWrittenAt,
   ownsClaudeLock,
   parseClaudeLock,
+  setLockWrittenAt,
   writtenElsewhere,
 } from "./agent-lock";
 import { removeLinksAndEmptyFolders, takeOutLinks } from "./folder-links";
@@ -991,6 +992,7 @@ export function removeWorktree(
     };
   }
   let released = false;
+  let writtenAt: number | null = null;
   const keptAfterUnlock = (removal: Removal, path = current.path): Removal => {
     if (!released) return removal;
     const relocked = runGit(
@@ -1003,6 +1005,10 @@ export function removeWorktree(
         ? `locked ${path} again, with the same reason`
         : `note: ${path} could not be locked again (${relocked.err}); its removal is not finished`,
     );
+    // The relock is a new file: with its new time, a pid given out again would read as the owner.
+    if (relocked.ok && writtenAt !== null && !setLockWrittenAt(path, writtenAt)) {
+      removal.said.push(`note: the lock of ${path} has a new time, so it may read as live for longer`);
+    }
     return removal;
   };
   if (current.locked) {
@@ -1024,6 +1030,7 @@ export function removeWorktree(
     ) {
       return { said: [`kept ${listed.path}: lock state changed during removal`], status: "kept" };
     }
+    writtenAt = lockWrittenAt(current.path);
     const unlocked = runGit(repo, ["worktree", "unlock", current.path], options.env);
     if (!unlocked.ok) {
       return {

@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { worktreeAdminDir } from "../hooks/git";
 import {
@@ -59,14 +59,35 @@ export function callerParentOf(
   };
 }
 
+function lockFile(worktree: string): string | null {
+  const admin = worktreeAdminDir(worktree);
+  return admin === null ? null : join(admin, "locked");
+}
+
 /** When the lock file of the worktree at `worktree` was written, in ms; null when unreadable. */
 export function lockWrittenAt(worktree: string): number | null {
-  const admin = worktreeAdminDir(worktree);
-  if (admin === null) return null;
+  const file = lockFile(worktree);
+  if (file === null) return null;
   try {
-    return statSync(join(admin, "locked")).mtimeMs;
+    return statSync(file).mtimeMs;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Puts `writtenAt` (from `lockWrittenAt`) back as the lock file's time, for a lock written a
+ * second time: on Windows that time is what says the lock's pid still has its owner
+ * (`lockerIs`). False when it cannot be set.
+ */
+export function setLockWrittenAt(worktree: string, writtenAt: number): boolean {
+  const file = lockFile(worktree);
+  if (file === null) return false;
+  try {
+    utimesSync(file, writtenAt / 1000, writtenAt / 1000);
+    return true;
+  } catch {
+    return false;
   }
 }
 

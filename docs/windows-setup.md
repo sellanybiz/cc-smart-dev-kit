@@ -232,7 +232,8 @@ The gateway and the heavy-job queue have Windows answers of their own (`windows-
   - **OneDrive.** Its folders are read as ordinary folders, from how Node reads them. This is not
     tested on a real OneDrive folder.
   - **Locks.** Claude Code writes no start time in its lock there, so the time of the lock file
-    stands in: a process that started more than 2 seconds after it only got the same number. A
+    stands in: a process that started more than 2 seconds after it only got the same number. So
+    a removal that fails puts the lock back with the time it had. A
     lock with a start time that is no Windows one was written by another system (WSL, a
     container): it cannot be judged here, so the worktree stays.
   - **Docker.** With its engine off, the worktrees stay: a container may mount their files, and
