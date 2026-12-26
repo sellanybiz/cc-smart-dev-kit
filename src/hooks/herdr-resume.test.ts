@@ -1283,6 +1283,7 @@ describe("a turn cut off goes on once (Windows, where the sign-in task starts th
       { prompt: "" },
       {},
       { prompt: "look at the log", agent_id: "a1" },
+      { prompt: "<task-notification>\nthe build ended" },
     ]) {
       await w.run("UserPromptSubmit", input);
       expect(w.record()?.continued).toBe(true);

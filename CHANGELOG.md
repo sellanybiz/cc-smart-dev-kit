@@ -11,7 +11,8 @@ child sessions through Herdr. Linux and macOS get the better `sessions --open`.
 - **Everything back at sign-in (Windows).** After a restart or a power cut, you sign in and your work is
   there: Herdr's sessions in their terminals, and your plain Claude sessions of every project in one
   Windows Terminal window, a tab each. A turn that was cut off goes on by itself, but only once: one that
-  never finishes after that is not started again at each sign-in. `setup` asks if you want this, and
+  never finishes after that is not started again at each sign-in, and the session waits for you. A new
+  prompt you type counts as a new turn. `setup` asks if you want this, and
   Enter means yes. Turn it off with `cc-smart-dev-kit signin off`, pass over one sign-in with
   `signin skip`, and see what came back with `signin status`; it and `doctor` also warn when Windows
   switched the task off or its last run failed. `restore` removes all of it.

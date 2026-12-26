@@ -126,6 +126,7 @@ import { shellQuote } from "../shell/quote";
 import { isAttended } from "./attended";
 import { startBudget } from "./budget";
 import { type HookInput, type HookResult, SILENT, stringField } from "./io";
+import { hasNotPersonWrapper } from "./prompt-source";
 import type { HookEnvContext } from "./run";
 import { sessionPid } from "./session-pid";
 import { processStart, type SessionRecord, sessionRecordOf } from "./sessions";
@@ -421,15 +422,21 @@ function turnAfter(event: string, input: HookInput, before: boolean): boolean {
 }
 
 /**
- * Whether this event ends the `continued` mark: the session's own Stop, or a prompt of its own that
- * holds neither of the kit's resume notes, so it starts a turn that may be continued once itself.
+ * Whether this event ends the `continued` mark: the session's own Stop, or a prompt the person
+ * typed, so it starts a turn that may be continued once itself. The kit's resume notes and what
+ * programs send (a background task's event, another session's message) are no such prompt.
  * Never proved live: that Claude Code sends this event, with the note, for a turn it continues.
  */
 function endsContinued(event: string, input: HookInput): boolean {
   if (stringField(input.agent_id) !== null) return false;
   if (event === "Stop") return true;
   const prompt = event === "UserPromptSubmit" ? stringField(input.prompt) : null;
-  return prompt !== null && !prompt.includes(RESUME_NOTE) && !prompt.includes(BACKGROUND_NOTE);
+  return (
+    prompt !== null &&
+    !hasNotPersonWrapper(prompt) &&
+    !prompt.includes(RESUME_NOTE) &&
+    !prompt.includes(BACKGROUND_NOTE)
+  );
 }
 
 /**

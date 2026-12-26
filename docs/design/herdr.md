@@ -662,8 +662,9 @@ resumed start (`SessionStart` with source `resume`) that finds a turn or backgro
 the record is marked `continued`: the command reported for it has no continue variables and no
 background note (`reported` says `idle`), so if this turn never finishes either, the next restart
 brings the session back idle. A `Stop` of the session itself clears the mark and the normal command
-goes back. So does a new prompt of the session, one that holds neither of the kit's two resume
-notes: that turn has not been continued yet. A missing or empty prompt keeps the mark, since an idle
+goes back. So does a new prompt the person typed, since that turn has not been continued yet: one
+that holds neither of the kit's two resume notes and did not come from a program (a background task's
+event, another session's message: `src/hooks/prompt-source.ts`). A missing or empty prompt keeps the mark, since an idle
 session costs less than a turn continued at every sign-in. Whether Claude Code sends
 `UserPromptSubmit`, with the note, for a turn it continues by itself was never proved live. A turn
 stopped with Esc or ended by an API error has no `Stop`, so the restart right after it is marked
