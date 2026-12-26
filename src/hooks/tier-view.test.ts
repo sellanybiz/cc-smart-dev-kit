@@ -512,6 +512,13 @@ describe("one line at a start while the running router is older than the new mes
     expect(await at(env, "SessionStart", down)).toBe(ALL_CLAUDE);
   });
 
+  it("a session on a profile of this router is told too", async () => {
+    const env = onRouter(hookEnv(), `${ROUTER}/p/work`);
+    writeGateway(env, SLOTS);
+    const old = router(["profiles"]);
+    expect(await at(env, "SessionStart", old.fetchImpl)).toContain(LINE);
+  });
+
   it("a session off this router asks nothing: no gateway, or another address", async () => {
     const off = hookEnv();
     writeGateway(off, SLOTS);
