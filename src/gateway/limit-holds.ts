@@ -5,7 +5,7 @@
  * The router bundle never imports this module: it reads the gateway's config the way a command
  * does, so it may grow without changing `plugin/dist/router.js`.
  */
-import { fallbackOn, type GatewayConfig, profileNames, profileView } from "./config";
+import { fallbackOn, type GatewayConfig, profileViews } from "./config";
 import { stateKeyFor } from "./limit-state";
 import { targetsInUse, withoutContextSuffix } from "./targets";
 
@@ -23,10 +23,7 @@ export function targetsNow(config: GatewayConfig): Record<string, string[]> {
     ]);
   return Object.fromEntries([
     ...inUse(config, null),
-    ...profileNames(config).flatMap((name) => {
-      const view = profileView(config, name);
-      return view === null ? [] : inUse(view, name);
-    }),
+    ...profileViews(config).flatMap(([name, view]) => inUse(view, name)),
   ]);
 }
 

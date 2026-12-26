@@ -699,6 +699,14 @@ export function profileView(config: GatewayConfig, name: string): GatewayConfig 
   return view;
 }
 
+/** Each profile's name and its view of the config, sorted; a name that is no profile is left out. */
+export function profileViews(config: GatewayConfig): [string, GatewayConfig][] {
+  return profileNames(config).flatMap((name): [string, GatewayConfig][] => {
+    const view = profileView(config, name);
+    return view === null ? [] : [[name, view]];
+  });
+}
+
 /**
  * What a request under a name the config does not hold answers as (owner D29): plain Claude.
  * Every slot is off, so each Claude model's request goes to Anthropic as Claude Code sent it,

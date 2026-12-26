@@ -28,6 +28,7 @@ import {
   chainProblem,
   JUDGE_WARNING,
   judgeDefaultWords,
+  judgeOtherThanClaude,
   judgeSwitchWords,
   notSlotName,
   SLOT_WORDS,
@@ -336,15 +337,6 @@ const SWITCH_WORDS = {
     off: "In this profile, only the first target answers; when it fails, its error goes back to Claude Code.",
   },
 } as const;
-
-/**
- * Whether a judge other than Claude decides in `view` (a profile's view of the config): a judge
- * chain of its own, or the tested worker targets standing in while Claude cannot judge. The
- * judge's trade-off is said wherever one is set (D44), a profile's included.
- */
-function judgeOtherThanClaude(view: GatewayConfig): boolean {
-  return Object.hasOwn(view.slots, JUDGE_SLOT) || standInTradeOff(view);
-}
 
 /** The second line under a slot change: what the slot is in this profile now. */
 function slotNowWords(plan: ProfileSlotPlan, current: GatewayConfig): string {
