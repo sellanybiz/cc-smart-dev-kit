@@ -255,7 +255,7 @@ function McpCard({ servers }: { servers: McpServerRow[] }) {
 
 /** What an OmniRoute restart costs, in the design's words: said before the update asks. */
 const OMNIROUTE_RESTART =
-  "While it restarts, a request to an OmniRoute target fails: a slot with its fallback on moves to its next target, if it has one; any other slot answers with that error. A version that does not answer is put back.";
+  "While it restarts, a request to an OmniRoute target fails: a slot with its fallback on moves to its next target, if it has one; any other slot answers with that error. A version that does not answer is put back. Installing can take some minutes.";
 
 function OmnirouteCard({ data }: { data: MachineData }) {
   const { omniroute } = data;
@@ -328,7 +328,7 @@ function OmnirouteCard({ data }: { data: MachineData }) {
         {omniroute.install !== null && (
           <p className="text-pretty text-muted-foreground">
             {omniroute.unit === null
-              ? `No user unit runs OmniRoute here, so an update installs the new version but cannot restart it or check it: restart OmniRoute the way this machine runs it, then run ${KIT_NAME} omniroute status.`
+              ? `The kit found no service or task that runs OmniRoute here, so an update installs the new version but cannot restart it or check it: restart OmniRoute the way this machine runs it, then run ${KIT_NAME} omniroute status.`
               : `The update restarts ${omniroute.unit}. ${OMNIROUTE_RESTART}`}
           </p>
         )}

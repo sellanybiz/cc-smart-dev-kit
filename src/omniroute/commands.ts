@@ -35,7 +35,7 @@ import { PROBE_TIMEOUT_MS, type ProbeFetch, probeModel } from "../gateway/backen
 import { messageOf } from "../gateway/config";
 import { backendFetch } from "../gateway/hosts";
 import { maskedLine } from "../gateway/plain-text";
-import { routerServiceKind } from "../gateway/service";
+import { type Runner, routerServiceKind } from "../gateway/service";
 import { shownBackendUrl } from "../gateway/settings";
 import { withLock } from "../setup/lock";
 import { atomicWrite } from "../setup/write";
@@ -135,8 +135,15 @@ export function writeState(file: string, state: OmnirouteState): void {
   atomicWrite(file, formatState(state), 0o600);
 }
 
+/**
+ * A `Runner` that can give one command a limit of its own: the package install, which needs far
+ * longer than the limit the entry's runner gives every other command.
+ */
+export type InstallRunner = (cmd: string[], timeoutMs?: number) => ReturnType<Runner>;
+
 /** What the commands need from outside; a test passes its own. */
 export interface OmnirouteContext extends WindowsOmniroute {
+  runner: InstallRunner;
   /** The npm registry (`newestRelease`). */
   registry: RegistryFetch;
   /** The model path's own check (`probeModel`, in `src/gateway/backends.ts`). */
@@ -154,6 +161,12 @@ export interface OmnirouteContext extends WindowsOmniroute {
  * person is watching, and a second install must never start on top of the first.
  */
 export const UPDATE_LOCK_WAIT_MS = 10_000;
+
+/**
+ * How long the package install may take. It is a large download, and one cut in the middle
+ * leaves a half-written install, so it gets far longer than any other command.
+ */
+const INSTALL_TIMEOUT_MS = 15 * 60_000;
 
 /** The facts `status` and the portal both read. */
 export interface OmnirouteFacts {
@@ -341,7 +354,8 @@ async function installAndCheck(
   const argv = installArgv(install, version);
   const installIt = (): null | string => {
     step(ctx, `$ ${argv.join(" ")}`);
-    const result = ctx.runner(argv);
+    step(ctx, "  installing can take some minutes: nothing more is shown until it ends");
+    const result = ctx.runner(argv, INSTALL_TIMEOUT_MS);
     const line = lastLine(result.output);
     if (result.exitCode !== 0) {
       return `${argv.join(" ")} failed (exit ${result.exitCode})${line === "" ? "" : `: ${line}`}`;

@@ -2691,7 +2691,11 @@ describe("the actions", () => {
     const backend = fakeBackend(["glm-5.3-flash"]);
     const world = await open({ backendPort: backend.port, omniroute: "3.8.51" });
     try {
-      const row = await omnirouteRow(world.omnirouteCtx(), isOlder);
+      const row = await omnirouteRow(world.omnirouteCtx(), isOlder, {
+        machine: { platform: "linux" },
+        runRead: async () => ({ exitCode: 1, output: "" }),
+        which: () => null,
+      });
       expect(JSON.stringify(row)).not.toContain(KEY);
       expect(JSON.stringify(row)).not.toContain("PLANTED");
       // And the address it shows is the masked one.

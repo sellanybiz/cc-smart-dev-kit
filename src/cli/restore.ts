@@ -39,6 +39,7 @@ import {
 } from "../machine/claude-mem-retired";
 import { forgetMcpServer, mcpRecordsFile } from "../mcp/records";
 import { removeMcpServers } from "../mcp/register";
+import { removeOmnirouteTask } from "../omniroute/service-windows";
 import { bunConfigPath } from "../setup/bun-config";
 import { forgetInstructionsState } from "../setup/instructions";
 import { LAUNCHER_NAME } from "../setup/launcher";
@@ -180,6 +181,8 @@ export interface RestoreOptions {
   claude?: (argv: string[]) => { ok: boolean; out: string };
   /** Finds `claude` on PATH; null: the MCP servers are left and said so. */
   which?: (command: string) => null | string;
+  /** A process's start time, the proof before OmniRoute is ended; a test passes a fake. */
+  startTicks?: ((pid: number) => string | null) | undefined;
 }
 
 /** Asks before something that cuts running sessions; true to go on. Prints why it stops. */
@@ -644,6 +647,11 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
         const mcp = removeMcp(paths, options, short);
         const browser = removeBrowser(paths, browserRecord, options.runner);
         const signin = restoreSigninTask(paths, options.runner);
+        // The second stage only: in the first, which stops nothing, the router answers from it.
+        const omniroute =
+          options.service === "scheduled-task"
+            ? removeOmnirouteTask({ runner: options.runner, startTicks: options.startTicks })
+            : { lines: [], ok: true };
         // The router is gone: a setup that did not finish has nothing left to finish.
         rmSync(restartPendingFile(paths.stateDir), { force: true });
         // So is its limit state: no status line or alert may read a stale fallback from it.
@@ -656,6 +664,7 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
         for (const line of mcp.lines) console.log(line);
         for (const line of browser.lines) console.log(line);
         for (const line of signin.lines) console.log(line);
+        for (const line of omniroute.lines) console.log(line);
         const forgotInstructions = forgetInstructionChoice(paths.stateDir, short);
         const forgot = forgotInstructions || claudeMem.printed;
         if (
@@ -663,12 +672,13 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
           !stateGone &&
           mcp.lines.length === 0 &&
           browser.lines.length === 0 &&
-          signin.lines.length === 0
+          signin.lines.length === 0 &&
+          omniroute.lines.length === 0
         ) {
           if (!forgot) console.log("Nothing to restore: cc-smart-dev-kit has nothing in any file.");
           return claudeMem.ok ? 0 : 1;
         }
-        const failed = !mcp.ok || !signin.ok || !claudeMem.ok;
+        const failed = !mcp.ok || !signin.ok || !omniroute.ok || !claudeMem.ok;
         return failed || results.some((r) => r.action === "no-backup") ? 1 : 0;
       } finally {
         claudeMem.printRerun();

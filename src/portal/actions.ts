@@ -215,6 +215,7 @@ function gatewayContext(
       runner: portal.runner,
       service: routerServiceKind(portal.machine.platform, portal.which),
       account: windowsAccount(portal.env),
+      omniroute: { env: portal.env, systemFolders: portal.systemFolders, which: portal.which },
       platform: portal.machine.platform,
     },
   };

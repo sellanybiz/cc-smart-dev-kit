@@ -31,12 +31,13 @@ import { isOlder } from "../build-info/semver";
 import type { DoctorOptions } from "../cli/doctor";
 import { cliPaths, tildify } from "../cli/paths";
 import { loopbackFetch, realProbe } from "../gateway/health";
-import { type Runner, routerServiceKind } from "../gateway/service";
+import { routerServiceKind } from "../gateway/service";
 import { startDetached } from "../hooks/detached";
 import { realLimitFacts } from "../jobs/limits";
 import { type Machine, realMachine } from "../machine/machine";
 import { openUrlOnDesktop } from "../machine/open-url";
 import { realMcpDoctorDeps } from "../mcp/doctor";
+import type { InstallRunner } from "../omniroute/commands";
 import { projectsList } from "../portal/api/projects";
 import {
   claudeCodeProfileHere,
@@ -61,12 +62,12 @@ const RUN_TIMEOUT_MS = 300_000;
 /** Ctrl+C: 130, the shell's own code for "ended by SIGINT" (128 + 2). Not 0: the run did not finish. */
 const SIGINT_EXIT = 130;
 
-const runner: Runner = (cmd) => {
+const runner: InstallRunner = (cmd, timeoutMs = RUN_TIMEOUT_MS) => {
   try {
     const result = Bun.spawnSync(cmd, {
       stderr: "pipe",
       stdout: "pipe",
-      timeout: RUN_TIMEOUT_MS,
+      timeout: timeoutMs,
       // The portal has no console on Windows: without this, a command opens a window.
       windowsHide: true,
     });
