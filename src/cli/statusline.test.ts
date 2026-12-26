@@ -539,11 +539,16 @@ describe("the context share Claude Code reports (2.1.336 on)", () => {
     mkdirSync(dirname(user), { recursive: true });
     return {
       set: (settings: Record<string, unknown>) => writeFileSync(user, JSON.stringify(settings)),
-      run: async (version: string, percent: number, env: Record<string, string> = {}) => {
+      run: async (
+        version: string,
+        percent: null | number,
+        env: Record<string, string> = {},
+        tokens = 312_000,
+      ) => {
         const data = {
           context_window: {
             context_window_size: 1_000_000,
-            total_input_tokens: 312_000,
+            total_input_tokens: tokens,
             used_percentage: percent,
           },
           cwd: folder,
@@ -573,6 +578,23 @@ describe("the context share Claude Code reports (2.1.336 on)", () => {
     expect(await w.run("2.1.358", 63, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "600k" })).toBe(
       "Opus 5.5 · ctx 312k · 63% of 600k",
     );
+  });
+
+  it("names no window the person did not set while Claude Code has no share yet", async () => {
+    const w = world();
+    // Before the first answer, and right after a compaction.
+    expect(await w.run("2.1.358", null, {}, 0)).toBe("Opus 5.5 · ctx 0");
+    expect(await w.run("2.1.358", 0, {}, 40_000)).toBe("Opus 5.5 · ctx 40k");
+    expect(await w.run("2.1.358", null, {}, 380_000)).toBe("Opus 5.5 · ctx 380k");
+    w.set({ autoCompactWindow: 500_000 });
+    expect(await w.run("2.1.358", 0, {}, 40_000)).toBe("Opus 5.5 · ctx 40k · 8% of 500k");
+  });
+
+  it("names the full window while auto-compact is off and no share is there yet", async () => {
+    const w = world();
+    w.set({ autoCompactEnabled: false, autoCompactWindow: 500_000 });
+    expect(await w.run("2.1.358", null, {}, 0)).toBe("Opus 5.5 · ctx 0 · 0% of 1M");
+    expect(await w.run("2.1.358", 0, {}, 40_000)).toBe("Opus 5.5 · ctx 40k · 4% of 1M");
   });
 
   it("names the full window while auto-compact is off, whatever window is set", async () => {

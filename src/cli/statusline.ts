@@ -11,9 +11,10 @@
  * First row, parts joined by ` · `:
  *   - the model's display name;
  *   - the session's context use and reasoning effort, always (`ctx 312k · 62% of 500k · xhigh`,
- *     `statusline-context.ts`): Claude Code's own share of the auto-compact window (before
- *     2.1.336, measured against the window the person set), a window named only when known, and
- *     warning from the same share as the 5h and 7d segments;
+ *     `statusline-context.ts`): Claude Code's own share of the auto-compact window (while it
+ *     has none yet, measured against a known window, else not shown; before 2.1.336, against the
+ *     window the person set, else the model's), a window named only when known, and warning from
+ *     the same share as the 5h and 7d segments;
  *   - a slot whose first target, a Claude model, is at its plan limit, answering from its
  *     next target (`⚠ claude-opus-5-5 at its limit → omniroute:… until 13:00`). A judge
  *     record an older router wrote is not shown: from 0.5.0 the judge is no fallback, it
@@ -397,11 +398,10 @@ function contextFactsOf(
       id,
     );
     // Claude Code's order: the variable, then the keys, then the model's own window. With
-    // auto-compact off, Claude Code's share counts against the full window, whatever is set.
+    // auto-compact off, a Claude Code with its own share counts against the full window, whatever
+    // is set.
     compactWindow =
-      use.percent !== null && windows.autoCompactOff
-        ? use.size
-        : (windows.env.window ?? windows.settings);
+      use.ownShare && windows.autoCompactOff ? use.size : (windows.env.window ?? windows.settings);
   }
   const pinnedEffort =
     session?.gatewayOn === true

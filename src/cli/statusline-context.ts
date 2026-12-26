@@ -16,9 +16,10 @@
  * `src/machine/claude-settings.ts`, which the caller reads). It is never worked out from the
  * share, which is rounded.
  *
- * **Before 2.1.336**, with no share, or with 0 beside tokens above 0 (as right after a
- * compaction), the share is worked out here: the tokens against `context_window_size` (the
- * model's full window), held down to the window the person set.
+ * **With no share** (before the first answer, or 0 beside tokens above 0, as right after a
+ * compaction), the share is worked out here against the window that would be named; with none, the
+ * tokens stand alone. **Before 2.1.336** it is always worked out here: the tokens against
+ * `context_window_size` (the model's full window), held down to the window the person set.
  *
  * **The warning** is the one the 5h and 7d segments use: from `alerts.usagePercent` the segment
  * starts with `⚠`.
@@ -39,6 +40,7 @@ import {
   targetsInUse,
   withoutContextSuffix,
 } from "../gateway/targets";
+import { hcVersionAtLeast } from "../herdr/resume";
 
 /** From this Claude Code, `used_percentage` counts against the auto-compact window. */
 const WINDOW_SHARE_SINCE = "2.1.336";
@@ -49,7 +51,9 @@ function isJsonObject(value: unknown): value is Record<string, unknown> {
 
 /** The tokens used and the model's window; `size` is null when the input names none. */
 export interface ContextUse {
-  /** Claude Code's own share of the auto-compact window; null when it is worked out here. */
+  /** Claude Code gives its own share (from 2.1.336), though not always yet: see `percent`. */
+  ownShare: boolean;
+  /** Claude Code's own share of the auto-compact window; null when the input has none. */
   percent: null | number;
   size: null | number;
   tokens: number;
@@ -91,7 +95,11 @@ export function contextUseOf(input: unknown): ContextUse | null {
     !(used_percentage === 0 && tokens > 0)
       ? used_percentage
       : null;
-  return { percent, size, tokens };
+  // `isOlder` takes a version it cannot read for a new one: without a share, only a plain one is.
+  const ownShare =
+    percent !== null ||
+    (typeof input.version === "string" && hcVersionAtLeast(input.version, WINDOW_SHARE_SINCE));
+  return { ownShare, percent, size, tokens };
 }
 
 /** The session's own reasoning effort, as the input reports it; null when it reports none. */
@@ -104,9 +112,10 @@ export function effortOf(input: unknown): null | string {
 /**
  * The segment: the use, its share and the window, the effort beside them. `compactWindow` is the
  * window known from outside the input (null for none): the one the variable or the keys give, or
- * the model's full one with auto-compact off; it is held to the model's window. With Claude
- * Code's own share, only that window is named; without it, the share is measured against that
- * window, else the model's. Without context data there is no segment, the effort included.
+ * the model's full one with auto-compact off; it is held to the model's window. Only that window
+ * is named beside Claude Code's own share, and measured against while Claude Code has none yet.
+ * Before 2.1.336 the model's window stands in for it. Without context data there is no segment,
+ * the effort included.
  */
 export function contextSegment(
   use: ContextUse | null,
@@ -117,7 +126,8 @@ export function contextSegment(
   if (use === null) return null;
   const known =
     compactWindow === null || use.size === null ? compactWindow : Math.min(use.size, compactWindow);
-  const window = use.percent === null ? (known ?? use.size) : known;
+  // From 2.1.336 Claude Code compacts at a default only it knows: the model's window is not it.
+  const window = known ?? (use.ownShare ? null : use.size);
   const share = use.percent ?? (window === null ? null : (use.tokens / window) * 100);
   const parts = [`ctx ${formatTokens(use.tokens)}`];
   let warn = false;

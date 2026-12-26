@@ -1610,7 +1610,7 @@ still hits; that login's next 429 writes it again.
     no current work there are no task rows. The command keeps each title whole, with no
     60-character cut; the terminal limits what fits.
   - **The context segment**, always there once Claude Code reports any use, for example
-    `ctx 312k · 63% of 500k · xhigh`: the tokens in the context, the share of the auto-compact
+    `ctx 312k · 62% of 500k · xhigh`: the tokens in the context, the share of the auto-compact
     window they fill, and the reasoning effort. Claude Code itself shows its gauge only near
     auto-compact and has no setting to show it always. From Claude Code 2.1.336 the share is
     Claude Code's own (`used_percentage`), so it is right for the default window too, which only
@@ -1621,8 +1621,11 @@ still hits; that login's next 429 writes it again.
     `CLAUDE_CODE_AUTO_COMPACT_WINDOW` variable count too, in Claude Code's order — or, with
     auto-compact off (`autoCompactEnabled: false`, `DISABLE_AUTO_COMPACT` or `DISABLE_COMPACT`),
     the model's full window. With none, or `"auto"`, the line reads `ctx 312k · 85%`.
-    Before 2.1.336, and right after a compaction while Claude Code reports 0, the line works the
-    share out itself: the tokens against your window, else the model's own.
+    Before the first answer, and right after a compaction while Claude Code reports 0, there is
+    no share from Claude Code yet: the line works it out against your window (the model's full one
+    with auto-compact off), and with no window it shows the tokens alone (`ctx 40k`). Before
+    2.1.336 the line always works the share out: the tokens against your window, else the model's
+    own.
     It starts with `⚠` from the same share as the plan usage (`alerts.usagePercent`). It reads
     Claude Code's settings and writes nothing. A session started with `--autocompact <n>` has
     its window on the command line, and managed settings are not read: the window the line names
