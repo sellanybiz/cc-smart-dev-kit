@@ -222,6 +222,9 @@ The gateway and the heavy-job queue have Windows answers of their own (`windows-
     every link out before it runs git, those inside `node_modules` too, and never touches what a link
     points to. A link that cannot be taken out keeps the folder, and git is not run. A symbolic link
     that git tracks stays for git, which removes it as a link.
+  - **Socket files.** A Unix socket file, which a dev server or a daemon may leave, is a reparse
+    point that Node cannot read. The kit asks Windows for its attributes: without the folder bit
+    it is a file, and goes with the worktree.
   - **Long paths.** Git for Windows stops at 260 characters: past that it leaves a file out of its
     listings and cannot delete it. So every git call that judges or removes a worktree runs with
     `core.longpaths=true`. A deep dependency folder goes with the rest, and a deep file no commit

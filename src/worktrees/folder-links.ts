@@ -17,7 +17,8 @@ import {
   type Stats,
   unlinkSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, win32 } from "node:path";
+import { windowsLibrary } from "../machine/windows-ffi";
 import { samePath } from "../path-compare";
 
 /** What `entryKind` reads from disk; a test fakes it. */
@@ -25,9 +26,31 @@ export interface Disk {
   lstat: (path: string) => Pick<Stats, "isDirectory" | "isSymbolicLink">;
   /** The system's own answer (`realpathSync.native`): the other one reads no mounted volume. */
   realpath: (path: string) => string;
+  /** Windows' attribute bits of the entry itself, never of its target; null with no answer. */
+  attributes: (path: string) => number | null;
 }
 
-const DISK: Disk = { lstat: lstatSync, realpath: realpathSync.native };
+const kernel32 = windowsLibrary(
+  process.platform,
+  ({ dlopen }) =>
+    dlopen("kernel32.dll", { GetFileAttributesW: { args: ["ptr"], returns: "u32" } }).symbols,
+);
+const INVALID_FILE_ATTRIBUTES = 0xffffffff;
+const FILE_ATTRIBUTE_DIRECTORY = 0x10;
+
+function windowsAttributes(path: string): number | null {
+  const kernel = kernel32();
+  if (kernel === null) return null;
+  const name = Buffer.from(`${win32.toNamespacedPath(path)}\0`, "utf16le");
+  const attributes = kernel.GetFileAttributesW(name);
+  return attributes === INVALID_FILE_ATTRIBUTES ? null : attributes;
+}
+
+const DISK: Disk = {
+  lstat: lstatSync,
+  realpath: realpathSync.native,
+  attributes: windowsAttributes,
+};
 
 /** A "mount" is a volume mounted on a folder, or a junction that names its target as one does. */
 export type EntryKind = "file" | "folder" | "link" | "mount";
@@ -37,6 +60,8 @@ export type EntryKind = "file" | "folder" | "link" | "mount";
  * and `lstat` calls only a symbolic link and a junction to a drive's path one. Any other reparse
  * point reads to `lstat` as what it holds: a folder or a file that resolves to itself (OneDrive's
  * own), or a mounted volume, which resolves to somewhere else. Elsewhere the two agree.
+ * `lstat` refuses a Unix socket file, a reparse point too (EACCES): without the folder bit it is
+ * a file. A folder it refuses may be a mount that is offline, so that error stands.
  */
 export function entryKind(
   path: string,
@@ -44,7 +69,14 @@ export function entryKind(
   disk: Disk = DISK,
 ): EntryKind {
   if (!listed.isSymbolicLink()) return listed.isDirectory() ? "folder" : "file";
-  const stat = disk.lstat(path);
+  let stat: ReturnType<Disk["lstat"]>;
+  try {
+    stat = disk.lstat(path);
+  } catch (error) {
+    const attributes = disk.attributes(path);
+    if (attributes === null || (attributes & FILE_ATTRIBUTE_DIRECTORY) !== 0) throw error;
+    return "file";
+  }
   if (stat.isSymbolicLink()) return "link";
   if (!stat.isDirectory()) return "file";
   const own = join(disk.realpath(dirname(path)), basename(path));
@@ -97,7 +129,7 @@ export function takeOutLinks(folder: string, options: TakeOut = {}): null | stri
  * Takes the links out of what git left of a worktree, then each folder that is left empty. No
  * file is deleted. True when `folder` itself is gone.
  */
-export function removeEmptyFolders(folder: string): boolean {
+export function removeLinksAndEmptyFolders(folder: string): boolean {
   const read: string[] = [];
   // What stays in the way keeps its folder, and the caller says that one stays.
   takeOutLinks(folder, { read });

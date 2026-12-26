@@ -2,14 +2,16 @@ import { describe, expect, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmdirSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join, parse } from "node:path";
+import { staleSocket } from "../testing/links";
 import { tempDir } from "../testing/temp";
-import { type Disk, entryKind, removeEmptyFolders, takeOutLinks } from "./folder-links";
+import { type Disk, entryKind, removeLinksAndEmptyFolders, takeOutLinks } from "./folder-links";
 
 /** What a folder listing says of an entry. */
 function listed(as: "file" | "folder" | "link") {
@@ -23,6 +25,9 @@ describe("what a listed entry is", () => {
   const onDisk = (as: "file" | "folder" | "link", resolvesTo?: string): Disk => ({
     lstat: () => listed(as),
     realpath: (path) => (path === PATH ? (resolvesTo ?? path) : path),
+    attributes: () => {
+      throw new Error("asked");
+    },
   });
 
   test("a plain file or folder is taken at the listing's word, with no second look", () => {
@@ -31,6 +36,9 @@ describe("what a listed entry is", () => {
         throw new Error("looked");
       },
       realpath: () => {
+        throw new Error("looked");
+      },
+      attributes: () => {
         throw new Error("looked");
       },
     };
@@ -50,6 +58,36 @@ describe("what a listed entry is", () => {
 
   test("a folder that is a reparse point and resolves elsewhere is a mounted volume", () => {
     expect(entryKind(PATH, listed("link"), onDisk("folder", "/volume/root"))).toBe("mount");
+  });
+
+  /** A disk whose `lstat` refuses the entry, as Windows does a Unix socket file. */
+  const refusing = (attributes: number | null): Disk => ({
+    lstat: () => {
+      throw Object.assign(new Error("refused"), { code: "EACCES" });
+    },
+    realpath: (path) => path,
+    attributes: () => attributes,
+  });
+
+  test("an entry `lstat` refuses, with no folder bit, is a file", () => {
+    // What Windows says of a socket file: a reparse point and nothing of a folder.
+    expect(entryKind(PATH, listed("link"), refusing(0x420))).toBe("file");
+  });
+
+  test.each([0x410, null])(
+    "an entry `lstat` refuses stays unread when it is a folder or unknown (attributes %p)",
+    (attributes) => {
+      expect(() => entryKind(PATH, listed("link"), refusing(attributes))).toThrow("refused");
+    },
+  );
+
+  test.skipIf(process.platform !== "win32")("a real Unix socket file is a file", () => {
+    const folder = tempDir("socket");
+    staleSocket(join(folder, "app.sock"));
+    expect(takeOutLinks(folder)).toBeNull();
+    const [entry] = readdirSync(folder, { withFileTypes: true });
+    if (entry === undefined) throw new Error("no socket file");
+    expect(entryKind(join(folder, entry.name), entry)).toBe("file");
   });
 });
 
@@ -115,7 +153,7 @@ describe("taking the folder links out", () => {
 
   test("the empty folders go after the links, and no file does", () => {
     const { folder, outside } = world();
-    expect(removeEmptyFolders(folder)).toBe(true);
+    expect(removeLinksAndEmptyFolders(folder)).toBe(true);
     expect(existsSync(folder)).toBe(false);
     expect(readFileSync(join(outside, "keep.txt"), "utf8")).toBe("keep\n");
   });
@@ -123,7 +161,7 @@ describe("taking the folder links out", () => {
   test("a file keeps its folder", () => {
     const { folder, link } = world();
     writeFileSync(join(folder, "left.txt"), "left\n");
-    expect(removeEmptyFolders(folder)).toBe(false);
+    expect(removeLinksAndEmptyFolders(folder)).toBe(false);
     expect(readFileSync(join(folder, "left.txt"), "utf8")).toBe("left\n");
     expect(existsSync(link)).toBe(false);
     expect(existsSync(join(folder, "node_modules"))).toBe(false);

@@ -30,6 +30,7 @@ import { shellQuote } from "../shell/quote";
 import { writeFakeProgram } from "../testing/fake-program";
 import { CAN_LINK_FILES } from "../testing/links";
 import { NO_TASK_RECORDS } from "../testing/task-records";
+import { staleSocket } from "../testing/links";
 import { cleanGitEnv, git, tempDir, withGitVersion } from "../testing/temp";
 import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import { runAutoClean } from "./auto-clean";
@@ -1640,6 +1641,15 @@ describe("the worktrees command", () => {
       expect(existsSync(own)).toBe(true);
     });
 
+    // `lstat` refuses a socket file on Windows, and it holds nothing: it is no unreadable file.
+    test.skipIf(process.platform !== "win32")("a Unix socket file does not keep it", () => {
+      const { main } = repo();
+      const folder = leftover(dirname(main));
+      staleSocket(join(folder, "docs", "app.sock"));
+      expect(finishStrays(main, options(), () => undefined).removed).toEqual([folder]);
+      expect(existsSync(folder)).toBe(false);
+    });
+
     // A file link needs developer mode on Windows: `leftover-folders.test.ts` removes a stray
     // that holds Windows' own folder links.
     test.skipIf(process.platform === "win32")(
@@ -2511,6 +2521,29 @@ describe("removing a worktree with folder links", () => {
     expect(removeWorktree(main, found.listed, options).status).toBe("kept");
     expect(existsSync(worktree)).toBe(true);
   });
+
+  // A daemon's socket file, which `lstat` refuses on Windows: one where the verdict reads, one in
+  // a dependency folder, which only the removal reads.
+  test.skipIf(process.platform !== "win32")(
+    "a worktree that holds Unix socket files is removed",
+    () => {
+      const { main, worktree } = repo();
+      writeFileSync(join(main, ".git", "info", "exclude"), "node_modules\n.venv\n");
+      for (const folder of [".venv", join("node_modules", ".cache")]) {
+        mkdirSync(join(worktree, folder), { recursive: true });
+        staleSocket(join(worktree, folder, "app.sock"));
+      }
+      const options = quietFacts();
+      const found = linked(main, options);
+      expect(found.state).toMatchObject({ finished: true });
+      expect(removeWorktree(main, found.listed, options).said).toEqual([
+        `removed ${worktree}`,
+        "deleted branch fix/login",
+      ]);
+      expect(existsSync(worktree)).toBe(false);
+      expect(leftBehind(worktree)).toEqual([]);
+    },
+  );
 
   // Git for Windows stops at 260 characters unless `core.longpaths` is on, and a package
   // manager writes longer paths without asking.

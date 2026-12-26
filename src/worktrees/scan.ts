@@ -43,7 +43,7 @@ import {
   parseClaudeLock,
   writtenElsewhere,
 } from "./agent-lock";
-import { removeEmptyFolders, takeOutLinks } from "./folder-links";
+import { removeLinksAndEmptyFolders, takeOutLinks } from "./folder-links";
 import { branchInProgressWhy, inProgressWhy } from "./in-progress";
 import {
   type ContainerMounts,
@@ -1115,7 +1115,7 @@ export function removeWorktree(
       ? `unlocked stale Claude lock and removed ${listed.path}`
       : `removed ${listed.path}`,
   ];
-  if (look.platform === "win32" && existsSync(parked) && !removeEmptyFolders(parked)) {
+  if (look.platform === "win32" && existsSync(parked) && !removeLinksAndEmptyFolders(parked)) {
     said.push(`${parked} stays: something in it is neither a link nor an empty folder`);
   }
   if (listed.branch !== null) {
