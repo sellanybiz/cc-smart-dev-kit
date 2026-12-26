@@ -88,11 +88,13 @@ import {
   holdsClaudeSession,
   isLiveClaude,
   leftShell,
+  maybeRecovering,
   notRunningCounts,
   paneLife,
   paneLives,
   paneNotRunning,
   paneStateWord,
+  RECOVERY_LOOK_MS,
   resumeFix,
 } from "./pane-life";
 import {
@@ -1098,7 +1100,8 @@ function resumeLaunchArgv(
   record: ResumeRecord,
   restart?: { child: HerdrChildLaunch; permissionMode: string; prompt: string },
 ): string[] {
-  const command = resumeCommandOf(record);
+  // A lead asked for this resume, so it is no restart loop: the child goes on, marked or not.
+  const command = resumeCommandOf({ ...record, continued: false });
   return terminalArgv(
     platform,
     restart
@@ -1398,6 +1401,11 @@ async function resumeChild(
         : NOT_YOUR_CHILD,
       labels[KIT_LEAD] === undefined && listed === null ? START_AGAIN : undefined,
     );
+  // A look later, a recovery that read as a shell runs Claude.
+  if (maybeRecovering(listed)) {
+    await ctx.sleep(RECOVERY_LOOK_MS);
+    listed = hcGet(r, address);
+  }
   const life = paneLife(listed);
   if (life === "claude")
     return refuse(

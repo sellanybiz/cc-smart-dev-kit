@@ -30,6 +30,8 @@ import { type StandInStart, valueAfter } from "./claude";
 const CORE = `kitproof${String(process.pid)}`;
 const ROUNDS = 2;
 const WAIT_MS = 60_000;
+/** hc forgets the saved command of a program it resumed and lost within 10 s (`resume.rs`). */
+const RESUME_SETTLE_MS = 12_000;
 
 const [plugin = "", bin = ""] = process.argv.slice(2).map((folder) => resolve(folder));
 const localData = process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local");
@@ -174,10 +176,14 @@ async function prove(): Promise<void> {
   );
   checkChild("the first start", child, dirname(brief));
 
+  /** When the last resumed starts were logged; a first start is no resume and needs no wait. */
+  let resumedAt = 0;
   for (let round = 1; round <= ROUNDS; round += 1) {
+    await Bun.sleep(Math.max(0, resumedAt + RESUME_SETTLE_MS - Date.now()));
     run(["hc", "server", "stop"]);
     run(["hc", "server", "start"]);
     const back = await startsAfter((round + 1) * 2, 2);
+    resumedAt = Date.now();
     for (const was of first) {
       const now = back.find((one) => one.terminal === was.terminal);
       const title = `restart ${String(round)}, ${was.terminal}`;

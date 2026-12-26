@@ -40,7 +40,8 @@
  * record also holds whether a turn runs, so a prompt and a Stop write it. A resumed start that
  * finds a turn or background work in it is marked `continued`: the command it reports carries no
  * continue variables and no background note, so a turn that never finishes is not continued at the
- * next restart too. A Stop of the session itself clears the mark.
+ * next restart too. A Stop of the session itself clears the mark, and so does a new prompt. In a
+ * plain terminal `signin run` sets the mark, and this hook only keeps or clears it.
  *
  * **It acts only for its own Claude.** The token, the terminal id and the core's socket must be
  * set and a person must see the session. The owner is `CLAUDE_PID`: it reports only when that
@@ -83,11 +84,13 @@ import {
 import { uptime } from "node:os";
 import { messageOf } from "../error-message";
 import {
+  BACKGROUND_NOTE,
   type HerdrChildLaunch,
   KIT_HERDR_CHILD,
   modelToken,
   osc7577Report,
   parseChildLaunch,
+  RESUME_NOTE,
   RESUME_PROMPT_ENV,
   RESUME_TURN_ENV,
   type RecordChange,
@@ -403,7 +406,11 @@ function finishedAfter(event: string, input: HookInput, before: boolean | null):
   return false;
 }
 
-/** Whether a turn of the session runs after this event: a prompt starts one and its Stop ends it. */
+/**
+ * Whether a turn of the session runs after this event: a prompt starts one and its Stop ends it.
+ * Another Stop hook may block that Stop, and the turn goes on with `false` here: this hook cannot
+ * see that, so `signin run` reads the conversation too.
+ */
 function turnAfter(event: string, input: HookInput, before: boolean): boolean {
   if (stringField(input.agent_id) === null) {
     if (event === "UserPromptSubmit") return true;
@@ -414,12 +421,24 @@ function turnAfter(event: string, input: HookInput, before: boolean): boolean {
 }
 
 /**
+ * Whether this event ends the `continued` mark: the session's own Stop, or a prompt of its own that
+ * holds neither of the kit's resume notes, so it starts a turn that may be continued once itself.
+ * Never proved live: that Claude Code sends this event, with the note, for a turn it continues.
+ */
+function endsContinued(event: string, input: HookInput): boolean {
+  if (stringField(input.agent_id) !== null) return false;
+  if (event === "Stop") return true;
+  const prompt = event === "UserPromptSubmit" ? stringField(input.prompt) : null;
+  return prompt !== null && !prompt.includes(RESUME_NOTE) && !prompt.includes(BACKGROUND_NOTE);
+}
+
+/**
  * Whether the session is marked `continued` after this event (`ResumeRecord.continued`): a resumed
- * start that finds its own conversation's turn or background work still running sets it, a Stop of
- * the session itself clears it. A compaction and any other event keep it.
+ * start that finds its own conversation's turn or background work still running sets it, and
+ * `endsContinued` clears it. A compaction and any other event keep it.
  */
 function continuedAfter(event: string, input: HookInput, known: ResumeRecord | null): boolean {
-  if (event === "Stop" && stringField(input.agent_id) === null) return false;
+  if (endsContinued(event, input)) return false;
   const source = event === "SessionStart" ? stringField(input.source) : null;
   if (source === null || source === "compact") return known?.continued ?? false;
   if (source !== "resume" || known === null) return false;
@@ -703,6 +722,7 @@ async function keepOpenRecord(
           session.sessionId === sessionId ? session.name : (before?.name ?? sessionId.slice(0, 8)),
         ...stateAfter(event, input, prior, before !== null),
         turn: turnAfter(event, input, before?.turn ?? false),
+        ...(before?.continued && !endsContinued(event, input) ? { continued: true } : {}),
         used:
           (before?.used ?? false) ||
           event === "UserPromptSubmit" ||

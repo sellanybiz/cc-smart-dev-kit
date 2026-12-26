@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from "node:path";
 import { cliPaths } from "../cli/paths";
 import { emptyConfig, saveConfig } from "../gateway/config";
+import { RECOVERY_LOOK_MS } from "../herdr/pane-life";
 import { BACKGROUND_NOTE, RESUME_NOTE, type ResumeRecord } from "../herdr/resume";
 import { windowsStart } from "../hooks/detached";
 import { markOpened, openedRecently } from "../sessions/command";
@@ -613,6 +614,29 @@ describe("Herdr at signin", () => {
     );
     expect(text).toContain("run in its lead's session: cc-smart-dev-kit herdr resume t6");
     expect(w.hcCalls.filter((call) => /^(send|run|kill|rm|keep)\b/.test(call))).toEqual([]);
+  });
+
+  test("a terminal on Herdr's recovery line is looked at again before it is named", async () => {
+    const w = world();
+    await w.resume();
+    const argv = [
+      "powershell.exe",
+      "-NoExit",
+      "-Command",
+      "function global:prompt { }; & 'C:\\hc.exe' __resume 'C:\\state\\resume-5.json'",
+    ];
+    const front = { pid: 100, name: "powershell.exe", argv };
+    w.core.terminals.set("t5", [{ ...terminal("t5", "shell"), foreground: front }]);
+    // Claude starts while the run waits.
+    const sleep = w.deps.sleep;
+    w.deps.sleep = async (ms) => {
+      await sleep(ms);
+      w.core.terminals.set("t5", [terminal("t5", "claude")]);
+    };
+    const { text } = await w.run();
+    expect(text).toContain("Herdr's core is up and its terminals are back.");
+    expect(text).not.toContain("is not running now");
+    expect(w.sleeps).toContain(RECOVERY_LOOK_MS);
   });
 
   test("with Herdr not installed, only the plain sessions come back", async () => {

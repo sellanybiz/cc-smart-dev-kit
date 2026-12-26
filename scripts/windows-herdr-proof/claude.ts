@@ -6,6 +6,7 @@
  */
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { RESUME_PROMPT_ENV } from "../../src/herdr/resume";
 import { startTicks } from "../../src/machine/windows-process";
 
 /** One start of the stand-in, as the proof reads it. */
@@ -39,8 +40,10 @@ async function runHook(
   sessionId: string,
   source: "startup" | "resume",
   env: Record<string, string>,
+  prompt?: string,
 ) {
-  const input = { session_id: sessionId, cwd: process.cwd(), hook_event_name: event, source };
+  const at = { session_id: sessionId, cwd: process.cwd(), hook_event_name: event };
+  const input = { ...at, source, prompt };
   const child = Bun.spawn([needed("PROOF_BUN"), "--no-env-file", needed("PROOF_HOOK")], {
     env: { ...process.env, ...env, CLAUDE_PID: String(process.pid) },
     stdin: new Blob([JSON.stringify({ ...input, permission_mode: "auto" })]),
@@ -80,10 +83,13 @@ async function main(argv: readonly string[]): Promise<void> {
   // The kit's start waits for its first line on the screen.
   console.log(argv.at(-1) ?? "ready");
   const source = resumed === null ? "startup" : "resume";
-  const hooks = [
-    await runHook("SessionStart", sessionId, source, settingsEnv),
-    await runHook("UserPromptSubmit", sessionId, source, settingsEnv),
-  ];
+  const hooks = [await runHook("SessionStart", sessionId, source, settingsEnv)];
+  // A turn starts as Claude Code starts one: on the person's words, or on the note when a resume
+  // continues a cut turn. A resume with no note waits at its prompt.
+  const prompt = resumed === null ? argv.at(-1) : settingsEnv[RESUME_PROMPT_ENV];
+  if (prompt !== undefined) {
+    hooks.push(await runHook("UserPromptSubmit", sessionId, source, settingsEnv, prompt));
+  }
   const start: StandInStart = {
     terminal: process.env.HC_TERMINAL_ID ?? "",
     sessionId,

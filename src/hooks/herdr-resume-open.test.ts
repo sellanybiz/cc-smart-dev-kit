@@ -7,6 +7,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPaths } from "../cli/paths";
+import { BACKGROUND_NOTE, RESUME_NOTE } from "../herdr/resume";
 import {
   listOpenRecords,
   type OpenRecord,
@@ -345,5 +346,47 @@ describe("SessionEnd", () => {
     const w = world();
     expect(await w.run("SessionEnd", { reason: "other" })).toEqual({});
     expect(w.all()).toEqual([]);
+  });
+});
+
+describe("the mark of a turn the sign-in run continued (`OpenRecord.continued`)", () => {
+  /** A session the sign-in run marked before it opened it again. */
+  async function marked() {
+    const w = world();
+    await w.put(
+      otherRecord({ sessionId: SESSION, pid: process.pid, procStart: OWN_START, continued: true }),
+    );
+    await w.run("SessionStart", { source: "resume" });
+    return w;
+  }
+
+  test("is kept while that turn runs and ends with the session's own Stop", async () => {
+    const w = await marked();
+    for (const [event, input] of [
+      ["SessionStart", { source: "compact" }],
+      ["UserPromptSubmit", { prompt: RESUME_NOTE }],
+      ["UserPromptSubmit", { prompt: BACKGROUND_NOTE }],
+      ["SubagentStart", { agent_id: "a1" }],
+      ["Stop", { agent_id: "a1" }],
+    ] as const) {
+      await w.run(event, input);
+      expect(w.record()?.continued).toBe(true);
+    }
+    await w.run("Stop");
+    expect(w.record()?.continued).toBeUndefined();
+  });
+
+  test("ends with a new prompt, and a /clear's new session has none", async () => {
+    const w = await marked();
+    expect(w.record()?.continued).toBe(true);
+    await w.run("UserPromptSubmit", { prompt: "now write the docs" });
+    expect(w.record()?.continued).toBeUndefined();
+
+    const cleared = await marked();
+    await cleared.run("SessionEnd", { reason: "clear" });
+    cleared.writeSession({ sessionId: NEXT });
+    await cleared.run("SessionStart", { source: "clear", session_id: NEXT });
+    expect(cleared.record(NEXT)).not.toBeNull();
+    expect(cleared.record(NEXT)?.continued).toBeUndefined();
   });
 });
