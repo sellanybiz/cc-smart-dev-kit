@@ -787,12 +787,6 @@ const BASH =
 /** A path as `sh` and git write it: with `/`. */
 const forward = (path: string) => path.replaceAll("\\", "/");
 
-/**
- * The strict fake launcher starts the hook file itself, which Windows cannot: there the `sh` one
- * runs it, as `job run --hook` does through Git Bash.
- */
-const STRICT = process.platform !== "win32";
-
 /** A hook that runs the tests: heavy. */
 const HEAVY_HOOK = "#!/bin/sh\nbun test\n";
 /** A hook that only checks the style: light. */
@@ -1201,7 +1195,7 @@ describe("the rewritten line, run by bash with real git", () => {
       `#!/bin/sh\necho ran >> '${forward(marker)}'\nif false; then bun test; fi\n`,
       0o755,
     );
-    world.fakeLauncher({ answer: "queue test:run", strict: STRICT });
+    world.fakeLauncher({ answer: "queue test:run", strict: true });
     stageFile(world.repo);
     const line = gitRewrite(world, 'git commit -q -m "two"');
     expect(line).toBe(`${prefixOf(world)} git commit -q -m "two"`);
@@ -1223,7 +1217,7 @@ describe("the rewritten line, run by bash with real git", () => {
       `#!/bin/sh\necho "$GIT_CONFIG_COUNT $GIT_CONFIG_KEY_0=$GIT_CONFIG_VALUE_0" > '${forward(seen)}'\nif false; then bun test; fi\n`,
       0o755,
     );
-    world.fakeLauncher({ answer: "queue test:run", strict: STRICT });
+    world.fakeLauncher({ answer: "queue test:run", strict: true });
     stageFile(world.repo);
     const inherited = {
       GIT_CONFIG_COUNT: "1",
@@ -1249,7 +1243,7 @@ describe("the rewritten line, run by bash with real git", () => {
       `#!/bin/sh\necho ran >> '${forward(marker)}'\nbunx biome check .\nexit 0\n`,
       0o755,
     );
-    world.fakeLauncher({ answer: "queue test:run", strict: STRICT });
+    world.fakeLauncher({ answer: "queue test:run", strict: true });
     stageFile(world.repo);
     expect(gitRewrite(world, "git commit -q -m two")).toBeNull();
     expect(runIn(world.repo, ["git", "commit", "-q", "-m", "two"], cleanGitEnv()).code).toBe(0);
@@ -1279,7 +1273,7 @@ describe("a git command inside another git command's substitution", () => {
     const noop = "#!/bin/sh\nif false; then bun test; fi\n";
     writeFileIn(join(hooks, "pre-commit"), noop, 0o755);
     writeFileIn(join(hooks, "pre-push"), noop, 0o755);
-    world.fakeLauncher({ answer: "queue test:run", strict: STRICT });
+    world.fakeLauncher({ answer: "queue test:run", strict: true });
     const p = prefixOf(world);
     const lines = [
       [

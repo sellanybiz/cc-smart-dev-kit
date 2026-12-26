@@ -350,32 +350,31 @@ describe("the script, run by real git", () => {
     },
   );
 
-  // Git for Windows cannot start a hook with no `#!` line at all, and the strict fake starts the
-  // file itself, which Windows cannot: the Windows cases are below.
-  test.skipIf(WINDOWS)(
-    "a heavy hook with no #! line runs through /bin/sh in the queue, and its exit code comes back",
-    () => {
-      const world = gitHookWorld();
-      world.install();
-      // The fake `job run` starts its command like the real one: no `sh` fallback for it.
-      world.fakeLauncher({ answer: "queue test:run", strict: true });
-      const marker = join(world.repo, "marker");
-      const hook = join(world.repo, ".git", "hooks", "pre-commit");
-      writeFileIn(hook, `echo ran >> "${marker}"\nexit 7\n`, 0o755);
-      const script = join(world.paths.gitHooksFolder, "pre-commit");
-      const ran = runIn(world.repo, [script], world.routedEnv());
-      expect(ran.code).toBe(7);
-      expect(readFileSync(marker, "utf8")).toBe("ran\n");
-      expect(world.calls()).toEqual([
-        "job hook pre-commit",
-        `job run --hook --kind test:run -- /bin/sh ${hook}`,
-      ]);
-      // With a #! line the file itself is the command.
-      writeFileIn(hook, markerHook(marker, 5), 0o755);
-      expect(runIn(world.repo, [script], world.routedEnv()).code).toBe(5);
-      expect(world.calls().at(-1)).toBe(`job run --hook --kind test:run -- ${hook}`);
-    },
-  );
+  test("a heavy hook with no #! line runs through /bin/sh in the queue, and its exit code comes back", () => {
+    const world = gitHookWorld();
+    world.install();
+    // The fake `job run` starts its command like the real one: no `sh` fallback for it.
+    world.fakeLauncher({ answer: "queue test:run", strict: true });
+    const marker = join(world.repo, "marker");
+    const hook = join(world.repo, ".git", "hooks", "pre-commit");
+    writeFileIn(hook, `echo ran >> "${forward(marker)}"\nexit 7\n`, 0o755);
+    const script = join(world.paths.gitHooksFolder, "pre-commit");
+    const ran = runIn(world.repo, scriptArgv(script), world.routedEnv());
+    expect(ran.code).toBe(7);
+    expect(readFileSync(marker, "utf8")).toBe("ran\n");
+    // On Windows Git Bash hands the launcher's `/bin/sh` to Bun as that file's Windows path.
+    const sh = WINDOWS ? /\/usr\/bin\/sh(\.exe)?$/ : /^\/bin\/sh$/;
+    const [asked, queued = ""] = world.calls();
+    expect(asked).toBe("job hook pre-commit");
+    const [options, command = ""] = queued.split(" -- ");
+    expect(options).toBe("job run --hook --kind test:run");
+    expect(command.slice(0, -forward(hook).length - 1)).toMatch(sh);
+    expect(command.slice(-forward(hook).length)).toBe(forward(hook));
+    // With a #! line the file itself is the command.
+    writeFileIn(hook, markerHook(marker, 5), 0o755);
+    expect(runIn(world.repo, scriptArgv(script), world.routedEnv()).code).toBe(5);
+    expect(world.calls().at(-1)).toBe(`job run --hook --kind test:run -- ${forward(hook)}`);
+  });
 
   // Windows has no execute bit, and `sh` there calls a file with no `#!` line not executable:
   // git runs every hook file, so the script must not skip it.
