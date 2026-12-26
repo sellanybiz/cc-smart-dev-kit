@@ -34,8 +34,10 @@ evidence: `docs/claude-code-contract.md`. Detailed behavior: `docs/design/hooks.
   too, because the switch is the person's. Other machine-wide hooks can honor `ownHooks`.
 - Rewrite a heavy Bash call through the jobs API with PreToolUse `updatedInput`, never run
   the command in the hook. Keep the Bash tool's working folder.
-- A Monitor call is refused, never rewritten: Claude Code ignores a hook's rewrite of it. The
-  matcher names `Monitor`, or the call arrives as a `Bash` call.
+- A Monitor call is refused, never rewritten: a Monitor is stopped at its deadline (5 minutes by
+  default, 30 at most), and the wait for a slot counts against it, so a rewritten job could be
+  killed while it waits. The matcher names `Monitor`, or the call arrives as a `Bash` call, and a
+  rewrite of it has no effect.
 - **The kit's own command is recognised in one place** (`kitArguments`,
   `src/shell/kit-invocation.ts`): its name, a path to the launcher, its bundle behind another
   program. A spelling that gets past it is fixed there.

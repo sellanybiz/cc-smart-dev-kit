@@ -112,11 +112,23 @@ function familyFirstTarget(gateway: GatewayFacts, family: ClaudeFamily | null): 
 }
 
 /**
+ * True when the person's `ANTHROPIC_DEFAULT_<FAMILY>_MODEL` names `model`. Both sides are
+ * compared trimmed and without a context suffix (`[1m]`): the router sends the model without it,
+ * so the id that answers never carries it.
+ */
+export function overrideNames(model: string, family: ClaudeFamily, env: Env): boolean {
+  const override = stringField(env[familyEnv(family)]);
+  return (
+    override !== null &&
+    withoutContextSuffix(override.trim()) === withoutContextSuffix(model.trim())
+  );
+}
+
+/**
  * The tier an id stands for when a person's own override or a premium family's slot answers
  * with it: the session's model may be the backend id an `ANTHROPIC_DEFAULT_<FAMILY>_MODEL` or
  * the opus or fable slot's first target names, and that id is still the family's tier (owner,
- * 2026-10-16). Both sides are compared without a context suffix (`[1m]`): the router sends the
- * model without it, so the id that answers never carries it.
+ * 2026-10-16). Both sides are compared as an override is (`overrideNames`).
  *
  * An id both tiers name is read in `order`. **An id that answered reads `opus` first** (the owner,
  * 2026-11-11): the person put it behind `opus`, and the kit does not second-guess that mapping.
@@ -131,8 +143,7 @@ function tierOfMappedId(
 ): "fable" | "opus" | null {
   const id = withoutContextSuffix(model.trim());
   for (const premium of order) {
-    const override = stringField(env[familyEnv(premium)]);
-    if (override !== null && withoutContextSuffix(override.trim()) === id) return premium;
+    if (overrideNames(id, premium, env)) return premium;
     const first = familyFirstTarget(gateway, premium);
     if (first !== null && withoutContextSuffix(first.trim()) === id) return premium;
   }

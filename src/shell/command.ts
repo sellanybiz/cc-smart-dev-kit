@@ -72,6 +72,9 @@ export function dialectOfTool(tool: unknown): Dialect | undefined {
   return undefined;
 }
 
+/** The tool that runs a Bash line in the background and watches what it prints. */
+export const MONITOR_TOOL = "Monitor";
+
 /** Both dialects, in the order a guard that is not told the tool reads them. */
 const DIALECTS: readonly Dialect[] = ["bash", "powershell"];
 

@@ -45,7 +45,7 @@ import { dirname, join } from "node:path";
 import { COMMAND } from "../build-info/names";
 import { withLock } from "../setup/lock";
 import { atomicWrite } from "../setup/write";
-import { dialectOfTool } from "../shell/command";
+import { dialectOfTool, MONITOR_TOOL } from "../shell/command";
 import { type HookInput, type HookResult, SILENT, stringField } from "./io";
 import type { HookContext } from "./run";
 import { AGENT_TOOLS } from "./session-facts";
@@ -130,7 +130,7 @@ function resultText(content: unknown): string {
 function startedBy(tool: string | undefined, text: string): string | undefined {
   if (tool === undefined) return undefined;
   if (dialectOfTool(tool) !== undefined) return [...text.matchAll(BACKGROUND_ID)].at(-1)?.[1];
-  if (tool === "Monitor") return MONITOR_ID.exec(text)?.[1];
+  if (tool === MONITOR_TOOL) return MONITOR_ID.exec(text)?.[1];
   return (AGENT_TOOLS as readonly string[]).includes(tool) ? AGENT_ID.exec(text)?.[1] : undefined;
 }
 

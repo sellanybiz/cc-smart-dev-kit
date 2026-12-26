@@ -20,11 +20,12 @@
  * tool exists: on Windows it needs Git Bash, and with none
  * (`bashToolExists`) the line is left as written. Any other PowerShell line is left as it is.
  *
- * **Monitor.** It runs a Bash line, and Claude Code ignores a hook's rewrite of it, so a
- * Monitor call that would be rewritten is **refused** in every mode, naming the line and the
- * Bash tool to send it with: a Monitor ends at its deadline, which a wait for a slot can pass.
- * The matcher names `Monitor`: a matcher of `Bash` alone hands a Monitor call over as a `Bash`
- * call, with nothing that says so.
+ * **Monitor.** It runs a Bash line, and a Monitor call that would be rewritten is **refused** in
+ * every mode, naming the line and the Bash tool to send it with: a Monitor is stopped at its
+ * deadline (5 minutes by default, 30 at most), and the wait for a slot counts against it, so a
+ * rewritten job could be killed while it waits. The matcher names `Monitor`: a matcher of `Bash`
+ * alone hands a Monitor call over as a `Bash` call, with nothing that says so, and a rewrite of
+ * it then has no effect.
  *
  * **The job route** (the switch `switches.jobRoute`: the project's `"jobs": { "route": true }`
  * when it sets one, else the person's machine-wide default in their workflow file, else off;
@@ -132,6 +133,7 @@ import {
   invocationOf,
   isAssignmentOnly,
   isShort,
+  MONITOR_TOOL,
   readingsOf,
   shellSegments,
   shellSteps,
@@ -646,12 +648,14 @@ function quoted(text: string): string {
  *
  * A light run, a watch run, a line that queues itself, and a line whose failing command sits in
  * a package script's body (which a person cannot split) are no mix: null, and the line runs as
- * it did. The caller asks this only when the route gave no queue command for the line.
+ * it did. The caller asks this only when the route gave no queue command for the line. A Monitor
+ * call (`monitor`) is also told to use the Bash tool.
  */
 export function mixedLineDenial(
   command: string,
   kinds: Kinds,
   source: WeightSource,
+  monitor = false,
 ): HookResult | null {
   const mixed = mixedHeavyLine(command, kinds, source);
   if (mixed === null) return null;
@@ -664,8 +668,17 @@ export function mixedLineDenial(
     [
       `This line runs heavy work (${heavy}) beside other commands (${quoted(mixed.other)}). ${cannotTakeWhole}, and run raw the heavy part would not wait for a free slot; ${MANY_HEAVY_RUNS}.`,
       'Run the heavy command on its own line, where it waits for a slot in the queue: it may keep a cd before it, a redirection, echo or printf around it, and a pipe into tail, head or grep with plain words (no $VAR or $(…) in the reader\'s words, and no file for it to read). Then run the other commands in a separate call. To keep the exit code on one line, write { cmd; echo "exit $?"; } 2>&1 | tail -20.',
+      ...(monitor ? [sendWithBash()] : []),
     ].join("\n"),
   );
+}
+
+/**
+ * The sentence that sends a refused Monitor call's command to the Bash tool, and why. `setting`
+ * is what the call must set there (`, with a timeout of …`), or nothing.
+ */
+function sendWithBash(setting = ""): string {
+  return `Send the heavy command with the Bash tool, not Monitor${setting}: a Monitor is stopped at its deadline (5 minutes by default, 30 at most), and the wait for a slot counts against it.`;
 }
 
 /**
@@ -677,7 +690,7 @@ function timeoutAsk(timeoutMs: number | null, monitor: boolean): string[] {
   const timeout = `a timeout of ${timeoutMs} ms (the Bash tool's longest)`;
   return [
     monitor
-      ? `Send it with the Bash tool, not Monitor, with ${timeout}: a Monitor ends at its deadline, and the job may wait for a free slot.`
+      ? sendWithBash(`, with ${timeout}`)
       : `Give that call ${timeout}: it may wait for a free slot.`,
   ];
 }
@@ -731,7 +744,8 @@ export function wrappedLineDenial(
   const why = `This line hands heavy work (${wrapped.kind}: ${quoted(wrapped.wrapper)}) to a script file. Run raw, it does not wait for a free slot, and ${MANY_HEAVY_RUNS}.`;
   // The whole-line queue form would hide the script inside a shell string.
   if (wrapped.joined && wrapped.insertAt === null) {
-    return toolDecision("deny", `${why}\nWrite it on one line and send it again.`);
+    const oneLine = [why, "Write it on one line and send it again."];
+    return toolDecision("deny", [...oneLine, ...(monitor ? [sendWithBash()] : [])].join("\n"));
   }
   const { keepsScript, line } = wrappedQueuedLine(wrapped, routedShell(env));
   return toolDecision(
@@ -826,7 +840,7 @@ export function jobRoute(
   if (command === null) return SILENT;
   if (!jobRouteFrom(personal, context.project.config).value) return SILENT;
   const dialect = inputDialect(context.input);
-  const monitor = context.input.tool_name === "Monitor";
+  const monitor = context.input.tool_name === MONITOR_TOOL;
   const kinds = mergeKinds(context.project.config?.jobs?.kinds);
   // The Bash tool's shell starts in the input's `cwd`; the classifier follows a `cd`.
   const source = diskWeightSource(context.cwd, context.paths.home);
@@ -846,14 +860,14 @@ export function jobRoute(
   if (routed === null) {
     const refused =
       wrappedLineDenial(command, kinds, context.env, source, ask, monitor) ??
-      mixedLineDenial(command, kinds, source);
+      mixedLineDenial(command, kinds, source, monitor);
     if (refused !== null) return refused;
     routed = routeGitHooks(command, context, kinds, platform);
   }
   if (routed === null) return SILENT;
-  // Auto mode, and a Monitor call: the same line, named for the model to send itself. Claude
-  // Code ignores a rewrite of a Monitor call, and in auto mode a deny changes no input, so the
-  // other calls of the response keep their review.
+  // Auto mode, and a Monitor call: the same line, named for the model to send itself. A rewritten
+  // Monitor job could be killed at its deadline while it waits for a slot, and in auto mode a
+  // deny changes no input, so the other calls of the response keep their review.
   if (!REWRITE_SUPPORTED || monitor || isAutoMode(context.input)) {
     return routeDenial(routed, ask, monitor);
   }
