@@ -120,6 +120,8 @@ describe("whether a record's process is gone", () => {
     platform: "win32" as const,
     running: () => alive,
     startTicks: () => start,
+    refusedProgram: () => null as string | null,
+    uptimeSeconds: 60,
   });
 
   test("no process, or one that started at another time", () => {
@@ -128,8 +130,21 @@ describe("whether a record's process is gone", () => {
     expect(openProcessGone(record(), facts(MIDNIGHT_FILETIME))).toBe(false);
   });
 
-  test("a start time that cannot be read, or a record with none, is never gone", () => {
-    expect(openProcessGone(record(), facts(null))).toBe(false);
+  test("a start time that cannot be read is unknown for a record written since the boot", () => {
+    const written = record({ at: Date.now() - 1000 });
+    expect(openProcessGone(written, facts(null))).toBe(false);
+    // Written before this boot: no process of that time runs now.
+    expect(openProcessGone(record(), facts(null))).toBe(true);
+  });
+
+  test("Windows refuses the pid: gone for a system program, never for one that can be Claude", () => {
+    const written = record({ at: Date.now() - 1000 });
+    const refused = (program: string) => ({ ...facts(null), refusedProgram: () => program });
+    expect(openProcessGone(written, refused("spoolsv.exe"))).toBe(true);
+    expect(openProcessGone(written, refused("claude.exe"))).toBe(false);
+  });
+
+  test("a record with no start time is judged by its pid", () => {
     expect(openProcessGone(record({ procStart: null }), facts(MIDNIGHT_FILETIME))).toBe(false);
   });
 });

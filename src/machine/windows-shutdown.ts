@@ -30,7 +30,7 @@ export function shuttingDown(
   try {
     return bind().GetSystemMetrics(SM_SHUTTINGDOWN) !== 0;
   } catch {
-    // Windows on ARM has no `bun:ffi`: the end stays unknown.
+    // `bun:ffi` cannot bind (Bun throws when its JIT is off): the end stays unknown.
     return null;
   }
 }

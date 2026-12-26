@@ -12,6 +12,8 @@ import {
   type Kernel32,
   kernel32Source,
   parentReader,
+  refusedProgram,
+  startedAfter,
   startTicks,
   writeToConsoleOf,
 } from "./windows-process";
@@ -23,6 +25,8 @@ interface FakeProcess {
   exited?: number;
   /** Windows will not open it: another user's, or a protected one. */
   closed?: boolean;
+  /** The program's file name, as a snapshot lists it. */
+  program?: string;
 }
 
 const STILL_ACTIVE = 259;
@@ -59,6 +63,9 @@ function fake(options: FakeOptions = {}) {
     const entry = new DataView(bytes.buffer);
     entry.setUint32(8, Number(next[0]), true);
     entry.setUint32(32, next[1].parent, true);
+    // The name field: UTF-16, ended by a zero, with an older longer name left behind it.
+    bytes.fill(0x41, 44, 564);
+    bytes.set(Buffer.from(`${next[1].program ?? "program.exe"}\0`, "utf16le"), 44);
     return 1;
   };
   const kernel: Kernel32 = {
@@ -224,6 +231,45 @@ describe("the process that made a process", () => {
   });
 });
 
+describe("a process Windows will not open", () => {
+  test("is named from the snapshot, and the handles are closed", () => {
+    const windows = fake({
+      processes: {
+        7: { created: 1n, parent: 1, closed: true, program: "claude.exe" },
+        8: { created: 1n, parent: 1, closed: true, program: "spoolsv.exe" },
+      },
+    });
+    expect(refusedProgram(7, windows.load)).toBe("claude.exe");
+    expect(refusedProgram(8, windows.load)).toBe("spoolsv.exe");
+    expect(windows.open.size).toBe(0);
+  });
+
+  test("null for one that opens, and no snapshot is taken for it", () => {
+    const windows = fake({ processes: { 42: { created: 5n, parent: 1 } } });
+    windows.kernel.CreateToolhelp32Snapshot = () => {
+      throw new Error("no snapshot was needed");
+    };
+    expect(refusedProgram(42, windows.load)).toBeNull();
+    expect(windows.open.size).toBe(0);
+  });
+
+  test("null where nothing can be told: no such process, no kernel32, no snapshot", () => {
+    const windows = fake({ processes: { 7: { created: 1n, parent: 1, closed: true } } });
+    expect(refusedProgram(99, windows.load)).toBeNull();
+    expect(refusedProgram(7, none)).toBeNull();
+    windows.kernel.CreateToolhelp32Snapshot = () => -1n;
+    expect(refusedProgram(7, windows.load)).toBeNull();
+  });
+});
+
+test("a parent that started after its child is a newer process; an unreadable start proves nothing", () => {
+  const started = (times: Record<number, string>) => (pid: number) => times[pid] ?? null;
+  expect(startedAfter(10, 20, started({ 10: "9", 20: "2" }))).toBe(true);
+  expect(startedAfter(10, 20, started({ 10: "2", 20: "9" }))).toBe(false);
+  expect(startedAfter(10, 20, started({ 20: "2" }))).toBe(false);
+  expect(startedAfter(10, 20, started({ 10: "9" }))).toBe(false);
+});
+
 describe("writing to another process's console", () => {
   test("attaches to it, turns escape sequences on for the write, and puts all back", () => {
     const windows = fake();
@@ -349,6 +395,12 @@ describe.skipIf(process.platform !== "win32")("the real kernel32", () => {
 
   test("this process's parent is the one Node names", () => {
     expect(parentOf(process.pid)).toBe(process.ppid);
+  });
+
+  // The System process (pid 4) refuses a user's own rights; an elevated run may open it.
+  test("a process this user may not open is named from the snapshot", () => {
+    expect([null, "System"]).toContain(refusedProgram(4));
+    expect(refusedProgram(process.pid)).toBeNull();
   });
 
   test("a process that has ended has no start time", async () => {

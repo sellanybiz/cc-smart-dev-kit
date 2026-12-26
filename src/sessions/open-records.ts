@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { writePrivate } from "../herdr/brief";
 import { RECORD_LOCK_STALE_MS, RECORD_LOCK_WAIT_MS } from "../herdr/resume";
 import { stringField } from "../hooks/io";
-import { isRunning, processStart } from "../hooks/sessions";
+import { type ProcessFacts, processGone, processStart } from "../hooks/sessions";
 import { withLock } from "../setup/lock";
 import { isSessionId } from "./saved-sessions";
 
@@ -66,11 +66,7 @@ export interface OpenRecord {
 }
 
 /** What is asked of the machine to judge whether a record's process still runs. */
-export type OpenProcessFacts = NonNullable<Parameters<typeof processStart>[1]> & {
-  platform: NodeJS.Platform;
-  running?: (pid: number) => boolean;
-  uptimeSeconds?: number;
-};
+export type OpenProcessFacts = ProcessFacts & { platform: NodeJS.Platform };
 
 /**
  * A `gone` end counts as closed only when a sweep this much later finds the PC still on: a
@@ -237,15 +233,9 @@ export function removeOpenRecord(stateDir: string, sessionId: string): void {
   if (file !== null) rmSync(file, { force: true });
 }
 
-/**
- * Whether the record's process is gone: no process has its pid, or the one that has it started
- * at another time. A start time that cannot be read is unknown, never gone.
- */
+/** Whether the record's process is proved gone (`processGone`). */
 export function openProcessGone(record: OpenRecord, facts: OpenProcessFacts): boolean {
-  if (!(facts.running ?? isRunning)(record.pid)) return true;
-  if (record.procStart === null) return false;
-  const start = processStart(record.pid, facts);
-  return start !== undefined && start !== record.procStart;
+  return processGone(record, facts);
 }
 
 /**
