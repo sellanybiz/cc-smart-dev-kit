@@ -781,10 +781,16 @@ gateway is on" and picked `max` for Claude Sonnet, which the guard allowed and t
   the session's own gateway scope, its profile's record only), the note adds one line under the
   tiers (`checksDownNote`, `src/gateway/checks-down.ts`, the one home of its words): the checks
   fail and why, the session cannot fix it, what the person can do, and to say it once, then stop
-  and wait rather than retry. Claude Code's own deny tells the model to try again; this line is
-  why it should not. It rides the same marks, so it appears when the checks start failing, and
+  and wait rather than retry. When Claude Code denies such a call, its message tells the model
+  to try again; this line is why it should not. It rides the same marks, so it appears when the checks start failing, and
   the tiers' note alone comes back when they recover. It reaches the model at the next prompt,
   never mid-turn.
+- **One more line at a start while the router is an older copy** that does not know the new
+  paths under `/v1/messages/` (`routerLacksMessagePaths`, `src/gateway/health.ts`): the feature,
+  the date and `gateway setup`. This is the one thing the hook asks over the network: the
+  router's health page on loopback, one second at most, and only for a session that goes through
+  this machine's router. A router that does not answer says nothing here (`doctor` does). It is
+  not kept in the mark, so no prompt repeats the note for it.
 - **Why a hook of its own.** `fable-session` speaks to the person and never to Claude, by its
   contract; `session-name` has another job.
 - **Machine-wide**: no project file, a folder outside git and `claude -p`
