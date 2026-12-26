@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPaths } from "../cli/paths";
+import { writeFakeProgram } from "../testing/fake-program";
 import { type FakeLimitOptions, fakeControllersFile, fakeLimitFacts } from "../testing/limit-facts";
 import { tempDir } from "../testing/temp";
-import { limitsFor, runJobCommand } from "./commands";
+import { hookArgv, limitsFor, runJobCommand } from "./commands";
 import { jobsPaths, readLimitSettings } from "./config";
 import { holderText } from "./queue";
 import { type JobContext, openStores } from "./status";
@@ -38,13 +39,12 @@ test("plain child keeps its exit code and old machine settings are never read", 
 });
 /** A tool in the folder's `node_modules/.bin` that does nothing and ends with 0. */
 function fakeTool(folder: string, name: string): string {
-  const bin = join(folder, "node_modules", ".bin");
-  mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, name), "#!/bin/sh\nexit 0\n");
-  chmodSync(join(bin, name), 0o755);
-  return join(bin, name);
+  return writeFakeProgram(join(folder, "node_modules", ".bin"), name, "exit 0");
 }
 const stateDirOf = (ctx: JobContext) => jobsPaths(ctx.paths.home).stateDir;
+
+/** A path as `sh` reads it, Git Bash's on Windows too: with `/`. */
+const forward = (path: string) => path.replaceAll("\\", "/");
 
 test("named files skip the queue entirely", async () => {
   const { ctx } = world();
@@ -63,7 +63,7 @@ test("named files in a shell string, after a cd, skip the queue", async () => {
   mkdirSync(app);
   const vitest = fakeTool(app, "vitest");
   writeFileSync(join(app, "a.test.ts"), "");
-  const line = `cd ${app} && ${vitest} run a.test.ts`;
+  const line = `cd ${forward(app)} && ${forward(vitest)} run a.test.ts`;
   expect(await runJobCommand(["run", "--kind", "test:run", "--", "sh", "-c", line], ctx)).toBe(0);
   expect(existsSync(stateDirOf(ctx))).toBe(false);
 });
@@ -75,7 +75,7 @@ test("a light run beside an unknown command in a shell string takes a slot", asy
   writeFileSync(join(ctx.cwd, "a.test.ts"), "");
   // `ls` is no glue and not a heavy kind: the reader does not know it, and it ends with 0 in any
   // folder (`git status` fails outside a repository). `true` is glue.
-  const line = `${vitest} run a.test.ts && ls`;
+  const line = `${forward(vitest)} run a.test.ts && ls`;
   expect(await runJobCommand(["run", "--kind", "build", "--", "sh", "-c", line], ctx)).toBe(0);
   expect(existsSync(stateDirOf(ctx))).toBe(true);
 });
@@ -408,4 +408,46 @@ test("--hook runs the hook at once when an option cannot be read", async () => {
   const run = ["run", "--hook", "--soon", "--", "sh", "-c", "exit 5"];
   expect(await runJobCommand(run, ctx)).toBe(5);
   expect(lines).toEqual([`[cc-smart-dev-kit job] unknown option: --soon${DIRECT}`]);
+});
+
+describe("how a git hook is started", () => {
+  test("off Windows its own words, as git would run it", () => {
+    expect(hookArgv(["/r/.git/hooks/pre-commit", "a b"], "linux", () => "/bin/sh")).toEqual([
+      "/r/.git/hooks/pre-commit",
+      "a b",
+    ]);
+  });
+
+  test("on Windows through Git Bash, every word quoted in one string", () => {
+    const git = "C:\\Program Files\\Git\\bin\\bash.exe";
+    expect(hookArgv(["C:/r/.git/hooks/commit-msg", "a*", "it's"], "win32", () => git)).toEqual([
+      git,
+      "-c",
+      "exec 'C:/r/.git/hooks/commit-msg' 'a*' 'it'\\''s'",
+    ]);
+  });
+
+  test("with no Git Bash found, the hook's own sh", () => {
+    expect(hookArgv(["C:/r/hook"], "win32", () => null)).toEqual(["sh", "-c", "exec 'C:/r/hook'"]);
+  });
+});
+
+describe.skipIf(process.platform !== "win32")("on this Windows machine", () => {
+  test("job run --hook starts a sh script through Git Bash, its words as given", async () => {
+    const { ctx } = world();
+    const seen = forward(join(ctx.cwd, "seen"));
+    const hook = join(ctx.cwd, "pre-commit");
+    writeFileSync(
+      hook,
+      `#!/usr/bin/env bash\nfor word in "$@"; do echo "<$word>" >> '${seen}'; done\nexit 7\n`,
+    );
+    writeFileSync(join(ctx.cwd, "a.txt"), "");
+    expect(
+      await runJobCommand(
+        ["run", "--hook", "--kind", "test:run", "--", hook, "a*", "x y", "it's", "{a,b}"],
+        ctx,
+      ),
+    ).toBe(7);
+    expect(readFileSync(seen, "utf8")).toBe("<a*>\n<x y>\n<it's>\n<{a,b}>\n");
+  }, 60_000);
 });

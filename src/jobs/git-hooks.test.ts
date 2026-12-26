@@ -4,7 +4,8 @@
  */
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
+import { writeFakeProgram } from "../testing/fake-program";
 import { gitHookWorld, writeFileIn } from "../testing/git-hook-world";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
 import { runWeight } from "./classify";
@@ -15,6 +16,9 @@ import { MAX_SCRIPT_BYTES } from "./script-file";
 import { diskWeightSource } from "./weight-source";
 
 const ENV = cleanGitEnv();
+
+/** A path as git prints it, and as `sh` reads it: with `/`, on Windows too. */
+const forward = (path: string) => path.replaceAll("\\", "/");
 
 describe("the hook list", () => {
   test("holds every hook the folder covers, and never the two that change git's behaviour", () => {
@@ -30,7 +34,7 @@ describe("the hook list", () => {
 });
 
 describe("hooksPlace", () => {
-  const hooksOf = (repo: string) => join(repo, ".git", "hooks");
+  const hooksOf = (repo: string) => forward(join(repo, ".git", "hooks"));
 
   test("is the repo's own hooks folder, and ignores the pair that names the kit's folder", () => {
     const world = gitHookWorld();
@@ -46,11 +50,11 @@ describe("hooksPlace", () => {
     mkdirSync(deep, { recursive: true });
     // A relative path is read from the root of the work tree, wherever git runs.
     expect(hooksPlace(world.repo, world.routedEnv())).toEqual({
-      folder: join(world.repo, "hooks"),
+      folder: forward(join(world.repo, "hooks")),
       top: world.repo,
     });
     expect(hooksPlace(deep, world.routedEnv())).toEqual({
-      folder: join(world.repo, "hooks"),
+      folder: forward(join(world.repo, "hooks")),
       top: world.repo,
     });
     git(world.repo, "config", "core.hooksPath", "/elsewhere/hooks");
@@ -74,7 +78,7 @@ describe("hooksPlace", () => {
     const world = gitHookWorld();
     const bare = join(tempDir("git-hooks-bare"), "origin.git");
     git(world.repo, "init", "-q", "--bare", bare);
-    expect(hooksPlace(bare, ENV)).toEqual({ folder: join(bare, "hooks"), top: bare });
+    expect(hooksPlace(bare, ENV)).toEqual({ folder: forward(join(bare, "hooks")), top: bare });
     const gitDir = join(world.repo, ".git");
     expect(hooksPlace(gitDir, ENV)).toEqual({ folder: hooksOf(world.repo), top: gitDir });
   });
@@ -84,8 +88,8 @@ describe("hooksPlace", () => {
     const bin = join(tempDir("git-hooks-fake-git"), "bin");
     const marker = join(bin, "..", "started");
     // A `git` first on PATH that records that it was started, then sleeps.
-    writeFileIn(join(bin, "git"), `#!/bin/sh\necho started >> "${marker}"\nexec sleep 30\n`, 0o755);
-    const env = { ...ENV, PATH: `${bin}:${ENV.PATH ?? ""}` };
+    writeFakeProgram(bin, "git", `echo started >> '${forward(marker)}'\nexec sleep 30`);
+    const env = { ...ENV, PATH: `${bin}${delimiter}${ENV.PATH ?? ""}` };
     expect(hooksPlace(world.repo, env, 0)).toBe(TIMED_OUT);
     expect(hooksPlace(world.repo, env, -50)).toBe(TIMED_OUT);
     expect(existsSync(marker)).toBe(false);
@@ -155,8 +159,8 @@ describe("hookDecision", () => {
     writeFileIn(join(world.repo, ".git", "hooks", "pre-commit"), "#!/bin/sh\nbun test\n", 0o755);
     const bin = join(tempDir("git-hooks-fake-git"), "bin");
     const marker = join(bin, "..", "started");
-    writeFileIn(join(bin, "git"), `#!/bin/sh\necho started >> "${marker}"\nexit 1\n`, 0o755);
-    const env = { ...ENV, PATH: `${bin}:${ENV.PATH ?? ""}` };
+    writeFakeProgram(bin, "git", `echo started >> '${forward(marker)}'\nexit 1`);
+    const env = { ...ENV, PATH: `${bin}${delimiter}${ENV.PATH ?? ""}` };
     expect(hookDecision("pre-commit", world.repo, DEFAULT_KINDS, packageScripts, env, 0)).toBe(
       "timed-out",
     );
@@ -222,7 +226,12 @@ describe("hookDecision", () => {
       "direct",
     );
     // A link to nothing: `isFile` is false, so it is no hook at all.
-    symlinkSync(join(world.repo, "missing"), join(world.repo, ".git", "hooks", "commit-msg"));
+    // A junction on Windows, where a plain link needs a right a user seldom has.
+    symlinkSync(
+      join(world.repo, "missing"),
+      join(world.repo, ".git", "hooks", "commit-msg"),
+      "junction",
+    );
     expect(hookDecision("commit-msg", world.repo, DEFAULT_KINDS, packageScripts, ENV)).toBe("none");
   });
 
@@ -501,20 +510,27 @@ describe("hookDecision", () => {
     });
   });
 
-  test("a repo whose path holds a line break still has its hook read", () => {
-    const home = tempDir("git-hooks-newline");
-    const repo = join(home, "re\npo");
-    mkdirSync(repo);
-    git(repo, "init", "-q");
-    const sub = join(repo, "sub");
-    mkdirSync(sub);
-    writeFileSync(join(repo, "package.json"), JSON.stringify({ scripts: { test: "vitest run" } }));
-    writeFileIn(join(repo, ".git", "hooks", "pre-commit"), "#!/bin/sh\nbun run test\n", 0o755);
-    expect(hooksPlace(sub, ENV)).toEqual({ folder: join(repo, ".git", "hooks"), top: repo });
-    expect(hookDecision("pre-commit", sub, DEFAULT_KINDS, packageScripts, ENV)).toEqual({
-      queue: "test:run",
-    });
-  });
+  // Windows allows no line break in a name.
+  test.skipIf(process.platform === "win32")(
+    "a repo whose path holds a line break still has its hook read",
+    () => {
+      const home = tempDir("git-hooks-newline");
+      const repo = join(home, "re\npo");
+      mkdirSync(repo);
+      git(repo, "init", "-q");
+      const sub = join(repo, "sub");
+      mkdirSync(sub);
+      writeFileSync(
+        join(repo, "package.json"),
+        JSON.stringify({ scripts: { test: "vitest run" } }),
+      );
+      writeFileIn(join(repo, ".git", "hooks", "pre-commit"), "#!/bin/sh\nbun run test\n", 0o755);
+      expect(hooksPlace(sub, ENV)).toEqual({ folder: join(repo, ".git", "hooks"), top: repo });
+      expect(hookDecision("pre-commit", sub, DEFAULT_KINDS, packageScripts, ENV)).toEqual({
+        queue: "test:run",
+      });
+    },
+  );
 
   test("a call that starts in a symlinked folder is judged at the real top", () => {
     const world = gitHookWorld();
@@ -532,9 +548,9 @@ describe("hookDecision", () => {
     );
     // git counts `../` from the real folder (two levels), which text from the link would miss.
     const link = join(tempDir("git-hooks-link"), "app-link");
-    symlinkSync(app, link);
+    symlinkSync(app, link, "junction");
     expect(hooksPlace(link, ENV)).toEqual({
-      folder: join(world.repo, ".git", "hooks"),
+      folder: forward(join(world.repo, ".git", "hooks")),
       top: realpathSync(world.repo),
     });
     expect(hookDecision("pre-commit", link, DEFAULT_KINDS, packageScripts, ENV)).toEqual({

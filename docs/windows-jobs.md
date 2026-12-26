@@ -96,9 +96,14 @@ never hangs `job status`, a job's wait, or a stop.
   beside the `git` on PATH; `src/cli/git-bash.ts`) — because without Git Bash Claude Code has no
   Bash tool to send it to. A light or print-only PowerShell line, and every PowerShell line while
   the route is off, runs as written.
-- **Nesting is found on Linux only** (`/proc`). On Windows a heavy job must not start another one
-  through `cc-smart-dev-kit job run`: the inner one would queue for the slot its parent holds.
-  Same as macOS.
+- **A job inside a job runs at once.** `job run` asks Windows for its parents, one by one, and when one
+  of them holds a slot, it runs under that slot. Git Bash hides a parent when a shell starts another
+  Git Bash program, so with no holder found it reads Git Bash's own process list (`ps -a`) too. A
+  parent that cannot be told, a pid that was given out again, or a loop ends the search, and the job
+  queues as usual.
+- **A heavy git hook waits for the slot**, as on Linux (`jobs.md` § Git hooks). Windows starts no
+  script, so `job run --hook` starts the hook through Git Bash, which reads its `#!` line. Git for
+  Windows has no execute bit and runs every hook file, so none is skipped for that.
 
 ## Limits
 
@@ -109,10 +114,9 @@ never hangs `job status`, a job's wait, or a stop.
   being gone frees its lease. If PowerShell cannot run on a machine at all, a lease is therefore
   kept until its process ends (a dead pid is still freed at once).
 - A pid reused inside one clock tick (about 16 ms) can look like the holder.
-- A git hook never waits for the slot on native Windows: the route gives `git commit`, `git merge`
-  and `git push` no git hooks prefix there yet, so the repo's own hooks run as they always did
-  (`jobs.md` § Git hooks). The hooks folder's scripts are `sh` scripts, still unproved through Git
-  for Windows' `sh`.
+- A job inside a job that was started through another MSYS shell than the Git Bash the kit finds is
+  not seen as nested when that shell hides its parent: it then waits for the slot its parent holds.
+  Ctrl+C ends the wait.
 - `PowerShell` means Windows PowerShell 5.1 (`powershell.exe`), which ships with Windows 10 (1809
   or later) and Windows 11.
 
