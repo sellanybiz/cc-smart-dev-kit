@@ -25,15 +25,16 @@ import { headlessAction, processTable } from "../machine/windows-task";
 import { omnirouteRow } from "../portal/facts";
 import { world as setupWorld } from "../testing/fake-machine";
 import { tempDir } from "../testing/temp";
-import { type OmnirouteContext, readState, runOmniroute, stateFile } from "./commands";
+import { type OmnirouteContext, readState, runOmniroute, stateFile, writeState } from "./commands";
 import { findOmniroute } from "./install";
 import {
   OMNIROUTE_TASK_NAME,
   omnirouteProgram,
   omnirouteTaskDoctorLine,
-  omnirouteTaskFile,
+  omnirouteTaskOffFile,
   removeOmnirouteTask,
   renderOmnirouteTask,
+  restartAround,
   setUpOmnirouteTask,
 } from "./service-windows";
 
@@ -103,7 +104,14 @@ function windows() {
   const said: string[] = [];
   const processes: FakeProcess[] = [];
   let nextPid = 100;
-  type Task = { state: string; execute: string; arguments: string; working: string };
+  type Task = {
+    state: string;
+    /** The task's own setting. A disable ends nothing, so a running task still says Running. */
+    enabled: boolean;
+    execute: string;
+    arguments: string;
+    working: string;
+  };
   /** Task Scheduler's tasks by name: OmniRoute's, and the router's under `gateway setup`. */
   const tasks = new Map<string, Task>();
   const fail = { install: false, query: false, register: false };
@@ -154,7 +162,7 @@ function windows() {
       return ok(
         task === undefined
           ? "registered=false"
-          : `registered=true\nstate=${task.state}\nlast=0\nexecute=${task.execute}\narguments=${task.arguments}\nworking=${task.working}`,
+          : `registered=true\nstate=${task.state}\nenabled=${task.enabled ? "True" : "False"}\nlast=0\nexecute=${task.execute}\narguments=${task.arguments}\nworking=${task.working}`,
       );
     }
     if (script.startsWith("Register-ScheduledTask")) {
@@ -167,6 +175,7 @@ function windows() {
       note("register");
       tasks.set(name, {
         arguments: tag("Arguments"),
+        enabled: true,
         execute: tag("Command"),
         state: "Ready",
         working: tag("WorkingDirectory"),
@@ -175,7 +184,7 @@ function windows() {
     }
     if (script.startsWith("Start-ScheduledTask")) {
       note("start");
-      if (task === undefined || task.state === "Disabled") {
+      if (task === undefined || !task.enabled) {
         return { exitCode: 1, output: "disabled" };
       }
       task.state = "Running";
@@ -184,14 +193,25 @@ function windows() {
       serve(`"${execute}" ${rest}`);
       return ok();
     }
-    for (const [command, event, state] of [
-      ["Stop-ScheduledTask", "stop", "Ready"],
-      ["Disable-ScheduledTask", "disable", "Disabled"],
-      ["Enable-ScheduledTask", "enable", "Ready"],
-    ] as const) {
-      if (!script.startsWith(command)) continue;
-      note(event);
-      if (task !== undefined) task.state = state;
+    if (script.startsWith("Stop-ScheduledTask")) {
+      note("stop");
+      if (task !== undefined) task.state = task.enabled ? "Ready" : "Disabled";
+      return ok();
+    }
+    if (script.startsWith("Disable-ScheduledTask")) {
+      note("disable");
+      if (task !== undefined) {
+        task.enabled = false;
+        if (task.state !== "Running") task.state = "Disabled";
+      }
+      return ok();
+    }
+    if (script.startsWith("Enable-ScheduledTask")) {
+      note("enable");
+      if (task !== undefined) {
+        task.enabled = true;
+        if (task.state === "Disabled") task.state = "Ready";
+      }
       return ok();
     }
     if (script.startsWith("Unregister-ScheduledTask")) {
@@ -249,6 +269,10 @@ function windows() {
     runner: (cmd, timeoutMs) => {
       limits.push([basename(cmd[0] ?? ""), timeoutMs]);
       if (cmd[0] === "powershell") return powershell(cmd.at(-1) ?? "");
+      // Node says where it is; a shim that is no Node does not answer.
+      if (cmd[1] === "-p") {
+        return basename(cmd[0] ?? "") === "node.exe" ? ok(node) : { exitCode: 1, output: "" };
+      }
       events.push("install");
       if (fail.install) {
         fail.install = false;
@@ -306,7 +330,9 @@ function windows() {
     /** As a person would by hand, in Task Scheduler. */
     switchOff: () => {
       const task = tasks.get(OMNIROUTE_TASK_NAME);
-      if (task !== undefined) task.state = "Disabled";
+      if (task === undefined) return;
+      task.enabled = false;
+      if (task.state !== "Running") task.state = "Disabled";
     },
     text: () => said.join("\n"),
     /** The task made and running, with the events of making it forgotten. */
@@ -357,7 +383,7 @@ describe("setting the task up", () => {
     const world = windows();
     expect(await setUpOmnirouteTask(world.ctx)).toBe("written");
     expect(OMNIROUTE_TASK_NAME).toBe("cc-smart-dev-kit-omniroute");
-    const xml = readFileSync(omnirouteTaskFile(world.paths), "utf8");
+    const xml = readFileSync(world.paths.omnirouteTaskFile, "utf8");
     expect(xml).toContain("<LogonTrigger>");
     expect(xml).toContain("<Interval>PT1M</Interval>");
     expect(xml).toContain("<UserId>MACHINE\\me</UserId>");
@@ -392,9 +418,13 @@ describe("setting the task up", () => {
     await world.installTask();
     world.switchOff();
     await runOmniroute(["status"], world.ctx);
-    expect(world.task()?.state).toBe("Disabled");
+    expect(world.task()?.enabled).toBe(false);
+    world.said.length = 0;
     expect(await setUpOmnirouteTask(world.ctx)).toBe("written");
-    expect(world.task()?.state).not.toBe("Disabled");
+    expect(world.task()).toMatchObject({ enabled: true, state: "Running" });
+    expect(world.said).toContain(
+      "~ the task cc-smart-dev-kit-omniroute: was switched off; it is on again",
+    );
   });
 
   test("an OmniRoute started another way is left alone, and no task is made", async () => {
@@ -481,16 +511,48 @@ describe("update and rollback with the task", () => {
     expect(await runOmniroute(["update"], ctx)).toBe(1);
     expect(world.text()).toContain(`127.0.0.1:${PORT} is still held by other (pid`);
     expect(world.events).not.toContain("install");
-    expect(world.task()?.state).not.toBe("Disabled");
+    expect(world.task()?.enabled).toBe(true);
   });
 
-  test("a process that cannot be proved is left running, and said", async () => {
+  test("a process that cannot be proved is left running, and nothing is installed", async () => {
+    // With a port to wait for, and with no OmniRoute backend at all.
+    for (const backend of [true, false]) {
+      const world = windows();
+      await world.installTask();
+      if (!backend) world.useBackend(null);
+      const ctx: OmnirouteContext = { ...world.ctx, startTicks: () => null };
+      expect(await runOmniroute(["update", "--yes"], ctx)).toBe(1);
+      expect(world.events).not.toContain("end supervisor");
+      expect(world.events).not.toContain("install");
+      expect(world.text()).toContain("could not be proved to be the task's OmniRoute");
+      expect(world.text()).toMatch(/still runs, so nothing was installed/);
+      // Nothing was installed, so there is nothing to put back.
+      expect(world.text()).not.toContain("Putting");
+      expect(world.task()?.enabled).toBe(true);
+    }
+  });
+
+  test("setup does not say the task is written while the old program keeps the port", async () => {
     const world = windows();
     await world.installTask();
-    const ctx: OmnirouteContext = { ...world.ctx, startTicks: () => null };
-    expect(await runOmniroute(["update", "--yes"], ctx)).toBe(1);
-    expect(world.events).not.toContain("end supervisor");
-    expect(world.text()).toContain("could not be proved to be the task's OmniRoute");
+    const task = world.task();
+    if (task !== null) task.working = "C:\\elsewhere";
+    world.holdPort();
+    await expect(setUpOmnirouteTask(world.ctx)).rejects.toThrow(
+      /is still held by other \(pid \d+\) after 10 s, so the task was not written/,
+    );
+    expect(world.events).not.toContain("register");
+    expect(world.said).toEqual([]);
+    expect(world.task()?.enabled).toBe(true);
+
+    const unproved = windows();
+    await unproved.installTask();
+    const other = unproved.task();
+    if (other !== null) other.working = "C:\\elsewhere";
+    await expect(setUpOmnirouteTask({ ...unproved.ctx, startTicks: () => null })).rejects.toThrow(
+      /still runs, so the task was not written/,
+    );
+    expect(unproved.events).not.toContain("register");
   });
 
   test("one started another way refuses the update before anything runs", async () => {
@@ -532,9 +594,63 @@ describe("update and rollback with the task", () => {
     world.processes.length = 0;
     expect(await runOmniroute(["update", "--yes"], world.ctx)).toBe(0);
     expect(world.events).toEqual(["install"]);
-    expect(world.task()?.state).toBe("Disabled");
+    expect(world.task()?.enabled).toBe(false);
     expect(world.text()).toContain("is switched off, so OmniRoute was not started");
+    expect(world.text()).toContain("OmniRoute 3.9.0 is installed; it was not started.");
+    expect(world.text()).not.toContain("is running");
     expect(world.text()).not.toContain("health:");
+    world.said.length = 0;
+    expect(await runOmniroute(["rollback", "--yes"], world.ctx)).toBe(0);
+    expect(world.task()?.enabled).toBe(false);
+    expect(world.text()).toContain("OmniRoute 3.8.51 is installed; it was not started.");
+    expect(world.text()).not.toContain("is running");
+  });
+
+  test("a program of this install that serves nothing stops no task and no status", async () => {
+    const world = windows();
+    const bridge = world.spawn("node.exe", `"${world.node}" "${world.entry}" --mcp`);
+    expect(await setUpOmnirouteTask(world.ctx)).toBe("written");
+    world.said.length = 0;
+    expect(await runOmniroute(["status"], world.ctx)).toBe(0);
+    expect(world.text()).not.toContain("another way");
+    expect(omnirouteTaskDoctorLine(world.ctx)?.text).toContain("(running)");
+    // An install over files it uses still cannot run, and the refusal shows what it is.
+    world.said.length = 0;
+    world.events.length = 0;
+    expect(await runOmniroute(["update", "--yes"], world.ctx)).toBe(1);
+    expect(world.text()).toContain(`node.exe pid ${bridge.pid} (omniroute.mjs --mcp)`);
+    expect(world.events).toEqual([]);
+  });
+
+  test("a program of this install that holds the port serves, whatever its line says", async () => {
+    const world = windows();
+    world.spawn("node.exe", `"${world.node}" "${join(world.folder, "dist", "server-ws.mjs")}"`);
+    expect(await setUpOmnirouteTask(world.ctx)).toBe("left-alone");
+    expect(world.task()).toBeNull();
+  });
+
+  test("a node that is a shim is asked where Node really is", async () => {
+    const world = windows();
+    const shim = join(world.home, "node.cmd");
+    writeFileSync(shim, "@echo off\r\n");
+    const ctx: OmnirouteContext = {
+      ...world.ctx,
+      runner: (cmd, timeoutMs) =>
+        cmd[0] === realpathSync(shim)
+          ? { exitCode: 0, output: `${world.node}\r\n` }
+          : world.ctx.runner(cmd, timeoutMs),
+      which: (command) => (command === "node" ? shim : world.ctx.which(command)),
+    };
+    expect(await setUpOmnirouteTask(ctx)).toBe("written");
+    expect(world.task()?.arguments).toStartWith(`--headless "${world.node}" `);
+    // One that does not answer is no Node: a task cannot run a shim's window.
+    const silent = windows();
+    expect(
+      await setUpOmnirouteTask({
+        ...silent.ctx,
+        which: (command) => (command === "node" ? shim : silent.ctx.which(command)),
+      }),
+    ).toBe("no-node");
   });
 
   test("a switched-off task whose program still runs is refused", async () => {
@@ -658,7 +774,10 @@ describe("status, doctor and restore", () => {
     await world.installTask();
     const other = world.spawn("node.exe", '"node" C:\\app\\server.js').pid;
     expect(removeOmnirouteTask(world.ctx)).toEqual({
-      lines: ["- the task cc-smart-dev-kit-omniroute: removed"],
+      lines: [
+        "- the task cc-smart-dev-kit-omniroute: removed",
+        "  OmniRoute was ended, and nothing starts it at sign-in now. To start it again: omniroute serve",
+      ],
       ok: true,
     });
     expect(world.events).toEqual(["stop", "unregister", "end supervisor", "end server"]);
@@ -666,6 +785,75 @@ describe("status, doctor and restore", () => {
     expect(running(world)).toEqual([]);
     expect(world.processes.map((one) => one.pid)).toContain(other);
     expect(removeOmnirouteTask(world.ctx)).toEqual({ lines: [], ok: true });
+  });
+});
+
+describe("an update that did not finish", () => {
+  const note = (world: ReturnType<typeof windows>) => omnirouteTaskOffFile(world.paths.stateDir);
+
+  /** An update that is ended while it installs: the work never returns. */
+  async function ended() {
+    const world = windows();
+    await world.installTask();
+    void restartAround(world.ctx, PORT, () => new Promise<null>(() => {}));
+    await Bun.sleep(5);
+    expect(world.task()?.enabled).toBe(false);
+    expect(running(world)).toEqual([]);
+    expect(existsSync(note(world))).toBe(true);
+    world.events.length = 0;
+    world.said.length = 0;
+    return world;
+  }
+
+  test("status and doctor say so as a failure, with the fix", async () => {
+    const world = await ended();
+    expect(await runOmniroute(["status"], world.ctx)).toBe(1);
+    expect(world.text()).toContain(
+      "✗ an update of OmniRoute switched the task cc-smart-dev-kit-omniroute off and did not switch it on again",
+    );
+    expect(world.text()).toContain("Fix: cc-smart-dev-kit gateway setup");
+    expect(omnirouteTaskDoctorLine(world.ctx)).toEqual({
+      fix: "cc-smart-dev-kit gateway setup",
+      ok: false,
+      text: "an update of OmniRoute switched the task cc-smart-dev-kit-omniroute off and did not switch it on again",
+    });
+  });
+
+  test("gateway setup switches the task on, starts it and forgets the note", async () => {
+    const world = await ended();
+    expect(await setUpOmnirouteTask(world.ctx)).toBe("written");
+    expect(world.task()).toMatchObject({ enabled: true, state: "Running" });
+    expect(existsSync(note(world))).toBe(false);
+  });
+
+  test("the next update and the next rollback take the task as the kit's", async () => {
+    for (const command of ["update", "rollback"]) {
+      const world = await ended();
+      writeState(stateFile(world.paths), {
+        previous: { at: new Date(now).toISOString(), version: "3.8.51" },
+        version: 1,
+      });
+      expect(await runOmniroute([command, "--yes"], world.ctx)).toBe(0);
+      expect(world.task()).toMatchObject({ enabled: true, state: "Running" });
+      expect(existsSync(note(world))).toBe(false);
+    }
+  });
+
+  test("an update with nothing newer finishes it too", async () => {
+    const world = await ended();
+    writeFileSync(
+      join(world.folder, "package.json"),
+      JSON.stringify({ name: "omniroute", version: "3.9.0" }),
+    );
+    expect(await runOmniroute(["update", "--yes"], world.ctx)).toBe(0);
+    expect(world.events).toEqual(["enable", "start"]);
+    expect(existsSync(note(world))).toBe(false);
+  });
+
+  test("restore removes the note with the task", async () => {
+    const world = await ended();
+    expect(removeOmnirouteTask(world.ctx).ok).toBe(true);
+    expect(existsSync(note(world))).toBe(false);
   });
 });
 
@@ -768,7 +956,7 @@ describe("gateway setup and the task", () => {
     expect(done.code).toBe(0);
     expect(world.events).toEqual(["router register", "router start"]);
     expect(world.task()).toBeNull();
-    expect(existsSync(omnirouteTaskFile(world.paths))).toBe(false);
+    expect(existsSync(world.paths.omnirouteTaskFile)).toBe(false);
     expect(aboutTask(done.lines)).toEqual([
       "· the task cc-smart-dev-kit-omniroute was not set up: `cc-smart-dev-kit gateway setup` asks again",
     ]);
@@ -868,7 +1056,13 @@ describe("gateway setup and the task", () => {
       return { exitCode: 0, output: "active" };
     };
     // The fake health page answers while this says Running, as for a unit that runs.
-    world.tasks.set(ROUTER_TASK, { arguments: "", execute: "", state: "Running", working: "" });
+    world.tasks.set(ROUTER_TASK, {
+      arguments: "",
+      enabled: true,
+      execute: "",
+      state: "Running",
+      working: "",
+    });
     const done = await gatewaySetup(world, { args: ["--yes"], service: "systemd" });
     expect(done.code).toBe(0);
     expect(aboutTask(done.lines)).toEqual([]);
@@ -877,8 +1071,8 @@ describe("gateway setup and the task", () => {
 });
 
 describe("restore and the task", () => {
-  /** `restore` on this machine, with what it prints. */
-  async function restore(world: ReturnType<typeof windows>, now = false) {
+  /** `restore` on this machine, with what it prints; `yes: false` with no terminal to ask on. */
+  async function restore(world: ReturnType<typeof windows>, now = false, yes = true) {
     const printed: string[] = [];
     const log = spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
       printed.push(parts.join(" "));
@@ -893,7 +1087,7 @@ describe("restore and the task", () => {
         service: "scheduled-task",
         startTicks: world.ctx.startTicks,
         which: () => null,
-        yes: true,
+        yes,
       });
       return { code, printed };
     } finally {
@@ -910,6 +1104,37 @@ describe("restore and the task", () => {
     expect(done.printed.join("\n")).not.toContain("Nothing to restore");
     expect(world.task()).toBeNull();
     expect(running(world)).toEqual([]);
+  });
+
+  const WARNING =
+    "The kit's task runs OmniRoute, which stops too, and nothing starts it at sign-in after this.";
+
+  test("it asks first when only OmniRoute runs, and says after that it was ended", async () => {
+    const world = windows();
+    await world.installTask();
+    const refused = await restore(world, false, false);
+    expect(refused.code).toBe(1);
+    expect(refused.printed.join("\n")).toContain(WARNING);
+    expect(world.events).toEqual([]);
+    expect(world.task()).not.toBeNull();
+    const done = await restore(world);
+    expect(done.printed.join("\n")).toContain("To start it again: omniroute serve");
+  });
+
+  test("the router's own question names it too; a task that runs nothing asks nothing", async () => {
+    const world = windows();
+    await gatewaySetup(world, { args: ["--yes"] });
+    const refused = await restore(world, false, false);
+    expect(refused.code).toBe(1);
+    expect(refused.printed.join("\n")).toContain("cc-smart-dev-kit-router is running.");
+    expect(refused.printed.join("\n")).toContain(WARNING);
+
+    const idle = windows();
+    await idle.installTask();
+    idle.processes.length = 0;
+    const done = await restore(idle, false, false);
+    expect(done.code).toBe(0);
+    expect(done.printed.join("\n")).not.toContain("omniroute serve");
   });
 
   test("the first stage keeps it: the router still answers from it", async () => {

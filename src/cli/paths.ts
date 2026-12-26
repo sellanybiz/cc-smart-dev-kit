@@ -74,6 +74,8 @@ export interface CliPaths extends RouterPaths {
    * `gateway setup` writes it and registers the task from it (`src/gateway/service-windows.ts`).
    */
   routerTaskFile: string;
+  /** OmniRoute's Scheduled Task's definition, beside the router's (`src/omniroute/`). */
+  omnirouteTaskFile: string;
   /** This person's workflow defaults: `~/.config/cc-smart-dev-kit/workflow.json` (0600). */
   workflowConfigFile: string;
   /** The remote machine rules, beside workflow.json (0600). */
@@ -144,6 +146,13 @@ export function cliPaths(env: Record<string, string | undefined> = process.env):
     ),
     routerCopy: join(router.home, ".local", "share", "cc-smart-dev-kit", "router.js"),
     routerTaskFile: join(router.home, ".local", "share", "cc-smart-dev-kit", "router-task.xml"),
+    omnirouteTaskFile: join(
+      router.home,
+      ".local",
+      "share",
+      "cc-smart-dev-kit",
+      "omniroute-task.xml",
+    ),
     portalCopy: join(router.home, ".local", "share", "cc-smart-dev-kit", "portal.js"),
     portalUiFolder: join(router.home, ".local", "share", "cc-smart-dev-kit", "portal-ui"),
     gitHooksFolder: join(router.home, ".local", "share", "cc-smart-dev-kit", "git-hooks"),

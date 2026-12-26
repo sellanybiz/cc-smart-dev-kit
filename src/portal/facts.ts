@@ -73,7 +73,7 @@ import {
 } from "../gateway/targets";
 import { spawnableArgv } from "../machine/claude";
 import { companionChecks, companionState, companions } from "../machine/companions";
-import { windowsTaskFactsFrom, windowsTaskQuery } from "../machine/windows-task";
+import { switchedOff, windowsTaskFactsFrom, windowsTaskQuery } from "../machine/windows-task";
 import { type McpServerState, mcpServerStatus } from "../mcp/status";
 import { type OmnirouteContext, omnirouteFacts } from "../omniroute/commands";
 import type { GlobalInstall } from "../omniroute/install";
@@ -1292,7 +1292,7 @@ async function omnirouteTask(portal: Parameters<typeof omnirouteRow>[2]): Promis
   const answer = await portal.runRead(windowsTaskQuery(OMNIROUTE_TASK_NAME));
   if (answer.exitCode !== 0) return null;
   const task = windowsTaskFactsFrom(OMNIROUTE_TASK_NAME, answer);
-  return task.registered && task.state !== "Disabled" ? OMNIROUTE_TASK_LABEL : null;
+  return task.registered && !switchedOff(task) ? OMNIROUTE_TASK_LABEL : null;
 }
 
 // ── B6d: the versions, the MCP servers, the router's port holder, the 5-hour window ─────

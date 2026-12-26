@@ -39,7 +39,7 @@ import {
 } from "../machine/claude-mem-retired";
 import { forgetMcpServer, mcpRecordsFile } from "../mcp/records";
 import { removeMcpServers } from "../mcp/register";
-import { removeOmnirouteTask } from "../omniroute/service-windows";
+import { omnirouteRunsUnderTask, removeOmnirouteTask } from "../omniroute/service-windows";
 import { bunConfigPath } from "../setup/bun-config";
 import { forgetInstructionsState } from "../setup/instructions";
 import { LAUNCHER_NAME } from "../setup/launcher";
@@ -88,6 +88,8 @@ export const STOP_WARNING =
 
 /** Said before `restore --now`, and before the question. */
 export const NOW_WARNING = `restore --now stops cc-smart-dev-kit-router while Claude sessions still use it: every running Claude session fails until it restarts.`;
+const OMNIROUTE_WARNING =
+  "The kit's task runs OmniRoute, which stops too, and nothing starts it at sign-in after this.";
 
 /**
  * How to run restore again right now. While the launcher exists it is `cc-smart-dev-kit restore`.
@@ -565,23 +567,39 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
 
   // Stage 2 (and `--now`): before the question, so the person decides with these in sight.
   for (const line of copies) console.log(line);
+  // The second stage removes OmniRoute's task too, so the person hears it before deciding.
+  const omnirouteRuns =
+    options.service === "scheduled-task" && omnirouteRunsUnderTask(options.runner);
+  const alsoOmniroute = omnirouteRuns ? ` ${OMNIROUTE_WARNING}` : "";
+  const routerRuns = !sessionsUseRouter && definitionTracked && service.running(options.runner);
   if (sessionsUseRouter) {
     if (
       !askFirst(
         options,
-        NOW_WARNING,
+        `${NOW_WARNING}${alsoOmniroute}`,
         "Stop cc-smart-dev-kit-router and restore everything now?",
         `to do it now: ${COMMAND} restore --now --yes`,
       )
     ) {
       return 1;
     }
-  } else if (definitionTracked && service.running(options.runner)) {
+  } else if (routerRuns) {
     if (
       !askFirst(
         options,
-        STOP_WARNING,
+        `${STOP_WARNING}${alsoOmniroute}`,
         "Stop cc-smart-dev-kit-router and restore?",
+        `to stop it: ${COMMAND} restore --yes`,
+      )
+    ) {
+      return 1;
+    }
+  } else if (omnirouteRuns) {
+    if (
+      !askFirst(
+        options,
+        OMNIROUTE_WARNING,
+        "Stop OmniRoute and restore?",
         `to stop it: ${COMMAND} restore --yes`,
       )
     ) {
@@ -650,7 +668,11 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
         // The second stage only: in the first, which stops nothing, the router answers from it.
         const omniroute =
           options.service === "scheduled-task"
-            ? removeOmnirouteTask({ runner: options.runner, startTicks: options.startTicks })
+            ? removeOmnirouteTask({
+                paths,
+                runner: options.runner,
+                startTicks: options.startTicks,
+              })
             : { lines: [], ok: true };
         // The router is gone: a setup that did not finish has nothing left to finish.
         rmSync(restartPendingFile(paths.stateDir), { force: true });
