@@ -26,13 +26,15 @@ export const FAKE_ARGS_VARIABLE = "KIT_FAKE_ARGS";
 /** The first line of a script the launcher runs, after `#!`: it takes the arguments. */
 const TAKE_ARGS = `if [ -n "\${${FAKE_ARGS_VARIABLE}+x}" ]; then eval "set -- $${FAKE_ARGS_VARIABLE}"; unset ${FAKE_ARGS_VARIABLE}; fi`;
 
+const LAUNCHER_ENTRY = join(import.meta.dir, "fake-program-launcher.ts");
+
 /** The files the launcher is compiled from: a change in one makes a new launcher. */
 const LAUNCHER_SOURCES = [
-  "fake-program-launcher.ts",
-  "fake-program.ts",
-  "../shell/quote.ts",
-  "../machine/windows-ffi.ts",
-].map((file) => join(import.meta.dir, file));
+  LAUNCHER_ENTRY,
+  ...["fake-program.ts", "../shell/quote.ts", "../machine/windows-ffi.ts"].map((file) =>
+    join(import.meta.dir, file),
+  ),
+];
 
 /** Git for Windows' `usr\bin`: its `sh`, and the basics a script calls (`cat`, `cp`, `sleep`). */
 function gitUsrBin(): string {
@@ -85,7 +87,7 @@ function launcherExe(): string {
       `FAKE_SH=${JSON.stringify(sh)}`,
       "--outfile",
       built,
-      LAUNCHER_SOURCES[0] as string,
+      LAUNCHER_ENTRY,
     ]);
     try {
       renameSync(built, exe);
