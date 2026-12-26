@@ -8,7 +8,7 @@ import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPaths } from "../cli/paths";
 import { tempDir } from "../testing/temp";
-import { markOpened, runSessions, type SessionsDeps } from "./command";
+import { markOpened, openElsewhere, runSessions, type SessionsDeps } from "./command";
 import { type OpenRecord, openRecordPath, withOpenRecords, writeOpenRecord } from "./open-records";
 import {
   projectFolderName,
@@ -323,6 +323,117 @@ describe("sessions --open with open-session records", () => {
     expect(text).toContain("Left alone: Fix the login bug: it was opened a moment ago.");
   });
 
+  // Windows may give no start time: the hook then writes null, and a running pid alone says open.
+  test("on Windows a running process with no recorded start is listed as open now", async () => {
+    const w = world();
+    w.saved(ID, NOW - 72 * HOUR);
+    await w.record({ procStart: null });
+    const { opened, text } = await w.run(true, {
+      processes: { running: () => true, startTicks: () => null },
+    });
+    expect(text).toContain("· open now");
+    expect(text).not.toContain("Left alone");
+    expect(opened).toEqual([]);
+  });
+
+  test("a session is marked as opened before its window, so another command leaves it", async () => {
+    const w = world();
+    w.saved(ID, STARTED - 1000);
+    await w.record();
+    const seen: (string | null)[] = [];
+    await w.run(true, {
+      spawnDetached: () => {
+        seen.push(openElsewhere(w.paths, ID, { platform: "win32" }, NOW, null));
+        return { exited: Promise.resolve(0) };
+      },
+    });
+    expect(seen).toEqual(["it was opened a moment ago"]);
+  });
+
+  test("a window that did not open leaves no mark", async () => {
+    const w = world();
+    w.saved(ID, STARTED - 1000);
+    await w.record();
+    const { code } = await w.run(true, {
+      spawnDetached: () => ({ exited: Promise.resolve(1) }),
+    });
+    expect(code).toBe(1);
+    expect(openElsewhere(w.paths, ID, { platform: "win32" }, NOW, null)).toBeNull();
+  });
+
+  test.each([
+    ["from before the machine started", {}, 60],
+    ["older than the record's last word", { at: NOW - 30_000 }, HOUR / 1000],
+  ])("a marker %s does not hold a session back", async (_name, over, uptimeSeconds) => {
+    const w = world();
+    w.saved(ID, STARTED - 1000);
+    await w.record(over);
+    markOpened(w.paths.stateDir, ID, NOW - 120_000);
+    const { opened } = await w.run(true, { uptimeSeconds });
+    expect(opened).toHaveLength(1);
+  });
+
+  /** Claude Code's record of another running session, half written. */
+  function halfWritten(w: ReturnType<typeof world>): string {
+    const dir = join(w.paths.claudeConfigDir, "sessions");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "777.json");
+    writeFileSync(file, "");
+    return file;
+  }
+  /** Only pid 777 runs, the one with the half-written record. */
+  const other = { running: (pid: number) => pid === 777, startTicks: () => null };
+
+  test("a running session's record that reads a moment later stops nothing", async () => {
+    const w = world();
+    w.saved(ID, STARTED - 1000);
+    w.saved(OTHER, STARTED - 2000);
+    await w.record();
+    await w.record({ sessionId: OTHER });
+    let file = "";
+    let opens = 0;
+    const { code } = await w.run(true, {
+      processes: other,
+      // The first window leaves the record half written; it is whole after one pause.
+      spawnDetached: () => {
+        opens += 1;
+        if (opens === 1) file = halfWritten(w);
+        return { exited: Promise.resolve(0) };
+      },
+      // The pause before a second read; the other wait is the window's handover.
+      sleep: async (ms) => {
+        if (ms === 500) {
+          writeFileSync(file, JSON.stringify({ pid: 777, sessionId: "x", cwd: w.project }));
+        }
+      },
+    });
+    expect(opens).toBe(2);
+    expect(code).toBe(0);
+  });
+
+  test("a record that stays unreadable names every session left closed", async () => {
+    const w = world();
+    const third = "cccccccc-1111-2222-3333-444444444444";
+    for (const [index, sessionId] of [ID, OTHER, third].entries()) {
+      w.saved(sessionId, STARTED - 1000 - index);
+      await w.record({ sessionId });
+    }
+    let opens = 0;
+    const { code, text } = await w.run(true, {
+      processes: other,
+      spawnDetached: () => {
+        opens += 1;
+        halfWritten(w);
+        return { exited: Promise.resolve(0) };
+      },
+    });
+    expect(opens).toBe(1);
+    expect(code).toBe(1);
+    expect(text.match(/^Not opened: Fix the login bug: the record of running session 777 /gm)).toHaveLength(
+      2,
+    );
+  });
+
   test("a window keeps the person's own variables and drops a session's and a terminal's", () => {
     const own = {
       ANTHROPIC_BASE_URL: ROUTER,
@@ -340,6 +451,7 @@ describe("sessions --open with open-session records", () => {
       CLAUDE_ENV_FILE: "/tmp/env",
       HC_SCOPE: "a",
       HC_TERMINAL_ID: "t-1",
+      HC_TERMINAL_NEW: "x",
       HC_TERMINAL_SOCKET: "/run/hc/core.sock",
       KIT_HERDR_CHILD: "{}",
       OSC7577_TOKEN: "dummy-token-replace-me",

@@ -14,6 +14,7 @@ import { markOpened, openedRecently } from "../sessions/command";
 import {
   type OpenRecord,
   openRecordPath,
+  readOpenRecord,
   removeOpenRecord,
   withOpenRecords,
   writeOpenRecord,
@@ -184,8 +185,15 @@ function world() {
     const at = argv.indexOf("--settings");
     return at === -1 ? null : JSON.parse(readFileSync(argv[at + 1] ?? "", "utf8"));
   };
+  /** The `continued` mark of one session's record. */
+  const marked = (id = ID) => readOpenRecord(paths.stateDir, id)?.continued === true;
+  /** Whether a tab was started with the variables that continue a cut-off turn. */
+  const continued = (argv: string[] = []) =>
+    settingsOf(argv)?.env.CLAUDE_CODE_RESUME_INTERRUPTED_TURN === "1";
   return {
     alive,
+    continued,
+    marked,
     conversation,
     core,
     deps,
@@ -462,11 +470,12 @@ describe("the sessions signin opens", () => {
   test("a program that does not start is said, and the session is not marked opened", async () => {
     const w = world();
     w.deps.start = () => "no such program";
-    await w.open();
+    await w.open({ turn: true });
     const { ok, text } = await w.run();
     expect(ok).toBe(false);
     expect(text).toContain(`Could not open kit work (${w.project}): no such program`);
     expect(openedRecently(w.paths.stateDir, ID, NOW)).toBe(false);
+    expect(w.marked()).toBe(false);
   });
 
   test("a cut-off turn continued once and never finished comes back idle", async () => {
@@ -474,27 +483,146 @@ describe("the sessions signin opens", () => {
     await w.open({ turn: true, agents: ["a1"] });
     await w.run();
     expect(w.started[0]?.argv.at(-1)).toBe(BACKGROUND_NOTE.replaceAll(";", "\\;"));
-    // The PC went down again before the turn ended.
-    await w.open({ turn: true, agents: ["a1"], at: NOW + HOUR });
+    expect(w.marked()).toBe(true);
+    // The PC went down again before the turn ended: the hook's resumed start kept the mark.
+    await w.open({ turn: true, agents: ["a1"], at: NOW + HOUR, continued: true });
     w.deps.now = () => NOW + 2 * HOUR;
     const second = await w.run();
     expect(w.started[1]?.argv).not.toContain("--settings");
     expect(w.started[1]?.argv.at(-1)).toBe(ID);
     expect(second.text).toContain("its turn was continued at the last sign-in and never finished");
-    // A third time, after a turn did finish since then: it goes on again.
-    await w.open({ turn: true, at: NOW + 3 * HOUR });
-    w.conversation(ID, w.project, [
-      {
-        type: "assistant",
-        timestamp: new Date(NOW + HOUR).toISOString(),
-        message: { stop_reason: "end_turn" },
-      },
-    ]);
-    w.deps.now = () => NOW + 4 * HOUR;
+    expect(w.marked()).toBe(true);
+  });
+
+  // The hook clears the mark at the turn's Stop and at the person's next prompt.
+  test("a later cut-off turn, with the mark cleared, is continued again", async () => {
+    const w = world();
+    await w.open({ turn: true });
     await w.run();
-    expect(w.settingsOf(w.started[2]?.argv ?? [])?.env.CLAUDE_CODE_RESUME_INTERRUPTED_TURN).toBe(
-      "1",
-    );
+    await w.open({ turn: true, at: NOW + HOUR });
+    w.deps.now = () => NOW + 2 * HOUR;
+    await w.run();
+    expect(w.continued(w.started[1]?.argv)).toBe(true);
+  });
+
+  test("marks the session before its window: continued, and opened a moment ago", async () => {
+    const w = world();
+    await w.open({ turn: true });
+    const seen: boolean[] = [];
+    w.deps.start = () => {
+      seen.push(w.marked(), openedRecently(w.paths.stateDir, ID, NOW));
+      return null;
+    };
+    await w.run();
+    expect(seen).toEqual([true, true]);
+  });
+
+  const reply = (stop: string, ...content: object[]) => ({
+    type: "assistant",
+    message: { stop_reason: stop, content },
+  });
+  const call = reply("tool_use", { type: "tool_use", id: "t1", name: "Bash", input: {} });
+  const answer = reply("end_turn", { type: "text", text: "Done." });
+  const result = {
+    type: "user",
+    message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] },
+  };
+  const feedback = {
+    type: "user",
+    isMeta: true,
+    message: { content: "Stop hook feedback:\nThe check did not run." },
+  };
+  const escaped = {
+    type: "user",
+    message: { content: [{ type: "text", text: "[Request interrupted by user for tool use]" }] },
+  };
+  const skill = {
+    type: "user",
+    isMeta: true,
+    message: { content: [{ type: "text", text: "Base directory for this skill: x" }] },
+  };
+  const prompt = { type: "user", message: { content: "go on" } };
+
+  test.each([
+    ["a Stop hook's feedback after the answer", [answer, feedback], false, true],
+    ["a tool call after a Stop hook's feedback", [answer, feedback, call], false, true],
+    ["a tool result", [call, result], false, true],
+    ["the text before a tool call", [reply("tool_use", { type: "text", text: "x" })], false, true],
+    ["a skill's text after a tool result", [call, result, skill], false, true],
+    ["a line cut off after a tool call", [call, "half"], false, true],
+    ["a subagent's tool call after the answer", [answer, { ...call, isSidechain: true }], false, false],
+    ["a finished answer", [call, result, answer], false, false],
+    ["a prompt, with no turn in the record", [prompt], false, false],
+    ["a prompt, with a turn in the record", [prompt], true, true],
+    ["a finished answer, with a turn in the record", [answer], true, true],
+    ["no entry, with a turn in the record", [], true, true],
+    ["Esc, with a turn in the record", [call, result, escaped], true, false],
+    ["a new prompt after an Esc", [call, escaped, prompt], true, true],
+  ])("the conversation ends in %s", async (_name, lines, turn, goesOn) => {
+    const w = world();
+    await w.open({ turn });
+    w.conversation(ID, w.project, lines);
+    await w.run();
+    expect(w.started).toHaveLength(1);
+    expect(w.continued(w.started[0]?.argv)).toBe(goesOn);
+    expect(w.marked()).toBe(goesOn);
+  });
+
+  test("Esc does not stop the turn that runs for background work", async () => {
+    const w = world();
+    await w.open({ turn: true, agents: ["a1"] });
+    w.conversation(ID, w.project, [call, escaped]);
+    await w.run();
+    expect(w.started[0]?.argv.at(-1)).toBe(BACKGROUND_NOTE.replaceAll(";", "\\;"));
+  });
+
+  /** Claude Code's record of another running session, half written. */
+  function halfWritten(w: ReturnType<typeof world>): string {
+    const dir = join(w.paths.claudeConfigDir, "sessions");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "777.json");
+    writeFileSync(file, "");
+    w.alive.add(777);
+    return file;
+  }
+
+  test("a running session's record that reads a moment later stops nothing", async () => {
+    const w = world();
+    await w.open();
+    await w.open({ sessionId: OTHER });
+    let file = "";
+    w.deps.start = (argv, options) => {
+      w.started.push({ argv, ...options });
+      if (w.started.length === 1) file = halfWritten(w);
+      return null;
+    };
+    const tick = w.deps.sleep;
+    w.deps.sleep = async (ms) => {
+      // The pause before a second read.
+      if (ms === 500) {
+        writeFileSync(file, JSON.stringify({ pid: 777, sessionId: "x", cwd: w.project }));
+      }
+      await tick(ms);
+    };
+    const { ok } = await w.run();
+    expect(ok).toBe(true);
+    expect(w.started).toHaveLength(2);
+  });
+
+  test("a record that stays unreadable names every session left closed", async () => {
+    const w = world();
+    await w.open();
+    await w.open({ sessionId: OTHER });
+    await w.open({ sessionId: THIRD });
+    w.deps.start = (argv, options) => {
+      w.started.push({ argv, ...options });
+      halfWritten(w);
+      return null;
+    };
+    const { ok, text } = await w.run();
+    expect(ok).toBe(false);
+    expect(w.started).toHaveLength(1);
+    expect(text.match(/^Not opened: kit work .*the record of running session 777 /gm)).toHaveLength(2);
   });
 
   test("gives a session its gateway route in the settings file, and waits for the router", async () => {
@@ -554,6 +682,7 @@ describe("the sessions signin opens", () => {
     expect(w.started).toEqual([]);
     expect(w.hcCalls).not.toContain("server start");
     expect(existsSync(signinFiles(w.paths.stateDir).folder)).toBe(false);
+    expect(w.marked()).toBe(false);
   });
 });
 
@@ -585,6 +714,17 @@ describe("Herdr at signin", () => {
     expect(text).toContain(`Waits for Herdr's core: t5 (helper), session ${ID}.`);
     expect(text).toContain("Herdr did not answer, and it may bring the session back");
     expect(w.started.map((one) => one.argv.includes(THIRD))).toEqual([true]);
+  });
+
+  test("counts, and does not name, a waiting session with no word for over 7 days", async () => {
+    const w = world();
+    w.core.starts = false;
+    await w.resume({ sessionId: ID });
+    await w.resume({ sessionId: THIRD, address: "t6", at: NOW - 60 * 24 * HOUR });
+    const { text } = await w.run();
+    expect(text).toContain(`Waits for Herdr's core: t5 (helper), session ${ID}.`);
+    expect(text).not.toContain("t6");
+    expect(text).toContain("Not listed: 1 session(s) of that core with no word for over 7 days.");
   });
 
   test("a session Herdr brings back gets no tab", async () => {
@@ -687,9 +827,11 @@ describe("what signin starts programs with", () => {
       PATH: "p",
       EMPTY: undefined,
     });
-    expect(inside).toEqual({ CLAUDE_CONFIG_DIR: "C:\\c", PATH: "p" });
-    expect(signinEnv({ CLAUDE_CODE_GIT_BASH_PATH: "b" })).toEqual({
-      CLAUDE_CODE_GIT_BASH_PATH: "b",
+    // What the person set stays, as for `sessions --open`.
+    expect(inside).toEqual({
+      CLAUDE_CODE_USE_BEDROCK: "1",
+      CLAUDE_CONFIG_DIR: "C:\\c",
+      PATH: "p",
     });
   });
 

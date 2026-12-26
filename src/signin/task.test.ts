@@ -127,7 +127,7 @@ describe("the sign-in task", () => {
     const files = signinFiles(w.paths.stateDir);
     askToSkip(w.paths.stateDir);
     mkdirSync(files.settings, { recursive: true });
-    for (const file of [files.continued, files.lastRun, files.log]) writeFileSync(file, "x");
+    for (const file of [files.lastRun, files.log]) writeFileSync(file, "x");
     expect(readdirSync(files.folder).length).toBeGreaterThan(0);
     expect(restoreSigninTask(w.paths, w.runner).ok).toBe(true);
     expect(existsSync(files.folder)).toBe(false);
