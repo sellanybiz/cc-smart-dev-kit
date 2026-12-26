@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { COMMAND, MARKETPLACE_SOURCE, VERSION } from "../build-info";
+import { claudeSessionWords } from "../gateway/checks-end";
 import { USAGE as GATEWAY_USAGE } from "../gateway/commands";
 import { localDay } from "../gateway/safety-checks";
 import { type Companion, companionChecks, companionPlan } from "../machine/companions";
@@ -1225,12 +1226,14 @@ describe("cc-smart-dev-kit doctor", () => {
       [
         `cc-smart-dev-kit ${VERSION}: checking this machine`,
         "",
-        "✓ The plugin         7 passed, 4 notes",
+        "✓ The plugin         7 passed, 5 notes",
         // The portal starts with the next session: information, not a failure.
         "  · the portal is not running; it starts with the next Claude Code session, or now: cc-smart-dev-kit portal",
         "  · auto memory: on (autoMemoryEnabled is true in ~/.claude/settings.json, set by cc-smart-dev-kit); /memory in Claude Code turns it off",
         "  · task work store: not made yet",
         "  · plan folder: .claude/plans (user setting; project settings may override it)",
+        // The fake claude names no version; the date's words are `checks-end.test.ts`'s.
+        `  · auto mode: ${claudeSessionWords(Date.now())}. Claude Code did not say which version it is`,
         "✓ Updates            3 passed, 1 note",
         // The self-update has not checked yet: information, not a failure.
         "  · background update: no check yet (a new Claude session checks, at most once an hour)",
@@ -1458,6 +1461,9 @@ describe("cc-smart-dev-kit doctor", () => {
           local: { instructionsSource: join(home, "no-instructions-source"), cwd: home },
           project: null,
           live: null,
+          // Its own clock and its own answer for `claude --version`, never the host's.
+          nowMs: Date.UTC(2026, 11, 26),
+          read: () => ({ exitCode: 1, output: "" }),
         },
         out,
       );
@@ -1470,7 +1476,7 @@ describe("cc-smart-dev-kit doctor", () => {
       [
         `cc-smart-dev-kit ${VERSION}: checking this machine`,
         "",
-        "✗ The plugin         4 to fix, 3 passed, 3 notes",
+        "✗ The plugin         4 to fix, 3 passed, 4 notes",
         "  ✗ cc-smart-dev-kit needs Bun ≥ 1.4.3; this is 1.4.2 (/opt/bun/bin/bun)",
         "    Fix: upgrade this Bun (bun upgrade), then run: cc-smart-dev-kit doctor",
         `  ✓ cc-smart-dev-kit@cc-smart-dev-kit ${VERSION} is installed at ~/.claude/plugins/cache/cc-smart-dev-kit/cc-smart-dev-kit/${VERSION}`,
@@ -1484,6 +1490,7 @@ describe("cc-smart-dev-kit doctor", () => {
         "    Fix: cc-smart-dev-kit setup",
         "  · task work store: not made yet",
         "  · plan folder: ~/.claude/plans (Claude Code default)",
+        "  · auto mode: Claude Code's own safety check for auto mode ends on 16 February 2027 at the latest. From that date a session on Claude needs Claude Code 2.1.345 or newer. Claude Code did not say which version it is",
         "  ✓ no other enabled plugin is named cc-smart-dev-kit",
         "✓ Updates            3 passed, 1 note",
         "  · background update: no check yet (a new Claude session checks, at most once an hour)",

@@ -91,21 +91,14 @@ async function linesFor(
   m: ReturnType<typeof machine>,
   roots: string[],
   router: "current" | "down" | "old",
-  more: { claude?: null | string; env?: Record<string, string>; nowMs?: number } = {},
+  nowMs = BEFORE_END,
 ): Promise<string[]> {
-  const claude = more.claude === undefined ? "2.1.358" : more.claude;
   const checks = await gatewayChecks({
     paths: m.paths,
     bundle: m.bundle,
-    env: more.env ?? {},
-    nowMs: more.nowMs ?? BEFORE_END,
-    // `claude --version` answers as `more.claude` says (null: no such program); every other
-    // command is `systemctl`, asked about an active unit.
-    runner: (argv) => {
-      if (argv[0] !== "claude") return { exitCode: 0, output: "active\n" };
-      if (claude === null) throw new Error('Executable not found in $PATH: "claude"');
-      return { exitCode: 0, output: `${claude} (Claude Code)\n` };
-    },
+    nowMs,
+    // Every command is `systemctl`, asked about an active unit.
+    runner: () => ({ exitCode: 0, output: "active\n" }),
     service: "systemd",
     fetch: healthOf(router),
     folder: roots[0] ?? m.home,
@@ -320,65 +313,19 @@ describe("doctor: a gateway.json from before the Claude defaults (D66)", () => {
   });
 });
 
-describe("doctor: auto mode's safety check ends on 16 February 2027", () => {
+describe("doctor: what the end of auto mode's safety check does to the slots", () => {
   const WORKER = { "cc-smart-dev-kit-worker": ["omniroute:a"] };
   /** The lines that start with `mark` and hold `part`. */
   const found = (lines: string[], mark: string, part: string) =>
     lines.filter((line) => line.startsWith(mark) && line.includes(part));
 
-  test("Claude Code 2.1.345 or newer: what a session on Claude needs, as information", async () => {
-    const lines = await linesFor(machine(), [], "current", { claude: "2.1.345" });
-    expect(lines).toContain(
-      "· auto mode: Claude Code's own safety check for auto mode ends on 16 February 2027. From then a session on Claude needs Claude Code 2.1.345 or newer and no CLAUDE_CODE_AUTO_MODE_SERVER=0. This machine has Claude Code 2.1.345",
-    );
-    expect(found(lines, "!", "auto mode")).toEqual([]);
-  });
-
-  test("an older Claude Code is warned about, with the fix", async () => {
-    const lines = await linesFor(machine(), [], "current", { claude: "2.1.344" });
-    const [warning] = found(lines, "!", "This machine has Claude Code 2.1.344");
-    expect(warning).toContain("claude update");
-  });
-
-  test("no claude to ask: said, and doctor goes on", async () => {
-    const lines = await linesFor(machine(), [], "current", { claude: null });
-    expect(found(lines, "·", "Claude Code did not say which version it is")).toHaveLength(1);
-  });
-
-  test("CLAUDE_CODE_AUTO_MODE_SERVER=0, from the environment or the settings", async () => {
-    const env = await linesFor(machine(), [], "current", {
-      env: { CLAUDE_CODE_AUTO_MODE_SERVER: "0" },
-    });
-    expect(
-      found(env, "!", "CLAUDE_CODE_AUTO_MODE_SERVER=0 is set in this environment"),
-    ).toHaveLength(1);
-    const m = machine();
-    writeFileSync(
-      m.paths.settingsFile,
-      JSON.stringify({ env: { CLAUDE_CODE_AUTO_MODE_SERVER: "0" } }),
-    );
-    const settings = await linesFor(m, [], "current");
-    expect(found(settings, "!", "CLAUDE_CODE_AUTO_MODE_SERVER=0 is set in")).toHaveLength(1);
-    expect(found(settings, "!", "settings.json")).toHaveLength(1);
-    // Ignored from the date on: information, not a warning.
-    const after = await linesFor(m, [], "current", { nowMs: AFTER_END });
-    expect(found(after, "!", "CLAUDE_CODE_AUTO_MODE_SERVER")).toEqual([]);
-    expect(found(after, "·", "Claude Code ignores it since then")).toHaveLength(1);
-  });
-
-  test("another value of the variable says nothing", async () => {
-    const lines = await linesFor(machine(), [], "current", {
-      env: { CLAUDE_CODE_AUTO_MODE_SERVER: "1" },
-    });
-    expect(lines.filter((line) => line.includes("is set in this environment"))).toEqual([]);
-  });
-
   test("a slot on a backend is named, with the ways out; the date reads the clock", async () => {
     const lines = await linesFor(machine(WORKER), [], "current");
     const [warning] = found(lines, "!", "On a backend: worker");
-    expect(warning).toContain("ends on 16 February 2027");
+    expect(warning).toContain("ends on 16 February 2027 at the latest");
+    expect(warning).toContain("Behind a gateway Anthropic can already refuse it");
     expect(warning).toContain("gateway slot <slot> claude), or another permission mode");
-    const after = await linesFor(machine(WORKER), [], "current", { nowMs: AFTER_END });
+    const after = await linesFor(machine(WORKER), [], "current", AFTER_END);
     expect(found(after, "!", "On a backend: worker")[0]).toContain("ended on 16 February 2027");
   });
 
@@ -400,6 +347,7 @@ describe("doctor: auto mode's safety check ends on 16 February 2027", () => {
   test("a router without the new message paths is warned about, with setup", async () => {
     const lines = await linesFor(machine(), [], "old");
     const [warning] = found(lines, "!", "new message paths");
+    expect(warning).toContain("already uses them in some sessions with a custom certificate");
     expect(warning).toContain("from 5 January 2027");
     expect(warning).toContain("cc-smart-dev-kit gateway setup");
     const current = await linesFor(machine(), [], "current");

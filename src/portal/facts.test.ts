@@ -68,7 +68,7 @@ test("the Gateway warnings: the slots on a backend and a judge in use, with the 
   const before = Date.UTC(2027, 0, 20);
   expect(warnings({ "cc-smart-dev-kit-opus": ["claude-opus-5-5"] }, before)).toEqual([]);
   expect(warnings({ "cc-smart-dev-kit-worker": ["backend:model"] }, before)).toEqual([
-    "Claude Code's own safety check for auto mode ends on 16 February 2027. A session on a model that is not Claude then has no check: auto mode asks you before each action it would check, or refuses it where nobody can answer. On a backend: worker. To keep the check: use Claude for that slot (cc-smart-dev-kit gateway slot <slot> claude), or another permission mode.",
+    "Claude Code's own safety check for auto mode ends on 16 February 2027 at the latest. Behind a gateway Anthropic can already refuse it for an organization, and with telemetry or feature flags off there may be none now. Without it, a session on a model that is not Claude has no check: auto mode asks you before each action it would check, or refuses it where nobody can answer. On a backend: worker. What you can do: use Claude for that slot (cc-smart-dev-kit gateway slot <slot> claude), or another permission mode.",
   ]);
   expect(warnings({ "cc-smart-dev-kit-judge": ["backend:judge"] }, Date.UTC(2027, 2, 1))).toEqual([
     "Claude Code's own safety check for auto mode ended on 16 February 2027, and only that check reached the judge slot and its stand-ins: they judge nothing now.",

@@ -5,26 +5,14 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { COMMAND } from "../build-info";
-import { isOlder } from "../build-info/semver";
 import type { Check } from "../cli/check";
-import { parseClaudeVersion } from "../cli/live-check";
 import { type CliPaths, tildify } from "../cli/paths";
-import type { Env } from "../hooks/run";
 import { getKey, isObject, ownedRecords, ownership, readJsonObject } from "../setup/managed-json";
 import { realTarget } from "../setup/write";
 import type { CommandRunner } from "../update/apply";
 import { listModels } from "./backends";
 import { checksDownFix, checksDownNow, checksDownText } from "./checks-down";
-import {
-  backendCheckWarning,
-  checkEndWords,
-  claudeSessionWords,
-  clientCheckEnded,
-  judgeEndWords,
-  judgeInUse,
-  SERVER_CHECK_ENV,
-  SERVER_CHECK_MIN_VERSION,
-} from "./checks-end";
+import { backendCheckWarning, judgeEndWords, judgeInUse } from "./checks-end";
 import { claudeDefaultsMarkerFile } from "./claude-defaults";
 import {
   chainWithEffort,
@@ -126,8 +114,6 @@ export async function gatewayChecks(options: {
    * ends; default `Date.now()`.
    */
   nowMs?: number;
-  /** The environment `doctor` runs in (`CLAUDE_CODE_AUTO_MODE_SERVER`); default `process.env`. */
-  env?: Env;
   /** Asks the router's health page; a test passes a fake. The real `fetch` by default. */
   fetch?: HealthFetch;
   /** The folder `doctor` runs in: the project its per-project lines mark `(here)`. */
@@ -451,15 +437,7 @@ export async function gatewayChecks(options: {
       fix: checksDownFix(record, profile, nowMs),
     });
   }
-  checks.push(
-    ...(await autoModeChecks({
-      config,
-      env: options.env ?? process.env,
-      nowMs,
-      paths,
-      read,
-    })),
-  );
+  checks.push(...checkEndChecks(config, nowMs));
   // The projects, last: each one's own state (the same reader `gateway project status` uses),
   // and a warning for a Claude Code model key that would bypass the slots (GP4a). A router that
   // answered says whether it knows profiles; one that did not is its own ✗ above, so nothing is
@@ -472,74 +450,9 @@ export async function gatewayChecks(options: {
   return checks;
 }
 
-/** The Claude Code this machine runs, or null when it does not say. */
-async function claudeVersion(read: CommandRunner): Promise<null | string> {
-  try {
-    return parseClaudeVersion((await read(["claude", "--version"])).output);
-  } catch {
-    // No `claude` to start: doctor says it could not tell and goes on.
-    return null;
-  }
-}
-
-/** True when the user settings' `env` sets the variable to `0`. */
-function settingsTurnServerCheckOff(paths: CliPaths): boolean {
-  try {
-    const found = getKey(readJsonObject(paths.settingsFile).data, ["env", SERVER_CHECK_ENV]);
-    return found.found && found.value === "0";
-  } catch {
-    // A settings file that cannot be read has its own line above.
-    return false;
-  }
-}
-
-/**
- * Auto mode's safety check and the date Claude Code's own one ends (`checks-end.ts`): what a
- * session on Claude needs (this machine's Claude Code and `CLAUDE_CODE_AUTO_MODE_SERVER`), the
- * slots whose sessions lose the check, and the judge slot.
- */
-async function autoModeChecks(options: {
-  config: GatewayConfig;
-  env: Env;
-  nowMs: number;
-  paths: CliPaths;
-  read: CommandRunner;
-}): Promise<DoctorCheck[]> {
-  const { config, nowMs, paths } = options;
+/** What the end of Claude Code's own safety check does to this config's slots and judge. */
+function checkEndChecks(config: GatewayConfig, nowMs: number): DoctorCheck[] {
   const checks: DoctorCheck[] = [];
-  const needs = `auto mode: ${claudeSessionWords(nowMs)}`;
-  const version = await claudeVersion(options.read);
-  const has =
-    version === null
-      ? "Claude Code did not say which version it is"
-      : `This machine has Claude Code ${version}`;
-  const tooOld = version !== null && isOlder(version, SERVER_CHECK_MIN_VERSION);
-  checks.push({
-    ok: true,
-    text: `${needs}. ${has}`,
-    ...(tooOld ? { warn: true, fix: "claude update" } : { info: true }),
-  });
-  const off = [
-    ...(options.env[SERVER_CHECK_ENV] === "0" ? ["this environment"] : []),
-    ...(settingsTurnServerCheckOff(paths) ? [tildify(paths.settingsFile, paths.home)] : []),
-  ];
-  if (off.length > 0) {
-    const set = `${SERVER_CHECK_ENV}=0 is set in ${off.join(" and ")}`;
-    checks.push(
-      clientCheckEnded(nowMs)
-        ? {
-            ok: true,
-            info: true,
-            text: `${set}: ${checkEndWords(nowMs)}, and Claude Code ignores it since then, so you can remove it`,
-          }
-        : {
-            ok: true,
-            warn: true,
-            text: `${set}: it keeps Claude Code on its own safety check. ${checkEndWords(nowMs)}`,
-            fix: `remove ${SERVER_CHECK_ENV} from ${off.join(" and ")}`,
-          },
-    );
-  }
   const backends = backendCheckWarning(config, nowMs);
   if (backends !== null) checks.push({ ok: true, warn: true, ...backends });
   if (judgeInUse(config)) {

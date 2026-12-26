@@ -104,7 +104,9 @@ flowchart TD
 ### The paths under /v1/messages/
 
 Claude Code 2.1.352 and later can send some model requests to other paths under
-`/v1/messages/` (all plans behind a gateway, from 5 January 2027 or later). One function sorts
+`/v1/messages/`: Pro, Max and Ultra sessions with custom certificate or TLS settings already do,
+and all paid plans behind a proxy or a custom CA may from 5 January 2027 or later (its
+changelog). One function sorts
 a path (`messagePathKind`, `src/gateway/message-paths.ts`): whole path parts, the query
 ignored, so `/v1/messagesx` is no message path and a trailing slash makes another path.
 
@@ -970,22 +972,30 @@ ordinary model call, so neither the judge slot nor the safety-check count sees i
 ### The end of Claude Code's own check
 
 Claude Code's own safety check, the client-side one and the only one that reaches the judge slot,
-ends on 16 February 2027 at 18:00 UTC. From then only Anthropic's check inside the request
-decides (`docs/claude-code-contract.md` § The gateway).
+ends on 16 February 2027 at 18:00 UTC at the latest. Without it only Anthropic's check inside the
+request decides (`docs/claude-code-contract.md` § The gateway). It can be gone sooner:
 
-- **A session on Claude** needs Claude Code 2.1.345 or newer and no
-  `CLAUDE_CODE_AUTO_MODE_SERVER=0` (Claude Code ignores it from that date, outside cloud
-  sessions). The router sends a Claude target the check's `anthropic-beta` header and
-  `safeguards` field as they came, and passes `safeguard_results` back as sent.
-- **A main session or a tier on a backend** has no check from then: auto mode asks you before
+- behind a gateway, Anthropic can already refuse it for an organization: the API answers 400 with
+  `error_code: auto_mode_gateway_check_retired`, which the router passes back as it came;
+- with telemetry or feature flags turned off, there may be none now.
+
+What that means:
+
+- **A session on Claude** needs Claude Code 2.1.345 or newer from the date. Until then
+  `CLAUDE_CODE_AUTO_MODE_SERVER=0` keeps it on the old check; from the date Claude Code ignores
+  it, outside cloud sessions. The router sends a Claude target the check's `anthropic-beta` header
+  and `safeguards` field as they came, and passes `safeguard_results` back as sent.
+- **A main session or a tier on a backend** has no check without it: auto mode asks you before
   each action it would check, or refuses it where nobody can answer. The ways out are Claude
   for that slot (`gateway slot <slot> claude`), or another permission mode.
-- **The judge slot and its stand-ins** judge nothing from then.
+- **The judge slot and its stand-ins** judge nothing without it.
 
 `src/gateway/checks-end.ts` is the one home of the date and its words. `doctor` checks the
 machine's Claude Code version and that variable (in its environment and your user settings),
-and warns about slots on a backend. `gateway status` and the portal's Gateway warnings name the
-slots too, and `gateway slot judge` says that the judge stops.
+whether or not the gateway is set up. While a slot is on a backend and the date has not come, it
+does not ask you to remove the variable. With the gateway installed it also warns about the slots
+on a backend. `gateway status` and the portal's Gateway warnings name the slots too, and
+`gateway slot judge` says that the judge stops.
 
 ### The checks that fail
 

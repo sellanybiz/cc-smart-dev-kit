@@ -1864,10 +1864,10 @@ async function commandStatus(ctx: GatewayContext): Promise<number> {
   else if ("error" in health) out.verdict("fail", "The router does not answer.");
   else if (pointsElsewhere) {
     out.verdict("warn", "Claude Code points at another address than this router.");
-  } else if (olderRouter) {
-    out.verdict("warn", "The router that runs is an older copy.");
   } else if (!backendsAnswer) {
     out.verdict("warn", "The router answers, and a backend does not.");
+  } else if (olderRouter && pointsAtGateway) {
+    out.verdict("warn", "The router that runs is an older copy.");
   } else if (!pointsAtGateway) {
     // The default state (D66): information, how to change it, no to-do.
     out.verdict(

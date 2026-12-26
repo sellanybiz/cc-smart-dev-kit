@@ -32,16 +32,16 @@ describe("the date", () => {
     expect(clientCheckEnded(BEFORE)).toBe(false);
     expect(clientCheckEnded(AT)).toBe(true);
     expect(checkEndWords(BEFORE)).toBe(
-      "Claude Code's own safety check for auto mode ends on 16 February 2027",
+      "Claude Code's own safety check for auto mode ends on 16 February 2027 at the latest",
     );
     expect(checkEndWords(AT)).toBe(
       "Claude Code's own safety check for auto mode ended on 16 February 2027",
     );
   });
 
-  test("a session on Claude: the version, and the variable only while it still counts", () => {
+  test("a session on Claude needs the version from the date, and no variable is named", () => {
     expect(claudeSessionWords(BEFORE)).toBe(
-      "Claude Code's own safety check for auto mode ends on 16 February 2027. From then a session on Claude needs Claude Code 2.1.345 or newer and no CLAUDE_CODE_AUTO_MODE_SERVER=0",
+      "Claude Code's own safety check for auto mode ends on 16 February 2027 at the latest. From that date a session on Claude needs Claude Code 2.1.345 or newer",
     );
     expect(claudeSessionWords(AT)).toBe(
       "Claude Code's own safety check for auto mode ended on 16 February 2027. A session on Claude needs Claude Code 2.1.345 or newer",
@@ -50,7 +50,7 @@ describe("the date", () => {
 
   test("the judge slot", () => {
     expect(judgeEndWords(BEFORE)).toBe(
-      "Claude Code's own safety check for auto mode ends on 16 February 2027, and only that check reaches the judge slot and its stand-ins: from then they judge nothing",
+      "Claude Code's own safety check for auto mode ends on 16 February 2027 at the latest, and only that check reaches the judge slot and its stand-ins: without it they judge nothing",
     );
     expect(judgeEndWords(AT)).toBe(
       "Claude Code's own safety check for auto mode ended on 16 February 2027, and only that check reached the judge slot and its stand-ins: they judge nothing now",
@@ -84,7 +84,7 @@ describe("the slots whose sessions lose the check", () => {
     );
     expect(warning).toEqual({
       fix: "use Claude for that slot (cc-smart-dev-kit gateway slot <slot> claude), or another permission mode",
-      text: "Claude Code's own safety check for auto mode ends on 16 February 2027. A session on a model that is not Claude then has no check: auto mode asks you before each action it would check, or refuses it where nobody can answer. On a backend: opus, worker",
+      text: "Claude Code's own safety check for auto mode ends on 16 February 2027 at the latest. Behind a gateway Anthropic can already refuse it for an organization, and with telemetry or feature flags off there may be none now. Without it, a session on a model that is not Claude has no check: auto mode asks you before each action it would check, or refuses it where nobody can answer. On a backend: opus, worker",
     });
     expect(
       backendCheckWarning(config({ slots: { "cc-smart-dev-kit-worker": ["omniroute:a"] } }), AT)

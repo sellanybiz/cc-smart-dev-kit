@@ -2154,7 +2154,6 @@ describe("cc-smart-dev-kit doctor: a gateway that is not installed, or half", ()
       "· slot cc-smart-dev-kit-fable: Claude (fable goes to Anthropic as Claude Code sent it)",
       "· slot cc-smart-dev-kit-opus: Claude (opus goes to Anthropic as Claude Code sent it)",
       "· slot cc-smart-dev-kit-judge: Claude judges every check, alone (the worker chain has no affordable target to stand in)",
-      "· auto mode: Claude Code's own safety check for auto mode ends on 16 February 2027. From then a session on Claude needs Claude Code 2.1.345 or newer and no CLAUDE_CODE_AUTO_MODE_SERVER=0. Claude Code did not say which version it is",
     ]);
     // Asked of the fake, never the network.
     expect(m.probed).toEqual(["http://127.0.0.1:20100/__cc-smart-dev-kit/health"]);
@@ -3905,7 +3904,7 @@ describe("the gateway commands' output, as plain text", () => {
 describe("gateway status and slot judge: auto mode's safety check ends, and an older router", () => {
   // The test clock of `machine()` is 2026-10-15, before the date.
   const NEEDS =
-    "· auto mode: Claude Code's own safety check for auto mode ends on 16 February 2027. From then a session on Claude needs Claude Code 2.1.345 or newer and no CLAUDE_CODE_AUTO_MODE_SERVER=0 (cc-smart-dev-kit doctor checks this machine)";
+    "· auto mode: Claude Code's own safety check for auto mode ends on 16 February 2027 at the latest. From that date a session on Claude needs Claude Code 2.1.345 or newer (cc-smart-dev-kit doctor checks this machine)";
 
   /** A machine whose router runs, with these slots over the config's scout chain. */
   function running(slots: Record<string, string[]> = {}, features?: string[]) {
@@ -3917,13 +3916,22 @@ describe("gateway status and slot judge: auto mode's safety check ends, and an o
   }
   const JUDGE_STOPS = "only that check reaches the judge slot and its stand-ins";
   const CLAUDE_SCOUT = { "cc-smart-dev-kit-scout": ["claude-haiku-5-5"] };
+  const OLDER = "! The router that runs is an older copy.";
+
+  /** Claude Code's settings point at the router on `port`. */
+  function pointAt(m: ReturnType<typeof machine>, port: number): void {
+    writeFileSync(
+      m.paths.settings,
+      JSON.stringify({ env: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}` } }),
+    );
+  }
 
   test("status names the date, the slots on a backend and the judge", async () => {
     const { m } = running({ "cc-smart-dev-kit-judge": ["omniroute:m1"] });
     const lines = (await m.runHere(["gateway", "status"])).stdout.split("\n");
     expect(lines).toContain(NEEDS);
     expect(lines).toContain(
-      "! Claude Code's own safety check for auto mode ends on 16 February 2027. A session on a model that is not Claude then has no check: auto mode asks you before each action it would check, or refuses it where nobody can answer. On a backend: scout",
+      "! Claude Code's own safety check for auto mode ends on 16 February 2027 at the latest. Behind a gateway Anthropic can already refuse it for an organization, and with telemetry or feature flags off there may be none now. Without it, a session on a model that is not Claude has no check: auto mode asks you before each action it would check, or refuses it where nobody can answer. On a backend: scout",
     );
     expect(lines).toContain(
       "  Fix: use Claude for that slot (cc-smart-dev-kit gateway slot <slot> claude), or another permission mode",
@@ -3942,13 +3950,34 @@ describe("gateway status and slot judge: auto mode's safety check ends, and an o
     expect(status).not.toContain("new message paths");
   });
 
+  const olderLine = (port: number) =>
+    `  ! the router running on 127.0.0.1:${port} is an older copy without the new message paths (/v1/messages/…). Claude Code already uses them in some sessions with a custom certificate, and may use them on all paid plans behind a proxy or a custom certificate from 5 January 2027: they would pass your slots by\n    Fix: cc-smart-dev-kit gateway setup`;
+
   test("status: a router without the new message paths is a warning and the verdict", async () => {
     const { m, server } = running(CLAUDE_SCOUT, ["profiles"]);
+    pointAt(m, server.port);
     const status = (await m.runHere(["gateway", "status"])).stdout;
-    expect(status).toContain(
-      `  ! the router running on 127.0.0.1:${server.port} is an older copy without the new message paths (/v1/messages/…), which Claude Code may use from 5 January 2027: they would pass your slots by\n    Fix: cc-smart-dev-kit gateway setup`,
-    );
-    expect(status).toContain("! The router that runs is an older copy.");
+    expect(status).toContain(olderLine(server.port));
+    expect(status).toContain(OLDER);
+  });
+
+  test("status: with the gateway off, an older router is its line, never the verdict", async () => {
+    const { m, server } = running(CLAUDE_SCOUT, ["profiles"]);
+    const status = (await m.runHere(["gateway", "status"])).stdout;
+    expect(status).toContain(olderLine(server.port));
+    expect(status).not.toContain(OLDER);
+    expect(status).toContain("· The gateway is off");
+  });
+
+  test("status: a backend that is down is the verdict, not the older router", async () => {
+    const { m } = running(CLAUDE_SCOUT, ["profiles"]);
+    const down = fakeServer({ modelsStatus: 503 });
+    m.writeConfig(down.port, CLAUDE_SCOUT);
+    pointAt(m, down.port);
+    const status = (await m.runHere(["gateway", "status"])).stdout;
+    expect(status).toContain(olderLine(down.port));
+    expect(status).toContain("! The router answers, and a backend does not.");
+    expect(status).not.toContain(OLDER);
   });
 
   test("slot judge says when the judge stops; a slot for work does not", async () => {

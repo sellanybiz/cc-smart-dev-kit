@@ -133,6 +133,15 @@ export function standInTradeOff(config: GatewayConfig): boolean {
 }
 
 /**
+ * Whether a judge other than Claude decides in `config` (the machine's, or a profile's view of
+ * it): a judge chain of its own, or the worker's tested targets standing in while Claude cannot
+ * judge. The judge's trade-off is said wherever one is set (D44), a profile's included.
+ */
+export function judgeOtherThanClaude(config: GatewayConfig): boolean {
+  return Object.hasOwn(config.slots, JUDGE_SLOT) || standInTradeOff(config);
+}
+
+/**
  * What the judge's fallback switch does while no judge chain is set (D44), the line under the
  * change in `gateway fallback judge` and `gateway profile <name> fallback judge`.
  */

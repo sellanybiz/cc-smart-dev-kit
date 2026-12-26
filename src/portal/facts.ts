@@ -759,7 +759,7 @@ export function switchFacts(
   }
   const nowMs = ctx.now();
   const backends = backendCheckWarning(config, nowMs);
-  if (backends !== null) warnings.push(`${backends.text}. To keep the check: ${backends.fix}.`);
+  if (backends !== null) warnings.push(`${backends.text}. What you can do: ${backends.fix}.`);
   if (judgeInUse(config)) warnings.push(`${judgeEndWords(nowMs)}.`);
   const judgeTargets = config.slots[JUDGE_SLOT] ?? [];
   return {

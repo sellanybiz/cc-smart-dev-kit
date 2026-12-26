@@ -25,6 +25,11 @@ export function isSet(value: unknown): boolean {
   return !["", "0", "false", "no", "off"].includes(value.trim().toLowerCase());
 }
 
+/** True when a variable is set on purpose to an off word: 0, false, no or off, in any casing. */
+export function isTurnedOff(value: unknown): boolean {
+  return typeof value === "string" && value.trim() !== "" && !isSet(value);
+}
+
 /** The `env` object of a settings.json; empty when the file or the object is missing. */
 export function settingsEnv(settingsFile: string): Record<string, unknown> {
   try {
