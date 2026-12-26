@@ -94,6 +94,10 @@ jobs:
           src/shell/command.test.ts
           src/worktrees/auto-clean.test.ts
 
+      - name: A heavy job opens no window of its own
+        # Only this test of the file: the others need `sh` and POSIX process ids.
+        run: bun test src/jobs/launch.test.ts -t "shares this process's console"
+
       - name: install.ps1 in a fake world (pwsh)
         # The one-command installer, on the shell a Windows person runs it with: the test
         # starts install.ps1 as its own process, with a temp HOME and fakes for `claude`,

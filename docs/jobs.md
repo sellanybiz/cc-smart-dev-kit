@@ -75,7 +75,7 @@ cc-smart-dev-kit job hook pre-commit
    slot held, never while the job waits. A nested job, a run with a name only and a print-only
    run take no scope: they run as before. When the limits cannot apply, the job runs as before
    too, and on Linux `job run` says why in one line.
-5. **Run.** The job starts in a process group of its own, inside its scope (§ The job's own
+5. **Run.** On Linux and macOS the job starts in a process group of its own, inside its scope (§ The job's own
    process group).
 6. **End.** `job run` ends with the job's exit code: the code itself, 128 + n for a job killed
    by signal n, 127 when the command cannot start, 2 for a wrong `job run` command line or a
@@ -633,7 +633,7 @@ the same files, so:
 
 ## The job's own process group
 
-- **Signals.** The job starts in a process group (a session) of its own, so `job run` can signal
+- **Signals.** On Linux and macOS the job starts in a process group (a session) of its own, so `job run` can signal
   all of it: a test runner's workers and a build's helpers too, not only the first process.
   SIGINT, SIGTERM and SIGHUP are sent on, each once: in its own session the job no longer gets
   a terminal's Ctrl+C itself, so `job run` sends it on, and a test runner never sees a second
@@ -676,7 +676,7 @@ the same files, so:
   the slice (limits off, macOS, Windows) and reads no other process's files there.
 - **Windows** has no signals and no process groups to signal, so stopping a job (Ctrl+C at
   `job run`, or `job run` ended) ends its whole process tree with `taskkill /PID <pid> /T /F`
-  (`windows-jobs.md`).
+  (`windows-jobs.md`). The job shares `job run`'s console there.
 
 ## CPU and memory limits
 

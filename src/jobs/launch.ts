@@ -138,12 +138,12 @@ export function escapeLine(one: EscapedProcess, slice: string): string {
 }
 
 /**
- * Starts `argv` with this process's stdin, stdout, stderr and environment, in a process
- * group of its own. SIGINT, SIGTERM and SIGHUP are sent on to the whole group; on Windows the
- * job's tree is ended with `taskkill` instead, and only the job's first process is watched. It
- * resolves with how the job ended (`JobEnd`): the exit code of the first process (a signal
- * death: 128 + n; a command that cannot start: 127, as a shell says), the signal when one ended
- * it, and this wrapper's own stop when it made one — and only once the group and the scope are
+ * Starts `argv` with this process's stdin, stdout, stderr and environment. On Linux and macOS it
+ * gets a process group of its own, and SIGINT, SIGTERM and SIGHUP are sent on to the whole group.
+ * On Windows it shares this process's console, its tree is ended with `taskkill` instead, and
+ * only its first process is watched. It resolves with how the job ended (`JobEnd`): the exit code
+ * of the first process (a signal death: 128 + n; a command that cannot start: 127, as a shell
+ * says), the signal when one ended it, and this wrapper's own stop when it made one — and only once the group and the scope are
  * empty: leftovers are stopped, in the group and in the scope.
  *
  * On Linux with a scope, or with no scope when this wrapper itself runs in the heavy jobs' slice (a
@@ -165,7 +165,9 @@ export function spawnAndWait(
   const windows = platform === "win32";
   const windowsFacts = options.windows ?? realWindowsFacts;
   return new Promise((resolve) => {
-    const child = spawn(program, args, { stdio: "inherit", detached: true });
+    // Detached, a Windows process has no console, and each console program the job starts then
+    // opens a window of its own that takes the keyboard focus.
+    const child = spawn(program, args, { stdio: "inherit", detached: !windows });
     const pgid = child.pid;
     /** The signals this wrapper sent on while the job still ran: its own stops. */
     const sentSignals = new Set<NodeJS.Signals>();

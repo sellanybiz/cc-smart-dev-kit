@@ -66,12 +66,19 @@ never hangs `job status`, a job's wait, or a stop.
   taskkill /PID <job pid> /T /F
   ```
 
-  That is what makes a person's Ctrl+C at `job run` end the job too: the job runs in a process
-  group of its own (it has no console of its own), so it never sees the terminal's own Ctrl+C —
-  `job run` gets it and ends the tree. Windows has no graceful stop: the job ends forcefully, and
-  `job run` passes on the code its runtime reports for that end. A `taskkill` that reports 128
+  A person's Ctrl+C reaches every process on the console, and `job run` also ends the tree under the
+  job's first process when that one still runs. A process that ignores Ctrl+C can outlive it.
+  `taskkill` is no graceful stop. `job run` passes on the code the job ended with: its own when it
+  ended by Ctrl+C, else the one its runtime reports for a forced end. A `taskkill` that reports 128
   ("no such process") has nothing to do: the job was already gone. Where `taskkill` cannot run at
   all, `job run` falls back to Node's own kill for the job's first process.
+- **The job shares `job run`'s console.** On Linux and macOS a job starts detached, in a session of its
+  own. On Windows a detached process has no console, and Windows then opens a new window for each
+  console program the job starts: an empty window that takes the keyboard focus (measured on
+  Windows 11, 2026-12-26). So a job is never detached there (`spawnAndWait` in `src/jobs/launch.ts`).
+- **When `job run` itself is killed, the job's first process ends with it**: the runtime puts a child
+  that is not detached in a Windows job object that ends with its parent. What a Git Bash `sh` in
+  the job started can live on.
 - **`job run` watches the job's first process** on Windows, not its whole process group: a
   worker the job leaves behind is not seen, so the slot is given back while it still runs. On
   Linux the group is watched instead.
@@ -124,8 +131,8 @@ can be checked from Linux: each is one `job run` in a terminal, and the numbers 
 3. **Staleness after a killed holder.** With the first job running, kill its `job run` with
    `taskkill /F /PID <the job run's pid>`. Expected: the lease is gone at the next `job status`
    or `job run` — at once, not 30 seconds later (its pid is dead), and the waiting job starts.
-   Write down whether the job's own process (the `sleep`) survives it.
-4. **Ctrl+C.** At a `job run` in Windows Terminal, PowerShell and Git Bash: Ctrl+C must end the
+   Write down whether the `sleep` survives it (`sh` itself ends).
+4. **Ctrl+C.** At a `job run` in Windows Terminal, PowerShell and Git Bash: a real Ctrl+C must end the
    job's tree (no `sleep`/`vitest` left in Task Manager), end `job run`, and free the lease.
    Write down the exit code `job run` reports. Also: Ctrl+C while the job waits (it should free
    its place in the line and end with 130).

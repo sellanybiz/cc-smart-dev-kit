@@ -1,3 +1,4 @@
+import { dlopen } from "bun:ffi";
 import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -705,18 +706,17 @@ function isRunning(pid: number): boolean {
 
 /**
  * Windows: no signals and no process groups to signal, so a stop ends the job's tree with
- * `taskkill` (`windows.ts`). That is what makes a Ctrl+C at `job run` end the job too: the
- * job is in a process group of its own and never sees the terminal's own Ctrl+C.
+ * `taskkill` (`windows.ts`). The job shares the console of `job run`, so it is never detached.
  */
 describe("spawnAndWait on Windows", () => {
-  /** A fake Windows whose `taskkill` ends the job's tree the way `taskkill /T /F` does. */
+  /** A fake Windows whose `taskkill` ends the job's one process. */
   function windows() {
     const killed: number[] = [];
     const facts: WindowsFacts = {
       powershell: () => null,
       taskkill: (pid) => {
         killed.push(pid);
-        process.kill(-pid, "SIGKILL"); // the job's process group: its first process, its workers
+        process.kill(pid, "SIGKILL");
         return 0;
       },
     };
@@ -730,7 +730,7 @@ describe("spawnAndWait on Windows", () => {
       const signals = new EventEmitter();
       const { killed, facts } = windows();
       const running = spawnAndWait(
-        ["sh", "-c", `echo $$ > "${pidFile}"; sleep 30`],
+        ["sh", "-c", `echo $$ > "${pidFile}"; exec sleep 30`],
         signals,
         () => undefined,
         { platform: "win32", windows: facts, leftoverGraceMs: 100, killWaitMs: 2_000 },
@@ -748,6 +748,17 @@ describe("spawnAndWait on Windows", () => {
       });
       expect(killed).toEqual([pid]);
     }
+  });
+
+  // A job with no console makes Windows open a window for every console program it starts.
+  test.skipIf(process.platform !== "win32")("the job shares this process's console", async () => {
+    const { symbols } = dlopen("kernel32.dll", { GetConsoleCP: { args: [], returns: "u32" } });
+    const file = join(tempDir("windows-job"), "console");
+    const script = `const { symbols } = require("bun:ffi").dlopen("kernel32.dll", { GetConsoleCP: { args: [], returns: "u32" } }); require("node:fs").writeFileSync(process.argv[1], String(symbols.GetConsoleCP()));`;
+    const end = await spawnAndWait([process.execPath, "-e", script, file], new EventEmitter());
+    expect(end.code).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe(String(symbols.GetConsoleCP()));
+    expect(symbols.GetConsoleCP()).toBeGreaterThan(0);
   });
 
   test("the job is empty once its first process is gone, even with a worker left behind", async () => {
