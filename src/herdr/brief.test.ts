@@ -10,9 +10,12 @@ const LINKED_TAIL = `When done or stuck, report with: \`${COMMAND} herdr report 
 test("brief is private, carries task and linked reporting only", async () => {
   const state = tempDir();
   const file = await writeBrief(state, "core", "kit-one", "Do the work.", true, "#7");
-  expect(file).toBe(`${state}/herdr/briefs/core-kit-one/brief.md`);
-  expect(statSync(file).mode & 0o777).toBe(0o600);
-  expect(statSync(dirname(file)).mode & 0o777).toBe(0o700);
+  expect(file).toBe(join(state, "herdr", "briefs", "core-kit-one", "brief.md"));
+  // Windows makes a mode up: the user profile's permissions protect the file there.
+  if (process.platform !== "win32") {
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(statSync(dirname(file)).mode & 0o777).toBe(0o700);
+  }
   expect(readFileSync(file, "utf8")).toContain("Your task: #7\n");
   expect(readFileSync(file, "utf8")).toContain("never take, update or close the task");
   const independent = await writeBrief(state, "core", "kit-two", "Independent brief", false);
@@ -22,9 +25,10 @@ test("brief is private, carries task and linked reporting only", async () => {
 test("a brief written through a symlinked state folder is named by its real path", async () => {
   const root = tempDir();
   mkdirSync(join(root, "real"));
-  symlinkSync(join(root, "real"), join(root, "link"), "dir");
+  // A junction on Windows, which needs no right; the type is ignored elsewhere.
+  symlinkSync(join(root, "real"), join(root, "link"), "junction");
   const file = await writeBrief(join(root, "link"), "core", "kit-one", "Do the work.", true);
-  expect(file).toBe(`${root}/real/herdr/briefs/core-kit-one/brief.md`);
+  expect(file).toBe(join(root, "real", "herdr", "briefs", "core-kit-one", "brief.md"));
 });
 
 test("a plan brief carries the plan trailer in place of the task trailer", async () => {

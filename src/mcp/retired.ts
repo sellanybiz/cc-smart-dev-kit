@@ -38,7 +38,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { COMMAND, PLUGIN } from "../build-info";
-import { type CliPaths, tildify } from "../cli/paths";
+import { type CliPaths, tildify, tildifyFolder } from "../cli/paths";
 import { parseUserJson } from "../setup/user-json";
 import { forgetChange, realTarget, removeManagedFile } from "../setup/write";
 import { programName } from "../shell/program-name";
@@ -330,12 +330,14 @@ export function applySerenaCleanup(
   }
   if (plan.folder !== null) {
     if (!dryRun) removeEmptyFolders(plan.folder);
-    changes.push(`- ${short(plan.folder)}/: removed (Serena's folder, empty now)`);
+    changes.push(
+      `- ${tildifyFolder(plan.folder, paths.home)}: removed (Serena's folder, empty now)`,
+    );
   }
   if (plan.recordDir !== null) {
     if (!dryRun) rmSync(plan.recordDir, { force: true, recursive: true });
     changes.push(
-      `- ${short(plan.recordDir)}/: removed (the serena-root hook's records; ${retired})`,
+      `- ${tildifyFolder(plan.recordDir, paths.home)}: removed (the serena-root hook's records; ${retired})`,
     );
   }
   if (plan.kept !== null) {
@@ -394,7 +396,7 @@ export function retiredChecks(paths: CliPaths): McpCheck[] {
     owe("serena", `Serena's context ${tildify(cleanup.contextFile, paths.home)}`);
   }
   if (cleanup.recordDir !== null) {
-    owe("serena", `the serena-root records in ${tildify(cleanup.recordDir, paths.home)}/`);
+    owe("serena", `the serena-root records in ${tildifyFolder(cleanup.recordDir, paths.home)}`);
   }
   const failures = RETIRED_SERVER_NAMES.flatMap((name): McpCheck[] => {
     const what = owed[name];

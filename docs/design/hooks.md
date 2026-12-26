@@ -272,8 +272,8 @@ runs by itself (owner's decision D48, 2026-10-22).
   asks for neither the commits on the base nor the idle hour (its branch holds them;
   `WorktreeFacts.parked`) and the clean removes it; when git no longer lists it (the removal's
   `git worktree remove` failed after deleting its registration), `finishStrays` removes what
-  is left only when nothing runs from it, it is no repository, it crosses no mount and no file
-  in it is newer than the move its name records. The background clean and `worktrees --clean`
+  is left only when nothing runs from it, it is no repository, it crosses no mount (on Windows: it
+  holds no link to another folder) and no file in it is newer than the move its name records. The background clean and `worktrees --clean`
   both use it.
 - **The background clean** (`src/worktrees/auto-clean.ts`, run by the bundle
   `src/entries/worktrees-clean.ts`) takes the machine-wide lock (`LOCK_PORTS.worktreesClean`)

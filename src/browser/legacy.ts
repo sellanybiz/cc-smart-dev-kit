@@ -221,8 +221,7 @@ function killCommand(pid: number, platform: NodeJS.Platform): string {
 /**
  * The line for the profile folder — and the picker beside it, when that is there too. Both
  * commands name the paths as the platform's shell takes them: `rm -rf ~/…` on macOS and Linux,
- * PowerShell's `Remove-Item` with the full path on Windows (`~` means nothing there, and
- * `tildify` leaves a Windows path alone for the same reason).
+ * PowerShell's `Remove-Item` with the full path on Windows, where not every shell reads `~`.
  */
 function leftoverLine(
   profile: string,
@@ -230,7 +229,7 @@ function leftoverLine(
   platform: NodeJS.Platform,
   home: string,
 ): string {
-  const shown = (path: string) => tildify(path, home);
+  const shown = (path: string) => (platform === "win32" ? path : tildify(path, home));
   const andPicker =
     picker === null ? "" : `, and its file picker is at ${shown(picker)} (harmless on its own)`;
   const it = picker === null ? "it" : "them";

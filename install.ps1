@@ -245,11 +245,17 @@ function Clear-Secret {
 }
 
 # --- reading this machine's state ------------------------------------------------------
+# A JSON file of Claude Code's or the plugin's: UTF-8 with no BOM. Windows PowerShell 5.1 would
+# read it in the system's ANSI code page and garble a folder name with a letter outside ASCII.
+function Read-JsonFile([string]$File) {
+  return Get-Content -Raw -Encoding UTF8 -Path $File | ConvertFrom-Json
+}
+
 # One field out of a JSON file. An empty string when the file, the path or the value is not
 # there (PowerShell's own JSON reader: no other tool is needed).
 function Get-JsonField([string]$File, [string]$Field) {
   if (-not (Test-Path $File)) { return "" }
-  try { $data = Get-Content -Raw -Path $File | ConvertFrom-Json } catch { return "" }
+  try { $data = Read-JsonFile $File } catch { return "" }
   $value = $data
   foreach ($part in $Field.Split(".")) {
     if ($null -eq $value) { return "" }
@@ -263,14 +269,14 @@ function Get-JsonField([string]$File, [string]$Field) {
 
 function Test-JsonKey([string]$File, [string]$Key) {
   if (-not (Test-Path $File)) { return $false }
-  try { $data = Get-Content -Raw -Path $File | ConvertFrom-Json } catch { return $false }
+  try { $data = Read-JsonFile $File } catch { return $false }
   return $null -ne $data.PSObject.Properties[$Key]
 }
 
 # The user-scope install of the plugin: its folder, Claude Code's own record.
 function Get-InstalledPath {
   if (-not (Test-Path $InstalledPlugins)) { return "" }
-  try { $data = Get-Content -Raw -Path $InstalledPlugins | ConvertFrom-Json } catch { return "" }
+  try { $data = Read-JsonFile $InstalledPlugins } catch { return "" }
   $pluginList = $data.plugins
   if ($null -eq $pluginList) { return "" }
   $entries = $pluginList.PSObject.Properties["$Plugin"]
@@ -283,7 +289,7 @@ function Get-InstalledPath {
 
 function Get-InstalledVersion {
   if (-not (Test-Path $InstalledPlugins)) { return "" }
-  try { $data = Get-Content -Raw -Path $InstalledPlugins | ConvertFrom-Json } catch { return "" }
+  try { $data = Read-JsonFile $InstalledPlugins } catch { return "" }
   $pluginList = $data.plugins
   if ($null -eq $pluginList) { return "" }
   $entries = $pluginList.PSObject.Properties["$Plugin"]
@@ -297,7 +303,7 @@ function Get-InstalledVersion {
 # True when Claude Code has the plugin turned on: the settings key `install` writes.
 function Test-PluginEnabled {
   if (-not (Test-Path $SettingsFile)) { return $false }
-  try { $data = Get-Content -Raw -Path $SettingsFile | ConvertFrom-Json } catch { return $false }
+  try { $data = Read-JsonFile $SettingsFile } catch { return $false }
   $enabledPlugins = $data.enabledPlugins
   if ($null -eq $enabledPlugins) { return $false }
   $enabled = $enabledPlugins.PSObject.Properties["$Plugin"]
@@ -308,7 +314,7 @@ function Test-PluginEnabled {
 # only after a yes on a console.
 function Test-OldPluginInstalled {
   if (-not (Test-Path $InstalledPlugins)) { return $false }
-  try { $data = Get-Content -Raw -Path $InstalledPlugins | ConvertFrom-Json } catch { return $false }
+  try { $data = Read-JsonFile $InstalledPlugins } catch { return $false }
   $pluginList = $data.plugins
   if ($null -eq $pluginList) { return $false }
   return $null -ne $pluginList.PSObject.Properties["$OldPlugin"]
@@ -349,7 +355,7 @@ function Test-MarketplaceAdded([string]$Name) {
 # Code reads differently -- so it counts as declared; a parsed file answers by the entry.
 function Test-MarketplaceDeclared([string]$Name) {
   if (-not (Test-Path $SettingsFile)) { return $false }
-  try { $data = Get-Content -Raw -Path $SettingsFile | ConvertFrom-Json } catch { return $true }
+  try { $data = Read-JsonFile $SettingsFile } catch { return $true }
   $declared = $data.extraKnownMarketplaces
   if ($null -eq $declared) { return $false }
   $entry = $declared.PSObject.Properties[$Name]
@@ -437,9 +443,17 @@ function Send-SecretToCli([string]$Secret, [string[]]$CliArgs) {
 
 # A native command's STDOUT as one string, and nothing of its stderr: a command whose stdout is
 # JSON must not have a warning line glued to it. (Windows PowerShell renders a native command's
-# stderr as error records; this takes only the plain strings.)
+# stderr as error records; this takes only the plain strings.) The plugin writes UTF-8, and
+# PowerShell reads a command's output in the console's code page unless told.
 function Get-CommandStdout([scriptblock]$Command) {
-  $lines = @(& $Command 2>$null | ForEach-Object { [string]$_ })
+  $previousEncoding = [Console]::OutputEncoding
+  try {
+    # A host with no console (a remote session) refuses this: the text is then read as it comes.
+    try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }
+    $lines = @(& $Command 2>$null | ForEach-Object { [string]$_ })
+  } finally {
+    try { [Console]::OutputEncoding = $previousEncoding } catch { }
+  }
   return ($lines -join "`n")
 }
 
@@ -923,7 +937,7 @@ if ($DryRun) {
       $RestartFlag = @()
       $gatewayGo = $true
       if (Test-Path $RouterCopy) {
-        Read-Yes "7/8 A router is already installed here: setup restarts it, and running Claude Code sessions fail until you restart them. Go on?"
+        Read-Yes "7/8 A router is already installed here: setup restarts it, and running Claude Code sessions fail until you restart them. When OmniRoute is on this PC, it also makes a task that starts it at sign-in. Go on?"
         if ($script:Answer -eq "no") { $gatewayGo = $false } else { $RestartFlag = @("--yes") }
       }
       if (-not $gatewayGo) {

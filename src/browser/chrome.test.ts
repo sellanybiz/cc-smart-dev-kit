@@ -92,9 +92,12 @@ describe("PB-6: Google Chrome only", () => {
 
 describe("chromeUserDataDir", () => {
   test("the folder each OS keeps every profile in", () => {
-    expect(chromeUserDataDir("linux", "/home/user")).toBe("/home/user/.config/google-chrome");
+    // Joined with the separator of the system the test runs on; only Windows names its own.
+    expect(chromeUserDataDir("linux", "/home/user")).toBe(
+      join("/home/user", ".config", "google-chrome"),
+    );
     expect(chromeUserDataDir("darwin", "/Users/user")).toBe(
-      "/Users/user/Library/Application Support/Google/Chrome",
+      join("/Users/user", "Library", "Application Support", "Google", "Chrome"),
     );
     expect(chromeUserDataDir("win32", "C:\\Users\\user")).toBe(
       "C:\\Users\\user\\AppData\\Local\\Google\\Chrome\\User Data",

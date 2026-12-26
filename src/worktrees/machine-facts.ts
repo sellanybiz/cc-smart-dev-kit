@@ -28,14 +28,18 @@
  *   for every one of them (Linux), so the session or the shell that really sits in the
  *   worktree keeps it.
  *
- * Windows has no `ps` and no `/proc`: there the command lines alone are read, as the project
- * this came from did — and a folder a program still uses cannot be renamed there anyway, so
- * the move that starts a removal fails and nothing is touched.
+ * Windows has no `ps` and no `/proc`: there the programs are known by the file they were
+ * started from alone — and a folder a program still uses cannot be renamed there anyway, so
+ * the move that starts a removal fails and nothing is touched. Only then are the command lines
+ * read too, to name who holds it (`commandLinePrograms`).
  */
-import { readFileSync, readlinkSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import { platform } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { IGNORE_CASE, isInside, realPath } from "../hooks/git";
 import { procPids } from "../machine/proc";
+import { isInsideOnDisk } from "../path-compare";
+import { programName as shellName } from "../shell/program-name";
 
 /** How long one docker command may take. Docker Desktop that is still starting can hang. */
 const DOCKER_TIMEOUT_MS = 5000;
@@ -85,10 +89,11 @@ export interface RunningProgram {
 
 /**
  * What `docker inspect --format` is asked for: each container's name and mounts, one JSON
- * object a line. Only these two — a container's full record also carries its environment,
- * which holds keys.
+ * array a line. Only these two — a container's full record also carries its environment,
+ * which holds keys. No quote or `|` in it: on Windows `docker` may be a `.cmd` file, and Bun
+ * refuses to pass those characters to one.
  */
-export const CONTAINER_FORMAT = '{"name":{{json .Name}},"mounts":{{json .Mounts}}}';
+export const CONTAINER_FORMAT = "[{{json .Name}},{{json .Mounts}}]";
 
 /** A Docker container, running or stopped, and the sources of its bind mounts. */
 export interface ContainerMounts {
@@ -113,8 +118,8 @@ export function parseContainerMounts(output: string): ContainerMounts[] | null {
     } catch {
       return null;
     }
-    if (typeof value !== "object" || value === null) return null;
-    const { mounts, name } = value as Record<string, unknown>;
+    if (!Array.isArray(value)) return null;
+    const [name, mounts] = value as unknown[];
     if (typeof name !== "string") return null;
     if (mounts !== null && !Array.isArray(mounts)) return null;
     const listed: unknown[] = mounts ?? [];
@@ -262,10 +267,14 @@ const OUR_TOOLS = new Set(["git", "docker", "ps", "powershell", "pgrep"]);
 
 /**
  * The name a line prints for a program: the file it was started from, without its folder, or
- * its pid when only its working folder is known.
+ * its pid when only its working folder is known. A Windows file may be quoted, and its folder
+ * may hold spaces.
  */
 export function programName(program: RunningProgram): string {
-  const file = (program.path ?? "").split(/[\s"'`]/)[0] ?? "";
+  const path = program.path ?? "";
+  const windowsFile =
+    /^"([^"]*)"/.exec(path)?.[1] ?? /^[a-z]:[\\/].*?\.exe(?=[\s"]|$)/i.exec(path)?.[0];
+  const file = windowsFile ?? path.split(/[\s"'`]/)[0] ?? "";
   const base = file.replace(/^.*[\\/]/, "");
   return base === "" ? `pid ${String(program.pid)}` : base;
 }
@@ -282,16 +291,21 @@ export interface OwnerSession {
 /** Program names that run commands for a person or a tool: a job under one is never an MCP server. */
 const SHELL_NAMES = new Set(["sh", "bash", "zsh", "dash", "fish", "ksh", "pwsh", "powershell"]);
 
-/** The name `ps` prints for a Claude Code process: its argv[0]. A `node …/cli.js` launch differs. */
-export const CLAUDE_NAME = "claude";
+/** The program's name without `.exe`, `.cmd` and the like, and without a login shell's `-`. */
+function bareName(program: RunningProgram): string {
+  return shellName(programName(program).replace(/^-/, ""));
+}
 
-/** A shell by program name; a login shell prints as `-zsh`, and Windows adds `.exe`. */
 function isShell(program: RunningProgram): boolean {
-  const name = programName(program)
-    .replace(/^-/, "")
-    .replace(/\.exe$/i, "")
-    .toLowerCase();
-  return SHELL_NAMES.has(name);
+  return SHELL_NAMES.has(bareName(program));
+}
+
+/**
+ * Is this a Claude Code process: `claude`, as `ps` prints its argv[0], or `claude.exe`. A
+ * `node …/cli.js` launch differs.
+ */
+export function isClaude(program: RunningProgram): boolean {
+  return bareName(program) === "claude";
 }
 
 /**
@@ -316,7 +330,7 @@ function ownerChild(
   let at = program;
   for (;;) {
     // Another Claude Code process below an MCP server is another session: it holds the folder.
-    if (isShell(at) || programName(at) === CLAUDE_NAME) return false;
+    if (isShell(at) || isClaude(at)) return false;
     seen.add(at.pid);
     const parent = at.parentPid;
     if (parent === undefined) return false;
@@ -368,7 +382,7 @@ export function programsUsing(
     // The chain that asked names the worktree only in its command line — unless one of them
     // works in it, and then `working` says so and it counts.
     if (!working && asking.has(program.pid)) continue;
-    if (OUR_TOOLS.has(programName(program))) continue;
+    if (OUR_TOOLS.has(bareName(program))) continue;
     if (owner !== undefined && !named && ownerChild(program, byPid, owner)) continue;
     found.push(program);
   }
@@ -390,8 +404,10 @@ export function programsInside(
   return [...names].sort();
 }
 
-/** Runs docker. Null when Docker is not installed; not ok when it fails or takes too long. */
-function docker(args: string[]): null | { err: string; ok: boolean; out: string } {
+/** One `docker` call. Null when Docker is not installed; not ok when it fails or takes too long. */
+type DockerCall = (args: string[]) => null | { err: string; ok: boolean; out: string };
+
+const docker: DockerCall = (args) => {
   try {
     const run = Bun.spawnSync(["docker", ...args], {
       stderr: "pipe",
@@ -409,7 +425,19 @@ function docker(args: string[]): null | { err: string; ok: boolean; out: string 
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     return { err: String(error), ok: false, out: "" };
   }
-}
+};
+
+/**
+ * Docker's own words for "no engine is there": its local pipe or socket is missing, or nothing
+ * listens on it. Any other failure may be an engine that runs and did not answer. The first is
+ * Docker CLI 28 and newer, the second also older ones on Linux and in WSL, the third older ones
+ * on Windows (in Windows' own language: in another it matches nothing, and the worktree stays).
+ */
+const NO_ENGINE = [
+  /failed to connect to the docker API at (?:npipe|unix):\/\/\S+; check if the path is correct and if the daemon is running/,
+  /Cannot connect to the Docker daemon at (?:npipe|unix):\/\/\S+\. Is the docker daemon running\?/,
+  /open \/\/\.\/pipe\/\S+: The system cannot find the file specified\./,
+];
 
 /**
  * Every Docker container, running or stopped, with the sources of its bind mounts. A stopped
@@ -417,17 +445,18 @@ function docker(args: string[]): null | { err: string; ok: boolean; out: string 
  * (a local database stack once lost the files it mounts that way, after the worktree it had
  * been started from was removed).
  *
- * None when Docker is not installed. "unknown" when it is installed but does not answer in
- * time — Docker Desktop not started yet — and then nothing may be removed.
+ * None when Docker is not installed, and when no engine is running (`NO_ENGINE`): then no
+ * container uses a file. "unknown" when it does not answer — Docker Desktop still starting —
+ * and then nothing may be removed.
  */
-export function dockerMounts(): "unknown" | ContainerMounts[] {
-  const listed = docker(["ps", "--all", "--quiet", "--no-trunc"]);
+export function dockerMounts(call: DockerCall = docker): "unknown" | ContainerMounts[] {
+  const listed = call(["ps", "--all", "--quiet", "--no-trunc"]);
   if (listed === null) return [];
-  if (!listed.ok) return "unknown";
+  if (!listed.ok) return NO_ENGINE.some((words) => words.test(listed.err)) ? [] : "unknown";
   const ids = listed.out.split(/\s+/).filter((id) => id !== "");
   if (ids.length === 0) return [];
   // A container removed between the two calls fails this one: the next run asks again.
-  const inspected = docker(["inspect", "--format", CONTAINER_FORMAT, ...ids]);
+  const inspected = call(["inspect", "--format", CONTAINER_FORMAT, ...ids]);
   if (inspected === null || !inspected.ok) return "unknown";
   return parseContainerMounts(inspected.out) ?? "unknown";
 }
@@ -437,10 +466,47 @@ export function dockerMounts(): "unknown" | ContainerMounts[] {
  * UTF-8. The parent pid comes along so that the command line of the program asking, and of the
  * chain that started it, can be told from one that uses the worktree (`programsInside`).
  */
-const LIST_PROGRAMS =
-  "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " +
-  "Get-CimInstance Win32_Process | Where-Object ExecutablePath | " +
-  'ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.ExecutablePath)" }';
+const LIST_PROGRAMS = listScript("ExecutablePath");
+
+/**
+ * The same lines with each program's whole command line in place of its file. Similar to
+ * `src/browser/legacy.ts:WINDOWS_LIST`; not shared yet: that one prints no parent pid
+ * (code-structure § 5).
+ */
+const LIST_COMMAND_LINES = listScript("CommandLine");
+
+function listScript(property: "CommandLine" | "ExecutablePath"): string {
+  return (
+    "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " +
+    `Get-CimInstance Win32_Process | Where-Object ${property} | ` +
+    `ForEach-Object { "$($_.ProcessId)\`t$($_.ParentProcessId)\`t$($_.${property})" }`
+  );
+}
+
+/** One PowerShell listing, parsed; "unknown" when it cannot be read. */
+function listedByPowerShell(script: string): "unknown" | RunningProgram[] {
+  try {
+    const run = Bun.spawnSync(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], {
+      stderr: "pipe",
+      stdout: "pipe",
+      timeout: PROGRAMS_TIMEOUT_MS,
+      // The clean may run detached from a hook, with no console of its own on Windows.
+      windowsHide: true,
+    });
+    return run.exitCode === 0 ? parsePrograms(run.stdout.toString()) : "unknown";
+  } catch {
+    // PowerShell missing or not starting: the safe answer keeps every worktree.
+    return "unknown";
+  }
+}
+
+/**
+ * The running programs by their command lines (Windows): who names a folder, such as an editor
+ * opened on a file in it. Only asked when git could not move the folder, to say who holds it.
+ */
+export function commandLinePrograms(): "unknown" | RunningProgram[] {
+  return listedByPowerShell(LIST_COMMAND_LINES);
+}
 
 /** Every running process's working folder, from `/proc` (Linux), by pid. */
 function cwdOf(pid: number): string | undefined {
@@ -464,24 +530,7 @@ export function runningPrograms(
   on: NodeJS.Platform = platform(),
   spawn: SpawnSync = spawnPrograms,
 ): "unknown" | RunningProgram[] {
-  if (on === "win32") {
-    try {
-      const run = Bun.spawnSync(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", LIST_PROGRAMS],
-        {
-          stderr: "pipe",
-          stdout: "pipe",
-          timeout: PROGRAMS_TIMEOUT_MS,
-          // The clean may run detached from a hook, with no console of its own on Windows.
-          windowsHide: true,
-        },
-      );
-      return run.exitCode === 0 ? parsePrograms(run.stdout.toString()) : "unknown";
-    } catch {
-      // PowerShell missing or not starting: the safe answer keeps every worktree.
-      return "unknown";
-    }
-  }
+  if (on === "win32") return listedByPowerShell(LIST_PROGRAMS);
   let lines: string;
   try {
     const run = spawn(PS_PROGRAMS_ARGV);
@@ -530,19 +579,77 @@ export function parseMountPoints(text: string): string[] | null {
   return mounts.includes("/") ? mounts : null;
 }
 
-/** One mount guard for registered parked worktrees and unregistered remnants. */
-export function mountKeptWhy(
-  worktree: string,
-  mounts: "unknown" | readonly string[],
-): null | string {
-  if (mounts === "unknown")
+/**
+ * The mount points of this machine (Linux), or a look into one folder for those inside it
+ * (Windows, where they show only in the folder's own links: `linksLeadingOut`). "unknown" when
+ * they cannot be read.
+ */
+export type Mounts =
+  | "unknown"
+  | readonly string[]
+  | ((folder: string) => "unknown" | readonly string[]);
+
+/**
+ * Is the folder link at `path` one that removing `folder` must not take? On Windows a volume
+ * mounted on a folder and a junction are both reparse points. One that Node cannot read as a
+ * link is a mounted volume. A junction or a directory link counts when it leads outside, except
+ * `node_modules`, the dependency link a removal takes as a link.
+ */
+function leadsOut(path: string, name: string, folder: string): boolean {
+  const stat = lstatSync(path);
+  // A file that is a reparse point (a cloud placeholder) mounts nothing.
+  if (!stat.isSymbolicLink()) return stat.isDirectory();
+  if (name === "node_modules") return false;
+  try {
+    if (statSync(path).isFile()) return false;
+  } catch {
+    // Its target is not there now (a disk that is not connected): judged by where it points.
+  }
+  const target = resolve(dirname(path), readlinkSync(path).replace(/^\\\\\?\\/, ""));
+  return !isInsideOnDisk(realPath(target), realPath(folder));
+}
+
+/**
+ * The folder links inside `folder` that keep it (`leadsOut`). No link is ever followed, and a
+ * real `node_modules` folder is not read: what it links to are dependencies, and neither git
+ * nor the kit's own removal follows a link. "unknown" when a folder cannot be read.
+ */
+export function linksLeadingOut(folder: string): "unknown" | string[] {
+  const found: string[] = [];
+  const folders = [folder];
+  try {
+    for (let at = folders.pop(); at !== undefined; at = folders.pop()) {
+      for (const entry of readdirSync(at, { withFileTypes: true })) {
+        const path = join(at, entry.name);
+        if (entry.isSymbolicLink()) {
+          if (leadsOut(path, entry.name, folder)) found.push(path);
+        } else if (entry.isDirectory() && entry.name !== "node_modules") {
+          folders.push(path);
+        }
+      }
+    }
+  } catch {
+    return "unknown";
+  }
+  return found;
+}
+
+/** One mount guard for worktrees and unregistered remnants. */
+export function mountKeptWhy(worktree: string, mounts: Mounts): null | string {
+  const listed = typeof mounts === "function" ? mounts(worktree) : mounts;
+  if (listed === "unknown")
     return "its mount points could not be read, so it cannot be shown that nothing is mounted in it";
-  const mounted = mounts.find((path) => isInside(realPath(path), realPath(worktree)));
+  // A look into the folder names only what is inside it, by the link's own path.
+  const mounted =
+    typeof mounts === "function"
+      ? listed[0]
+      : listed.find((path) => isInside(realPath(path), realPath(worktree)));
   return mounted === undefined ? null : `a mount point lies inside it: ${mounted}`;
 }
 
 /** Unknown on unsupported systems or an unreadable listing: never assume no mounts. */
-export function mountPoints(on: NodeJS.Platform = platform()): "unknown" | string[] {
+export function mountPoints(on: NodeJS.Platform = platform()): Mounts {
+  if (on === "win32") return linksLeadingOut;
   if (on !== "linux") return "unknown";
   try {
     return parseMountPoints(readFileSync("/proc/self/mountinfo", "utf8")) ?? "unknown";

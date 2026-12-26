@@ -32,6 +32,7 @@ import type {
   ModelRow,
   OmnirouteRow,
   OpenBreaker,
+  PortHolder,
   ProjectCardData,
   RouterFacts,
   SettingsData,
@@ -383,7 +384,15 @@ export interface HealthData {
   router: RouterFacts;
 }
 
-export function healthPage(shell: Shell, data: HealthData): string {
+/** `holder` is what holds the router's port across restarts; null where no service runs it. */
+export function healthPage(shell: Shell, data: HealthData, holder: null | PortHolder): string {
+  // systemd's commands only where systemd runs the router, and "none fails" only while its
+  // socket holds the port: the same as the app's page (`portal/src/views/health.tsx`).
+  const systemd = holder?.kind === "systemd";
+  const restart =
+    systemd && holder.state === "open"
+      ? "A restart lets the answers in flight finish first (up to 120 s). New requests wait in its socket meanwhile; none fails."
+      : "Nothing holds the router's port while it restarts, so a request fails until it answers again.";
   const backends = data.backends
     .map(
       (backend) => `<div class="row-wide">
@@ -418,10 +427,9 @@ ${backend.state === "answers" ? '<span class="ok">✓ answering</span>' : '<span
       ? ""
       : `<section class="card bad">
 <h2 class="badmark">✗ The router is not answering</h2>
-<p class="muted">Nothing came back from 127.0.0.1:${data.router.port} (${escapeHtml(data.router.why ?? "no answer")}). Subagents on the affordable slots may fail until it is back. Check it in a terminal:</p>
-${command(`systemctl --user status ${ROUTER}`, "Copy the status command")}
-${command(`journalctl --user -u ${ROUTER} -f`, "Copy the log command")}
-<div class="row"><button type="button" class="btn primary" data-action="router.restart" data-confirm="A restart lets the answers in flight finish first (up to 120 s). New requests wait in its socket meanwhile; none fails. Continue?" data-reload>Restart the router</button></div>
+<p class="muted">Nothing came back from 127.0.0.1:${data.router.port} (${escapeHtml(data.router.why ?? "no answer")}). Subagents on the affordable slots may fail until it is back.${systemd ? " Check it in a terminal:" : ""}</p>
+${systemd ? `${command(`systemctl --user status ${ROUTER}`, "Copy the status command")}\n${command(`journalctl --user -u ${ROUTER} -f`, "Copy the log command")}` : ""}
+<div class="row"><button type="button" class="btn primary" data-action="router.restart" data-confirm="${escapeHtml(restart)} Continue?" data-reload>Restart the router</button></div>
 <div data-out-for="router.restart" role="status"></div>
 <p class="small muted">This page tries again every 5 seconds.</p>
 </section>`;
@@ -464,7 +472,7 @@ ${command(`journalctl --user -u ${ROUTER} -f`, "Copy the log command")}
 <div class="minw760 col">${logLines === "" ? '<div class="logline"><span class="muted">No log lines yet.</span></div>' : logLines}</div>
 </div>
 ${data.log.note === null ? "" : `<p class="small muted">${escapeHtml(data.log.note)}</p>`}
-<p class="small muted">The full log, in a terminal: <code>journalctl --user -u ${ROUTER} -f</code></p>
+${systemd ? `<p class="small muted">The full log, in a terminal: <code>journalctl --user -u ${ROUTER} -f</code></p>` : ""}
 </section>
 ${downCard}`;
   return layout({ active: "health", body, shell, title: "Health" });

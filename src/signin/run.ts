@@ -36,6 +36,7 @@ import {
 import { liveSessions } from "../hooks/sessions";
 import { STOP_FEEDBACK, stopFeedbackTexts, tailLines } from "../hooks/transcript";
 import { findClaude, hostedClaudeArgv } from "../machine/claude";
+import { systemRootOf } from "../machine/windows-task";
 import {
   hcOnSocket,
   launchRoute,
@@ -76,7 +77,6 @@ import {
   skipAsked,
   writeLastRun,
 } from "./state";
-import { systemRootOf } from "./task";
 import { restoresTabs } from "./window";
 
 /** How long Herdr's core gets to answer and to bring its terminals back. */

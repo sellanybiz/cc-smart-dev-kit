@@ -126,7 +126,7 @@ export async function machineData(deps: PageDataDeps): Promise<MachineData> {
     companions: companionRows(deps.action.portal),
     doctor,
     jobs: await jobLines(deps.action),
-    omniroute: await omnirouteRow(deps.action.omniroute, isOlder),
+    omniroute: await omnirouteRow(deps.action.omniroute, isOlder, deps.action.portal),
     project: await projectCardData(
       deps.action.portal,
       deps.action.cwd,

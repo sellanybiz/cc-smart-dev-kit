@@ -13,6 +13,7 @@ import { type Dependency, readManifestDependencies } from "../build-info/manifes
 import { isOlder } from "../build-info/semver";
 import type { CheckFailed } from "../cli/check";
 import type { CliPaths } from "../cli/paths";
+import { spawnable } from "../machine/claude";
 import {
   companionCheck,
   companionInstall,
@@ -224,7 +225,8 @@ export function capturingRunner(env: Env, home: string): CommandRunner {
   const context = commandContext(env, home);
   return (argv) => {
     try {
-      const result = Bun.spawnSync(argv, {
+      const result = Bun.spawnSync({
+        ...spawnable(argv),
         ...context,
         stdin: "ignore",
         stdout: "pipe",

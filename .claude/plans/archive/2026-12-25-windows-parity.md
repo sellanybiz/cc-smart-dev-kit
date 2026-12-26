@@ -1,7 +1,7 @@
 # Windows: the rest of the kit works there
 
-> **Status: approved by the owner on 2026-12-26, being built.** Two second reads are worked in
-> (2026-12-25). It is stacked on `claude-code-2-1-358`. What was proved and what was not: `.claude/research/2026-12-25-claude-code-and-windows.md`.
+> **Status: approved by the owner on 2026-12-26 and shipped in 7.6.0.** Two second reads are worked in
+> (2026-12-25). It is stacked on `claude-code-2-1-358`. What was proved and what was not: `.claude/research/archive/2026-12-25-claude-code-and-windows.md`.
 
 **Summary.** Two audits and a full test run on Windows found where the kit still behaves as if it
 ran on Linux: the portal, OmniRoute, the router's task, worktree cleaning and heavy jobs. This plan

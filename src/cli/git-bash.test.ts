@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { checkGitBash, findGitBash, GIT_BASH_INSTALLS, GIT_BASH_VAR } from "./git-bash";
+import {
+  checkGitBash,
+  checkGitForWindows,
+  findGitBash,
+  GIT_BASH_INSTALLS,
+  GIT_BASH_VAR,
+} from "./git-bash";
 
 /** A machine with exactly these paths, and these commands on PATH. */
 function machine(paths: string[], commands: string[] = []) {
@@ -106,5 +112,49 @@ describe("doctor's Git Bash line", () => {
     const check = checkGitBash("win32", { [GIT_BASH_VAR]: gone }, machine([]));
     expect(check?.ok).toBe(false);
     expect(check?.text).toContain(`${GIT_BASH_VAR} is set to ${gone}, which Claude Code ignores`);
+  });
+});
+
+describe("doctor's line on the git on PATH", () => {
+  const onPath = machine([], ["git"]).which;
+  const answers =
+    (output: string, exitCode = 0) =>
+    () => ({ exitCode, output });
+  const fix =
+    "install Git for Windows (https://git-scm.com/download/win), put its cmd folder first on PATH, then run: cc-smart-dev-kit doctor";
+
+  test("off Windows there is no line, and git is not asked", async () => {
+    const never = () => {
+      throw new Error("asked");
+    };
+    expect(await checkGitForWindows("linux", onPath, never)).toBeNull();
+    expect(await checkGitForWindows("darwin", onPath, never)).toBeNull();
+  });
+
+  test("Git for Windows says so in its version", async () => {
+    expect(
+      await checkGitForWindows("win32", onPath, answers("git version 2.53.0.windows.1")),
+    ).toEqual({ ok: true, text: "the git on PATH is Git for Windows (C:\\fake\\git.exe)" });
+  });
+
+  test("another git (MSYS2, Cygwin, a wrapper for WSL's) is a warning with its fix", async () => {
+    expect(await checkGitForWindows("win32", onPath, answers("git version 2.50.1\n"))).toEqual({
+      ok: true,
+      warn: true,
+      text: 'the git on PATH is not Git for Windows (C:\\fake\\git.exe says "git version 2.50.1"): the plugin and Claude Code are made for the one that comes with Git Bash',
+      fix,
+    });
+  });
+
+  test("a git that does not answer, or none on PATH, is a warning too", async () => {
+    const broken = await checkGitForWindows("win32", onPath, answers("", 127));
+    expect(broken?.text).toStartWith("the git on PATH is not Git for Windows");
+    expect(broken?.text).toContain("did not answer --version");
+    expect(await checkGitForWindows("win32", () => null, answers(""))).toEqual({
+      ok: true,
+      warn: true,
+      text: "there is no git on PATH: the plugin and Claude Code run Git for Windows",
+      fix,
+    });
   });
 });

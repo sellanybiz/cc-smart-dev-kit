@@ -51,6 +51,7 @@ import {
   renderTaskXml,
   startWindowsTask,
   stopWindowsTask,
+  systemRootOf,
   type TaskAction,
   type TaskFacts,
   type TaskProgram,
@@ -60,7 +61,6 @@ import {
   windowsTaskFactsFrom,
   windowsTaskQuery,
 } from "../machine/windows-task";
-import { systemRootOf } from "../signin/task";
 import { waitWhileRouterAnswers } from "./health";
 import {
   type RestartPlan,

@@ -22,7 +22,6 @@ import { isOlder } from "../build-info/semver";
 import { type CliPaths, tildify } from "../cli/paths";
 import { messageOf } from "../error-message";
 import { isAttended } from "../hooks/attended";
-import { detachedArgv } from "../hooks/detached";
 import { refreshGitHooksFolder } from "../jobs/hook-folder";
 import {
   AUTO_UPDATE_KEY,
@@ -171,23 +170,6 @@ export function sessionStart(deps: SessionStartDeps): string {
   }
   if (isDue(last, deps.nowMs)) deps.spawnBackground();
   return messages.length === 0 ? "" : JSON.stringify({ systemMessage: messages.join("\n") });
-}
-
-/**
- * The argv the detached background check runs: this Bun, the same bundle, `--background`.
- *
- * On Windows it goes through the `cmd /c start` trampoline (`detachedArgv`) — a plain
- * detached child dies with its hook there (oven-sh/bun#31603) — and carries `--no-env-file`:
- * the trampoline starts in the home folder, where Bun would otherwise load a `.env` of the
- * person's into the check. Linux and macOS keep the argv they had.
- */
-export function backgroundCheckArgv(
-  platform: NodeJS.Platform,
-  bun: string,
-  bundle: string,
-  pluginDir: string,
-): string[] {
-  return detachedArgv(platform, backgroundCommand(bun, bundle, pluginDir));
 }
 
 export interface BackgroundDeps {

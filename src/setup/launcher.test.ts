@@ -1,6 +1,7 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { runnableScript } from "../testing/fake-program";
 import { tempDir } from "../testing/temp";
 import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import { findUserInstall } from "./installed-plugins";
@@ -69,7 +70,7 @@ function setup(bunPath = process.execPath) {
 const pathWithoutBun = () => tempDir("empty-path");
 
 function runLauncher(launcher: string, env: Record<string, string>, args: string[], cwd?: string) {
-  const result = Bun.spawnSync([launcher, ...args], {
+  const result = Bun.spawnSync([runnableScript(tempDir("run"), launcher), ...args], {
     env: { PATH: process.env.PATH ?? "", ...env },
     ...(cwd === undefined ? {} : { cwd }),
     stdout: "pipe",
@@ -83,7 +84,8 @@ function runLauncher(launcher: string, env: Record<string, string>, args: string
 }
 
 describe("the launcher", () => {
-  test("is written with mode 755", () => {
+  // Windows has no execute bit, and makes a mode up (src/setup/file-mode.ts).
+  test.skipIf(process.platform === "win32")("is written with mode 755", () => {
     const { launcher } = setup();
     expect(statSync(launcher).mode & 0o777).toBe(0o755);
   });

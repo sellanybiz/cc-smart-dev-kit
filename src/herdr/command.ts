@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, join, posix, relative, resolve, sep } from "node:path";
 import { MARKETPLACE_SOURCE, VERSION } from "../build-info";
 import { COMMAND } from "../build-info/names";
 import { isOlder } from "../build-info/semver";
@@ -23,7 +23,13 @@ import { getTask, heldPlans, isOpen, planByRef } from "../tasks/work/queries";
 import { adoptLeadPlans, releasePlan, swapPlanAgent } from "../tasks/work/store";
 import type { Who } from "../tasks/work/types";
 import { baseBranch } from "../worktrees/command";
-import { inDefaultFolder, listedNamed, worktreeBranch, worktreePath } from "../worktrees/paths";
+import {
+  inDefaultFolder,
+  listedNamed,
+  WORKTREES_FOLDER_SEGMENTS,
+  worktreeBranch,
+  worktreePath,
+} from "../worktrees/paths";
 import { pullRequestState } from "../worktrees/scan";
 import {
   briefPath,
@@ -791,7 +797,9 @@ function listedWorktrees(
     return listed.code === 0 ? parseWorktreeList(listed.stdout) : null;
   }
   const listed = runGit(at, args.slice(1), ctx.env);
-  return listed.ok ? parseWorktreeList(listed.out) : null;
+  if (!listed.ok) return null;
+  // Git on Windows prints `/`: what is recorded and compared here takes the system's separator.
+  return parseWorktreeList(listed.out).map((one) => ({ ...one, path: resolve(one.path) }));
 }
 /**
  * The one worktree on a branch that `listedNamed` finds for the launch's `name`, waiting up to
@@ -837,9 +845,12 @@ function resolveBase(
   }
   return commitIn(runGit(at, commitArgs(ref), ctx.env));
 }
+/** The briefs folder under a remote machine's home: Linux or macOS, so its path takes `/`. */
 function remoteReportFolder(ctx: HerdrContext): string {
+  // Ask cliPaths for the default layout, independent of this machine's config override.
   const defaults = cliPaths({ HOME: ctx.paths.home });
-  return join(relative(defaults.home, defaults.stateDir), "herdr", "briefs");
+  const state = relative(defaults.home, defaults.stateDir).split(sep);
+  return posix.join(...state, "herdr", "briefs");
 }
 function remoteReportHint(ctx: HerdrContext, machine: string): void {
   const folder = remoteReportFolder(ctx);
@@ -853,18 +864,11 @@ async function remoteBrief(
   machine: string,
   file: string,
 ): Promise<string> {
-  // Ask cliPaths for the default layout, independent of this machine's config override.
-  const defaults = cliPaths({ HOME: ctx.paths.home });
-  const rel = join(
-    relative(defaults.home, defaults.stateDir),
-    "herdr",
-    "briefs",
-    basename(dirname(file)),
-    basename(file),
-  );
-  execRemote(r, machine, ["mkdir", "-p", "-m", "700", dirname(rel)]);
-  execRemote(r, machine, ["chmod", "700", dirname(dirname(rel))]);
-  execRemote(r, machine, ["chmod", "700", dirname(rel)]);
+  // `file` is this machine's; everything from here on is the remote one's.
+  const rel = posix.join(remoteReportFolder(ctx), basename(dirname(file)), basename(file));
+  execRemote(r, machine, ["mkdir", "-p", "-m", "700", posix.dirname(rel)]);
+  execRemote(r, machine, ["chmod", "700", posix.dirname(posix.dirname(rel))]);
+  execRemote(r, machine, ["chmod", "700", posix.dirname(rel)]);
   const answer: unknown = JSON.parse(
     invoke(r, ["file", "write", "--on", machine, "--json", rel], {
       stdin: readFileSync(file, "utf8"),
@@ -875,14 +879,14 @@ async function remoteBrief(
     typeof answer !== "object" ||
     !("path" in answer) ||
     typeof answer.path !== "string" ||
-    !isAbsolute(answer.path)
+    !posix.isAbsolute(answer.path)
   )
     throw new Error("The remote brief write returned no absolute path; no session was started.");
   // file.write preserves an existing mode: explicitly keep a reused brief private too.
   execRemote(r, machine, ["chmod", "600", answer.path]);
   // The real path, as `writeBrief` returns it here. Not `realpath`: an old macOS has none.
-  const folder = execRemote(r, machine, ["pwd", "-P"], dirname(answer.path));
-  return join(folder.replace(/\n$/, ""), basename(answer.path));
+  const folder = execRemote(r, machine, ["pwd", "-P"], posix.dirname(answer.path));
+  return posix.join(folder.replace(/\n$/, ""), posix.basename(answer.path));
 }
 /**
  * What a start tells its wrapper: the plan it reserved (to give back when the launch fails), and
@@ -1714,7 +1718,11 @@ async function startChild(
     );
   const worktreeName = reuse ? basename(reuse.worktree) : childWorktreeName(name);
   const repo = gitRoot ?? cwd;
-  const worktree = reuse ? reuse.worktree : gitRoot ? worktreePath(repo, worktreeName) : cwd;
+  // A remote machine is Linux or macOS: its path takes `/`.
+  const newWorktree = a.on
+    ? posix.join(repo, ...WORKTREES_FOLDER_SEGMENTS, worktreeName)
+    : worktreePath(repo, worktreeName);
+  const worktree = reuse ? reuse.worktree : gitRoot ? newWorktree : cwd;
   const branch = reuse ? reuse.branch : worktreeBranch(worktreeName);
   if (reuse && !existsSync(worktree))
     return refuse(
@@ -1828,7 +1836,8 @@ async function startChild(
       model: a.model,
       effort: a.effort,
       mode: cliModeFlag(a.mode),
-      ...(gitRoot && inDefaultFolder(repo, worktree) ? { worktree } : {}),
+      // A remote start reuses nothing, so its worktree is the default one by construction.
+      ...(gitRoot && (a.on ? reuse === null : inDefaultFolder(repo, worktree)) ? { worktree } : {}),
       name: terminalName,
       labels: pickLabels(labels, KIT_LABEL_NAMES),
     };

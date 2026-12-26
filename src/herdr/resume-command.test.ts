@@ -11,6 +11,7 @@ import { cliPaths } from "../cli/paths";
 import { createOut } from "../cli/ui/out";
 import { TEST_HOST_VAR } from "../machine/host";
 import { withLock } from "../setup/lock";
+import { ruleFolder } from "../testing/read-rule";
 import { writeResumeRecord } from "../testing/resume-record";
 import { tempDir } from "../testing/temp";
 import { type HerdrContext, runHerdr } from "./command";
@@ -233,7 +234,9 @@ test("a start on hc 0.1.23 keeps the child and launches it through env with its 
   expect(facts.name).toBe("kit-one");
   // Outside a git project the worktree is not known, so it is left out.
   expect(facts.worktree).toBeUndefined();
-  expect(args[args.indexOf("--settings") + 1]).toContain(`Read(/${facts.addDir}/**)`);
+  expect(args[args.indexOf("--settings") + 1]).toContain(
+    `Read(/${ruleFolder(String(facts.addDir))}/**)`,
+  );
   // An added folder makes Claude Code ask the person to trust it, and the child would wait there.
   expect(args).not.toContain("--add-dir");
 });

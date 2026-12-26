@@ -459,7 +459,8 @@ describe("the cache", () => {
     const { paths } = world([launches("r1", at(10), 2)]);
     readFlow(paths, { nowMs: NOW, project: null, session: null, sinceMs: SINCE });
     const file = join(flowCacheFolder(paths), `${PROJECT}.json`);
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    // Windows makes a mode up, so there is none to check there (src/setup/file-mode.ts).
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(JSON.parse(readFileSync(file, "utf8")).version).toBe(2);
   });
 

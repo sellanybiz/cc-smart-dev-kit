@@ -221,8 +221,9 @@ describe("withLock", () => {
     expect(await withLock(stateDir, () => "entered")).toBe("entered");
   });
 
-  // Another user wrote it with a narrow mode: busy, never a failure of the caller.
-  test.skipIf(process.getuid?.() === 0)(
+  // Another user wrote it with a narrow mode: busy, never a failure of the caller. Root reads
+  // any file, and no mode takes the read right away on Windows.
+  test.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
     "a lock this user may not read: busy while fresh, taken over after the fallback time",
     async () => {
       const stateDir = tempDir("lock");
@@ -237,18 +238,22 @@ describe("withLock", () => {
     },
   );
 
-  test("the lock gets exactly the mode asked for, whatever the umask", async () => {
-    const stateDir = tempDir("lock");
-    const lockMode = () => statSync(join(stateDir, "lock")).mode & 0o777;
-    const before = process.umask(0o077);
-    try {
-      expect(await withLock(stateDir, lockMode, { mode: 0o664 })).toBe(0o664);
-      // Setup's own lock stays private.
-      expect(await withLock(stateDir, lockMode)).toBe(0o600);
-    } finally {
-      process.umask(before);
-    }
-  });
+  // Windows has no umask, and makes a mode up (src/setup/file-mode.ts).
+  test.skipIf(process.platform === "win32")(
+    "the lock gets exactly the mode asked for, whatever the umask",
+    async () => {
+      const stateDir = tempDir("lock");
+      const lockMode = () => statSync(join(stateDir, "lock")).mode & 0o777;
+      const before = process.umask(0o077);
+      try {
+        expect(await withLock(stateDir, lockMode, { mode: 0o664 })).toBe(0o664);
+        // Setup's own lock stays private.
+        expect(await withLock(stateDir, lockMode)).toBe(0o600);
+      } finally {
+        process.umask(before);
+      }
+    },
+  );
 
   test.if(process.platform === "linux")(
     "a live pid from another pid namespace is judged by time: respected while fresh, then taken over",
@@ -332,31 +337,43 @@ describe("processStartTime", () => {
     expect(processStartTime(process.pid, "win:1", () => null)).toBeNull();
   });
 
-  test("reads from the source of an earlier value: ps for a ps value", () => {
-    expect(processStartTime(process.pid, "ps:then")).toMatch(/^ps:\S/);
-  });
+  // `ps` is macOS's source. Windows has none: kernel32 answers there, and no `ps:` value is
+  // ever written on Windows.
+  test.skipIf(process.platform === "win32")(
+    "reads from the source of an earlier value: ps for a ps value",
+    () => {
+      expect(processStartTime(process.pid, "ps:then")).toMatch(/^ps:\S/);
+    },
+  );
 
-  test("ps gets its search path and the plain locale, and no other variable of ours", () => {
-    const bin = tempDir("fake-ps");
-    const log = join(bin, "env.log");
-    writeFileSync(join(bin, "ps"), `#!/bin/sh\nenv > "${log}"\necho "Mon Jan  1 00:00:00 2024"\n`, {
-      mode: 0o755,
-    });
-    const before = { path: process.env.PATH, secret: process.env.OSC7577_TOKEN };
-    process.env.PATH = `${bin}:${before.path ?? ""}`;
-    process.env.OSC7577_TOKEN = "probe-token";
-    try {
-      expect(processStartTime(process.pid, "ps:then")).toBe("ps:Mon Jan  1 00:00:00 2024");
-    } finally {
-      process.env.PATH = before.path;
-      if (before.secret === undefined) delete process.env.OSC7577_TOKEN;
-      else process.env.OSC7577_TOKEN = before.secret;
-    }
-    const names = readFileSync(log, "utf8")
-      .split("\n")
-      .filter((line) => line !== "")
-      .map((line) => line.split("=")[0])
-      .filter((name) => name !== "PWD" && name !== "SHLVL" && name !== "_");
-    expect(names.sort()).toEqual(["LC_ALL", "PATH"]);
-  });
+  test.skipIf(process.platform === "win32")(
+    "ps gets its search path and the plain locale, and no other variable of ours",
+    () => {
+      const bin = tempDir("fake-ps");
+      const log = join(bin, "env.log");
+      writeFileSync(
+        join(bin, "ps"),
+        `#!/bin/sh\nenv > "${log}"\necho "Mon Jan  1 00:00:00 2024"\n`,
+        {
+          mode: 0o755,
+        },
+      );
+      const before = { path: process.env.PATH, secret: process.env.OSC7577_TOKEN };
+      process.env.PATH = `${bin}:${before.path ?? ""}`;
+      process.env.OSC7577_TOKEN = "probe-token";
+      try {
+        expect(processStartTime(process.pid, "ps:then")).toBe("ps:Mon Jan  1 00:00:00 2024");
+      } finally {
+        process.env.PATH = before.path;
+        if (before.secret === undefined) delete process.env.OSC7577_TOKEN;
+        else process.env.OSC7577_TOKEN = before.secret;
+      }
+      const names = readFileSync(log, "utf8")
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => line.split("=")[0])
+        .filter((name) => name !== "PWD" && name !== "SHLVL" && name !== "_");
+      expect(names.sort()).toEqual(["LC_ALL", "PATH"]);
+    },
+  );
 });

@@ -277,6 +277,8 @@ async function open(options: {
   withConfig?: boolean;
   /** The clock the portal reads; a test that asserts exact history buckets fixes it. */
   now?: () => number;
+  /** The router refuses the connection: the pages draw what they say of a stopped router. */
+  routerDown?: boolean;
 }) {
   const home = tempDir("portal");
   const cwd = tempDir("portal-project");
@@ -403,7 +405,7 @@ async function open(options: {
       // The router's health page: up, so `gateway on` and the header both work.
       fetch: async (url) => {
         options.onProbe?.();
-        if (String(url).includes("/__cc-smart-dev-kit/health")) {
+        if (String(url).includes("/__cc-smart-dev-kit/health") && options.routerDown !== true) {
           return Response.json({
             ...(options.routerBreakers === undefined ? {} : { breakers: options.routerBreakers }),
             fallbacks: 0,
@@ -1253,6 +1255,30 @@ describe("every answer", () => {
       backend.stop();
     }
   });
+
+  test.each([
+    { platform: "linux" as const, systemd: true },
+    { platform: "win32" as const, systemd: false },
+  ])(
+    "the Health page of a stopped router says what is true on $platform",
+    async ({ platform, systemd }) => {
+      const world = await open({ backendPort: 0, platform, routerDown: true, systemd });
+      try {
+        await world.call("/");
+        const page = await world.call("/health");
+        expect(page.body).toContain("The router is not answering");
+        // systemd's commands, only where systemd runs the router.
+        expect(page.body.includes("systemctl --user status cc-smart-dev-kit-router")).toBe(systemd);
+        expect(page.body.includes("journalctl --user -u cc-smart-dev-kit-router")).toBe(systemd);
+        // Nothing here holds the port (no socket unit is open in this world), so a restart
+        // does fail a request, and the question says so.
+        expect(page.body).not.toContain("none fails");
+        expect(page.body).toContain("so a request fails until it answers again");
+      } finally {
+        world.portal.stop();
+      }
+    },
+  );
 
   test("no gateway config yet: the page that says what to run", async () => {
     const backend = fakeBackend(["glm-5.3-flash"]);
@@ -2691,7 +2717,11 @@ describe("the actions", () => {
     const backend = fakeBackend(["glm-5.3-flash"]);
     const world = await open({ backendPort: backend.port, omniroute: "3.8.51" });
     try {
-      const row = await omnirouteRow(world.omnirouteCtx(), isOlder);
+      const row = await omnirouteRow(world.omnirouteCtx(), isOlder, {
+        machine: { platform: "linux" },
+        runRead: async () => ({ exitCode: 1, output: "" }),
+        which: () => null,
+      });
       expect(JSON.stringify(row)).not.toContain(KEY);
       expect(JSON.stringify(row)).not.toContain("PLANTED");
       // And the address it shows is the masked one.

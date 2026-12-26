@@ -122,7 +122,8 @@ describe("browserChecks", () => {
       "no other extension is in that profile",
     );
     const all = checks.map((check) => check.text).join("\n");
-    expect(all).not.toContain("Temp");
+    // Without the world's own folder, which is under `...\\Temp` on Windows.
+    expect(all.replaceAll(world.home, "")).not.toContain("Temp");
     expect(all).not.toContain("nmmhkkegccagdldgiimedpiccmgmieda");
   });
 
@@ -164,13 +165,19 @@ describe("browserChecks", () => {
       "cc-smart-dev-kit browser setup, then cc-smart-dev-kit browser token",
     );
 
+    // The token file that is really read is this system's: its mode is what the check judges.
+    const own = chromeWorld({ platform: process.platform });
+    own.withProfile({ fileUrls: true });
     const token = `${"A".repeat(40)}_-b`;
-    writeWorldToken(world, token);
-    const checks = browserChecks(world.paths, world.deps);
+    writeWorldToken(own, token);
+    const checks = browserChecks(own.paths, own.deps);
     const set = checks.find((check) => check.text.includes("the browser token is set"));
     expect(set?.ok).toBe(true);
-    expect(set?.text).toContain(world.paths.browserTokenFile);
-    expect(set?.text).toContain("mode 600");
+    expect(set?.text).toContain(own.paths.browserTokenFile);
+    // Windows makes a mode up: there the profile's permissions protect the file.
+    expect(set?.text).toContain(
+      process.platform === "win32" ? "your user profile's permissions keep it yours" : "mode 600",
+    );
     expect(texts(checks)).not.toContain(token);
   });
 

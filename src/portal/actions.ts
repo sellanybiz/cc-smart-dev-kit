@@ -42,6 +42,7 @@ import {
 import { liveSessions } from "../hooks/sessions";
 import { realLimitFacts } from "../jobs/limits";
 import { type JobContext, readJobs, statusLines } from "../jobs/status";
+import { spawnable } from "../machine/claude";
 import { companions } from "../machine/companions";
 import { type OmnirouteContext, runOmniroute } from "../omniroute/commands";
 import { locateCheckoutAsync } from "../project/resolve";
@@ -215,6 +216,7 @@ function gatewayContext(
       runner: portal.runner,
       service: routerServiceKind(portal.machine.platform, portal.which),
       account: windowsAccount(portal.env),
+      omniroute: { env: portal.env, systemFolders: portal.systemFolders, which: portal.which },
       platform: portal.machine.platform,
     },
   };
@@ -594,7 +596,8 @@ function stepRunner(action: ActionContext, lines: string[], name: string) {
   };
   return async (argv: string[]): Promise<{ exitCode: number; output: string }> => {
     try {
-      const child = Bun.spawn(argv, {
+      const child = Bun.spawn({
+        ...spawnable(argv),
         ...context,
         stdin: "ignore",
         stderr: "pipe",

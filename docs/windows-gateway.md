@@ -94,6 +94,15 @@ and a restart is a short outage, not a wait in a queue.
 **A task you switched off stays off.** Only `gateway setup` switches it on again, and `gateway off`
 never touches it: a session that started with the gateway on keeps its address.
 
+## OmniRoute's task
+
+When `gateway.json` names an OmniRoute on this PC, `gateway setup` asks (yes by default) whether to
+make a second task, `cc-smart-dev-kit-omniroute`. It has the router task's shape: no window, at
+sign-in, and every minute. `--yes` takes the yes; with no terminal and no `--yes` it is not made, and
+one line says so. `doctor` shows its state, and `restore` removes it together with the router, never
+earlier: until then sessions may still get answers from it. What it runs, and when the kit leaves an
+OmniRoute alone: `docs/design/omniroute.md` § On Windows.
+
 ## Commands
 
 `gateway setup`, `on`, `off`, `status`, `serve`, `slot`, `models` are the same commands and
@@ -137,6 +146,16 @@ machine (it refuses to run anywhere else, because it sets the gateway up and res
    once the port is free.
 8. `restore`: the task is gone, the router is ended, nothing starts it again.
 
+`scripts/windows-omniroute-proof.ts` does the same for OmniRoute's task, with a stand-in that has
+OmniRoute's two processes (a supervisor, and the server it starts):
+
+1. `gateway setup` makes the task, no window opens, and a second setup leaves it alone.
+2. `omniroute update` installs the newer version and ends the old processes, and only those: another
+   Node program keeps running.
+3. A task switched off starts nothing, and a rollback then starts nothing either.
+4. An OmniRoute started another way is left alone: no task is made, and an update beside it refuses.
+5. `restore`: the task and its processes are gone, and nothing starts them again.
+
 Still owed, on a person's own PC (GitHub's user is an administrator and never signs in again):
 
 1. Registering, switching off and on without an elevation prompt.
@@ -144,6 +163,7 @@ Still owed, on a person's own PC (GitHub's user is an administrator and never si
 3. A program that listens on `0.0.0.0` with the router's port number: Windows may let both listen.
 4. A machine where the account cannot be read from the environment (the PowerShell fallback).
 5. A machine with **no PowerShell**: setup refuses (it is on PATH of every Windows 10/11).
+6. The real OmniRoute under its task: the proof above runs a stand-in.
 
 ## The tests
 

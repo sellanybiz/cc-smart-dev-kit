@@ -182,3 +182,8 @@ export function tildify(path: string, home: string): string {
     ? `~${rest}`
     : path;
 }
+
+/** A folder as it is shown: `tildify`, ending in the separator the rest of the path uses. */
+export function tildifyFolder(path: string, home: string): string {
+  return `${tildify(path, home)}${sep}`;
+}
