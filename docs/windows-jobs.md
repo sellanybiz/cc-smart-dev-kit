@@ -38,10 +38,13 @@ Windows has neither, so (`src/jobs/windows.ts`):
   `processIsGone` for it and for the running process); a different code fails that job before a
   release.
 - **Fail safe: a holder nobody can judge counts as alive.** A start time that cannot be read —
-  no way to ask, or a process it may not open — hands the recorded value back,
+  no way to ask, or a `bun` it may not open — hands the recorded value back,
   so the holder counts as held and a waiting job keeps waiting. It never runs on top of a slot
   someone may still hold. A start time another system wrote (a lease Linux or macOS wrote)
   cannot be compared on Windows either: it counts as alive too.
+- **A pid another program took is not the holder.** A job runner is `bun`. When Windows will not
+  open the pid and a snapshot names another program (a system process took the number after a
+  restart), no start is read and the lease's age decides: 30 seconds with no heartbeat.
 - A pid reused inside one Windows clock tick (about 16 ms) could still look like the same
   process. That mistake makes a job wait, never run on top.
 - **The folder's lock** (one job taking the slot at a time) is judged by the pid alone: a lock

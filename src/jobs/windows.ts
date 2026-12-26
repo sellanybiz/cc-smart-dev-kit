@@ -19,9 +19,11 @@
  *     SIGTERM and SIGKILL), and the tree is where a job's memory lives: its workers too.
  *
  * FAIL SAFE: never run a job on top of memory someone may still hold
- *   A start time that cannot be read (no answer from either, or a process they may not
+ *   A start time that cannot be read (no answer from either, or a `bun` Windows will not
  *   open) does NOT mean the holder is gone: the recorded value is handed back, so the holder
- *   counts as alive and a waiting job keeps waiting. A dead pid is still judged dead at once:
+ *   counts as alive and a waiting job keeps waiting. A job runner is `bun`: another program
+ *   Windows will not open only took the pid, so it answers no start, and the lease's age
+ *   decides (no heartbeat for 30 s: `store.ts`). A dead pid is still judged dead at once:
  *   `process.kill(pid, 0)` answers that without PowerShell. (A pid reused inside one
  *   Windows clock tick — about 16 ms — could still look like the same process; that
  *   mistake makes a job wait, never run on top.)
@@ -31,13 +33,14 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { startTicks } from "../machine/windows-process";
+import { refusedProgram, startTicks } from "../machine/windows-process";
 import {
   currentHolder,
   processStartTime,
   type StartTimeReader,
   WINDOWS_START_PREFIX,
 } from "../setup/lock";
+import { programName } from "../shell/program-name";
 
 /**
  * How long one PowerShell or `taskkill` call may take. Both answer in a moment on a
@@ -50,6 +53,8 @@ const WINDOWS_CALL_TIMEOUT_MS = 10_000;
 export interface WindowsFacts {
   /** The start time from kernel32, in under a millisecond; none or null asks PowerShell. */
   startTicks?: (pid: number) => string | null;
+  /** The program of a process Windows will not open (`refusedProgram`); none where it opens. */
+  refusedProgram?: (pid: number) => string | null;
   /** One PowerShell call: its stdout when it exited 0, else null. */
   powershell: (script: string) => string | null;
   /** `taskkill`'s exit code: 0 ended the tree, 128 it was already gone, -1 it did not run. */
@@ -72,6 +77,7 @@ function exitCode(argv: readonly [string, ...string[]]): number {
 
 export const realWindowsFacts: WindowsFacts = {
   startTicks,
+  refusedProgram,
   powershell: (script) => {
     const run = spawnSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], {
       stdio: ["ignore", "pipe", "ignore"],
@@ -99,6 +105,7 @@ export function windowsStartTicks(pid: number, facts: WindowsFacts): string | nu
  * A pid's start time on Windows, as the lease store judges it. `like` is the value the
  * lease recorded. A reading that cannot be compared counts as ALIVE — the recorded value
  * handed back — so a job waits instead of running on top of a holder that may be there.
+ * Null for a pid another program took, one Windows will not open: the lease's age decides.
  */
 export function windowsStartTime(
   pid: number,
@@ -107,6 +114,8 @@ export function windowsStartTime(
 ): string | null {
   // A value another system wrote (a Linux or macOS lease) cannot be compared here.
   if (like !== undefined && !like.startsWith(WINDOWS_START_PREFIX)) return like;
+  const refused = facts.refusedProgram?.(pid) ?? null;
+  if (refused !== null && programName(refused) !== "bun") return null;
   const ticks = windowsStartTicks(pid, facts);
   return ticks === null ? (like ?? null) : `${WINDOWS_START_PREFIX}${ticks}`;
 }

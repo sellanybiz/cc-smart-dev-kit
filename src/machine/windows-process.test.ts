@@ -8,9 +8,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildEntry, ENTRIES_DIR } from "../../scripts/build-entry";
 import { tempDir } from "../testing/temp";
+import { windowsLibrary } from "./windows-ffi";
 import {
   type Kernel32,
-  kernel32Source,
   parentReader,
   refusedProgram,
   startedAfter,
@@ -338,7 +338,7 @@ describe("when bun:ffi is loaded", () => {
   test("never off Windows", () => {
     const { asked, bind } = counted(() => fake().kernel);
     for (const platform of ["linux", "darwin"] as const) {
-      expect(kernel32Source(platform, bind)()).toBeNull();
+      expect(windowsLibrary(platform, bind)()).toBeNull();
     }
     expect(asked.times).toBe(0);
   });
@@ -346,7 +346,7 @@ describe("when bun:ffi is loaded", () => {
   test("on Windows on the first call only, and kept", () => {
     const { kernel } = fake();
     const { asked, bind } = counted(() => kernel);
-    const source = kernel32Source("win32", bind);
+    const source = windowsLibrary("win32", bind);
     expect(asked.times).toBe(0);
     expect(source()).toBe(kernel);
     expect(source()).toBe(kernel);
@@ -357,7 +357,7 @@ describe("when bun:ffi is loaded", () => {
     const { asked, bind } = counted(() => {
       throw new Error("no bun:ffi here");
     });
-    const source = kernel32Source("win32", bind);
+    const source = windowsLibrary("win32", bind);
     expect(source()).toBeNull();
     expect(source()).toBeNull();
     expect(asked.times).toBe(1);

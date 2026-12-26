@@ -10,6 +10,7 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -110,10 +111,22 @@ function writeTemp(file: string, content: string, mode: number): string {
     // openSync's mode passes through the umask; set the bits we were asked for.
     setFileMode(temp, mode);
   } catch (error) {
-    if (existsSync(temp)) unlinkSync(temp);
+    removeAfterFailure(temp);
     throw error;
   }
   return temp;
+}
+
+/**
+ * Removes what a failed write leaves behind. It never throws: the caller throws the error that
+ * made the write fail, which `retryOnConcurrentChange` must see to try again.
+ */
+function removeAfterFailure(path: string): void {
+  try {
+    rmSync(path, { force: true });
+  } catch {
+    // The file stays: only clutter, and the next error would hide the first one.
+  }
 }
 
 /** The waits before each new try of a refused rename: none where no open file holds one off. */
@@ -156,11 +169,15 @@ export function retryByTimer(
  * Renames `from` over `to`. Windows cannot replace a file another process holds open (a second
  * hook reading the record, a virus scanner), so there a refusal is normal and passes in
  * moments: it is tried again, for a bounded time, then the error stands.
+ *
+ * `beforeRename` runs before every try: the program that holds the target may change it during
+ * a wait.
  */
-function renameOver(from: string, to: string, facts: RenameFacts): void {
+function renameOver(from: string, to: string, facts: RenameFacts, beforeRename?: () => void): void {
   const rename = facts.rename ?? renameSync;
   const waits = facts.retry === false ? [] : renameWaits(facts.platform);
   for (const wait of waits) {
+    beforeRename?.();
     try {
       rename(from, to);
       return;
@@ -169,6 +186,7 @@ function renameOver(from: string, to: string, facts: RenameFacts): void {
       Bun.sleepSync(wait);
     }
   }
+  beforeRename?.();
   rename(from, to);
 }
 
@@ -176,8 +194,8 @@ function renameOver(from: string, to: string, facts: RenameFacts): void {
  * Writes `content` to `file` atomically: a temp file in the same folder, fsync, then rename.
  * A reader sees the old file or the new one, never half of one.
  *
- * `beforeRename` runs when the temp file is safely on disk, just before the rename. When
- * it throws, the temp file is removed and `file` stays as it was.
+ * `beforeRename` runs when the temp file is safely on disk, just before each try of the rename.
+ * When it throws, the temp file is removed and `file` stays as it was.
  */
 export function atomicWrite(
   file: string,
@@ -188,10 +206,9 @@ export function atomicWrite(
 ): void {
   const temp = writeTemp(file, content, mode);
   try {
-    beforeRename?.();
-    renameOver(temp, file, facts);
+    renameOver(temp, file, facts, beforeRename);
   } catch (error) {
-    if (existsSync(temp)) unlinkSync(temp);
+    removeAfterFailure(temp);
     throw error;
   }
 }
@@ -480,7 +497,7 @@ export interface ManagedWriteOptions {
    * something else now, nothing is written and ConcurrentChangeError is thrown.
    */
   expectedContent?: string | null;
-  /** Tests only: runs just before the last compare, to play another program's write. */
+  /** Tests only: runs just before each compare at the rename, to play another program's write. */
   onBeforeCompare?: () => void;
 }
 
@@ -508,7 +525,7 @@ export function readCurrent(file: string): string | null {
  *    harmless: restore finds the file as it was and reports it unchanged.
  * 2. the temp file, written and fsynced;
  * 3. with `expectedContent`: the file on disk is compared with the text the caller read;
- * 4. the rename, at once.
+ * 4. the rename, at once. A rename Windows refuses is tried again, after step 3 again.
  * Steps 3 and 4 sit next to each other, which narrows the window in which another
  * program's write could be lost. It does not close it.
  */
@@ -548,7 +565,7 @@ export function writeManagedFile(
     });
   } catch (error) {
     // Nothing was written. A backup that is not the baseline is only clutter now.
-    if (!isBaseline && existsSync(backup)) unlinkSync(backup);
+    if (!isBaseline) removeAfterFailure(backup);
     throw error;
   }
   return { outcome, backup };

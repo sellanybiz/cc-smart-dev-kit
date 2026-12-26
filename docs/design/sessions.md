@@ -132,10 +132,10 @@ How the session ended decides what a restart does with it:
   task claim, a running session's record and these records): no process has its pid, or the one that
   has it started at another time. A start that cannot be read is unknown on Linux and macOS. On
   Windows, two starts compare only when both are FILETIMEs, so a `procStart` written in another form
-  ends nothing. A pid Windows will not open counts as gone when a start was recorded (a system
-  program took the number), unless the program, which a snapshot names without opening it, is one
-  that can be Claude: `claude`, `node` or `bun`. Where Windows cannot be asked at all, a record
-  written before this boot is gone. A claim carries no time, so it stays unknown there.
+  ends nothing. A record written before this boot is gone, whatever has its pid now. A pid
+  Windows will not open counts as gone when a start was recorded (a system program took the
+  number), unless the program, which a snapshot names without opening it, is one that can be
+  Claude: `claude`, `node` or `bun`. A claim carries no time, so the boot says nothing of it.
 - **One lock for the folder**, since a `/clear` changes two records. A record is dropped 14 days after
   its end. A damaged one is skipped and `sessions` names it.
 - `sessions --open` gives a session its permission mode back, its model when its first turn never

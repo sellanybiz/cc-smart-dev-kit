@@ -95,6 +95,8 @@ test("on Windows a refused process counts as gone, unless it is a program that c
   }
   // With no recorded start there was never one to compare: unknown.
   expect(processGone({ ...holder, procStart: null }, unreadable("svchost.exe"))).toBe(false);
+  // No process lives through a boot: an older record's own time proves it.
+  expect(processGone({ ...holder, at: beforeBoot() }, unreadable("node.exe"))).toBe(true);
 });
 
 test("on Windows, where nothing can be asked, only a holder written before this boot is gone", () => {

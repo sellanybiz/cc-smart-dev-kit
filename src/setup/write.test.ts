@@ -3,10 +3,23 @@
  * The rename and the platform are faked, so the cases run on any system.
  */
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "../testing/temp";
-import { atomicWrite, retryByTimer } from "./write";
+import {
+  atomicWrite,
+  ConcurrentChangeError,
+  listBackups,
+  retryByTimer,
+  writeManagedFile,
+} from "./write";
 
 /** A rename that is refused with `code` for its first `times` calls, then works. */
 function refusing(times: number, code: string) {
@@ -31,7 +44,7 @@ function folder() {
 
 describe("atomicWrite's rename on Windows", () => {
   test.each(["EPERM", "EACCES", "EBUSY"])(
-    "%s twice, then the write lands, with beforeRename run once",
+    "%s twice, then the write lands, with beforeRename run before every try",
     (code) => {
       const { dir, file } = folder();
       const held = refusing(2, code);
@@ -48,9 +61,30 @@ describe("atomicWrite's rename on Windows", () => {
       expect(readFileSync(file, "utf8")).toBe("new");
       expect(readdirSync(dir)).toEqual(["record"]);
       expect(held.calls()).toBe(3);
-      expect(compared).toBe(1);
+      expect(compared).toBe(3);
     },
   );
+
+  // The program that makes Windows refuse the rename holds the target, so it may write it.
+  test("a change made while the rename waits is seen, and nothing is renamed over it", () => {
+    const { dir, file } = folder();
+    let tries = 0;
+    const rename = (from: string, to: string) => {
+      tries += 1;
+      if (tries > 1) return renameSync(from, to);
+      writeFileSync(to, "theirs");
+      throw Object.assign(new Error("EPERM: rename"), { code: "EPERM" });
+    };
+    const unchanged = () => {
+      if (readFileSync(file, "utf8") !== "old") throw new ConcurrentChangeError("changed");
+    };
+    expect(() =>
+      atomicWrite(file, "ours", 0o600, unchanged, { platform: "win32", rename }),
+    ).toThrow(ConcurrentChangeError);
+    expect(tries).toBe(1);
+    expect(readFileSync(file, "utf8")).toBe("theirs");
+    expect(readdirSync(dir)).toEqual(["record"]);
+  });
 
   test("a target that stays held gives the error, and leaves the old file and no temp", () => {
     const { dir, file } = folder();
@@ -83,6 +117,43 @@ describe("atomicWrite's rename on Windows", () => {
     ).toThrow("EPERM");
     expect(refused.calls()).toBe(1);
     expect(readdirSync(dir)).toEqual(["record"]);
+  });
+});
+
+describe("a failed write whose clean-up fails too", () => {
+  /** Puts a folder where `path` was: a plain removal of it then fails. */
+  function blocked(path: string): void {
+    unlinkSync(path);
+    mkdirSync(path);
+  }
+
+  test("throws the first error, not the temp file's", () => {
+    const { dir, file } = folder();
+    const beforeRename = () => {
+      const temp = readdirSync(dir).find((name) => name !== "record") ?? "";
+      blocked(join(dir, temp));
+      throw new ConcurrentChangeError("changed");
+    };
+    expect(() => atomicWrite(file, "new", 0o600, beforeRename)).toThrow(ConcurrentChangeError);
+  });
+
+  test("throws the first error, not the backup's", () => {
+    const { dir, file } = folder();
+    const stateDir = join(dir, "state");
+    // The first write's backup is the baseline, which stays; the next one is dropped on failure.
+    writeManagedFile(file, "one", { stateDir, kind: "whole-file" });
+    expect(() =>
+      writeManagedFile(file, "two", {
+        stateDir,
+        kind: "whole-file",
+        expectedContent: "one",
+        onBeforeCompare: () => {
+          blocked(listBackups(stateDir, file).at(-1)?.path ?? "");
+          writeFileSync(file, "theirs");
+        },
+      }),
+    ).toThrow(ConcurrentChangeError);
+    expect(readFileSync(file, "utf8")).toBe("theirs");
   });
 });
 

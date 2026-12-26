@@ -28,7 +28,9 @@ The guarantees:
      backup comes first;
   3. write a temp file and fsync it;
   4. compare the file with the text read earlier;
-  5. rename the temp file over it. A reader never sees half a file.
+  5. rename the temp file over it. A reader never sees half a file. Windows refuses a
+     rename while another program holds the file: it is tried again for a bounded time,
+     with the compare of step 4 before every try, since that program may change the file.
 
   A cheap compare also runs before the backup, so a file that changed already gets no
   backup. A backup from a failed try is removed, unless it became the baseline.

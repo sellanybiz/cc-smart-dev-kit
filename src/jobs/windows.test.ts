@@ -7,8 +7,8 @@
  */
 import { describe, expect, spyOn, test } from "bun:test";
 import { hostname } from "node:os";
-import { startTicks } from "../machine/windows-process";
-import { processStartTime, WINDOWS_START_PREFIX } from "../setup/lock";
+import { refusedProgram, startTicks } from "../machine/windows-process";
+import { holderIsGone, processStartTime, WINDOWS_START_PREFIX } from "../setup/lock";
 import {
   endJobTree,
   leaseHolder,
@@ -143,6 +143,40 @@ describe("kernel32 answers first", () => {
 
   test("the real facts hold the kernel32 reader", () => {
     expect(realWindowsFacts.startTicks).toBe(startTicks);
+  });
+});
+
+describe("a pid Windows will not open", () => {
+  const recorded = `${WINDOWS_START_PREFIX}1000`;
+  /** PowerShell gives no answer for a process that does not open either. */
+  const refusing = (program: string) => {
+    const { windows, asked } = facts(null);
+    return { windows: { ...windows, refusedProgram: () => program }, asked };
+  };
+
+  test("another program took it: no start, and PowerShell is not asked", () => {
+    for (const program of ["System", "svchost.exe", "node.exe"]) {
+      const { windows, asked } = refusing(program);
+      expect(windowsStartTime(4, recorded, windows)).toBeNull();
+      expect(asked).toEqual([]);
+    }
+  });
+
+  test("a bun may be the job runner: the holder stays", () => {
+    for (const program of ["bun.exe", "Bun.EXE"]) {
+      expect(windowsStartTime(4, recorded, refusing(program).windows)).toBe(recorded);
+    }
+  });
+
+  test("its lease is dead only once the heartbeat stopped", () => {
+    const reader = startTimeReader("win32", refusing("System").windows);
+    const holder = { pid: process.pid, host: hostname(), startTime: recorded, pidns: null };
+    expect(holderIsGone(holder, Date.now(), 30_000, reader)).toBe(false);
+    expect(holderIsGone(holder, Date.now() - 31_000, 30_000, reader)).toBe(true);
+  });
+
+  test("the real facts ask the kernel32 snapshot", () => {
+    expect(realWindowsFacts.refusedProgram).toBe(refusedProgram);
   });
 });
 

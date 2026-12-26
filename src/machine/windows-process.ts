@@ -4,11 +4,13 @@
  * `/proc`, no `ps`, no PowerShell: a start time takes under a millisecond here, against half a
  * second or more for PowerShell.
  *
- * `bun:ffi` is required only on the first call, and only on Windows, so a hook that imports
- * this module pays nothing and Linux never loads it. Every answer is `null` or `false` when
- * something fails (a missing `bun:ffi`, a process it may not open, a gone process): the
- * caller keeps its own fallback. Nothing here throws.
+ * kernel32 is bound on the first call (`windows-ffi.ts`), so a hook that imports this module
+ * pays nothing. Every answer is `null` or `false` when something fails (a missing `bun:ffi`, a
+ * process it may not open, a gone process): the caller keeps its own fallback. Nothing here
+ * throws.
  */
+
+import { type Ffi, windowsLibrary } from "./windows-ffi";
 
 /**
  * The kernel32 calls the answers are made of; a test passes its own. A handle is a 64-bit
@@ -53,25 +55,7 @@ export interface Kernel32 {
 /** The calls, or `null` where they cannot be made. */
 export type Kernel32Source = () => Kernel32 | null;
 
-/** Binds kernel32 the first time it is asked, only on Windows: a failure is not tried again. */
-export function kernel32Source(platform: NodeJS.Platform, bind: () => Kernel32): Kernel32Source {
-  let loaded: Kernel32 | null | undefined;
-  return () => {
-    if (loaded === undefined) {
-      try {
-        loaded = platform === "win32" ? bind() : null;
-      } catch {
-        // `bun:ffi` cannot bind (Bun throws when its JIT is off): every caller falls back.
-        loaded = null;
-      }
-    }
-    return loaded;
-  };
-}
-
-function bindKernel32(): Kernel32 {
-  // Required here, not imported at the top: only a caller that asks pays for it.
-  const { dlopen }: typeof import("bun:ffi") = require("bun:ffi");
+function bindKernel32({ dlopen }: Ffi): Kernel32 {
   return dlopen("kernel32.dll", {
     OpenProcess: { args: ["u32", "i32", "u32"], returns: "i64" },
     GetExitCodeProcess: { args: ["i64", "ptr"], returns: "i32" },
@@ -89,7 +73,7 @@ function bindKernel32(): Kernel32 {
   }).symbols;
 }
 
-const realKernel32 = kernel32Source(process.platform, bindKernel32);
+const realKernel32 = windowsLibrary(process.platform, bindKernel32);
 
 const NO_HANDLE = 0n;
 const INVALID_HANDLE = -1n;
