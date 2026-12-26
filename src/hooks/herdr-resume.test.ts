@@ -1272,6 +1272,26 @@ describe("a turn cut off goes on once (Windows, where the sign-in task starts th
     expect(w.record()?.continued).toBe(true);
   });
 
+  test("a new prompt ends the mark, so that turn is continued once itself; the kit's notes keep it", async () => {
+    const { w, startup } = await started();
+    await w.run("UserPromptSubmit");
+    await restart(w);
+    // The turn Claude Code continues by itself, and prompts that name no new turn of the session.
+    for (const input of [
+      { prompt: RESUME_NOTE },
+      { prompt: `Resumed. ${BACKGROUND_NOTE}` },
+      { prompt: "" },
+      {},
+      { prompt: "look at the log", agent_id: "a1" },
+    ]) {
+      await w.run("UserPromptSubmit", input);
+      expect(w.record()?.continued).toBe(true);
+    }
+    await w.run("UserPromptSubmit", { prompt: "now write the docs" });
+    expect(w.record()?.continued).toBeUndefined();
+    expect(w.sent.at(-1)?.bytes).toBe(startup);
+  });
+
   test("Linux keeps the command it always had, and records no turn", async () => {
     const w = world();
     await w.run("SessionStart", { source: "startup" });
