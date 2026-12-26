@@ -381,6 +381,11 @@ export interface TaskOffSteps {
   /** Start it after a failure too: it ran before. */
   startAfterFailure: boolean;
   /**
+   * Leave the task off, and the note there, after a failure: what it runs was not whole before
+   * the work, and still is not.
+   */
+  offAfterFailure?: boolean;
+  /**
    * `off` runs before the task is switched off, `on` once it is on again. A process that is killed
    * between them, or a task Windows does not switch on again, leaves what `off` noted.
    */
@@ -389,8 +394,8 @@ export interface TaskOffSteps {
 
 /**
  * Off, stop, end the program, wait for the port, work, on, start: the one order in which the kit
- * replaces what a task runs. The task is switched on again also when a step fails. Returns why the
- * work was not done or failed, or null.
+ * replaces what a task runs. The task is switched on again also when a step fails, unless
+ * `offAfterFailure`. Returns why the work was not done or failed, or null.
  */
 export async function whileTaskIsOff(
   runner: Runner,
@@ -407,9 +412,11 @@ export async function whileTaskIsOff(
     failure = (await steps.free()) ?? (await steps.work());
     worked = failure === null;
   } finally {
-    if (steps.switchOff) enableWindowsTask(runner, name);
-    steps.note?.on();
-    if (worked || steps.startAfterFailure) steps.start();
+    if (worked || steps.offAfterFailure !== true) {
+      if (steps.switchOff) enableWindowsTask(runner, name);
+      steps.note?.on();
+      if (worked || steps.startAfterFailure) steps.start();
+    }
   }
   return failure;
 }

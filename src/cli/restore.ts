@@ -630,20 +630,31 @@ export async function runRestore(paths: CliPaths, options: RestoreOptions): Prom
         // What "was not running" is asked of: the service itself, not both of its units.
         const subject = windows ? TASK_LABEL : UNIT_NAME;
         const gone = windows ? "removed" : "disabled and stopped";
+        const goneAlready = `${where} was already gone`;
         switch (stopped.kind) {
           case "closed":
             console.log(
               stopped.noTask
-                ? `- ${where} was already gone; the router it left running: ended (port ${port} closed)`
+                ? `- ${goneAlready}; the router it left running: ended (port ${port} closed)`
                 : windows
                   ? `- ${where}: removed (port ${port} closed)`
                   : `- ${where}: disabled and stopped (port ${port} closed; answers in flight finish in the background)`,
             );
             break;
           case "no-port":
-            console.log(windows ? `- ${where}: removed` : `- ${where}: disabled and stopping`);
+            console.log(
+              stopped.noTask
+                ? `- ${goneAlready}; the router it left running: ended`
+                : windows
+                  ? `- ${where}: removed`
+                  : `- ${where}: disabled and stopping`,
+            );
             break;
           case "not-running":
+            if (stopped.noTask) {
+              console.log(`  ${goneAlready}, and no router of it runs`);
+              break;
+            }
             console.log(
               windows
                 ? `  ${subject} was not running (its state is ${stopped.state}); not waiting for port ${port}`

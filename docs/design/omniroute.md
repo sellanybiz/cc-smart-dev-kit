@@ -79,13 +79,14 @@ kit is made, and why it needs no window: `docs/windows-gateway.md` § The task.
   failed install too. When a process is left running or the port stays held, nothing is installed.
 - **An update that did not finish is said and finished.** Before the kit switches the task off, it
   writes a note, `omniroute-task-off`, in its state folder (for an install, or for a setup that
-  writes the task again), and removes it once the task is on. The note counts only while the task is
-  off, and as unfinished only while nobody holds setup's lock: until then an update simply runs, and
-  `status` and `doctor` say that. An install that was cut short may be half written, so `update`
-  installs that version again and checks it, also with nothing newer, and `gateway setup` starts
-  nothing and names that command. A cut setup is finished by a setup. `restore` removes the note.
+  writes the task again), and removes it once the task is on. While somebody holds setup's lock, an update
+  simply runs, and `status` and `doctor` say that. Else the step did not finish. An install that was
+  cut short may be half written: `update` installs that version again and checks it, also with
+  nothing newer, a cut `rollback` is finished by `rollback`, and `gateway setup` starts nothing and
+  names that command. When the repair fails too, the task stays off and the note stays, until an
+  install succeeds. A cut setup is finished by a setup. `restore` removes the note.
 - **The record `rollback` uses is written just before the package manager runs.** A run that
-  installs nothing, or the same version again, leaves it as it was.
+  installs nothing, repairs a cut install, or installs the same version again, leaves it as it was.
 - **A task the person switched off stays off** (`Settings.Enabled`, `docs/windows-gateway.md`
   § The task). An update then installs, starts nothing, and says "installed; it was not started";
   only `gateway setup` switches it on. Linux with no unit says the same.

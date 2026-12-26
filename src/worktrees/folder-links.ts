@@ -26,30 +26,44 @@ export interface Disk {
   lstat: (path: string) => Pick<Stats, "isDirectory" | "isSymbolicLink">;
   /** The system's own answer (`realpathSync.native`): the other one reads no mounted volume. */
   realpath: (path: string) => string;
-  /** Windows' attribute bits of the entry itself, never of its target; null with no answer. */
-  attributes: (path: string) => number | null;
+  /** Is it a Unix socket file, by the tag Windows keeps for it? False with no answer. */
+  isSocket: (path: string) => boolean;
 }
 
 const kernel32 = windowsLibrary(
   process.platform,
   ({ dlopen }) =>
-    dlopen("kernel32.dll", { GetFileAttributesW: { args: ["ptr"], returns: "u32" } }).symbols,
+    dlopen("kernel32.dll", {
+      FindClose: { args: ["i64"], returns: "i32" },
+      FindFirstFileW: { args: ["ptr", "ptr"], returns: "i64" },
+    }).symbols,
 );
-const INVALID_FILE_ATTRIBUTES = 0xffffffff;
+/** The size of WIN32_FIND_DATAW, and where it holds the attributes and the reparse tag. */
+const FIND_DATA = { attributes: 0, bytes: 592, tag: 36 } as const;
 const FILE_ATTRIBUTE_DIRECTORY = 0x10;
+const FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
+const IO_REPARSE_TAG_AF_UNIX = 0x80000023;
 
-function windowsAttributes(path: string): number | null {
+function isSocketFile(path: string): boolean {
   const kernel = kernel32();
-  if (kernel === null) return null;
+  if (kernel === null) return false;
+  const found = Buffer.alloc(FIND_DATA.bytes);
   const name = Buffer.from(`${win32.toNamespacedPath(path)}\0`, "utf16le");
-  const attributes = kernel.GetFileAttributesW(name);
-  return attributes === INVALID_FILE_ATTRIBUTES ? null : attributes;
+  const handle = kernel.FindFirstFileW(name, found);
+  if (BigInt(handle) === -1n) return false;
+  kernel.FindClose(handle);
+  const attributes = found.readUInt32LE(FIND_DATA.attributes);
+  return (
+    (attributes & FILE_ATTRIBUTE_DIRECTORY) === 0 &&
+    (attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0 &&
+    found.readUInt32LE(FIND_DATA.tag) === IO_REPARSE_TAG_AF_UNIX
+  );
 }
 
 const DISK: Disk = {
   lstat: lstatSync,
   realpath: realpathSync.native,
-  attributes: windowsAttributes,
+  isSocket: isSocketFile,
 };
 
 /** A "mount" is a volume mounted on a folder, or a junction that names its target as one does. */
@@ -60,8 +74,9 @@ export type EntryKind = "file" | "folder" | "link" | "mount";
  * and `lstat` calls only a symbolic link and a junction to a drive's path one. Any other reparse
  * point reads to `lstat` as what it holds: a folder or a file that resolves to itself (OneDrive's
  * own), or a mounted volume, which resolves to somewhere else. Elsewhere the two agree.
- * `lstat` refuses a Unix socket file, a reparse point too (EACCES): without the folder bit it is
- * a file. A folder it refuses may be a mount that is offline, so that error stands.
+ * `lstat` refuses a Unix socket file, a reparse point too (EACCES): it is a file, and holds
+ * nothing. Anything else it refuses may be a mount that is offline, or a file whose driver is
+ * missing, so that error stands.
  */
 export function entryKind(
   path: string,
@@ -73,9 +88,8 @@ export function entryKind(
   try {
     stat = disk.lstat(path);
   } catch (error) {
-    const attributes = disk.attributes(path);
-    if (attributes === null || (attributes & FILE_ATTRIBUTE_DIRECTORY) !== 0) throw error;
-    return "file";
+    if (disk.isSocket(path)) return "file";
+    throw error;
   }
   if (stat.isSymbolicLink()) return "link";
   if (!stat.isDirectory()) return "file";

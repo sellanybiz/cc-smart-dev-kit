@@ -59,8 +59,10 @@ import {
   releaseIsNewer,
 } from "./registry";
 import {
+  BUSY,
   installWasCut,
   lookAtOmniroute,
+  type OffFor,
   OMNIROUTE_TASK_LABEL,
   restartAround,
   taskRestarts,
@@ -306,10 +308,14 @@ async function commandStatus(ctx: OmnirouteContext): Promise<number> {
   return code;
 }
 
-/** The command that installs one version, through the manager that owns the install. */
-export function installArgv(install: GlobalInstall, version: string): string[] {
+/**
+ * The command that installs one version, through the manager that owns the install. `cut`: an
+ * earlier install may be half written. Bun takes a package whose `package.json` is right as
+ * installed, whatever files it lacks, so it is told to write everything again; npm sees it.
+ */
+export function installArgv(install: GlobalInstall, version: string, cut = false): string[] {
   return install.kind === "bun"
-    ? [install.manager, "add", "--global", `${PACKAGE}@${version}`]
+    ? [install.manager, "add", "--global", ...(cut ? ["--force"] : []), `${PACKAGE}@${version}`]
     : [install.manager, "install", "--global", `${PACKAGE}@${version}`];
 }
 
@@ -358,8 +364,9 @@ interface Installed {
 }
 
 /**
- * Installs one version, restarts what runs it, and checks the model path. `onInstall` runs just
- * before the package manager: what is recorded there is never of an install that did not run.
+ * Installs one version, restarts what runs it, and checks the model path. `by` is the command it
+ * is of; `cut` as `installArgv`'s. `onInstall` runs just before the package manager: what is
+ * recorded there is never of an install that did not run.
  */
 async function installAndCheck(
   ctx: OmnirouteContext,
@@ -368,12 +375,12 @@ async function installAndCheck(
   unit: null | UserUnit,
   backend: OmnirouteFacts["backend"],
   model: null | string,
-  onInstall?: () => void,
+  how: { by: OffFor; cut: boolean; onInstall?: () => void },
 ): Promise<Installed> {
-  const argv = installArgv(install, version);
+  const argv = installArgv(install, version, how.cut);
   let tried = false;
   const installIt = (): null | string => {
-    onInstall?.();
+    how.onInstall?.();
     tried = true;
     step(ctx, `$ ${argv.join(" ")}`);
     step(ctx, "  installing can take some minutes: nothing more is shown until it ends");
@@ -388,7 +395,12 @@ async function installAndCheck(
 
   if (serviceKind(ctx) === "task") {
     try {
-      const { failure, started } = await restartAround(ctx, backendPort(backend), installIt);
+      const { failure, started } = await restartAround(
+        ctx,
+        backendPort(backend),
+        how.by,
+        installIt,
+      );
       if (failure !== null || !started) return { failure, started, tried };
     } catch (error) {
       // Windows refused a step: said as this install's failure, so the old version goes back.
@@ -544,19 +556,23 @@ function sayNotWritable(ctx: OmnirouteContext, install: GlobalInstall, version: 
 /**
  * What restarts with an install, in words for the line before the question. `refusal`: why it
  * must not run now (on Windows, something the kit may not end holds the files or the port).
- * `cut`: an earlier install was cut short, so its version is installed again.
+ * `cut`: an earlier install was cut short, so its version is installed again. `busy`: another
+ * command of the kit works on it now.
  */
 function restartPlan(
   ctx: OmnirouteContext,
   install: GlobalInstall,
   facts: OmnirouteFacts,
-): { refusal: string } | { cut: boolean; restarts: null | string } {
-  if (serviceKind(ctx) !== "task") return { cut: false, restarts: facts.unit?.name ?? null };
+): { refusal: string } | { busy: boolean; cut: boolean; restarts: null | string } {
+  if (serviceKind(ctx) !== "task") {
+    return { busy: false, cut: false, restarts: facts.unit?.name ?? null };
+  }
   const port = backendPort(facts.backend);
   const look = lookAtOmniroute(ctx.runner, install.folder, port, ctx.paths.stateDir);
   const refusal = updateRefusal(look, install.folder, port);
   if (refusal !== null) return { refusal };
   return {
+    busy: look.busy,
     cut: installWasCut(look),
     restarts: taskRestarts(look) ? OMNIROUTE_TASK_LABEL : null,
   };
@@ -612,6 +628,10 @@ async function commandUpdate(ctx: OmnirouteContext, rest: string[]): Promise<num
       return 1;
     }
     const newer = releaseIsNewer(install.version, facts.newest.version);
+    if (!newer && "busy" in plan && plan.busy) {
+      ctx.say(`${BUSY}: wait for it, then run ${COMMAND} omniroute status.`);
+      return 1;
+    }
     if (!newer && !("cut" in plan && plan.cut)) {
       ctx.say(
         `${NAME} ${install.version} is the newest release at least ${MIN_RELEASE_AGE_MS / 86_400_000} days old.`,
@@ -628,7 +648,11 @@ async function commandUpdate(ctx: OmnirouteContext, rest: string[]): Promise<num
     ctx.say(plan.refusal);
     return 1;
   }
+  const { cut } = plan;
   const again = target === install.version;
+  if (cut && install.kind === "bun") {
+    step(ctx, "An install was cut short, so bun writes all of its global packages again.");
+  }
   step(
     ctx,
     `${NAME} ${again ? `${target} is installed again` : `${install.version} → ${target}`}${plan.restarts === null ? "" : `, and ${plan.restarts} restarts`}.`,
@@ -653,13 +677,18 @@ async function commandUpdate(ctx: OmnirouteContext, rest: string[]): Promise<num
         facts.unit,
         facts.backend,
         facts.model,
-        () => {
-          // The same version again replaces none: the record of the one before it stays.
-          if (again) return;
-          writeState(stateFile(ctx.paths), {
-            previous: { at: new Date(ctx.now()).toISOString(), version: install.version },
-            version: 1,
-          });
+        {
+          by: "update",
+          cut,
+          onInstall: () => {
+            // The same version again replaces none, and a cut one never ran: the record of the
+            // version before it stays.
+            if (again || cut) return;
+            writeState(stateFile(ctx.paths), {
+              previous: { at: new Date(ctx.now()).toISOString(), version: install.version },
+              version: 1,
+            });
+          },
         },
       );
       if (done.failure === null) {
@@ -667,10 +696,21 @@ async function commandUpdate(ctx: OmnirouteContext, rest: string[]): Promise<num
         return 0;
       }
       step(ctx, `✗ ${done.failure}`);
-      const old = again ? facts.state.previous?.version : install.version;
-      if (!done.tried || old === undefined || old === target) return 1;
+      if (!done.tried) return 1;
+      const old = cut ? (facts.state.previous?.version ?? install.version) : install.version;
       step(ctx, `Putting ${old} back.`);
-      const back = await installAndCheck(ctx, install, old, facts.unit, facts.backend, facts.model);
+      const back = await installAndCheck(
+        ctx,
+        install,
+        old,
+        facts.unit,
+        facts.backend,
+        facts.model,
+        {
+          by: "update",
+          cut,
+        },
+      );
       step(
         ctx,
         back.failure === null
@@ -743,6 +783,7 @@ async function commandRollback(ctx: OmnirouteContext, rest: string[]): Promise<n
         facts.unit,
         facts.backend,
         facts.model,
+        { by: "rollback", cut: plan.cut },
       );
       if (failure !== null) {
         step(ctx, `✗ ${failure}`);

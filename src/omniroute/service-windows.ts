@@ -13,9 +13,9 @@
  * types by hand, so an OmniRoute the person starts their own way is told apart and left alone.
  *
  * Before the kit switches the task off, it leaves a note in the state folder, and removes it once
- * the task is on again. A note beside a task that is off, while no command of the kit runs, is one
- * that did not finish: the task is then the kit's to switch on, not one the person switched off,
- * and an install that was cut short may be half written, so it is installed again.
+ * the task is on again. A note that is there while no command of the kit runs is of a step that did
+ * not finish: the task is then the kit's to switch on, not one the person switched off. An install
+ * that was cut short may be half written, so its note stays until an install succeeds.
  *
  * Task Scheduler and PowerShell are Windows: the callers call these only there.
  */
@@ -33,6 +33,7 @@ import {
   checkTaskPath,
   comparableLine,
   descendantsOf,
+  disableWindowsTask,
   endProvedProcesses,
   headlessAction,
   headlessProgram,
@@ -104,15 +105,16 @@ export function omnirouteTaskOffFile(stateDir: string): string {
   return join(stateDir, "omniroute-task-off");
 }
 
-/** What switched the task off: an `install` (update, rollback), or `setup` writing it again. */
-type OffFor = "install" | "setup";
+/** The command that switched the task off: an install, or `setup` writing the task again. */
+export type OffFor = "rollback" | "setup" | "update";
+
+/** An install that was cut short may be half written. */
+const CUT_INSTALL = `an install of ${NAME} did not finish, so it may be half written`;
 
 /** What a step that did not finish left, and the command that finishes it. */
 const UNFINISHED: Record<OffFor, { fix: string; text: string }> = {
-  install: {
-    fix: `${COMMAND} omniroute update`,
-    text: `an install of ${NAME} did not finish: it may be half written, and ${OMNIROUTE_TASK_LABEL} is off`,
-  },
+  rollback: { fix: `${COMMAND} omniroute rollback`, text: CUT_INSTALL },
+  update: { fix: `${COMMAND} omniroute update`, text: CUT_INSTALL },
   setup: {
     fix: OMNIROUTE_TASK_SETUP,
     text: `a ${OMNIROUTE_TASK_SETUP} did not finish: ${OMNIROUTE_TASK_LABEL} is off`,
@@ -120,7 +122,7 @@ const UNFINISHED: Record<OffFor, { fix: string; text: string }> = {
 };
 
 /** What is said while the command that switched the task off still runs. */
-const BUSY = `${OMNIROUTE_TASK_LABEL} is off while an update or a setup of the kit runs`;
+export const BUSY = `${OMNIROUTE_TASK_LABEL} is off while an update or a setup of the kit runs`;
 
 /** Writes the note before the task is switched off, and removes it once it is on again. */
 function offNote(ctx: Pick<WindowsOmniroute, "now" | "paths">, why: OffFor) {
@@ -136,19 +138,23 @@ function offNote(ctx: Pick<WindowsOmniroute, "now" | "paths">, why: OffFor) {
   };
 }
 
-/** What the kit switched `task` off for and has not switched it on again; null: it did not. */
+/** The step that switched `task` off and did not finish yet; null: there is none. */
 function offForNow(task: TaskFacts, stateDir: string): null | OffFor {
-  if (!switchedOff(task)) return null;
   const file = omnirouteTaskOffFile(stateDir);
-  if (!existsSync(file)) return null;
-  return readFileSync(file, "utf8").startsWith("setup:") ? "setup" : "install";
+  if (!task.registered || !existsSync(file)) return null;
+  const by = readFileSync(file, "utf8").split(":")[0];
+  // A task that is on again needs no setup; a cut install is still half written under it.
+  if (by === "setup") return switchedOff(task) ? "setup" : null;
+  return by === "rollback" ? "rollback" : "update";
 }
 
-/** What a person must know of a task that is off, for the portal's page; null: nothing. */
+const isInstall = (offFor: null | OffFor): boolean => offFor === "update" || offFor === "rollback";
+
+/** Why an update may not end with a new version that runs, for the portal's page; null: it does. */
 export function omnirouteTaskOffWords(task: TaskFacts, stateDir: string): null | string {
-  if (!switchedOff(task)) return null;
   const offFor = offForNow(task, stateDir);
   if (offFor === null) {
+    if (!switchedOff(task)) return null;
     return `${OMNIROUTE_TASK_LABEL} is switched off, so an update installs the new version and does not start it. To switch it on: ${OMNIROUTE_TASK_SETUP}`;
   }
   if (lockIsHeld(stateDir)) return `${BUSY}.`;
@@ -218,7 +224,7 @@ export interface WindowsLook {
   serving: ProcessRow[];
   /** Who listens on the backend's port; null with no program there, or no port to ask about. */
   holder: null | string;
-  /** What the kit switched the task off for and has not switched it on again; null: it did not. */
+  /** The step that switched the task off and did not finish yet; null: there is none. */
   offFor: null | OffFor;
   /** That command still runs: it holds setup's lock. */
   busy: boolean;
@@ -264,7 +270,7 @@ export function taskRestarts(look: WindowsLook): boolean {
 
 /** An install that was cut short, with nothing running that would finish it. */
 export function installWasCut(look: WindowsLook): boolean {
-  return look.offFor === "install" && !look.busy;
+  return isInstall(look.offFor) && !look.busy;
 }
 
 /** The task points at another install, or at a Node that is gone. */
@@ -340,7 +346,9 @@ export function taskStatusLines(look: WindowsLook, folder: string, port: null | 
       lines.push(`  ${BUSY}`);
     } else if (offFor !== null) {
       lines.push(`  ✗ ${UNFINISHED[offFor].text}. Fix: ${UNFINISHED[offFor].fix}`);
-    } else {
+    }
+    // Off because of that step: its own fix switches the task on.
+    if (offFor === null || !switchedOff(task)) {
       lines.push(
         switchedOff(task)
           ? `  ${OMNIROUTE_TASK_LABEL}: switched off, so it does not start at sign-in (\`${OMNIROUTE_TASK_SETUP}\` switches it on)${runs ? "; its program still runs" : ""}`
@@ -409,17 +417,20 @@ async function freeOmniroute(
 
 /**
  * Runs `work` (the install) with the task's OmniRoute stopped (`whileTaskIsOff`). It is started
- * again after a failed `work` too. A task that is missing, or that the person switched off, is
- * left as it is, and nothing is started.
+ * again after a failed `work` too, unless an earlier install was cut short: the task then stays
+ * off until one succeeds. A task that is missing, or that the person switched off, is left as it
+ * is, and nothing is started. `by`: the command this install is of.
  */
 export async function restartAround(
   ctx: WindowsOmniroute,
   port: null | number,
+  by: OffFor,
   work: () => null | Promise<null | string> | string,
 ): Promise<{ failure: null | string; started: boolean }> {
   const task = windowsTaskFacts(ctx.runner, OMNIROUTE_TASK_NAME);
   const program = kitProgram(task);
-  if (program === null || (switchedOff(task) && offForNow(task, ctx.paths.stateDir) === null)) {
+  const offFor = offForNow(task, ctx.paths.stateDir);
+  if (program === null || (switchedOff(task) && offFor === null)) {
     const failure = await work();
     ctx.say(
       task.registered
@@ -434,7 +445,8 @@ export async function restartAround(
       const why = await freeOmniroute(ctx, program, port);
       return why === null ? null : `${why}, so nothing was installed`;
     },
-    note: offNote(ctx, "install"),
+    note: offNote(ctx, by),
+    offAfterFailure: isInstall(offFor),
     start: () => {
       ctx.say(`  starting ${OMNIROUTE_TASK_LABEL}`);
       startWindowsTask(ctx.runner, OMNIROUTE_TASK_NAME);
@@ -481,7 +493,7 @@ function writeDefinition(paths: CliPaths, text: string, dryRun: boolean) {
 type TaskPlan =
   | { kind: "no-install" }
   | { kind: "no-node" }
-  | { kind: "cut-install" }
+  | { fix: string; kind: "cut-install"; text: null | string }
   | { kind: "left-alone"; where: string }
   | { kind: "unchanged"; idle: boolean }
   | { kind: "write"; look: WindowsLook; text: string };
@@ -520,10 +532,6 @@ function planTask(
   if (look.own.length === 0 && look.holder !== null) {
     return { kind: "left-alone", where: `127.0.0.1:${port}, held by ${look.holder}` };
   }
-  // Started now, it would run half-written files. A task of another install is written again.
-  if (look.offFor === "install" && look.program !== null && !stale(look.program, install.folder)) {
-    return { kind: "cut-install" };
-  }
   const { account, home, systemRoot } = signinAccount(
     ctx.paths,
     { account: windowsAccount(ctx.env), runner: ctx.runner },
@@ -534,6 +542,14 @@ function planTask(
     systemRoot,
   );
   const text = renderOmnirouteTask(account, action);
+  const { offFor, program } = look;
+  if (offFor !== null && isInstall(offFor) && program !== null) {
+    // Started now, it would run half-written files. A task of another install is written again.
+    if (namesFolder(program.arguments, install.folder)) {
+      const nodeGone = stale(program, install.folder);
+      return { fix: UNFINISHED[offFor].fix, kind: "cut-install", text: nodeGone ? text : null };
+    }
+  }
   const current =
     writeDefinition(ctx.paths, text, true).outcome === "unchanged" &&
     !switchedOff(look.task) &&
@@ -600,7 +616,13 @@ export async function setUpOmnirouteTask(ctx: WindowsOmniroute): Promise<TaskSet
       );
       return plan.kind;
     case "cut-install":
-      ctx.say(`! ${UNFINISHED.install.text}. Fix: ${UNFINISHED.install.fix}`);
+      // An update refuses a task whose Node is gone: it is written again, and stays off.
+      if (plan.text !== null) {
+        writeDefinition(ctx.paths, plan.text, false);
+        registerWindowsTask(ctx.runner, OMNIROUTE_TASK_NAME, ctx.paths.omnirouteTaskFile);
+        disableWindowsTask(ctx.runner, OMNIROUTE_TASK_NAME);
+      }
+      ctx.say(`! ${CUT_INSTALL}. Fix: ${plan.fix}`);
       return plan.kind;
     case "left-alone":
       ctx.say(

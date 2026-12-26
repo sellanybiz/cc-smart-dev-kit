@@ -29,6 +29,7 @@ import { type FakeTask, fakeTask, runTaskStep, taskStep } from "../testing/fake-
 import { tempDir } from "../testing/temp";
 import {
   commandPromptLine,
+  installArgv,
   type OmnirouteContext,
   readState,
   runOmniroute,
@@ -111,7 +112,8 @@ function windows() {
   let nextPid = 100;
   /** Task Scheduler's tasks by name: OmniRoute's, and the router's under `gateway setup`. */
   const tasks = new Map<string, FakeTask>();
-  const fail = { install: false, query: false, register: false };
+  /** `install`: how many installs from now on fail. */
+  const fail = { disable: false, install: 0, query: false, register: false };
   /** The names of the tasks PowerShell was asked about. */
   const queried: string[] = [];
   /** Each command's own time limit, by the program run. */
@@ -156,6 +158,8 @@ function windows() {
         queried.push(name);
         if (fail.query) return { exitCode: 1, output: "Access is denied." };
       } else if (verb === "register" && fail.register && name === OMNIROUTE_TASK_NAME) {
+        return { exitCode: 1, output: "Access is denied." };
+      } else if (verb === "disable" && fail.disable) {
         return { exitCode: 1, output: "Access is denied." };
       } else {
         // The router's task is noted apart, so OmniRoute's steps read alone.
@@ -232,8 +236,8 @@ function windows() {
           : { exitCode: 1, output: "" };
       }
       events.push("install");
-      if (fail.install) {
-        fail.install = false;
+      if (fail.install > 0) {
+        fail.install -= 1;
         return { exitCode: 1, output: "npm error EPERM" };
       }
       setVersion(cmd.at(-1)?.split("@").at(-1) ?? "");
@@ -447,12 +451,35 @@ describe("update and rollback with the task", () => {
   test("a failed install starts the old one again, and the old version goes back", async () => {
     const world = windows();
     await world.installTask();
-    world.fail.install = true;
+    world.fail.install = 1;
     expect(await runOmniroute(["update", "--yes"], world.ctx)).toBe(1);
     expect(world.text()).toContain("npm error EPERM");
     expect(world.text()).toContain("OmniRoute 3.8.51 is running again.");
     expect(world.events.filter((event) => event === "start")).toHaveLength(2);
     expect(world.task()?.state).toBe("Running");
+  });
+
+  test("the same version asked for by name goes back to itself, never to an older one", async () => {
+    const world = windows();
+    await world.installTask();
+    writeState(stateFile(world.paths), {
+      previous: { at: new Date(now).toISOString(), version: "3.8.50" },
+      version: 1,
+    });
+    world.fail.install = 1;
+    expect(await runOmniroute(["update", "--to", "3.8.51", "--yes"], world.ctx)).toBe(1);
+    expect(world.text()).toContain("Putting 3.8.51 back.");
+    expect(world.text()).toContain("OmniRoute 3.8.51 is running again.");
+  });
+
+  test("bun writes a cut install again in full; npm needs no word for it", () => {
+    const install = { folder: "/g/omniroute", manager: "bun", version: "3.9.0" };
+    expect(installArgv({ ...install, kind: "bun" }, "3.9.0", true)).toEqual([
+      ...["bun", "add", "--global", "--force", "omniroute@3.9.0"],
+    ]);
+    expect(installArgv({ ...install, kind: "npm", manager: "npm" }, "3.9.0", true)).toEqual([
+      ...["npm", "install", "--global", "omniroute@3.9.0"],
+    ]);
   });
 
   test("a port that stays held after the stop: nothing is installed", async () => {
@@ -797,10 +824,10 @@ describe("an update that did not finish", () => {
   const note = (world: ReturnType<typeof windows>) => omnirouteTaskOffFile(world.paths.stateDir);
 
   /** An update that is ended while it installs: the work never returns. */
-  async function ended() {
+  async function ended(by: "rollback" | "update" = "update") {
     const world = windows();
     await world.installTask();
-    void restartAround(world.ctx, PORT, () => new Promise<null>(() => {}));
+    void restartAround(world.ctx, PORT, by, () => new Promise<null>(() => {}));
     await Bun.sleep(5);
     expect(world.task()?.enabled).toBe(false);
     expect(running(world)).toEqual([]);
@@ -810,8 +837,7 @@ describe("an update that did not finish", () => {
     return world;
   }
 
-  const CUT =
-    "an install of OmniRoute did not finish: it may be half written, and the task cc-smart-dev-kit-omniroute is off";
+  const CUT = "an install of OmniRoute did not finish, so it may be half written";
   const UPDATE = "cc-smart-dev-kit omniroute update";
   const taskOffOnThePage = async (world: ReturnType<typeof windows>) => {
     const portal = {
@@ -848,7 +874,11 @@ describe("an update that did not finish", () => {
       expect(await runOmniroute(["status"], world.ctx)).toBe(0);
       expect(omnirouteTaskDoctorLine(world.ctx)).toMatchObject({ info: true, ok: true });
       expect(await taskOffOnThePage(world)).toContain("while an update or a setup of the kit runs");
-      expect(await runOmniroute(["update", "--yes"], world.ctx)).toBe(0);
+      world.said.length = 0;
+      expect(await runOmniroute(["update", "--yes"], world.ctx)).toBe(1);
+      expect(world.text()).toBe(
+        "the task cc-smart-dev-kit-omniroute is off while an update or a setup of the kit runs: wait for it, then run cc-smart-dev-kit omniroute status.",
+      );
     });
     expect(world.events).toEqual([]);
     expect(existsSync(note(world))).toBe(true);
@@ -860,6 +890,70 @@ describe("an update that did not finish", () => {
     expect(world.text()).toBe(`! ${CUT}. Fix: ${UPDATE}`);
     expect(world.events).toEqual([]);
     expect(existsSync(note(world))).toBe(true);
+  });
+
+  test("gateway setup writes a cut install's task again when its Node is gone, and leaves it off", async () => {
+    const world = await ended();
+    const task = world.task();
+    if (task?.action) {
+      task.action.arguments = task.action.arguments.replace(
+        world.node,
+        join(world.home, "old.exe"),
+      );
+    }
+    expect(await setUpOmnirouteTask(world.ctx)).toBe("cut-install");
+    expect(world.events).toEqual(["register", "disable"]);
+    expect(world.task()?.action?.arguments).toContain(world.node);
+    expect(existsSync(note(world))).toBe(true);
+    // So the update that finishes the install is not refused.
+    says(world, "3.9.0");
+    expect(await runOmniroute(["update", "--yes"], world.ctx)).toBe(0);
+    expect(world.task()).toMatchObject({ enabled: true, state: "Running" });
+  });
+
+  test("a cut rollback names the rollback, never the update that would undo it", async () => {
+    const world = await ended("rollback");
+    const fix = "cc-smart-dev-kit omniroute rollback";
+    expect(omnirouteTaskDoctorLine(world.ctx)).toEqual({ fix, ok: false, text: CUT });
+    replaced(world, "3.8.51");
+    expect(await runOmniroute(["rollback", "--yes"], world.ctx)).toBe(0);
+    expect(omnirouteTaskDoctorLine(world.ctx)?.ok).toBe(true);
+  });
+
+  test("a task switched on by hand does not make a cut install whole", async () => {
+    const world = await ended();
+    says(world, "3.9.0");
+    const task = world.task();
+    if (task !== null) Object.assign(task, { enabled: true, state: "Ready" });
+    expect(omnirouteTaskDoctorLine(world.ctx)).toEqual({ fix: UPDATE, ok: false, text: CUT });
+    expect(await setUpOmnirouteTask(world.ctx)).toBe("cut-install");
+    expect(await runOmniroute(["update", "--yes"], world.ctx)).toBe(0);
+    expect(world.events).toEqual(["disable", "install", "enable", "start"]);
+    expect(omnirouteTaskDoctorLine(world.ctx)?.ok).toBe(true);
+  });
+
+  test("while no install succeeds, the task stays off and the cut stays known", async () => {
+    const failed = await ended();
+    says(failed, "3.9.0");
+    replaced(failed, "3.8.51");
+    failed.fail.install = 2;
+    const refused = await ended();
+    says(refused, "3.9.0");
+    refused.fail.disable = true;
+    for (const world of [failed, refused]) {
+      expect(await runOmniroute(["update", "--yes"], world.ctx)).toBe(1);
+      expect(world.task()?.enabled).toBe(false);
+      expect(world.events).not.toContain("start");
+      expect(omnirouteTaskDoctorLine(world.ctx)).toEqual({ fix: UPDATE, ok: false, text: CUT });
+    }
+  });
+
+  test("a newer release over a cut one keeps the record of the version that last ran", async () => {
+    const world = await ended();
+    replaced(world, "3.8.50");
+    expect(await runOmniroute(["update", "--yes"], world.ctx)).toBe(0);
+    expect(world.text()).toContain("OmniRoute 3.8.51 → 3.9.0");
+    expect(readState(stateFile(world.paths)).previous?.version).toBe("3.8.50");
   });
 
   test("a setup that was cut is finished by a setup", async () => {
@@ -901,7 +995,7 @@ describe("an update that did not finish", () => {
     const world = await ended();
     says(world, "3.9.0");
     replaced(world, "3.8.51");
-    world.fail.install = true;
+    world.fail.install = 1;
     expect(await runOmniroute(["update", "--yes"], world.ctx)).toBe(1);
     expect(world.text()).toContain("Putting 3.8.51 back.");
     expect(world.text()).toContain("OmniRoute 3.8.51 is running again.");
@@ -1217,6 +1311,18 @@ describe("restore and the task", () => {
     );
     expect(done.printed.join("\n")).not.toContain("the task cc-smart-dev-kit-router: removed");
     expect(world.processes.some((one) => one.command.includes("router.js"))).toBe(false);
+  });
+
+  test("a router's task removed by hand with no router left: nothing is said to be removed", async () => {
+    const world = windows();
+    await gatewaySetup(world, { args: ["--yes"] });
+    world.tasks.delete(ROUTER_TASK);
+    const done = await restore(world);
+    expect(done.code).toBe(0);
+    expect(done.printed).toContain(
+      "  the task cc-smart-dev-kit-router was already gone, and no router of it runs",
+    );
+    expect(done.printed.join("\n")).not.toContain("the task cc-smart-dev-kit-router: removed");
   });
 
   test("a PowerShell that fails is named and counted", async () => {

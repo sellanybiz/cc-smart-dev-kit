@@ -1200,8 +1200,8 @@ as one JSON object instead: `format`, `version`, `ok`, `counts`, and `groups`, e
   and a `·` line that the judge slot then judges nothing; and, as
   information, each slot's first target. On Windows doctor also reads the two
   Scheduled Tasks. It fails when the router's task is switched off or shows a window, when
-  OmniRoute's task runs another install, and when an install of OmniRoute did not finish, each
-  with its `Fix:`. An OmniRoute task you switched off is information. Without
+  OmniRoute's task runs another install, and when an install of OmniRoute, or the setup of its
+  task, did not finish, each with its `Fix:`. An OmniRoute task you switched off is information. Without
   `gateway.json` (set up with `--no-backend-key`), a `·` line says every slot answers on
   Claude. Doctor lists the gateway model menu rows. If user settings fix `model` to a
   concrete id, it explains that `/model <alias>` follows the newest instead; this is

@@ -25,7 +25,7 @@ describe("what a listed entry is", () => {
   const onDisk = (as: "file" | "folder" | "link", resolvesTo?: string): Disk => ({
     lstat: () => listed(as),
     realpath: (path) => (path === PATH ? (resolvesTo ?? path) : path),
-    attributes: () => {
+    isSocket: () => {
       throw new Error("asked");
     },
   });
@@ -38,7 +38,7 @@ describe("what a listed entry is", () => {
       realpath: () => {
         throw new Error("looked");
       },
-      attributes: () => {
+      isSocket: () => {
         throw new Error("looked");
       },
     };
@@ -61,25 +61,18 @@ describe("what a listed entry is", () => {
   });
 
   /** A disk whose `lstat` refuses the entry, as Windows does a Unix socket file. */
-  const refusing = (attributes: number | null): Disk => ({
+  const refusing = (isSocket: boolean): Disk => ({
     lstat: () => {
       throw Object.assign(new Error("refused"), { code: "EACCES" });
     },
     realpath: (path) => path,
-    attributes: () => attributes,
+    isSocket: () => isSocket,
   });
 
-  test("an entry `lstat` refuses, with no folder bit, is a file", () => {
-    // What Windows says of a socket file: a reparse point and nothing of a folder.
-    expect(entryKind(PATH, listed("link"), refusing(0x420))).toBe("file");
+  test("an entry `lstat` refuses is a file only when it is a socket", () => {
+    expect(entryKind(PATH, listed("link"), refusing(true))).toBe("file");
+    expect(() => entryKind(PATH, listed("link"), refusing(false))).toThrow("refused");
   });
-
-  test.each([0x410, null])(
-    "an entry `lstat` refuses stays unread when it is a folder or unknown (attributes %p)",
-    (attributes) => {
-      expect(() => entryKind(PATH, listed("link"), refusing(attributes))).toThrow("refused");
-    },
-  );
 
   test.skipIf(process.platform !== "win32")("a real Unix socket file is a file", () => {
     const folder = tempDir("socket");

@@ -539,6 +539,15 @@ describe("work done while a task is switched off", () => {
     expect(events.slice(-2)).toEqual(["enable", "note on"]);
   });
 
+  test("with offAfterFailure, only work that is done switches it on again", async () => {
+    const failed = recorded({ offAfterFailure: true, startAfterFailure: true, work: () => "no" });
+    expect(await failed.run()).toBe("no");
+    expect(failed.events).toEqual(["note off", "disable", "stop", "free"]);
+    const done = recorded({ offAfterFailure: true });
+    expect(await done.run()).toBeNull();
+    expect(done.events.slice(-3)).toEqual(["enable", "note on", "start"]);
+  });
+
   test("a work that never returns leaves the note, and the task off", async () => {
     // As a killed process: nothing after the work runs.
     const { events, run } = recorded({ work: () => new Promise(() => {}) });

@@ -369,18 +369,16 @@ export function scheduledTaskService(options: {
         router === null ? { ended: [], left: [] } : endTaskProgram(runner, router, ticksOf);
       if (left.length > 0) say(`! ${leftWords(left)}`);
       if (!before.registered && ended.length === 0 && left.length === 0) {
-        return { kind: "not-running", state: "not registered" };
+        return { kind: "not-running", noTask: true, state: "not registered" };
       }
-      if (port === null) return { kind: "no-port" };
+      /** The task was gone, and the router it left is ended. */
+      const onlyRouter = !before.registered && left.length === 0 ? { noTask: true as const } : {};
+      if (port === null) return { kind: "no-port", ...onlyRouter };
       if (!wasRunning && ended.length === 0 && left.length === 0) {
         return { kind: "not-running", state: before.state };
       }
       const result = await waitWhileRouterAnswers(port, probe, STOP_WAIT_MS);
-      if (result.state === "free") {
-        return before.registered || left.length > 0
-          ? { kind: "closed" }
-          : { kind: "closed", noTask: true };
-      }
+      if (result.state === "free") return { kind: "closed", ...onlyRouter };
       if (result.state === "other") return { detail: result.detail, kind: "other" };
       throw new Error(
         `${TASK_LABEL} was removed, but 127.0.0.1:${port} still takes connections after ${STOP_WAIT_MS / 1000} s${heldBy(runner, port)}. Nothing else was restored. Stop what holds that port, then run ${COMMAND} restore again.`,

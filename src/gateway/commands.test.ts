@@ -2450,6 +2450,7 @@ describe("the router as a Windows Scheduled Task", () => {
     const none = taskMachine();
     expect(await none.service().stop(none.runner, FAKE_PORT, none.probe)).toEqual({
       kind: "not-running",
+      noTask: true,
       state: "not registered",
     });
     expect(none.actions).toEqual(["query"]);
