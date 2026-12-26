@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runGit } from "../hooks/git";
-import { cleanGitEnv, git, slashPath, tempDir } from "../testing/temp";
+import { cleanGitEnv, git, slashPath, tempDir, withoutTempFolder } from "../testing/temp";
 import { generatedIn, openBaseOnlyGit, readGenerated } from "./generated";
 
 /** Every file the cases ask about: two the base marks, one it unmarks, one it says nothing of. */
@@ -220,20 +220,9 @@ describe("the parts", () => {
 
   test("readGenerated has no answer, and throws nothing, when no temp folder can be made", () => {
     const { repo, base } = baseRepo();
-    // The temp folder's name: TMPDIR on Linux and macOS, TEMP and TMP on Windows.
-    const names = ["TMPDIR", "TEMP", "TMP"];
-    const before = names.map((name) => process.env[name]);
-    const missing = join(tempDir("tmp"), "missing");
-    for (const name of names) process.env[name] = missing;
-    try {
-      expect(readGenerated(join(repo, ".git"), base, PATHS, cleanGitEnv())).toBe(null);
-    } finally {
-      for (const [at, name] of names.entries()) {
-        const value = before[at];
-        if (value === undefined) delete process.env[name];
-        else process.env[name] = value;
-      }
-    }
+    withoutTempFolder(() =>
+      expect(readGenerated(join(repo, ".git"), base, PATHS, cleanGitEnv())).toBe(null),
+    );
   });
 
   test("readBase writes the commit's .gitattributes files into the work tree, and nothing else", () => {
