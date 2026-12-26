@@ -24,6 +24,7 @@ import {
 import { dirname, join } from "node:path";
 import { type CliPaths, tildify } from "../cli/paths";
 import { type GatewayConfig, loadConfigFile } from "../gateway/config";
+import { isLoopbackHost } from "../gateway/hosts";
 
 /** The npm package name of the router the gateway's `omniroute` backend talks to. */
 export const PACKAGE = "omniroute";
@@ -301,7 +302,7 @@ export function localPort(baseUrl: string): null | number {
   } catch {
     return null;
   }
-  if (!["127.0.0.1", "localhost", "::1", "[::1]"].includes(url.hostname)) return null;
+  if (!isLoopbackHost(url.hostname)) return null;
   return url.port === "" ? 80 : Number(url.port);
 }
 
