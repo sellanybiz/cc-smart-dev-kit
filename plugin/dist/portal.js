@@ -43057,12 +43057,12 @@ function checkMaxSubagents(paths) {
     return notChecked("max subagents", error, file);
   }
 }
-async function autoMemoryChecks(paths, env, project) {
+function autoMemoryChecks(paths, env, projectFiles) {
   const file = tildify(paths.settingsFile, paths.home);
   const off = autoMemoryOff({
     env,
     userFile: paths.settingsFile,
-    projectFiles: project === null ? [] : await projectSettingsOf(project.cwd, env),
+    projectFiles,
     shown: (path) => tildify(path, paths.home)
   });
   if (off.forcedOn !== null) {
@@ -43579,6 +43579,11 @@ function doctorGroups(paths, env, options) {
   const machine = gateway.machine;
   const readCommand = read ?? syncRead;
   const nowMs = options.nowMs ?? Date.now();
+  let found;
+  const projectFiles = () => {
+    found ??= project === null ? Promise.resolve([]) : projectSettingsOf(project.cwd, env);
+    return found;
+  };
   let asked;
   const claudeVersion = () => {
     asked ??= installedClaudeVersion(readCommand);
@@ -43597,7 +43602,7 @@ function doctorGroups(paths, env, options) {
         checkGitBash(machine.platform, env, machine),
         checkInstructions(paths, local.instructionsSource),
         checkedCacheCheck(paths),
-        ...await autoMemoryChecks(paths, env, project),
+        ...autoMemoryChecks(paths, env, await projectFiles()),
         taskToolsCheck(paths),
         ...taskStoreChecks(paths),
         oldTodoToolsKeyCheck(paths),
@@ -43607,7 +43612,7 @@ function doctorGroups(paths, env, options) {
           env,
           nowMs,
           paths,
-          projectFiles: project === null ? [] : await projectSettingsOf(project.cwd, env),
+          projectFiles: await projectFiles(),
           version: await claudeVersion()
         }),
         checkNameClash(settings),

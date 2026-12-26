@@ -32,6 +32,7 @@ import {
 } from "./doctor";
 import { liveRecordFile } from "./live-check";
 import { type CliPaths, cliPaths } from "./paths";
+import { projectSettingsOf } from "./project-checks";
 
 describe("doctor: plan folder", () => {
   test.each([
@@ -92,7 +93,11 @@ describe("doctor: Claude Code's auto memory", () => {
     return { cwd: dir, pluginHooksFile: join(dir, "hooks.json") };
   }
   const lines = async (paths: CliPaths, env = {}, project: DoctorProject | null = null) =>
-    (await autoMemoryChecks(paths, env, project)).map(checkLine);
+    autoMemoryChecks(
+      paths,
+      env,
+      project === null ? [] : await projectSettingsOf(project.cwd, env),
+    ).map(checkLine);
   const setSettings = (paths: CliPaths, content: unknown) => {
     mkdirSync(dirname(paths.settingsFile), { recursive: true });
     writeFileSync(paths.settingsFile, JSON.stringify(content));
@@ -125,7 +130,7 @@ describe("doctor: Claude Code's auto memory", () => {
       `· auto memory: on (your own autoMemoryEnabled in ${FILE})`,
     ]);
     setSettings(paths, { autoMemoryEnabled: false });
-    const checks = await autoMemoryChecks(paths, {}, null);
+    const checks = autoMemoryChecks(paths, {}, []);
     expect(checks.map(checkLine)).toEqual([
       `! auto memory is off by your own autoMemoryEnabled in ${FILE}, and the kit keeps lasting facts there; to turn it on, remove the key or use /memory`,
     ]);
@@ -250,7 +255,7 @@ describe("doctor: Claude Code's auto memory", () => {
     setSettings(paths, {});
     mkdirSync(paths.stateDir, { recursive: true });
     writeFileSync(join(paths.stateDir, "owned.json"), "[1]");
-    const checks = await autoMemoryChecks(paths, {}, null);
+    const checks = autoMemoryChecks(paths, {}, []);
     expect(checks).toHaveLength(1);
     const line = checkLine(checks[0] as Check);
     expect(line).toStartWith("· auto memory: not checked, Invalid ");
@@ -263,7 +268,7 @@ describe("doctor: Claude Code's auto memory", () => {
     const paths = bare();
     mkdirSync(dirname(paths.settingsFile), { recursive: true });
     writeFileSync(paths.settingsFile, "{bad");
-    const checks = await autoMemoryChecks(paths, {}, null);
+    const checks = autoMemoryChecks(paths, {}, []);
     expect(checks).toHaveLength(1);
     const line = checkLine(checks[0] as Check);
     expect(line).toStartWith(`· auto memory: not checked, ${FILE} is not valid JSON`);

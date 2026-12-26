@@ -532,19 +532,19 @@ function checkMaxSubagents(paths: CliPaths): Check {
  * the switch variable (the process environment or the `env` of a settings file), a project
  * file's own `autoMemoryEnabled: false`, or a value of the person's own in the user settings. Never
  * a failure: the kit works without it, and a person may want it off. Managed (enterprise) settings
- * are not read, so a policy there that turns it off is not seen. With no project here, only the
- * user level is read.
+ * are not read, so a policy there that turns it off is not seen. `projectFiles` is the current
+ * project's settings files (`projectSettingsOf`); with none, only the user level is read.
  */
-export async function autoMemoryChecks(
+export function autoMemoryChecks(
   paths: CliPaths,
   env: Env,
-  project: DoctorProject | null,
-): Promise<Check[]> {
+  projectFiles: readonly string[],
+): Check[] {
   const file = tildify(paths.settingsFile, paths.home);
   const off = autoMemoryOff({
     env,
     userFile: paths.settingsFile,
-    projectFiles: project === null ? [] : await projectSettingsOf(project.cwd, env),
+    projectFiles,
     shown: (path) => tildify(path, paths.home),
   });
   // The switch variable forces it on: no key decides anything, so none is read.
@@ -1335,6 +1335,12 @@ function doctorGroups(paths: CliPaths, env: Env, options: DoctorOptions): GroupR
   /** How `doctor`'s own reads run: the command line's synchronous one, or the caller's. */
   const readCommand = read ?? syncRead;
   const nowMs = options.nowMs ?? Date.now();
+  /** The current project's settings files: git is asked once a run. */
+  let found: Promise<string[]> | undefined;
+  const projectFiles = () => {
+    found ??= project === null ? Promise.resolve([]) : projectSettingsOf(project.cwd, env);
+    return found;
+  };
   /** Asked once a run, by whichever check needs it first. */
   let asked: Promise<string | null> | undefined;
   const claudeVersion = () => {
@@ -1356,7 +1362,7 @@ function doctorGroups(paths: CliPaths, env: Env, options: DoctorOptions): GroupR
           checkGitBash(machine.platform, env, machine),
           checkInstructions(paths, local.instructionsSource),
           checkedCacheCheck(paths),
-          ...(await autoMemoryChecks(paths, env, project)),
+          ...autoMemoryChecks(paths, env, await projectFiles()),
           taskToolsCheck(paths),
           ...taskStoreChecks(paths),
           oldTodoToolsKeyCheck(paths),
@@ -1366,7 +1372,7 @@ function doctorGroups(paths: CliPaths, env: Env, options: DoctorOptions): GroupR
             env,
             nowMs,
             paths,
-            projectFiles: project === null ? [] : await projectSettingsOf(project.cwd, env),
+            projectFiles: await projectFiles(),
             version: await claudeVersion(),
           }),
           checkNameClash(settings),
