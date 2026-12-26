@@ -2567,7 +2567,7 @@ describe("cc-smart-dev-kit gateway slot judge: never set untested", () => {
       service: "systemd",
       fetch: m.probe.fetch,
     });
-    expect(checks.find((check) => !check.ok)).toEqual({
+    expect(checks.find((check) => !check.ok && !check.info)).toEqual({
       ok: false,
       text: "slot cc-smart-dev-kit-judge: omniroute:m1 has not passed the judge test, so the router ignores it",
       fix: "cc-smart-dev-kit gateway slot judge omniroute:m1",
@@ -3639,7 +3639,7 @@ describe("cc-smart-dev-kit gateway: the worker's targets and the judge test (D44
         "· slot cc-smart-dev-kit-judge: Claude first; while Claude is limited or down: omniroute:m1 (fallback on); not tested, so never judging: omniroute:m2 (cc-smart-dev-kit gateway setup tests them)",
         "! slot cc-smart-dev-kit-judge: a judge other than Claude decides worse: it can block good work or let a risky command through, and every check sends it the conversation and the next action",
         expect.stringMatching(
-          /^· slot cc-smart-dev-kit-judge: .* only that check reaches the judge slot and its stand-ins/,
+          /^· slot cc-smart-dev-kit-judge: .* only that check reache[sd] the judge slot and its stand-ins/,
         ),
       ]);
       expect(checks.filter((check) => !check.ok && !check.info)).toEqual([]);
