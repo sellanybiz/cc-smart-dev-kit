@@ -8,6 +8,7 @@ import { staleBlocks } from "../project/deploy-skill";
 import type { DeployEnv } from "../tasks/deploy/format";
 import { fakeGhEnv } from "../testing/fake-gh";
 import { hookEnv, makeRepo } from "../testing/hooks";
+import { CAN_LINK_FILES } from "../testing/links";
 import { subprocessGuard } from "../testing/port-guard";
 import { cleanGitEnv, git, tempDir } from "../testing/temp";
 import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
@@ -332,22 +333,20 @@ describe("the defaults from the repo", () => {
     ).toEqual([]);
   });
 
-  test.skipIf(process.platform === "win32")(
-    "both real runners ask the gh on PATH the same way, and have no gh without one",
-    async () => {
-      const repo = makeRepo("project-init-gh");
-      git(repo, "remote", "add", "origin", "git@github.com:example-org/my-app.git");
-      const env = fakeGhEnv(
-        '[ "$2" = "repos/example-org/my-app/rulesets?per_page=100" ] || exit 1\necho refs/heads/main',
-      );
-      expect(await protectedFromGithub(realRunner(env), repo)).toEqual(["main"]);
-      expect(await protectedFromGithub(realRunnerAsync(env), repo)).toEqual(["main"]);
-      const noGh = { ...env, PATH: tempDir("project-init-no-gh") };
-      expect(realRunner(noGh).gh).toBeNull();
-      expect(realRunnerAsync(noGh).gh).toBeNull();
-    },
-  );
+  test("both real runners ask the gh on PATH the same way, and have no gh without one", async () => {
+    const repo = makeRepo("project-init-gh");
+    git(repo, "remote", "add", "origin", "git@github.com:example-org/my-app.git");
+    const env = fakeGhEnv(
+      '[ "$2" = "repos/example-org/my-app/rulesets?per_page=100" ] || exit 1\necho refs/heads/main',
+    );
+    expect(await protectedFromGithub(realRunner(env), repo)).toEqual(["main"]);
+    expect(await protectedFromGithub(realRunnerAsync(env), repo)).toEqual(["main"]);
+    const noGh = { ...env, PATH: tempDir("project-init-no-gh") };
+    expect(realRunner(noGh).gh).toBeNull();
+    expect(realRunnerAsync(noGh).gh).toBeNull();
+  });
 
+  // Windows never removes the folder a running process stands in, so it cannot be gone there.
   test.skipIf(process.platform === "win32")(
     "the real gh still answers after the process's own folder was removed",
     () => {
@@ -1452,26 +1451,29 @@ describe("the deploy skill", () => {
     expect(skillText(repo, "ship/SKILL.md")).toContain("<!-- cc-smart-dev-kit:begin -->");
   });
 
-  test("--deploy-skill through a link to the file that holds the block: no note, it is the same file", async () => {
-    const holder = `# Ops\n\n<!-- cc-smart-dev-kit:begin -->\n## Deploy tasks\nold text\n<!-- cc-smart-dev-kit:end -->\n`;
-    const repo = repoWith({ "ops/SKILL.md": holder });
-    symlinkSync(
-      join(repo, ".claude", "skills", "ops", "SKILL.md"),
-      join(repo, ".claude", "alias.md"),
-    );
-    const run = context(repo, { cwd: repo });
-    expect(
-      await runProjectInit(
-        ["--yes", "--deploy-skill", ".claude/alias.md"],
-        run.context,
-        runner({}),
-      ),
-    ).toBe(0);
-    expect(run.lines.join("\n")).not.toContain("is also in");
-    expect(skillText(repo, "ops/SKILL.md")).toContain(
-      "## Deploy tasks\n\nDo not run a deploy while",
-    );
-  });
+  test.skipIf(!CAN_LINK_FILES)(
+    "--deploy-skill through a link to the file that holds the block: no note, it is the same file",
+    async () => {
+      const holder = `# Ops\n\n<!-- cc-smart-dev-kit:begin -->\n## Deploy tasks\nold text\n<!-- cc-smart-dev-kit:end -->\n`;
+      const repo = repoWith({ "ops/SKILL.md": holder });
+      symlinkSync(
+        join(repo, ".claude", "skills", "ops", "SKILL.md"),
+        join(repo, ".claude", "alias.md"),
+      );
+      const run = context(repo, { cwd: repo });
+      expect(
+        await runProjectInit(
+          ["--yes", "--deploy-skill", ".claude/alias.md"],
+          run.context,
+          runner({}),
+        ),
+      ).toBe(0);
+      expect(run.lines.join("\n")).not.toContain("is also in");
+      expect(skillText(repo, "ops/SKILL.md")).toContain(
+        "## Deploy tasks\n\nDo not run a deploy while",
+      );
+    },
+  );
 
   test("a skills folder linked in from outside the checkout is named, not reported as missing", async () => {
     const repo = repoWith({});
@@ -1479,7 +1481,7 @@ describe("the deploy skill", () => {
     mkdirSync(join(outside, "deploy"), { recursive: true });
     writeFileSync(join(outside, "deploy", "SKILL.md"), OWN_TEXT);
     mkdirSync(join(repo, ".claude"), { recursive: true });
-    symlinkSync(outside, join(repo, ".claude", "skills"));
+    symlinkSync(outside, join(repo, ".claude", "skills"), "junction");
     const run = context(repo);
     expect(await runProjectInit(["--yes"], run.context, runner({}))).toBe(0);
     expect(run.lines).toContain("· .claude/skills is a link outside this checkout: not searched");
@@ -1580,7 +1582,7 @@ describe("the deploy skill", () => {
     const outside = tempDir("deploy-skill-outside");
     writeFileSync(join(outside, "SKILL.md"), OWN_TEXT);
     mkdirSync(join(repo, ".claude", "skills"), { recursive: true });
-    symlinkSync(outside, join(repo, ".claude", "skills", "deploy"));
+    symlinkSync(outside, join(repo, ".claude", "skills", "deploy"), "junction");
     const run = context(repo);
     expect(await runProjectInit(["--yes"], run.context, runner({}))).toBe(0);
     expect(readFileSync(join(outside, "SKILL.md"), "utf8")).toBe(OWN_TEXT);
@@ -1717,7 +1719,8 @@ describe("a project with no deploy skill gets one (D8)", () => {
     const repo = makeRepo();
     // A dangling link is not a skill anyone found, but it is a path that is taken.
     mkdirSync(join(repo, ".claude", "skills", "deploy"), { recursive: true });
-    symlinkSync(join(repo, "missing.md"), newSkill(repo));
+    // A junction on Windows: it dangles the same way, and needs no right to make.
+    symlinkSync(join(repo, "missing.md"), newSkill(repo), "junction");
     const run = context(repo);
     expect(await runProjectInit(["--yes"], run.context, runner({}))).toBe(0);
     expect(run.lines).toContain(
@@ -1732,7 +1735,7 @@ describe("a project with no deploy skill gets one (D8)", () => {
     const repo = makeRepo();
     const outside = tempDir("deploy-skill-outside");
     mkdirSync(join(repo, ".claude"), { recursive: true });
-    symlinkSync(outside, join(repo, ".claude", "skills"));
+    symlinkSync(outside, join(repo, ".claude", "skills"), "junction");
     const run = context(repo);
     expect(await runProjectInit(["--yes"], run.context, runner({}))).toBe(0);
     expect(run.lines).toContain("· .claude/skills is a link outside this checkout: not searched");

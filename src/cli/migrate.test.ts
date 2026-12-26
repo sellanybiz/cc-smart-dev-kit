@@ -30,9 +30,12 @@ import { COMMAND, MARKETPLACE_SOURCE, VERSION } from "../build-info";
 import { loadConfigFile } from "../gateway/config";
 import type { HealthProbe } from "../gateway/health";
 import type { Runner } from "../gateway/service";
+import { keepsModes } from "../setup/file-mode";
 import { processStartTime } from "../setup/lock";
 import { backupDir, listBackups, realTarget } from "../setup/write";
 import { capturePrinted, printed } from "../testing/fake-machine";
+import { writeFakeProgram } from "../testing/fake-program";
+import { nativeHomePaths } from "../testing/native-path";
 import { tempDir } from "../testing/temp";
 import { childEnv } from "../testing/test-home";
 import {
@@ -335,10 +338,10 @@ function machine(fixture: FixtureOptions = {}) {
   // Like the real one: a unit whose file is not there is not "active" (exit 4), and
   // `disable`/`stop` on it fail with "Unit … does not exist" (exit 1). A 0.2.1 machine has
   // no socket unit, and that must never fail a move.
-  writeFileSync(
-    join(fakeBin, "systemctl"),
+  writeFakeProgram(
+    fakeBin,
+    "systemctl",
     [
-      "#!/bin/sh",
       `echo "$*" >> '${systemctlLog}'`,
       `units='${systemd}'`,
       `state='${unitState}'`,
@@ -373,12 +376,9 @@ function machine(fixture: FixtureOptions = {}) {
       '  *" restart "*) for a in "$@"; do case "$a" in *.service) [ -f "$state/$a" ] && echo active > "$state/$a" ;; esac; done ;;',
       "esac",
       "exit 0",
-      "",
     ].join("\n"),
   );
-  chmodSync(join(fakeBin, "systemctl"), 0o755);
-  writeFileSync(join(fakeBin, "claude"), `#!/bin/sh\necho "$*" >> '${claudeLog}'\nexit 0\n`);
-  chmodSync(join(fakeBin, "claude"), 0o755);
+  writeFakeProgram(fakeBin, "claude", `echo "$*" >> '${claudeLog}'\nexit 0`);
 
   const runner: Runner = (cmd) => {
     const result = Bun.spawnSync(cmd, {
@@ -610,8 +610,15 @@ function snapshot(home: string): Record<string, string> {
   return files;
 }
 
+/**
+ * Skipped on Windows: the case moves a machine whose router runs as systemd user units, as every
+ * machine with the old names did. A unit file cannot hold a Windows path, so no move of this kind
+ * finishes there.
+ */
+const onSystemd = test.skipIf(process.platform === "win32");
+
 describe("migrate — the real 0.2.1 machine", () => {
-  test("the whole move: no socket unit, no crash, and the config parses", async () => {
+  onSystemd("the whole move: no socket unit, no crash, and the config parses", async () => {
     const m = machine();
     expect(await m.run({ yes: true })).toBe(0);
     expectMoved(m);
@@ -675,28 +682,31 @@ describe("migrate — the real 0.2.1 machine", () => {
     expect(printed).toEqual(["Nothing to move."]);
   });
 
-  test("a run that fails after every step continues where it left off, and ends the same as a clean run", async () => {
-    const clean = machine();
-    expect(await clean.run({ yes: true })).toBe(0);
-    const expected = snapshot(clean.home);
+  onSystemd(
+    "a run that fails after every step continues where it left off, and ends the same as a clean run",
+    async () => {
+      const clean = machine();
+      expect(await clean.run({ yes: true })).toBe(0);
+      const expected = snapshot(clean.home);
 
-    for (const step of MIGRATE_STEPS) {
-      const m = machine();
-      m.breakOn(step);
-      // The failure is said, and the run stops with 1 — nothing else is thrown out.
-      expect(await m.run({ yes: true })).toBe(1);
-      const broke = printed.join("\n");
-      expect(broke).toContain(`! the ${step} step failed`);
-      expect(broke).toContain("Run cc-smart-dev-kit migrate again");
-      expect(broke).toContain("the test breaks the run after");
-      // The next run (a person runs it again) finishes the move.
-      printed.length = 0;
-      expect(await m.run({ yes: true })).toBe(0);
-      expect(snapshot(m.home)).toEqual(expected);
-    }
-  });
+      for (const step of MIGRATE_STEPS) {
+        const m = machine();
+        m.breakOn(step);
+        // The failure is said, and the run stops with 1 — nothing else is thrown out.
+        expect(await m.run({ yes: true })).toBe(1);
+        const broke = printed.join("\n");
+        expect(broke).toContain(`! the ${step} step failed`);
+        expect(broke).toContain("Run cc-smart-dev-kit migrate again");
+        expect(broke).toContain("the test breaks the run after");
+        // The next run (a person runs it again) finishes the move.
+        printed.length = 0;
+        expect(await m.run({ yes: true })).toBe(0);
+        expect(snapshot(m.home)).toEqual(expected);
+      }
+    },
+  );
 
-  test("a dry run lists the same steps a real run does", async () => {
+  onSystemd("a dry run lists the same steps a real run does", async () => {
     const dry = machine();
     expect(await dry.run({ dryRun: true })).toBe(0);
     const dryOutput = printed.join("\n");
@@ -750,51 +760,60 @@ describe("migrate — the real 0.2.1 machine", () => {
     expect(m.systemctlChanges()).toBe("");
   });
 
-  test("the old router's own health page is waited for, then this version's units are installed", async () => {
-    const m = machine({ oldStopsAfter: 3 });
-    expect(await m.run({ yes: true })).toBe(0);
-    const asked = m.probes().filter((url) => url.endsWith(OLD.healthPath));
-    // It keeps asking the old page until the port is refused, and installs only then.
-    expect(asked.length).toBeGreaterThanOrEqual(4);
-    expect(m.probes().findIndex((url) => url.endsWith(OLD.healthPath))).toBeLessThan(
-      m.probes().findIndex((url) => url.includes("/__cc-smart-dev-kit/health")),
-    );
-    expect(readFileSync(m.new.unitFile, "utf8")).toContain("cc-smart-dev-kit-router");
-  });
+  onSystemd(
+    "the old router's own health page is waited for, then this version's units are installed",
+    async () => {
+      const m = machine({ oldStopsAfter: 3 });
+      expect(await m.run({ yes: true })).toBe(0);
+      const asked = m.probes().filter((url) => url.endsWith(OLD.healthPath));
+      // It keeps asking the old page until the port is refused, and installs only then.
+      expect(asked.length).toBeGreaterThanOrEqual(4);
+      expect(m.probes().findIndex((url) => url.endsWith(OLD.healthPath))).toBeLessThan(
+        m.probes().findIndex((url) => url.includes("/__cc-smart-dev-kit/health")),
+      );
+      expect(readFileSync(m.new.unitFile, "utf8")).toContain("cc-smart-dev-kit-router");
+    },
+  );
 
-  test("an old router that never lets go of its port: the new units are not installed, and the step says so", async () => {
-    const m = machine({ oldStopsAfter: Number.POSITIVE_INFINITY });
-    expect(await m.run({ yes: true })).toBe(1);
-    expect(printed.join("\n")).toContain("! the router step failed");
-    expect(printed.join("\n")).toContain("still answers after 15 s");
-    expect(existsSync(m.new.unitFile)).toBe(false);
-    // Everything before the router is done and kept, and a second run goes on from there.
-    expect(existsSync(m.new.launcher)).toBe(true);
-    // The router lets go at last (the person stopped it by hand, or it finished draining).
-    m.setUnitState(OLD.unit, "inactive");
-    m.setOldDrain(0);
-    expect(await m.run({ yes: true })).toBe(0);
-    expect(existsSync(m.new.unitFile)).toBe(true);
-  });
+  onSystemd(
+    "an old router that never lets go of its port: the new units are not installed, and the step says so",
+    async () => {
+      const m = machine({ oldStopsAfter: Number.POSITIVE_INFINITY });
+      expect(await m.run({ yes: true })).toBe(1);
+      expect(printed.join("\n")).toContain("! the router step failed");
+      expect(printed.join("\n")).toContain("still answers after 15 s");
+      expect(existsSync(m.new.unitFile)).toBe(false);
+      // Everything before the router is done and kept, and a second run goes on from there.
+      expect(existsSync(m.new.launcher)).toBe(true);
+      // The router lets go at last (the person stopped it by hand, or it finished draining).
+      m.setUnitState(OLD.unit, "inactive");
+      m.setOldDrain(0);
+      expect(await m.run({ yes: true })).toBe(0);
+      expect(existsSync(m.new.unitFile)).toBe(true);
+    },
+  );
 
-  test("a Claude session that started first made the state folder: the move goes into it", async () => {
-    const m = machine();
-    // What the new plugin's SessionStart hook writes before anyone runs migrate.
-    mkdirSync(join(m.paths.stateDir, "sessions"), { recursive: true });
-    writeFileSync(join(m.paths.stateDir, "sessions", "4242.json"), '{"pid":4242}\n');
-    writeFileSync(join(m.paths.stateDir, "update-check.json"), '{"result":"skipped"}\n');
-    writeFileSync(join(m.paths.stateDir, "update.log"), "a line\n");
-    // A held major version (D33): the background check writes it with no command run.
-    writeFileSync(join(m.paths.stateDir, "update-major.json"), '{"version":"1.0.0"}\n');
-    expect(await m.run({ yes: true })).toBe(0);
-    expectMoved(m);
-    expect(existsSync(join(m.new.stateDir, "update-major.json"))).toBe(true);
-    // The old setup's records are in, and the session's own bookkeeping stays.
-    expect(existsSync(join(m.new.stateDir, "owned.json"))).toBe(true);
-    expect(existsSync(join(m.new.stateDir, "changed.json"))).toBe(true);
-    expect(readFileSync(join(m.new.stateDir, "update.log"), "utf8")).toBe("a line\n");
-    expect(existsSync(join(m.new.stateDir, "sessions", "4242.json"))).toBe(true);
-  });
+  onSystemd(
+    "a Claude session that started first made the state folder: the move goes into it",
+    async () => {
+      const m = machine();
+      // What the new plugin's SessionStart hook writes before anyone runs migrate.
+      mkdirSync(join(m.paths.stateDir, "sessions"), { recursive: true });
+      writeFileSync(join(m.paths.stateDir, "sessions", "4242.json"), '{"pid":4242}\n');
+      writeFileSync(join(m.paths.stateDir, "update-check.json"), '{"result":"skipped"}\n');
+      writeFileSync(join(m.paths.stateDir, "update.log"), "a line\n");
+      // A held major version (D33): the background check writes it with no command run.
+      writeFileSync(join(m.paths.stateDir, "update-major.json"), '{"version":"1.0.0"}\n');
+      expect(await m.run({ yes: true })).toBe(0);
+      expectMoved(m);
+      expect(existsSync(join(m.new.stateDir, "update-major.json"))).toBe(true);
+      // The old setup's records are in, and the session's own bookkeeping stays.
+      expect(existsSync(join(m.new.stateDir, "owned.json"))).toBe(true);
+      expect(existsSync(join(m.new.stateDir, "changed.json"))).toBe(true);
+      expect(readFileSync(join(m.new.stateDir, "update.log"), "utf8")).toBe("a line\n");
+      expect(existsSync(join(m.new.stateDir, "sessions", "4242.json"))).toBe(true);
+    },
+  );
 
   test("a state folder holding anything else: the run stops, and says which folder holds what", async () => {
     const m = machine();
@@ -812,24 +831,27 @@ describe("migrate — the real 0.2.1 machine", () => {
     expect(m.questions).toEqual([]);
   });
 
-  test("a key the person removed is not put back, and a key they changed stays theirs", async () => {
-    const m = machine();
-    const settings = readJson(m.settingsFile);
-    settings.env.ANTHROPIC_DEFAULT_SONNET_MODEL = "claude-sonnet-5-5"; // theirs: changed
-    settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION = ""; // gone: their own value now
-    delete settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL; // removed by hand, record still there
-    writeFileSync(m.settingsFile, `${JSON.stringify(settings, null, 2)}\n`);
-    expect(await m.run({ yes: true })).toBe(0);
-    const after = readJson(m.settingsFile).env;
-    expect(after.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe("claude-sonnet-5-5");
-    expect(after.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBeUndefined();
-    // Theirs: they changed it to an empty text.
-    expect(after.ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION).toBe("");
-    // Still the old setup's: a model key this version no longer writes, so it goes.
-    expect(after.ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION).toBeUndefined();
-  });
+  onSystemd(
+    "a key the person removed is not put back, and a key they changed stays theirs",
+    async () => {
+      const m = machine();
+      const settings = readJson(m.settingsFile);
+      settings.env.ANTHROPIC_DEFAULT_SONNET_MODEL = "claude-sonnet-5-5"; // theirs: changed
+      settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION = ""; // gone: their own value now
+      delete settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL; // removed by hand, record still there
+      writeFileSync(m.settingsFile, `${JSON.stringify(settings, null, 2)}\n`);
+      expect(await m.run({ yes: true })).toBe(0);
+      const after = readJson(m.settingsFile).env;
+      expect(after.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe("claude-sonnet-5-5");
+      expect(after.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBeUndefined();
+      // Theirs: they changed it to an empty text.
+      expect(after.ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION).toBe("");
+      // Still the old setup's: a model key this version no longer writes, so it goes.
+      expect(after.ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION).toBeUndefined();
+    },
+  );
 
-  test("a path of the person's own that carries the old word is not renamed", async () => {
+  onSystemd("a path of the person's own that carries the old word is not renamed", async () => {
     const m = machine();
     const mine = join(m.home, "notes", `${OLD.name}-todo.md`);
     const changed = readJson(join(m.old.stateDir, "changed.json"));
@@ -840,7 +862,7 @@ describe("migrate — the real 0.2.1 machine", () => {
     expect(Object.keys(after.files)).toContain(realTarget(mine));
   });
 
-  test("the old plugin is offered only when it is installed", async () => {
+  onSystemd("the old plugin is offered only when it is installed", async () => {
     const withPlugin = machine();
     expect(await withPlugin.run({ yes: true })).toBe(0);
     expect(withPlugin.questions).toContain("Uninstall the old plugin now?");
@@ -854,7 +876,7 @@ describe("migrate — the real 0.2.1 machine", () => {
     expect(printed.join("\n")).not.toContain(`claude plugin uninstall ${OLD.pluginId}`);
   });
 
-  test("sessions still running the old plugin are named before anything moves", async () => {
+  onSystemd("sessions still running the old plugin are named before anything moves", async () => {
     const m = machine();
     // A record the old plugin's SessionStart wrote for this very process: it is alive.
     mkdirSync(join(m.old.stateDir, "sessions"), { recursive: true });
@@ -871,21 +893,24 @@ describe("migrate — the real 0.2.1 machine", () => {
     expect(printed.join("\n")).toContain("close it first");
   });
 
-  test("an old name left in a record is still found, after the folders have moved", async () => {
-    const m = machine();
-    expect(await m.run({ yes: true })).toBe(0);
-    // A run that died inside its records step leaves exactly this: this version's folders,
-    // and a record that still names an old path — which is not "nothing to move".
-    const file = join(m.new.stateDir, "changed.json");
-    const changed = readJson(file);
-    const mine = join(m.home, ".claude", OLD.name, "settings.json");
-    changed.files[mine] = { kinds: ["json-keys"], baseline: null };
-    writeFileSync(file, `${JSON.stringify(changed, null, 2)}\n`);
-    printed.length = 0;
-    expect(await m.run({ yes: true })).toBe(0);
-    expect(printed.join("\n")).not.toBe("Nothing to move.");
-    expect(Object.keys(readJson(file).files)).not.toContain(mine);
-  });
+  onSystemd(
+    "an old name left in a record is still found, after the folders have moved",
+    async () => {
+      const m = machine();
+      expect(await m.run({ yes: true })).toBe(0);
+      // A run that died inside its records step leaves exactly this: this version's folders,
+      // and a record that still names an old path — which is not "nothing to move".
+      const file = join(m.new.stateDir, "changed.json");
+      const changed = readJson(file);
+      const mine = join(m.home, ".claude", OLD.name, "settings.json");
+      changed.files[mine] = { kinds: ["json-keys"], baseline: null };
+      writeFileSync(file, `${JSON.stringify(changed, null, 2)}\n`);
+      printed.length = 0;
+      expect(await m.run({ yes: true })).toBe(0);
+      expect(printed.join("\n")).not.toBe("Nothing to move.");
+      expect(Object.keys(readJson(file).files)).not.toContain(mine);
+    },
+  );
 
   test("a gateway config this version refuses stops the run before anything moves", async () => {
     const m = machine();
@@ -901,24 +926,27 @@ describe("migrate — the real 0.2.1 machine", () => {
     expect(m.systemctlChanges()).toBe("");
   });
 
-  test("the units table: a run on throwaway unit names and a free port touches only those", async () => {
-    const m = machine();
-    const units = {
-      oldUnit: "amtest-old-router.service",
-      oldSocket: "amtest-old-router.socket",
-      unit: "amtest-new-router.service",
-      socket: "amtest-new-router.socket",
-    };
-    const systemd = systemdDir(m.home);
-    writeFileSync(join(systemd, units.oldUnit), "# the throwaway unit\n");
-    m.setUnitState(units.oldUnit, "active");
-    expect(await m.run({ yes: true, router: { units, port: 20152 } })).toBe(0);
-    expect(m.systemctlCalls()).toContain("amtest-old-router.service");
-    expect(m.systemctlCalls()).not.toContain(OLD.unit);
-    expect(existsSync(join(systemd, units.unit))).toBe(true);
-    expect(existsSync(m.new.unitFile)).toBe(false);
-    expect(readFileSync(join(systemd, units.socket), "utf8")).toContain("127.0.0.1:20152");
-  });
+  onSystemd(
+    "the units table: a run on throwaway unit names and a free port touches only those",
+    async () => {
+      const m = machine();
+      const units = {
+        oldUnit: "amtest-old-router.service",
+        oldSocket: "amtest-old-router.socket",
+        unit: "amtest-new-router.service",
+        socket: "amtest-new-router.socket",
+      };
+      const systemd = systemdDir(m.home);
+      writeFileSync(join(systemd, units.oldUnit), "# the throwaway unit\n");
+      m.setUnitState(units.oldUnit, "active");
+      expect(await m.run({ yes: true, router: { units, port: 20152 } })).toBe(0);
+      expect(m.systemctlCalls()).toContain("amtest-old-router.service");
+      expect(m.systemctlCalls()).not.toContain(OLD.unit);
+      expect(existsSync(join(systemd, units.unit))).toBe(true);
+      expect(existsSync(m.new.unitFile)).toBe(false);
+      expect(readFileSync(join(systemd, units.socket), "utf8")).toContain("127.0.0.1:20152");
+    },
+  );
 });
 
 describe("migrate — the later 0.3.0 development build", () => {
@@ -926,7 +954,7 @@ describe("migrate — the later 0.3.0 development build", () => {
     const m = machine({ build: "dev" });
     const before = readFileSync(m.settingsFile, "utf8");
     expect(await m.run({ dryRun: true })).toBe(0);
-    expect(printed.join("\n")).toContain(`moved from ~/.config/${OLD.name}`);
+    expect(printed.join("\n")).toContain(nativeHomePaths(`moved from ~/.config/${OLD.name}`));
     expect(printed.join("\n")).toContain("Dry run: nothing was written, run or stopped.");
     expect(printed.join("\n")).toContain(OLD.unit);
     expect(printed.join("\n")).toContain(`claude plugin uninstall ${OLD.pluginId}`);
@@ -940,97 +968,100 @@ describe("migrate — the later 0.3.0 development build", () => {
     expect(m.questions).toEqual([]);
   });
 
-  test("a full move: folders, records, backups, settings, instructions, gateway, units, uninstall", async () => {
-    const m = machine({ build: "dev" });
-    expect(await m.run({ yes: true })).toBe(0);
-    expectMoved(m);
+  onSystemd(
+    "a full move: folders, records, backups, settings, instructions, gateway, units, uninstall",
+    async () => {
+      const m = machine({ build: "dev" });
+      expect(await m.run({ yes: true })).toBe(0);
+      expectMoved(m);
 
-    // Migration moves the old keys; it does not add keys introduced after that install.
-    const settings = readJson(m.settingsFile);
-    expect(settings.env).toEqual({
-      ANTHROPIC_BASE_URL: `http://127.0.0.1:${PORT}`,
-      ENABLE_TOOL_SEARCH: "true",
-    });
-    expect(settings.model).toBe("opus");
-    expect(settings.extraKnownMarketplaces[OLD.marketplace]).toBeDefined();
+      // Migration moves the old keys; it does not add keys introduced after that install.
+      const settings = readJson(m.settingsFile);
+      expect(settings.env).toEqual({
+        ANTHROPIC_BASE_URL: `http://127.0.0.1:${PORT}`,
+        ENABLE_TOOL_SEARCH: "true",
+      });
+      expect(settings.model).toBe("opus");
+      expect(settings.extraKnownMarketplaces[OLD.marketplace]).toBeDefined();
 
-    // The instructions block: the new markers, the new import path, my own text kept.
-    const claudeMd = readFileSync(m.claudeMd, "utf8");
-    expect(claudeMd).toContain("<!-- cc-smart-dev-kit:begin -->");
-    expect(claudeMd).toContain("@~/.claude/cc-smart-dev-kit/instructions/core.md");
-    expect(claudeMd).toContain("Text of my own, after the block.");
-    expect(claudeMd).not.toContain(OLD.name);
-    // The instructions are in place, so the closing line about running `setup` stays out.
-    expect(printed.join("\n")).not.toContain("no instructions block");
+      // The instructions block: the new markers, the new import path, my own text kept.
+      const claudeMd = readFileSync(m.claudeMd, "utf8");
+      expect(claudeMd).toContain("<!-- cc-smart-dev-kit:begin -->");
+      expect(claudeMd).toContain("@~/.claude/cc-smart-dev-kit/instructions/core.md");
+      expect(claudeMd).toContain("Text of my own, after the block.");
+      expect(claudeMd).not.toContain(OLD.name);
+      // The instructions are in place, so the closing line about running `setup` stays out.
+      expect(printed.join("\n")).not.toContain("no instructions block");
 
-    // The gateway config: the slots renamed, an alias for each old name, the model slots
-    // renamed, the proof left alone (the judge test has to run again), mode 600.
-    const config = readJson(m.paths.gatewayConfigFile);
-    expect(Object.keys(config.slots)).toEqual([
-      "cc-smart-dev-kit-judge",
-      "cc-smart-dev-kit-opus",
-      "cc-smart-dev-kit-scout",
-      "cc-smart-dev-kit-worker",
-    ]);
-    expect(config.aliases).toEqual({
-      [`${OLD.name}-judge`]: "cc-smart-dev-kit-judge",
-      [`${OLD.name}-opus`]: "cc-smart-dev-kit-opus",
-      [`${OLD.name}-scout`]: "cc-smart-dev-kit-scout",
-      [`${OLD.name}-worker`]: "cc-smart-dev-kit-worker",
-    });
-    expect(config.modelSlots).toEqual({ "claude-opus-5-5": "cc-smart-dev-kit-opus" });
+      // The gateway config: the slots renamed, an alias for each old name, the model slots
+      // renamed, the proof left alone (the judge test has to run again), mode 600.
+      const config = readJson(m.paths.gatewayConfigFile);
+      expect(Object.keys(config.slots)).toEqual([
+        "cc-smart-dev-kit-judge",
+        "cc-smart-dev-kit-opus",
+        "cc-smart-dev-kit-scout",
+        "cc-smart-dev-kit-worker",
+      ]);
+      expect(config.aliases).toEqual({
+        [`${OLD.name}-judge`]: "cc-smart-dev-kit-judge",
+        [`${OLD.name}-opus`]: "cc-smart-dev-kit-opus",
+        [`${OLD.name}-scout`]: "cc-smart-dev-kit-scout",
+        [`${OLD.name}-worker`]: "cc-smart-dev-kit-worker",
+      });
+      expect(config.modelSlots).toEqual({ "claude-opus-5-5": "cc-smart-dev-kit-opus" });
 
-    // S5: the judge's proof does not carry over, and the line says what to run.
-    expect(printed.join("\n")).toContain("The judge test does not carry over");
-    expect(printed.join("\n")).toContain(
-      "cc-smart-dev-kit gateway slot judge omniroute:glm-5.3-flash",
-    );
+      // S5: the judge's proof does not carry over, and the line says what to run.
+      expect(printed.join("\n")).toContain("The judge test does not carry over");
+      expect(printed.join("\n")).toContain(
+        "cc-smart-dev-kit gateway slot judge omniroute:glm-5.3-flash",
+      );
 
-    // The old router units: stopped, disabled, removed; this version's in their place.
-    expect(m.systemctlCalls()).toContain(`--user disable ${OLD.socket} ${OLD.unit}`);
-    expect(m.systemctlCalls()).toContain(`--user stop --no-block ${OLD.socket} ${OLD.unit}`);
-    expect(existsSync(m.old.unitFile)).toBe(false);
-    expect(existsSync(m.old.socketFile)).toBe(false);
-    expect(readFileSync(m.new.unitFile, "utf8")).toContain("cc-smart-dev-kit-router");
-    expect(readFileSync(m.new.routerCopy, "utf8")).toBe(
-      readFileSync(join(import.meta.dir, "..", "..", "plugin", "dist", "router.js"), "utf8"),
-    );
+      // The old router units: stopped, disabled, removed; this version's in their place.
+      expect(m.systemctlCalls()).toContain(`--user disable ${OLD.socket} ${OLD.unit}`);
+      expect(m.systemctlCalls()).toContain(`--user stop --no-block ${OLD.socket} ${OLD.unit}`);
+      expect(existsSync(m.old.unitFile)).toBe(false);
+      expect(existsSync(m.old.socketFile)).toBe(false);
+      expect(readFileSync(m.new.unitFile, "utf8")).toContain("cc-smart-dev-kit-router");
+      expect(readFileSync(m.new.routerCopy, "utf8")).toBe(
+        readFileSync(join(import.meta.dir, "..", "..", "plugin", "dist", "router.js"), "utf8"),
+      );
 
-    // The records and the backups now name this version's files.
-    const changed = readJson(join(m.new.stateDir, "changed.json"));
-    const files = Object.keys(changed.files);
-    expect(files.some((file) => file.includes(`/${OLD.name}`))).toBe(false);
-    expect(files).toContain(m.new.launcher);
-    for (const entry of Object.values(changed.files) as { baseline: string | null }[]) {
-      expect(entry.baseline ?? "").not.toContain(`${OLD.backupInfix}`);
-    }
-    // A recorded baseline still points at a backup `listBackups` can find: that is what
-    // `restore` looks up before it puts a file back.
-    const recorded = readJson(join(m.new.stateDir, "changed.json")).files[m.settingsFile];
-    expect(recorded.baseline).toBeDefined();
-    expect(listBackups(m.new.stateDir, m.settingsFile).map((one) => one.path)).toContain(
-      recorded.baseline,
-    );
-    const backupFolders = readdirSync(join(m.new.stateDir, "backups"));
-    expect(backupFolders.some((name) => decodeURIComponent(name).includes(OLD.name))).toBe(false);
-    const launcherBackups = backupFolders.find((name) =>
-      decodeURIComponent(name).endsWith(m.new.launcher),
-    );
-    expect(launcherBackups).toBeDefined();
-    const names = readdirSync(join(m.new.stateDir, "backups", launcherBackups ?? ""));
-    // The old launcher's own backup, renamed (both the file's name and the infix), and the
-    // backup this version's write made.
-    expect(names).toContain(`cc-smart-dev-kit.bak-cc-smart-dev-kit-${STAMP}.absent`);
-    expect(names.some((name) => name.includes(OLD.name))).toBe(false);
+      // The records and the backups now name this version's files.
+      const changed = readJson(join(m.new.stateDir, "changed.json"));
+      const files = Object.keys(changed.files);
+      expect(files.some((file) => file.includes(`/${OLD.name}`))).toBe(false);
+      expect(files).toContain(m.new.launcher);
+      for (const entry of Object.values(changed.files) as { baseline: string | null }[]) {
+        expect(entry.baseline ?? "").not.toContain(`${OLD.backupInfix}`);
+      }
+      // A recorded baseline still points at a backup `listBackups` can find: that is what
+      // `restore` looks up before it puts a file back.
+      const recorded = readJson(join(m.new.stateDir, "changed.json")).files[m.settingsFile];
+      expect(recorded.baseline).toBeDefined();
+      expect(listBackups(m.new.stateDir, m.settingsFile).map((one) => one.path)).toContain(
+        recorded.baseline,
+      );
+      const backupFolders = readdirSync(join(m.new.stateDir, "backups"));
+      expect(backupFolders.some((name) => decodeURIComponent(name).includes(OLD.name))).toBe(false);
+      const launcherBackups = backupFolders.find((name) =>
+        decodeURIComponent(name).endsWith(m.new.launcher),
+      );
+      expect(launcherBackups).toBeDefined();
+      const names = readdirSync(join(m.new.stateDir, "backups", launcherBackups ?? ""));
+      // The old launcher's own backup, renamed (both the file's name and the infix), and the
+      // backup this version's write made.
+      expect(names).toContain(`cc-smart-dev-kit.bak-cc-smart-dev-kit-${STAMP}.absent`);
+      expect(names.some((name) => name.includes(OLD.name))).toBe(false);
 
-    // The old plugin: told, and taken out after the terminal yes.
-    expect(m.questions).toEqual(["Uninstall the old plugin now?"]);
-    expect(m.claudeCalls()).toBe(
-      `plugin uninstall ${OLD.pluginId}\nplugin marketplace remove ${OLD.marketplace}\n`,
-    );
-  });
+      // The old plugin: told, and taken out after the terminal yes.
+      expect(m.questions).toEqual(["Uninstall the old plugin now?"]);
+      expect(m.claudeCalls()).toBe(
+        `plugin uninstall ${OLD.pluginId}\nplugin marketplace remove ${OLD.marketplace}\n`,
+      );
+    },
+  );
 
-  test("a second run: nothing to move, and nothing changes", async () => {
+  onSystemd("a second run: nothing to move, and nothing changes", async () => {
     const m = machine({ build: "dev" });
     await m.run({ yes: true });
     const settings = readFileSync(m.settingsFile, "utf8");
@@ -1042,15 +1073,19 @@ describe("migrate — the later 0.3.0 development build", () => {
     expect(readFileSync(m.paths.gatewayConfigFile, "utf8")).toBe(config);
   });
 
-  test("a gateway config others can read: one error line, exit 1, and nothing moved", async () => {
-    const m = machine({ build: "dev" });
-    chmodSync(join(m.old.configDir, "gateway.json"), 0o644);
-    expect(await m.run({})).toBe(1);
-    expect(printed.join("\n")).toContain("can be read by other users");
-    expect(existsSync(m.old.configDir)).toBe(true);
-    expect(existsSync(m.old.launcher)).toBe(true);
-    expect(existsSync(m.new.stateDir)).toBe(false);
-  });
+  // Windows keeps no POSIX modes: there the file is its owner's by the profile's ACL.
+  test.skipIf(!keepsModes())(
+    "a gateway config others can read: one error line, exit 1, and nothing moved",
+    async () => {
+      const m = machine({ build: "dev" });
+      chmodSync(join(m.old.configDir, "gateway.json"), 0o644);
+      expect(await m.run({})).toBe(1);
+      expect(printed.join("\n")).toContain("can be read by other users");
+      expect(existsSync(m.old.configDir)).toBe(true);
+      expect(existsSync(m.old.launcher)).toBe(true);
+      expect(existsSync(m.new.stateDir)).toBe(false);
+    },
+  );
 
   test("a target that already exists: stops before anything, and never merges", async () => {
     const m = machine({ build: "dev" });
@@ -1111,25 +1146,28 @@ describe("migrate — the later 0.3.0 development build", () => {
     expect(readJson(m.paths.gatewayConfigFile).slots["cc-smart-dev-kit-scout"]).toBeDefined();
   });
 
-  test("a key the person changed stays theirs, and an old name they wrote is said, not changed", async () => {
-    const m = machine({ build: "dev" });
-    const settings = readJson(m.settingsFile);
-    settings.env.ANTHROPIC_DEFAULT_SONNET_MODEL = "claude-sonnet-5-5";
-    settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL = "anymodel-scout[1m]"; // theirs: not in owned.json
-    writeFileSync(m.settingsFile, `${JSON.stringify(settings, null, 2)}\n`);
-    const owned = readJson(join(m.old.stateDir, "owned.json"));
-    owned[realTarget(m.settingsFile)] = owned[realTarget(m.settingsFile)].filter(
-      (record: { path: string[] }) => record.path[1] !== "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-    );
-    writeFileSync(join(m.old.stateDir, "owned.json"), `${JSON.stringify(owned, null, 2)}\n`);
-    expect(await m.run({ yes: true })).toBe(0);
-    const after = readJson(m.settingsFile);
-    expect(after.env.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe("claude-sonnet-5-5");
-    expect(after.env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe("anymodel-scout[1m]");
-    expect(printed.join("\n")).toContain(
-      "env.ANTHROPIC_DEFAULT_HAIKU_MODEL still names an old slot, and it is not this plugin's to change",
-    );
-  });
+  onSystemd(
+    "a key the person changed stays theirs, and an old name they wrote is said, not changed",
+    async () => {
+      const m = machine({ build: "dev" });
+      const settings = readJson(m.settingsFile);
+      settings.env.ANTHROPIC_DEFAULT_SONNET_MODEL = "claude-sonnet-5-5";
+      settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL = "anymodel-scout[1m]"; // theirs: not in owned.json
+      writeFileSync(m.settingsFile, `${JSON.stringify(settings, null, 2)}\n`);
+      const owned = readJson(join(m.old.stateDir, "owned.json"));
+      owned[realTarget(m.settingsFile)] = owned[realTarget(m.settingsFile)].filter(
+        (record: { path: string[] }) => record.path[1] !== "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+      );
+      writeFileSync(join(m.old.stateDir, "owned.json"), `${JSON.stringify(owned, null, 2)}\n`);
+      expect(await m.run({ yes: true })).toBe(0);
+      const after = readJson(m.settingsFile);
+      expect(after.env.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe("claude-sonnet-5-5");
+      expect(after.env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe("anymodel-scout[1m]");
+      expect(printed.join("\n")).toContain(
+        "env.ANTHROPIC_DEFAULT_HAIKU_MODEL still names an old slot, and it is not this plugin's to change",
+      );
+    },
+  );
 
   test("the new state folder's bookkeeping names are the ones migration may go into", () => {
     // One list, kept true: every name the plugin's own hooks and background update write.
@@ -1148,11 +1186,14 @@ describe("migrate — the later 0.3.0 development build", () => {
     expect(BOOKKEEPING_NAMES).not.toContain("instructions");
   });
 
-  test("the progress record lives in the new state folder, and is gone after a finished run", async () => {
-    const m = machine({ build: "dev" });
-    expect(await m.run({ yes: true })).toBe(0);
-    expect(existsSync(progressFile(m.new.stateDir))).toBe(false);
-  });
+  onSystemd(
+    "the progress record lives in the new state folder, and is gone after a finished run",
+    async () => {
+      const m = machine({ build: "dev" });
+      expect(await m.run({ yes: true })).toBe(0);
+      expect(existsSync(progressFile(m.new.stateDir))).toBe(false);
+    },
+  );
 });
 
 /** The systemd user folder the fixture's units live in, for a test's own unit files. */
@@ -1172,8 +1213,7 @@ function changedFilesOf(m: ReturnType<typeof machine>): Record<string, unknown> 
  * says), so a refusal over those bits would stop every Windows run over a config the profile's
  * ACL already protects.
  *
- * This file's end-to-end runs need a fake `systemctl` (a shell script), so they stay in the Linux
- * job; the reader's own rule is checked here, where both platforms can be asked for.
+ * The reader's own rule is checked here, where both platforms can be asked for.
  */
 describe("readOldConfig — the mode rule", () => {
   const config = { backends: { omniroute: { apiKey: "omni-key-123456" } }, slots: {}, version: 1 };
@@ -1184,7 +1224,9 @@ describe("readOldConfig — the mode rule", () => {
     return file;
   }
 
-  test("a file the group or others can read is refused off Windows", () => {
+  // Windows keeps no POSIX modes: no chmod makes a file 644 there, so the two cases that need
+  // one, and the Linux reading of the kit's own file, run where a mode is kept.
+  test.skipIf(!keepsModes())("a file the group or others can read is refused off Windows", () => {
     const file = configFile();
     chmodSync(file, 0o644);
     expect(() => readOldConfig(file, "linux")).toThrow("can be read by other users (mode 644)");
@@ -1199,7 +1241,7 @@ describe("readOldConfig — the mode rule", () => {
 
   test("its own file: read on both", () => {
     const file = configFile();
-    expect(readOldConfig(file, "linux")).toEqual(config);
+    if (keepsModes()) expect(readOldConfig(file, "linux")).toEqual(config);
     expect(readOldConfig(file, "win32")).toEqual(config);
   });
 });
@@ -1212,7 +1254,7 @@ describe("readOldConfig — the mode rule", () => {
 describe("a settings file and a gateway config saved with a byte order mark", () => {
   const withBom = (file: string) => writeFileSync(file, `\uFEFF${readFileSync(file, "utf8")}`);
 
-  test("the whole move runs, and reads both files as it would without the mark", async () => {
+  onSystemd("the whole move runs, and reads both files as it would without the mark", async () => {
     const m = machine();
     withBom(m.settingsFile);
     withBom(join(m.old.configDir, "gateway.json"));
@@ -1227,7 +1269,7 @@ describe("a settings file and a gateway config saved with a byte order mark", ()
   test("readOldConfig reads the config past the mark", () => {
     const file = join(tempDir("migrate-old-config"), "gateway.json");
     writeFileSync(file, '\uFEFF{"slots":{},"version":1}', { mode: 0o600 });
-    expect(readOldConfig(file, "linux")).toEqual({ slots: {}, version: 1 });
+    expect(readOldConfig(file)).toEqual({ slots: {}, version: 1 });
   });
 
   test("settingsChanges reads the settings past the mark", () => {

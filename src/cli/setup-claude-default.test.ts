@@ -17,6 +17,7 @@ import { loadConfigFile } from "../gateway/config";
 import { turnOn } from "../gateway/settings";
 import { BACKUPS_DIR, listBackups } from "../setup/write";
 import { capturePrinted, printed, world } from "../testing/fake-machine";
+import { nativeHomePaths } from "../testing/native-path";
 
 capturePrinted();
 
@@ -113,7 +114,9 @@ describe("D66: setup moves a machine set up before it to Claude defaults, once",
     expect(backups).toHaveLength(1);
     expect(readFileSync(backups[0]?.path ?? "", "utf8")).toBe(text);
     expect(printed).toContain(
-      `  · the config as it was before is in ~/.claude/cc-smart-dev-kit/${BACKUPS_DIR}/${encodeURIComponent(w.paths.gatewayConfigFile)}/`,
+      nativeHomePaths(
+        `  · the config as it was before is in ~/.claude/cc-smart-dev-kit/${BACKUPS_DIR}/${encodeURIComponent(w.paths.gatewayConfigFile)}/`,
+      ),
     );
   });
 
@@ -133,7 +136,9 @@ describe("D66: setup moves a machine set up before it to Claude defaults, once",
       "  ~ profile team fallback worker: on → off",
     ]);
     expect(printed).toContain(
-      `  ~ ~/.claude/settings.json: env.ANTHROPIC_BASE_URL: "${ROUTER}" -> "${ANTHROPIC}"`,
+      nativeHomePaths(
+        `  ~ ~/.claude/settings.json: env.ANTHROPIC_BASE_URL: "${ROUTER}" -> "${ANTHROPIC}"`,
+      ),
     );
     expect(printed.some((line) => line.startsWith("Gateway "))).toBe(false);
     expect(printed.some((line) => /^[~✓+] Gateway {5,}\d+ changes?/.test(line))).toBe(true);

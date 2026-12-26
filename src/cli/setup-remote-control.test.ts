@@ -14,11 +14,12 @@ import {
 } from "../setup/remote-control";
 import { restore } from "../setup/restore";
 import { capturePrinted, changeLines, printed, world } from "../testing/fake-machine";
+import { nativeHomePaths } from "../testing/native-path";
 
 capturePrinted();
 
 const KEY = "remoteControlAtStartup";
-const LINE = "  ~ ~/.claude/settings.json: remoteControlAtStartup: (none) -> true";
+const LINE = nativeHomePaths("  ~ ~/.claude/settings.json: remoteControlAtStartup: (none) -> true");
 
 const readJson = (file: string) => JSON.parse(readFileSync(file, "utf8"));
 
@@ -73,7 +74,9 @@ describe("setup and Remote Control's auto-connect", () => {
     expect(await w.setup()).toBe(0);
     expect(readJson(w.paths.settingsFile)[KEY]).toBe(false);
     expect(printed).toContain(
-      "  · ~/.claude/settings.json: remoteControlAtStartup: changed since cc-smart-dev-kit set it; left alone",
+      nativeHomePaths(
+        "  · ~/.claude/settings.json: remoteControlAtStartup: changed since cc-smart-dev-kit set it; left alone",
+      ),
     );
     // The claim is gone: the next run says nothing, and restore keeps the person's value.
     printed.length = 0;
@@ -93,7 +96,9 @@ describe("setup and Remote Control's auto-connect", () => {
     expect(await w.setup()).toBe(0);
     expect(readJson(w.paths.settingsFile)[KEY]).toBeUndefined();
     expect(printed).toContain(
-      "  · ~/.claude/settings.json: remoteControlAtStartup: not in the file any more (removed since cc-smart-dev-kit set it); left alone",
+      nativeHomePaths(
+        "  · ~/.claude/settings.json: remoteControlAtStartup: not in the file any more (removed since cc-smart-dev-kit set it); left alone",
+      ),
     );
     // The person writes true themselves, and setup runs again: restore must not remove it.
     withSettings(w, { [KEY]: true });
@@ -145,7 +150,9 @@ describe("setup and Remote Control's auto-connect", () => {
     expect(await w.setup()).toBe(0); // the real run 2 still lets go, once
     expect(existsSync(remoteControlReleasedFile(w.paths.stateDir))).toBe(true);
     expect(printed).toContain(
-      "  · ~/.claude/settings.json: remoteControlAtStartup: not in the file any more (removed since cc-smart-dev-kit set it); left alone",
+      nativeHomePaths(
+        "  · ~/.claude/settings.json: remoteControlAtStartup: not in the file any more (removed since cc-smart-dev-kit set it); left alone",
+      ),
     );
   });
 
