@@ -27,9 +27,10 @@ export interface FakeLauncherAnswer {
   /** The exit code of `job hook`. */
   exit?: number;
   /**
-   * `job run` starts its command the way the real one does, with no `sh` fallback for a file
-   * with no `#!` line (`exec` in `sh` would run it through `sh` by itself and hide the bug).
-   * It is a program of Bun's: the command's own exit code comes back, 126 when it cannot start.
+   * `job run` starts its command the way the real one starts a git hook (`hookArgv`): off Windows
+   * with no `sh` fallback for a file with no `#!` line (`exec` in `sh` would run it through `sh`
+   * by itself and hide the bug), on Windows through Git Bash. It is a program of Bun's: the
+   * command's own exit code comes back, 126 when it cannot start.
    */
   strict?: boolean;
 }
@@ -55,7 +56,9 @@ export interface GitHookWorld {
 
 /** The strict fake launcher (`FakeLauncherAnswer.strict`): a Bun script that logs every call. */
 function strictLauncher(log: string, answer: string | null, exit: number): string {
+  const commands = join(import.meta.dir, "..", "jobs", "commands.ts");
   return `import { appendFileSync } from "node:fs";
+import { hookArgv } from ${JSON.stringify(commands)};
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(log)}, \`\${args.join(" ")}\\n\`);
 if (args[0] === "job" && args[1] === "hook") {
@@ -65,7 +68,12 @@ if (args[0] === "job" && args[1] === "hook") {
 if (args[0] === "job" && args[1] === "run") {
   const command = args.slice(args.indexOf("--") + 1);
   try {
-    const result = Bun.spawnSync(command, { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+    const result = Bun.spawnSync(hookArgv(command), {
+      stdin: "inherit",
+      stdout: "inherit",
+      stderr: "inherit",
+      windowsHide: true,
+    });
     process.exit(result.exitCode ?? 126);
   } catch (error) {
     console.error(String(error));
