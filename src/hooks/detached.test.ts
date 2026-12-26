@@ -4,7 +4,7 @@
  * (oven-sh/bun#31603) with every argument quoted for cmd.exe — that the program really
  * starts, and that a program which will not start is one line, never a throw.
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "../testing/temp";
@@ -166,6 +166,49 @@ describe("startDetached", () => {
       expect(errors[0]).toContain("cmd");
     },
   );
+
+  // The spawner is a fake: a `start` with no `/b` would open a window.
+  test("Windows, a window of its own: start without /b, the outer cmd hidden", () => {
+    const calls: unknown[][] = [];
+    const spawn = spyOn(Bun, "spawnSync").mockImplementation(((...args: unknown[]) => {
+      calls.push(args);
+      return { exitCode: 0 };
+    }) as never);
+    const errors: string[] = [];
+    const argv = ["C:\\Windows\\System32\\conhost.exe", "C:\\claude.exe", "--resume", "x"];
+    try {
+      startDetached("win32", argv, {
+        cwd: "C:\\a b",
+        env: {},
+        ownWindow: true,
+        onError: (message) => errors.push(message),
+      });
+    } finally {
+      spawn.mockRestore();
+    }
+    expect(errors).toEqual([]);
+    expect(calls).toEqual([
+      [
+        [
+          "cmd",
+          "/d",
+          "/s",
+          "/v:off",
+          "/c",
+          '"start "" "C:\\Windows\\System32\\conhost.exe" "C:\\claude.exe" "--resume" "x""',
+        ],
+        {
+          cwd: "C:\\a b",
+          env: {},
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+          windowsHide: true,
+          windowsVerbatimArguments: true,
+        },
+      ],
+    ]);
+  });
 
   test("Windows: an argument cmd.exe cannot carry is one line, and nothing runs", () => {
     const errors: string[] = [];

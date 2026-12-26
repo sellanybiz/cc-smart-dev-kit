@@ -22,7 +22,6 @@ import {
   signinTaskFacts,
   taskProblem,
 } from "./task";
-import { startInOwnWindow } from "./window";
 import { SIGNIN_USAGE_LINE } from "./words";
 
 export interface SigninDeps {
@@ -47,8 +46,7 @@ export function realRunDeps(
     now: () => Date.now(),
     sleep: (ms) => Bun.sleep(ms),
     which: (name) => Bun.which(name),
-    start: (argv, { ownWindow, ...options }) => {
-      if (ownWindow) return startInOwnWindow(argv, options);
+    start: (argv, options) => {
       let problem: string | null = null;
       startDetached(platform, argv, {
         ...options,
