@@ -1,7 +1,8 @@
 /**
  * What Windows knows about a process, asked of kernel32 through `bun:ffi`: when it started,
- * which process made it, the program of one it will not open, and writing to its console. No `/proc`, no `ps`, no PowerShell: a
- * start time takes under a millisecond here, against half a second or more for PowerShell.
+ * which process made it, the program of one it will not open, and writing to its console. No
+ * `/proc`, no `ps`, no PowerShell: a start time takes under a millisecond here, against half a
+ * second or more for PowerShell.
  *
  * `bun:ffi` is required only on the first call, and only on Windows, so a hook that imports
  * this module pays nothing and Linux never loads it. Every answer is `null` or `false` when
