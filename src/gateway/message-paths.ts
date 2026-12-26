@@ -40,6 +40,17 @@ export function messagePathKind(path: string): MessagePathKind {
   return "other-messages";
 }
 
+/**
+ * A path under `/v1/messages/` with each id as `{id}`: every id (`thread_01…`, `msg_01…`)
+ * holds a digit and no endpoint's name does.
+ */
+export function pathWithoutIds(path: string): string {
+  return path
+    .split("/")
+    .map((part, at) => (at > 2 && /\d/.test(part) ? "{id}" : part))
+    .join("/");
+}
+
 /** Is this a path a model answers: `/v1/messages`, or a turn of a message thread? */
 export function isModelCall(path: string): boolean {
   const kind = messagePathKind(path);

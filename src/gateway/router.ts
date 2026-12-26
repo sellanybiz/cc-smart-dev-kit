@@ -23,11 +23,14 @@
  *     and all (`decompress: false`); one that goes silent for `timeouts.streamIdleMs` is
  *     ended (`endIfSilent`), and nothing else is done to it.
  *   - The paths under `/v1/messages/` are sorted in one place (`message-paths.ts`). A
- *     thread's turn that a backend would answer gets the thread refusal (`threads.ts`), by
- *     its path, so Claude Code resends it to `/v1/messages`; `evaluate_safeguards` and any
- *     path there that the router does not know go to Anthropic, each logged once.
+ *     thread's turn (its path, or a body that continues one) that a backend, or a Claude
+ *     model that did not make the thread, would answer gets the thread refusal
+ *     (`threads.ts`), so Claude Code resends it whole to `/v1/messages`;
+ *     `evaluate_safeguards` and any path there that the router does not know go to
+ *     Anthropic, each logged once.
  *   - A slot name whose slot is off, or that no slot has, gets the router's own
- *     `REFUSAL_STATUS` (424, `refusal.ts`), never a 400 Claude Code sends again.
+ *     `REFUSAL_STATUS` (424, `refusal.ts`), never a 400 Claude Code sends again; a safety
+ *     check under such a name keeps its 400.
  *   - A `claude-…` model whose family's slot has a chain (`familySlotFor`: haiku → scout,
  *     sonnet → worker, opus → opus, fable → fable), and a slot key (`cc-smart-dev-kit-worker`)
  *     → the slot's targets in order (`targets.ts`), the same way for every slot. An
@@ -179,7 +182,7 @@ import {
   stateKeyFor,
 } from "./limit-state";
 import { inheritedListenFd, innerSocketPath, LISTEN_VARS, listenOnFd, serveUnix } from "./listen";
-import { isModelCall, messagePathKind } from "./message-paths";
+import { isModelCall, messagePathKind, pathWithoutIds } from "./message-paths";
 import type { RouterPaths } from "./paths";
 import { maskedLine, oneLine } from "./plain-text";
 import { backendCost, claudeCost, type ModelPrice, priceFromModels } from "./prices";
@@ -232,8 +235,10 @@ import {
   withoutContextSuffix,
 } from "./targets";
 import {
+  isThreadCreate,
+  isThreadTurn,
   THREAD_UNSUPPORTED_CODE,
-  threadContinueRefusal,
+  threadModels,
   threadUnsupportedRefusal,
 } from "./threads";
 
@@ -1288,8 +1293,10 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
   const markedLogged = new Set<string>();
   /** Backend targets whose request got the router's thinking blocks' own signatures back. */
   const restoredLogged = new Set<string>();
-  /** Backend targets that refused a thread's turn (`threads.ts`): once each. */
+  /** Targets a thread's turn was refused for (`threads.ts`): once each. */
   const threadRefusedLogged = new Set<string>();
+  /** The Claude model that answered each thread's `create` (`threadKey`). */
+  const threadMadeBy = threadModels();
   /** Paths under `/v1/messages/` that no slot takes, named in the log: once each. */
   const slotlessPathsLogged = new Set<string>();
   /** The config the fallback records were last checked against (`dropRemovedFallbacks`). */
@@ -1984,6 +1991,64 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
     });
   }
 
+  /** What a thread is known by: the session, its agent and the model the request names. */
+  function threadKey(req: Request, requested: string): string {
+    return JSON.stringify([
+      sessionIdOf(req.headers),
+      sessionIdOf(req.headers, "x-claude-code-agent-id"),
+      withoutContextSuffix(requested),
+    ]);
+  }
+
+  /**
+   * The answer in a thread turn's place when `target` does not keep its thread
+   * (`threads.ts`), or null when the request may go there: no turn of a thread, or the
+   * Claude model that made it. That is the one seen to answer its `create`. With none seen
+   * (the gateway was off, or the router restarted), it is the Claude model the request
+   * names; a slot's name is only this router's, so there it is the chain's `first` target.
+   * A wrong guess costs one resend of the whole turn.
+   */
+  function threadTurnRefusal(
+    req: Request,
+    url: URL,
+    body: Record<string, unknown>,
+    target: Target,
+    requested: string,
+    first: Target,
+    name: string,
+  ): null | Response {
+    if (!isThreadTurn(url.pathname, body)) return null;
+    let why = "keeps no message thread";
+    if (target.kind === "anthropic") {
+      const madeBy =
+        threadMadeBy.madeOn(threadKey(req, requested)) ??
+        (requested.startsWith("claude-") ? requested : formatTarget(first));
+      if (sameModel(target.model, madeBy)) return null;
+      why = `did not make this message thread (${printable(madeBy)} did)`;
+    }
+    const label = formatTarget(target);
+    if (!threadRefusedLogged.has(label)) {
+      threadRefusedLogged.add(label);
+      deps.log(
+        `WARN ${printable(name)}: ${printable(label)} ${why}; a thread continue is answered 400 ${THREAD_UNSUPPORTED_CODE} and Claude Code resends the turn whole (logged once per target)`,
+      );
+    }
+    return threadUnsupportedRefusal();
+  }
+
+  /** A `create` that a Claude model answered: the thread is that model's. */
+  function noteThreadMade(
+    req: Request,
+    url: URL,
+    body: Record<string, unknown>,
+    requested: string,
+    model: string,
+    response: Response,
+  ): void {
+    if (!response.ok || !isModelCall(url.pathname) || !isThreadCreate(body)) return;
+    threadMadeBy.record(threadKey(req, requested), model);
+  }
+
   /**
    * The call to Anthropic: the one way every request reaches a Claude target (an off slot's
    * model, a chain's `claude-…` target, a safety check Claude judges). The body of a request
@@ -2235,6 +2300,8 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
   ): Promise<Outcome> {
     // A safety check is no conversation: the hint below ("/compact it …") would mislead.
     const standsInFor = guard ? null : (asked?.model ?? null);
+    /** The model the request names: what its thread is known by. */
+    const requested = asked?.model ?? String(body.model);
     const failures: string[] = [];
     /** Each target's result in this pass, for the breaker. */
     const records: AttemptRecord[] = [];
@@ -2375,24 +2442,20 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
       /** The hold's end, not the target, set this wait: a timeout then says nothing of it. */
       const holdCutShort =
         hold?.holding === true && target.kind === "backend" && hold.leftMs < budgetMs;
-      // A backend keeps no message thread: a thread's turn (by its path, or a body that
-      // continues one) is answered here, whether this is the chain's first target or the one a
-      // Claude target's failure moved on to, and no later target is tried in its place. The
-      // router's own answer rests nothing and is never held (a 400 is no capacity failure);
-      // Claude Code resends the turn whole.
-      const threadRefusal =
-        target.kind !== "backend"
-          ? null
-          : messagePathKind(url.pathname) === "thread-messages"
-            ? threadUnsupportedRefusal()
-            : threadContinueRefusal(body);
+      // A thread's turn goes only to a target that keeps the thread, whether this is the
+      // chain's first target or the one a failure moved on to, and no later target is tried
+      // in its place. The router's own answer rests nothing and is never held (a 400 is no
+      // capacity failure).
+      const threadRefusal = threadTurnRefusal(
+        req,
+        url,
+        body,
+        target,
+        requested,
+        targets[0] ?? target,
+        name,
+      );
       if (threadRefusal !== null) {
-        if (!threadRefusedLogged.has(label)) {
-          threadRefusedLogged.add(label);
-          deps.log(
-            `WARN ${printable(name)}: ${printable(label)} keeps no message thread; a thread continue is answered 400 ${THREAD_UNSUPPORTED_CODE} and Claude Code resends the turn whole (logged once per target)`,
-          );
-        }
         return { fallbacks, response: threadRefusal, skipped, target: label };
       }
       const pin = effortPin(config, name, label);
@@ -2414,6 +2477,7 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
         if (req.signal.aborted) return closed(result, label);
         if (target.kind === "anthropic" && "response" in result) {
           observeClaude(target.model, result.response, url.pathname);
+          noteThreadMade(req, url, body, requested, target.model, result.response);
         }
         // A backend's stream is held until its first real event while another target can
         // still answer, and for a safety check on every target, the last too: its deadline
@@ -3529,7 +3593,7 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
       const decided = resolveRequestRoute(body, config, guard);
       if (decided.kind === "anthropic") {
         const named = typeof body.model === "string" && body.model.startsWith("claude-");
-        return direct(bytes, named ? String(body.model) : null);
+        return named ? directClaude(String(body.model)) : direct(bytes, null);
       }
       // A check with no Claude target behind its name: Anthropic gets what Claude Code sent.
       if (decided.kind === "anthropic-as-sent") return direct(sent);
@@ -3545,9 +3609,10 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
           family === undefined
             ? `cc-smart-dev-kit-router: "${decided.slot}" is not a slot in ${deps.configPath} (slots: ${slots.length > 0 ? slots.join(", ") : `none — run ${COMMAND} gateway setup`})`
             : `cc-smart-dev-kit-router: ${decided.slot} is off (no chain in ${deps.configPath}), and this request names the slot, not a Claude model: Claude Code's settings still send ${family} work to it. Run: ${COMMAND} gateway on (it stops that), or give the slot a chain: ${COMMAND} gateway slot ${decided.slot.replace(/^cc-smart-dev-kit-/, "")} <targets>`;
+        // A check has nothing to be resent without: it keeps its 400, which Claude Code retries.
         return Promise.resolve({
           fallbacks: 0,
-          response: anthropicError(REFUSAL_STATUS, "invalid_request_error", message),
+          response: anthropicError(guard ? 400 : REFUSAL_STATUS, "invalid_request_error", message),
           skipped: 0,
           target: "none",
         });
@@ -3581,6 +3646,25 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
         });
       }
       return chain(req, url, config, body, [target], model.name, guard);
+    }
+
+    /**
+     * A Claude model with no chain: Anthropic gets the request as it is, but for a turn of a
+     * thread another model made (the slot's chain was taken away since).
+     */
+    function directClaude(name: string): Promise<Outcome> {
+      const target: Target = { kind: "anthropic", model: name };
+      const refused = threadTurnRefusal(req, url, body, target, name, target, name);
+      if (refused !== null) {
+        return Promise.resolve({ fallbacks: 0, response: refused, skipped: 0, target: name });
+      }
+      const answered = direct(bytes, name);
+      // No step more for any other request: the log lines keep their order.
+      if (!isThreadCreate(body)) return answered;
+      return answered.then((outcome) => {
+        noteThreadMade(req, url, body, name, name, outcome.response);
+        return outcome;
+      });
     }
   }
 
@@ -3645,7 +3729,7 @@ export function createRouter(deps: RouterDeps): (req: Request) => Promise<Respon
 
   /** A path under `/v1/messages/` that no slot takes: one log line each, for the first ones. */
   function noteSlotlessPath(pathname: string): void {
-    const path = printable(pathname);
+    const path = printable(pathWithoutIds(pathname));
     if (slotlessPathsLogged.has(path) || slotlessPathsLogged.size >= NAMED_PATHS_MAX) return;
     slotlessPathsLogged.add(path);
     deps.log(

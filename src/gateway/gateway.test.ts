@@ -68,7 +68,7 @@ import {
   planUsageLimit,
   resolveRoute,
 } from "./targets";
-import { threadContinueRefusal } from "./threads";
+import { isThreadTurn, threadModels, threadUnsupportedRefusal } from "./threads";
 
 /**
  * The judge test proofs of the test config's two affordable targets, as `gateway slot judge`
@@ -528,14 +528,14 @@ describe("Claude traffic", () => {
       {
         config: {
           ...cfg,
-          slots: { ...cfg.slots, "cc-smart-dev-kit-opus": ["claude-sonnet-5-5"] },
+          slots: { ...cfg.slots, "cc-smart-dev-kit-opus": ["claude-opus-5-5"] },
         },
       },
     );
     await handle(clientRequest({ method: "HEAD", path: "/api/hello" }));
     // No chain for this model's family: the bytes as sent, spacing and all.
     await handle(clientRequest({ body: sent.replace("claude-opus-5-5", "claude-fable-6") }));
-    // A turn of a thread, on a chain whose Claude target changes the model: the same path,
+    // A turn of a thread, on a chain whose Claude target is the model asked: the same path,
     // and `safeguards` as it came.
     await handle(
       clientRequest({ body: sent, path: "/v1/messages/threads/thread_01/messages?beta=true" }),
@@ -547,9 +547,38 @@ describe("Claude traffic", () => {
     ]);
     expect(nth(calls, 0).body).toBeNull();
     expect(nth(calls, 1).body).toBe(sent.replace("claude-opus-5-5", "claude-fable-6"));
-    const retargeted = JSON.parse(nth(calls, 2).body ?? "") as Record<string, unknown>;
-    expect(retargeted.model).toBe("claude-sonnet-5-5");
-    expect(retargeted.safeguards).toEqual(safeguards);
+    expect(nth(calls, 2).body).toBe(sent);
+  });
+
+  it("Anthropic's `auto_mode_gateway_check_retired` 400 reaches Claude Code as it came, on the direct route and from a judge chain's Claude target", async () => {
+    const body =
+      '{"type":"error","error":{"type":"invalid_request_error","message":"the gateway check is retired","details":{"error_code":"auto_mode_gateway_check_retired"}}}';
+    const retired = () =>
+      new Response(body, { headers: { "content-type": "application/json" }, status: 400 });
+    const cfg = config();
+    const direct = router([retired]);
+    const judged = router([retired], {
+      config: {
+        ...cfg,
+        slots: {
+          ...cfg.slots,
+          "cc-smart-dev-kit-judge": ["claude-sonnet-5-5", "omniroute:glm-5.3-flash"],
+        },
+      },
+    });
+    const check = JSON.stringify({
+      ...message("claude-opus-5-5"),
+      system: "You are a security monitor for autonomous AI coding agents.",
+    });
+    for (const [run, sent] of [
+      [direct, JSON.stringify(message("claude-fable-6"))],
+      [judged, check],
+    ] as const) {
+      const res = await run.handle(clientRequest({ body: sent }));
+      expect(res.status).toBe(400);
+      expect(await res.text()).toBe(body);
+      expect(run.calls.map((c) => c.url)).toEqual(["https://anthropic.test/v1/messages?beta=true"]);
+    }
   });
 
   // Auto mode's server-side check (the gateway protocol page, § Feature pass-through): the beta
@@ -5232,18 +5261,117 @@ describe("model slots (opus, fable) and every slot by its family", () => {
       }
     });
 
-    it("another Claude model as the target keeps `thread` and the beta header too: only `model` changes", async () => {
-      const { calls, handle } = router([ok], { config: withOpus(["claude-sonnet-5-5"]) });
+    /** The turn that makes a thread: a whole request with `thread.type: "create"`. */
+    const createBody = () => ({ ...continueBody(), thread: { type: "create" } });
+
+    /** Sends one turn and reads its status. */
+    async function turn(
+      handle: (req: Request) => Promise<Response>,
+      body: Record<string, unknown>,
+      options: { headers?: Record<string, string>; path?: string } = {},
+    ): Promise<number> {
       const res = await handle(
-        clientRequest({ body: JSON.stringify(continueBody()), headers: THREAD_HEADERS }),
+        clientRequest({
+          body: JSON.stringify(body),
+          headers: { ...THREAD_HEADERS, ...options.headers },
+          ...(options.path === undefined ? {} : { path: options.path }),
+        }),
       );
-      expect(res.status).toBe(200);
-      expect(calls.map((c) => c.url)).toEqual([ANTHROPIC_URL]);
-      const sent = JSON.parse(nth(calls, 0).body ?? "") as Record<string, unknown>;
+      return res.status;
+    }
+
+    it("a thread made on a chain's other Claude model continues there: `thread` and the beta header stay, only `model` changes", async () => {
+      const { calls, handle } = router([ok, ok, ok], {
+        config: withOpus(["claude-sonnet-5-5"]),
+      });
+      const thread = "/v1/messages/threads/thread_01/messages?beta=true";
+      expect(await turn(handle, createBody())).toBe(200);
+      // `[1m]` names no other model.
+      expect(await turn(handle, { ...continueBody(), model: "claude-opus-5-5[1m]" })).toBe(200);
+      expect(await turn(handle, continueBody(), { path: thread })).toBe(200);
+      expect(calls.map((c) => c.url)).toEqual([
+        ANTHROPIC_URL,
+        ANTHROPIC_URL,
+        `https://anthropic.test${thread}`,
+      ]);
+      const sent = JSON.parse(nth(calls, 1).body ?? "") as Record<string, unknown>;
       expect(sent.model).toBe("claude-sonnet-5-5");
       expect(sent.thread).toEqual({ previous_message_id: "msg_01", type: "continue" });
       expect(sent.messages).toEqual([{ content: "and the second one?", role: "user" }]);
-      expect(nth(calls, 0).headers).toContainEqual(["anthropic-beta", THREAD_BETA]);
+      expect(nth(calls, 1).headers).toContainEqual(["anthropic-beta", THREAD_BETA]);
+    });
+
+    it("a thread no `create` was seen for is the asked model's: another Claude model gets the 400, not the turn", async () => {
+      // The gateway was off when the thread was made, or the router has restarted since.
+      const { calls, handle, logs } = router([ok], { config: withOpus(["claude-sonnet-5-5"]) });
+      const res = await handle(
+        clientRequest({ body: JSON.stringify(continueBody()), headers: THREAD_HEADERS }),
+      );
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual(REFUSED);
+      expect(calls).toEqual([]);
+      expect(logs[0]).toBe(
+        "WARN cc-smart-dev-kit-opus: claude-sonnet-5-5 did not make this message thread (claude-opus-5-5 did); a thread continue is answered 400 thread_unsupported_request and Claude Code resends the turn whole (logged once per target)",
+      );
+      // A subagent's `create` says nothing of the main loop's thread.
+      expect(
+        await turn(handle, createBody(), { headers: { "x-claude-code-agent-id": "agent-1" } }),
+      ).toBe(200);
+      expect(await turn(handle, continueBody())).toBe(400);
+    });
+
+    it("a thread turn that falls to another Claude model: the 400, and the whole resend is answered by it", async () => {
+      const chain = ["claude-opus-5-5", "claude-sonnet-5-5"];
+      const { calls, handle } = router([ok, down, ok], { config: withOpus(chain, true) });
+      expect(await turn(handle, createBody())).toBe(200);
+      expect(await turn(handle, continueBody())).toBe(400);
+      const { thread: _thread, ...whole } = continueBody();
+      expect(await turn(handle, whole)).toBe(200);
+      expect(calls.map((c) => (JSON.parse(c.body ?? "") as { model: string }).model)).toEqual([
+        "claude-opus-5-5",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+      ]);
+    });
+
+    it("a thread made on a fallback stays with it: the first target, back again, gets the 400", async () => {
+      let now = T0;
+      const chain = ["claude-opus-5-5", "claude-sonnet-5-5"];
+      const { calls, handle } = router([down, ok], {
+        config: withOpus(chain, true),
+        now: () => now,
+      });
+      expect(await turn(handle, createBody())).toBe(200);
+      // Opus's rest is over: it would be asked first, and it did not make the thread.
+      now += 600_000;
+      expect(await turn(handle, continueBody())).toBe(400);
+      expect(calls).toHaveLength(2);
+    });
+
+    it("a slot's name has no model of its own: its thread is the first target's", async () => {
+      const chain = ["claude-sonnet-5-5", "claude-haiku-4-5"];
+      const { calls, handle } = router([ok, down], { config: withOpus(chain, true) });
+      const named = { ...continueBody(), model: "cc-smart-dev-kit-opus" };
+      expect(await turn(handle, named)).toBe(200);
+      // Sonnet down, Haiku next: it did not make the thread.
+      expect(await turn(handle, named)).toBe(400);
+      expect(calls).toHaveLength(2);
+    });
+
+    it("a slot switched off since: its thread is still the chain's model's, so Claude's gets the 400", async () => {
+      let current = withOpus(["claude-sonnet-5-5"]);
+      const { calls, handle } = router([ok, ok, ok], { getConfig: () => current });
+      expect(await turn(handle, createBody())).toBe(200);
+      current = config();
+      expect(await turn(handle, continueBody())).toBe(400);
+      // The next thread is made with no chain, and stays with the model asked.
+      expect(await turn(handle, createBody())).toBe(200);
+      expect(await turn(handle, continueBody())).toBe(200);
+      expect(calls.map((c) => (JSON.parse(c.body ?? "") as { model: string }).model)).toEqual([
+        "claude-sonnet-5-5",
+        "claude-opus-5-5",
+        "claude-opus-5-5",
+      ]);
     });
 
     it("an explicit <backend>:<model> gets the same 400 (it is a backend too)", async () => {
@@ -5262,26 +5390,32 @@ describe("model slots (opus, fable) and every slot by its family", () => {
       expect(calls).toHaveLength(0);
     });
 
-    it('threadContinueRefusal: null unless thread.type is "continue"', async () => {
-      expect(threadContinueRefusal({ model: "m" })).toBeNull();
-      expect(threadContinueRefusal({ thread: undefined })).toBeNull();
-      expect(threadContinueRefusal({ thread: null })).toBeNull();
-      expect(threadContinueRefusal({ thread: { type: "create" } })).toBeNull();
-      expect(threadContinueRefusal({ thread: {} })).toBeNull();
-      // Not an object: a string, a number, a list.
-      expect(threadContinueRefusal({ thread: "continue" })).toBeNull();
-      expect(threadContinueRefusal({ thread: 1 })).toBeNull();
-      expect(threadContinueRefusal({ thread: ["continue"] })).toBeNull();
-      // The type decides, not the pointer.
-      const refusal = threadContinueRefusal({ thread: { type: "continue" } });
-      expect(refusal?.status).toBe(400);
-      expect(await refusal?.json()).toEqual(REFUSED);
-      // A fresh answer each time: a Response body is read once.
-      const first = threadContinueRefusal(continueBody());
-      const second = threadContinueRefusal(continueBody());
-      expect(first).not.toBe(second);
-      expect(await first?.json()).toEqual(REFUSED);
-      expect(await second?.json()).toEqual(REFUSED);
+    it('isThreadTurn: a thread\'s own path, or a body whose thread.type is "continue"', () => {
+      for (const thread of [undefined, null, { type: "create" }, {}, "continue", 1, ["continue"]]) {
+        expect(isThreadTurn("/v1/messages", { model: "m", thread })).toBeFalse();
+      }
+      expect(isThreadTurn("/v1/messages?beta=true", { thread: { type: "continue" } })).toBeTrue();
+      expect(isThreadTurn("/v1/messages/threads/thread_01/messages", {})).toBeTrue();
+    });
+
+    it("threadUnsupportedRefusal: a fresh 400 each time, the code Claude Code reads", async () => {
+      const first = threadUnsupportedRefusal();
+      expect(first.status).toBe(400);
+      expect(await first.json()).toEqual(REFUSED);
+      expect(threadUnsupportedRefusal()).not.toBe(first);
+    });
+
+    it("threadModels: the newest model of a thread, the thread made longest ago forgotten first", () => {
+      const made = threadModels(2);
+      made.record("a", "claude-opus-5-5");
+      made.record("b", "claude-sonnet-5-5");
+      made.record("a", "claude-haiku-4-5");
+      made.record("c", "claude-fable-5-1");
+      expect([made.madeOn("a"), made.madeOn("b"), made.madeOn("c")]).toEqual([
+        "claude-haiku-4-5",
+        undefined,
+        "claude-fable-5-1",
+      ]);
     });
   });
 
@@ -5559,6 +5693,22 @@ describe("model slots (opus, fable) and every slot by its family", () => {
       },
       type: "error",
     });
+    expect(calls).toEqual([]);
+  });
+
+  it("a safety check under an off slot's name, or one no slot has, keeps its 400: Claude Code retries it on another model", async () => {
+    const { calls, handle } = router([], { config: emptyConfig() });
+    for (const model of ["cc-smart-dev-kit-worker", "cc-smart-dev-kit-nothing"]) {
+      const res = await handle(
+        clientRequest({
+          body: JSON.stringify({
+            ...message(model),
+            system: "You are a security monitor for autonomous AI coding agents.",
+          }),
+        }),
+      );
+      expect(res.status).toBe(400);
+    }
     expect(calls).toEqual([]);
   });
 
@@ -8910,11 +9060,29 @@ describe("paths under /v1/messages/", () => {
       Array.from({ length: 60 }, () => ok),
       {},
     );
+    // Two letters each: a part with a digit is an id, and counts once.
+    const letters = "abcdefghijklmnopqrstuvwxyz";
     for (let at = 0; at < 60; at += 1) {
-      await handle(clientRequest({ method: "GET", path: `/v1/messages/new_${at}` }));
+      const name = `${letters[Math.floor(at / 26)]}${letters[at % 26]}`;
+      await handle(clientRequest({ method: "GET", path: `/v1/messages/new_${name}` }));
     }
     const named = logs.filter((line) => line.endsWith("(logged once per path)"));
     expect(named).toHaveLength(50);
-    expect(named.at(-1)).toStartWith("/v1/messages/new_49 ");
+    expect(named.at(-1)).toStartWith("/v1/messages/new_bx ");
+  });
+
+  it("a path's ids are one name in the list, so ids cannot fill it", async () => {
+    const { handle, logs } = router(
+      Array.from({ length: 60 }, () => ok),
+      {},
+    );
+    for (let at = 0; at < 60; at += 1) {
+      await handle(clientRequest({ method: "GET", path: `/v1/messages/threads/thread_0${at}` }));
+    }
+    await handle(clientRequest({ method: "GET", path: "/v1/messages/something_new" }));
+    expect(logs.filter((line) => line.endsWith("(logged once per path)"))).toEqual([
+      "/v1/messages/threads/{id} goes to Anthropic as sent, on your Claude login: no slot takes this path (logged once per path)",
+      "/v1/messages/something_new goes to Anthropic as sent, on your Claude login: no slot takes this path (logged once per path)",
+    ]);
   });
 });

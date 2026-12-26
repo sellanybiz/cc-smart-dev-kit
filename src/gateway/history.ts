@@ -1,5 +1,5 @@
 /**
- * The gateway's request history (D51): one row per routed `/v1/messages` request, in
+ * The gateway's request history (D51): one row per routed model call, in
  * `bun:sqlite` (Bun's built-in SQLite: no dependency), in the router's state folder.
  *
  * **Never the conversation.** A row holds the time, the Claude Code session id when the
