@@ -14,7 +14,7 @@ Windows yet.
 |---|---|
 | The launcher | **Both**: `~/.local/bin/cc-smart-dev-kit` (`sh`, for Git Bash and the project-wired hooks) and `cc-smart-dev-kit.cmd` beside it (for `cmd` and PowerShell). `setup` writes both, `restore` removes both. |
 | Every path | The same layout as Linux and macOS, under `%USERPROFILE%` (below). Claude Code's own folder is `%USERPROFILE%\.claude`. |
-| `setup`, `doctor`, `restore` | Work. File modes are not protection there (below); `doctor` checks Git Bash and the `.cmd`. |
+| `setup`, `doctor`, `restore` | Work. File modes are not protection there (below); `doctor` checks Git Bash, the `.cmd`, and that the `git` on PATH is Git for Windows (a warning when it is another one). |
 | The hooks | Need Git Bash (`doctor` checks it). The hook launch path itself is the hook work in `claude-code-contract.md`. |
 | The portal | Opens the person's browser with `cmd.exe /c start "" <url>`. |
 | `sessions` | Lists sessions. `--open` brings sessions back in a **Windows Terminal** window each (`wt.exe`), else it says what to do by hand. Old saved tabs are left alone. |
@@ -323,5 +323,4 @@ check`; `README.md` § The browser), `worktrees --clean` with a program still us
 the file-mode readers on a real profile (`gateway status`, `browser mcp`, the Tavily key),
 Git Bash deliberately absent (`doctor` `✗`, a hook errors visibly), the browser's MCP server
 through `cmd.exe /c` (`claude mcp get playwright`), and one `launch --no-gateway` from cmd and
-from PowerShell: the CLI writes the settings file, then `cmd.exe` carries its path to a
-`claude.cmd` (`docs/gateway.md` § One session — the argv is tested, the live session is not).
+from PowerShell: the CLI writes the settings file, then starts `claude` with its path (`docs/gateway.md` § One session — the argv is tested, the live session is not).

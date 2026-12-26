@@ -197,7 +197,8 @@ sign-in task). The code is `src/signin/`; the driver it shares with the router's
   session would hand that session's `CLAUDE_PID` to every terminal. It drops the names
   `sessions --open` drops (`withoutSessionVariables`); a person's own `CLAUDE_CODE_*` stay.
 - **What stays closed is named**: a folder that is gone, a conversation that is not saved, an address
-  that cannot be set again, a `claude.cmd` path `cmd` would split, a recorded pid that a process has
+  that cannot be set again, a path of a batch file `cmd` would split (npm's `claude.cmd` is none: its
+  program is started itself), a recorded pid that a process has
   or that cannot be checked, and each terminal of a Herdr core that did not answer (those with no
   word for over 7 days are only counted). `signin status` shows the last run's lines, and
   `<stateDir>/signin/signin.log` keeps them all.

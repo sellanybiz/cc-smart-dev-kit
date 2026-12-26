@@ -426,9 +426,9 @@ the command's.
   proxy in the environment (`loopbackFetch`, as `setup`, `doctor`, the portal and the OmniRoute checks ask it): Bun sends a loopback
   request to `HTTP_PROXY` unless `NO_PROXY` names the host, and a running router would look
   silent.
-- **Windows is unproved** (P11 is owed): the CLI writes the file before it starts `claude`, and
-  a `claude.cmd` runs through `cmd.exe` on one quoted line (`claudeArgv`), so no `.cmd` launcher
-  has to write a file first. The path and the quoting are tested; the live run is not.
+- **Windows is unproved** (P11 is owed): the CLI writes the file before it starts `claude`. npm's
+  `claude.cmd` only starts a program, so that program is run itself; any other batch file runs
+  through `cmd.exe` on one quoted line (`claudeArgv`). The path and the quoting are tested; the live run is not.
 
 ## Anthropic's server tools
 
