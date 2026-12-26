@@ -3,7 +3,7 @@
  * how SessionEnd marks the end. The record and Claude's session record are real files in temp
  * folders; processes, the clock and Windows' shutdown answer are fakes.
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPaths } from "../cli/paths";
@@ -118,10 +118,10 @@ function otherRecord(over: Partial<OpenRecord> = {}): OpenRecord {
     model: null,
     finished: true,
     turn: false,
+    used: true,
     agents: [],
     tasks: 0,
     baseUrl: null,
-    configDir: "/home/user/.claude",
     end: null,
     ...over,
   };
@@ -143,10 +143,10 @@ describe("the open-session record of a plain terminal", () => {
       model: "claude-opus-5",
       finished: false,
       turn: false,
+      used: false,
       agents: [],
       tasks: 0,
       baseUrl: null,
-      configDir: w.paths.claudeConfigDir,
       end: null,
     });
     expect(realpathSync(record?.mainCheckout ?? "")).toBe(realpathSync(w.repo));
@@ -168,6 +168,23 @@ describe("the open-session record of a plain terminal", () => {
       background_tasks: [{ id: "b1", status: "running" }],
     });
     expect(w.record()).toMatchObject({ turn: false, finished: true, mode: "auto", tasks: 1 });
+  });
+
+  test("a session stays used after its first turn is cut off and it is resumed twice", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "startup" });
+    expect(w.record()?.used).toBe(false);
+    await w.run("UserPromptSubmit");
+    // Each start of a resumed session ends the turn that was cut, and no Stop ever came.
+    await w.run("SessionStart", { source: "resume" });
+    await w.run("SessionStart", { source: "resume" });
+    expect(w.record()).toMatchObject({ used: true, turn: false, finished: false });
+  });
+
+  test("a resumed conversation is used, though no prompt came yet", async () => {
+    const w = world();
+    await w.run("SessionStart", { source: "resume" });
+    expect(w.record()).toMatchObject({ used: true, turn: false });
   });
 
   test("a folder change moves it", async () => {
@@ -308,6 +325,20 @@ describe("SessionEnd", () => {
     w.facts.processes = { running: () => true, startTicks: () => OWN_START };
     await w.run("SessionEnd", { reason: "prompt_input_exit" });
     expect(w.record()).toEqual(held);
+  });
+
+  test("the end is written before anything of the project: no git runs and no file is read", async () => {
+    const w = await started();
+    // A folder in the file's place: reading the project's file is a crash of the frame.
+    mkdirSync(join(w.repo, ".claude", "cc-smart-dev-kit.json"), { recursive: true });
+    const spawned = spyOn(Bun, "spawnSync");
+    try {
+      expect(await w.run("SessionEnd", { reason: "other" })).toEqual({});
+      expect(spawned).not.toHaveBeenCalled();
+    } finally {
+      spawned.mockRestore();
+    }
+    expect(w.record()?.end).toEqual({ at: NOW, reason: "other", shutdown: false });
   });
 
   test("a session with no record ends in silence", async () => {

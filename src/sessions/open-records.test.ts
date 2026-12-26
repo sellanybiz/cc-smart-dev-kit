@@ -44,10 +44,10 @@ function record(over: Partial<OpenRecord> = {}): OpenRecord {
     model: null,
     finished: true,
     turn: false,
+    used: true,
     agents: [],
     tasks: 0,
     baseUrl: null,
-    configDir: "/home/user/.claude",
     end: null,
     ...over,
   };
@@ -78,6 +78,19 @@ describe("the record files", () => {
     removeOpenRecord(stateDir, ONE);
     expect(readOpenRecord(stateDir, ONE)).toBeNull();
     expect(listOpenRecords(stateDir)).toEqual({ records: [], damaged: [] });
+  });
+
+  test("a record an older build wrote says it was used when a turn finished or runs", async () => {
+    const stateDir = await stateWith(record());
+    for (const [finished, turn, used] of [
+      [true, false, true],
+      [false, true, true],
+      [false, false, false],
+    ] as const) {
+      const { used: _none, ...older } = record({ finished, turn });
+      writeFileSync(openRecordPath(stateDir, ONE) ?? "", JSON.stringify(older));
+      expect(readOpenRecord(stateDir, ONE)?.used).toBe(used);
+    }
   });
 
   test("a damaged file is named and skipped, and the others are read", async () => {
@@ -249,14 +262,28 @@ describe("the sweep", () => {
     expect(returnOf(before, "linux")).toBe("back");
   });
 
-  test.each([
-    ["a shutdown's end", true],
-    ["a SessionEnd cut off before its answer", null],
-  ])("an end SessionEnd wrote is never changed: %s", async (_name, shutdown) => {
-    const written = record({ end: { at: MIDNIGHT + 7 * HOUR, reason: "other", shutdown } });
+  test("an end SessionEnd wrote with its answer is never changed", async () => {
+    const written = record({ end: { at: MIDNIGHT + 7 * HOUR, reason: "other", shutdown: true } });
     const stateDir = await stateWith(written);
     await sweep(stateDir, own());
     await sweep(stateDir, own({ now: NOW + 60_000 }));
+    expect(readOpenRecord(stateDir, ONE)).toEqual(written);
+  });
+
+  test("Windows: an end whose shutdown answer never came is closed once the PC is seen still on", async () => {
+    // The X of a window: the hook was cut off after the end was on disk, before Windows answered.
+    const cut = { at: MIDNIGHT + 7 * HOUR, reason: "other", shutdown: null };
+    const stateDir = await stateWith(record({ at: cut.at, end: cut }));
+    await sweep(stateDir, own());
+    expect(readOpenRecord(stateDir, ONE)?.end).toEqual({ ...cut, shutdown: false });
+  });
+
+  test("Linux and macOS: an end with no answer stays for the files to decide", async () => {
+    const end = { at: NOW - HOUR, reason: "other", shutdown: null };
+    const written = record({ at: end.at, end });
+    const stateDir = await stateWith(written);
+    const linux = { platform: "linux" as const, uptimeSeconds: 2 * 3600 };
+    await sweep(stateDir, facts({}, linux));
     expect(readOpenRecord(stateDir, ONE)).toEqual(written);
   });
 

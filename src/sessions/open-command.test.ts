@@ -52,10 +52,10 @@ function world() {
         model: null,
         finished: true,
         turn: false,
+        used: true,
         agents: [],
         tasks: 0,
         baseUrl: null,
-        configDir: paths.claudeConfigDir,
         end: null,
         ...over,
       }),
@@ -244,11 +244,12 @@ describe("sessions --open with open-session records", () => {
     expect(opened).toEqual([]);
   });
 
-  test("an open session with a turn and no conversation here is named", async () => {
+  test("an open session that was used and has no conversation here is named", async () => {
     const w = world();
-    await w.record();
+    // Its first turn ran into an error or was stopped with Esc: no Stop, and no turn after a resume.
+    await w.record({ finished: false, turn: false });
     // One never prompted has nothing to bring back, and is not named.
-    await w.record({ sessionId: OTHER, name: "empty", finished: false });
+    await w.record({ sessionId: OTHER, name: "empty", finished: false, used: false });
     const { opened, text } = await w.run(true);
     expect(text).toContain(`Not opened: kit work was open in ${w.project}`);
     expect(text).not.toContain("empty");

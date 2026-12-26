@@ -641,7 +641,7 @@ program is not what the line is for.
 
 The hook writes the record below first, then the report, both under the record's lock: a record
 that cannot be written sends no report. The record also says which command hc was last told
-(`reported`: `plain` or `background`, with `:<mode>` when the command passes a permission mode and
+(`reported`: `plain`, `background` or `idle`, with `:<mode>` when the command passes a permission mode and
 `+model` when it passes the model, such as `background:auto+model`, or empty). The hook writes it
 empty, sends, and fills it in only when the send went out, so a send that failed is sent again at
 the next event, not lost. A report goes out at a session start, for a new session, when the command
@@ -654,6 +654,16 @@ reads the record, and only a change (the work, the mode, the folder, a failed ea
 up the terminal, takes the lock, writes and reports. One that changes nothing ends after the read:
 no terminal lookup (a `ps` on macOS), no lock, no write. A prompt adds no context and never blocks.
 It starts a turn, which is not background work, so it leaves the agents and tasks as they were.
+
+**A cut turn goes on once (Windows).** There the sign-in task starts the core, so a turn that
+freezes or kills the PC would be continued at every sign-in. The record therefore also holds
+whether a turn runs, and a prompt and a `Stop` write it (no report goes out for that alone). A
+resumed start (`SessionStart` with source `resume`) that finds a turn or background work still in
+the record is marked `continued`: the command reported for it has no continue variables and no
+background note (`reported` says `idle`), so if this turn never finishes either, the next restart
+brings the session back idle. A `Stop` of the session itself clears the mark and the normal command
+goes back. A turn stopped with Esc or ended by an API error has no `Stop`, so the restart after it
+is marked too. On Linux and macOS the kit starts no core, and the command is as it always was.
 
 **What it reports.** `claude --resume <session id>` through `env`, with bare names only (`env`,
 `claude`), so a plugin update never breaks a saved command. A kit child also carries the launch
@@ -840,7 +850,10 @@ command line is a launch step), and the next read, within about half a second, m
 run); a pane whose process hc cannot read would stay `coming back`, and a `wait` on it would run to
 its timeout. The limit: a program the login shell's rc file runs as a separate foreground job (a
 prompt or version-manager hook) reads `shell` for as long as it runs, and the terminal's own command
-line cannot tell, because hc sets it to the core's shell on every recovery. The verbs that only
+line cannot tell, because hc sets it to the core's shell on every recovery. PowerShell does not
+clear Claude's status when Claude is killed (hc's manual), so that status is not counted while
+PowerShell, as the terminal's own process, is in front: `send` and `report` never type into its
+prompt. The verbs that only
 print the word accept this (the word is gone at the next look). `wait` acts on the word, so it asks
 for more, as hc does for its own "at a shell prompt": the foreground must be the terminal's own
 process (`leftShell`: the foreground's pid is the terminal's pid). An rc job has another pid, and
@@ -1090,8 +1103,10 @@ Real doctor checks hc discovery/version. Inside a Herdr terminal it also reads t
 and its core's version, and skips both when the core's socket file is gone (so it does not start a
 stopped core; `coreStopped` in `hc.ts` is that rule's one home, which `sessions` uses too), and says
 whether the terminal comes back. Kept, and a core at 0.1.23 or newer, come from hc
-(`resumeSupported`); on Windows it also names an administrator core and a shell that is not
-PowerShell. The token comes from the resume
+(`resumeSupported`); on Windows it also names an administrator core, a shell that is not
+PowerShell, and a `bun:ffi` that cannot load (no report can be sent then, and `herdr resume` still
+works by hand). On Windows `hc server status` never starts a core, so doctor asks it first there
+and counts the kit's children while the core runs. The token comes from the resume
 hook's record, never from doctor's own environment, which the hook hides from Claude's commands: a
 record of this terminal whose Claude pid is one of doctor's ancestors, and whose report went out
 (`reported` is set), proves a session reports for it. A record of this session whose report did not

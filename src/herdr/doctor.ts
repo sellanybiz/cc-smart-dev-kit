@@ -7,6 +7,7 @@ import type { Env } from "../hooks/run";
 import { sessionRecordOf } from "../hooks/sessions";
 import { processAncestors } from "../jobs/ancestry";
 import { hostPlatform } from "../machine/host";
+import { startTicks } from "../machine/windows-process";
 import { programName } from "../shell/program-name";
 import {
   coreId,
@@ -23,7 +24,7 @@ import {
   type Terminal,
 } from "./hc";
 import { KIT_INDEPENDENT, KIT_LEAD } from "./labels";
-import { notRunningCounts, paneLives } from "./pane-life";
+import { isPowerShell, notRunningCounts, paneLives } from "./pane-life";
 import { readResumeRecord, resumeSupported } from "./resume";
 
 /**
@@ -68,6 +69,8 @@ export interface WindowsResumeFacts {
   elevated: () => boolean;
   /** The program Herdr's config names as the `shell` of its terminals, or null when it names none. */
   configuredShell: () => string | null;
+  /** Whether the kit can ask Windows when a process started (`bun:ffi`); left out, it can. */
+  startTimes?: () => boolean;
 }
 
 /** The mandatory levels of an elevated process, as `whoami /groups` lists them: high and system. */
@@ -89,6 +92,7 @@ function windowsResumeFacts(env: Env): WindowsResumeFacts {
       return ELEVATED_LEVELS.test(run.stdout.toString());
     },
     configuredShell: () => (env.APPDATA ? configuredShellOf(env.APPDATA) : null),
+    startTimes: () => startTicks(process.pid) !== null,
   };
 }
 
@@ -112,10 +116,15 @@ function windowsBlocker(facts: WindowsResumeFacts): { why: string; fix: string }
       fix: "Close Herdr, then start it from a window that is not run as administrator.",
     };
   const shell = facts.configuredShell();
-  if (shell !== null && !["powershell", "pwsh"].includes(programName(shell)))
+  if (shell !== null && !isPowerShell(shell))
     return {
       why: `Herdr's shell is ${programName(shell)}, and it resumes only in PowerShell`,
       fix: "Remove the shell line from %APPDATA%\\herdr-core\\config.toml, or set it to PowerShell.",
+    };
+  if (facts.startTimes?.() === false)
+    return {
+      why: "the kit cannot ask Windows about processes (bun:ffi cannot load), so it cannot send Herdr its resume report",
+      fix: `After a restart, bring the session back by hand: ${COMMAND} herdr resume <terminal>.`,
     };
   return null;
 }
@@ -246,8 +255,20 @@ export function herdrChecks(
     ? resumeCheck(r, env, env.HC_TERMINAL_ID, readProof, windows)
     : null;
   if (own !== null) result.push(own.check);
-  // Owed live proof: with Herdr closed, verify whether hc server status starts a core.
-  if (r === defaultHcRunner) {
+  const platform = hostPlatform(env);
+  // On Windows `hc server status` never starts a core, so it is asked first.
+  if (platform === "win32" && coreStopped(env.HC_TERMINAL_SOCKET ?? "", platform, r)) {
+    // Inside a terminal of that core its own check has said so.
+    if (own === null)
+      result.push({
+        ok: true,
+        info: true,
+        text: "Herdr: the core is not running, so its kit children were not counted.",
+      });
+    return result;
+  }
+  // Owed live proof, Linux and macOS: with Herdr closed, verify whether hc server status starts a core.
+  if (platform !== "win32" && r === defaultHcRunner) {
     result.push({
       ok: true,
       info: true,

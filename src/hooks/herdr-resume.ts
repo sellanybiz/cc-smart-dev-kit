@@ -11,8 +11,9 @@
  * app removes the session's plain record. SessionEnd marks how it ended: ended by the person, the
  * record goes; after a `/clear` the new session writes over it; anything else stays with its time,
  * and on Windows with whether the PC was shutting down. Claude Code gives the hook 1.5 seconds
- * there, so that event writes the record first and starts nothing. Every other run also gives an
- * end to the records of processes that died while the PC stayed on (`sweepOpenRecords`).
+ * there, so that event runs before the frame reads git or the project file (`beforeProject` in
+ * `specs/herdr-resume.ts`), writes the record first and starts nothing. Every other run also gives
+ * an end to the records of processes that died while the PC stayed on (`sweepOpenRecords`).
  *
  * **Herdr.**
  * Herdr's core (hc) gives each terminal an `OSC7577_TOKEN`. A program that writes an OSC 7577
@@ -34,6 +35,12 @@
  * turn: with nothing changed they read the record and end, with no terminal lookup, lock, write or
  * report. A prompt starts a turn, which is not background work: it leaves the agents and tasks as
  * they were. It adds no context to the prompt and never blocks it.
+ *
+ * **A cut turn goes on once** (Windows, where nothing else starts the core at a sign-in). There the
+ * record also holds whether a turn runs, so a prompt and a Stop write it. A resumed start that
+ * finds a turn or background work in it is marked `continued`: the command it reports carries no
+ * continue variables and no background note, so a turn that never finishes is not continued at the
+ * next restart too. A Stop of the session itself clears the mark.
  *
  * **It acts only for its own Claude.** The token, the terminal id and the core's socket must be
  * set and a person must see the session. The owner is `CLAUDE_PID`: it reports only when that
@@ -88,6 +95,7 @@ import {
   type ResumeCommand,
   type ResumeRecord,
   readResumeRecord,
+  recordWorking,
   reportedCommand,
   resumeArgv,
   resumeCommandOf,
@@ -395,6 +403,41 @@ function finishedAfter(event: string, input: HookInput, before: boolean | null):
   return false;
 }
 
+/** Whether a turn of the session runs after this event: a prompt starts one and its Stop ends it. */
+function turnAfter(event: string, input: HookInput, before: boolean): boolean {
+  if (stringField(input.agent_id) === null) {
+    if (event === "UserPromptSubmit") return true;
+    if (event === "Stop") return false;
+  }
+  if (event === "SessionStart" && stringField(input.source) !== "compact") return false;
+  return before;
+}
+
+/**
+ * Whether the session is marked `continued` after this event (`ResumeRecord.continued`): a resumed
+ * start that finds its own conversation's turn or background work still running sets it, a Stop of
+ * the session itself clears it. A compaction and any other event keep it.
+ */
+function continuedAfter(event: string, input: HookInput, known: ResumeRecord | null): boolean {
+  if (event === "Stop" && stringField(input.agent_id) === null) return false;
+  const source = event === "SessionStart" ? stringField(input.source) : null;
+  if (source === null || source === "compact") return known?.continued ?? false;
+  if (source !== "resume" || known === null) return false;
+  return known.continued === true || known.turn === true || recordWorking(known);
+}
+
+/**
+ * The folders this event names for the session, in the order to try them: the one of Claude's own
+ * record when it holds this session, then the event's.
+ */
+function eventFolders(input: HookInput, session: SessionRecord, sessionId: string): string[] {
+  return [
+    session.sessionId === sessionId ? session.cwd : null,
+    stringField(input.new_cwd),
+    stringField(input.cwd),
+  ].filter((folder): folder is string => !!folder);
+}
+
 /** What a record holds of a session's work, mode and model: a resume and an open-session record alike. */
 type SessionState = Pick<ResumeRecord, "agents" | "tasks" | "mode" | "model" | "finished">;
 
@@ -492,11 +535,9 @@ async function recordAndReport(
   // reported: the next folder the event or Claude's own record names stands in. With none that
   // exists nothing is reported, but the record still follows the session and its agents.
   const named = [
-    child?.worktree,
-    session.sessionId === sessionId ? session.cwd : null,
-    stringField(input.new_cwd),
-    stringField(input.cwd),
-  ].filter((folder): folder is string => !!folder);
+    ...(child?.worktree ? [child.worktree] : []),
+    ...eventFolders(input, session, sessionId),
+  ];
   const [first] = named;
   if (first === undefined) return noFolderToReport("none named");
   const cwd = named.find((folder) => existsSync(folder));
@@ -511,7 +552,11 @@ async function recordAndReport(
     const { agents, tasks, model, finished } = state;
     // Else the mode a kit child was launched with.
     const mode = state.mode ?? child?.mode ?? null;
-    const command = resumeCommandOf({ agents, tasks, mode, model, finished, child });
+    const known = sameSession ? before : null;
+    const windows = facts.platform === "win32";
+    const turn = windows && turnAfter(event, input, known?.turn ?? false);
+    const continued = windows && continuedAfter(event, input, known);
+    const command = resumeCommandOf({ agents, tasks, mode, model, finished, child, continued });
     const wanted = reportedCommand(command);
     // The report goes out when hc may hold something else: a session start, a new session, a
     // command that differs from what hc was last told (the work's flip, a change of mode, or a
@@ -532,7 +577,9 @@ async function recordAndReport(
       tasks === before.tasks &&
       mode === before.mode &&
       model === before.model &&
-      finished === before.finished
+      finished === before.finished &&
+      turn === (before.turn ?? false) &&
+      continued === (before.continued ?? false)
     )
       return { record: null };
     const record: ResumeRecord = {
@@ -551,6 +598,8 @@ async function recordAndReport(
       mode,
       model,
       finished,
+      ...(turn ? { turn } : {}),
+      ...(continued ? { continued } : {}),
       reported: report || !sameSession ? null : before.reported,
     };
     if (!report || cwd === undefined) return { record };
@@ -566,10 +615,10 @@ async function recordAndReport(
     };
   };
 
-  // A prompt and a Stop come every turn, and most change nothing: they read the record and stop,
-  // and only a change takes the lock (and then decides again from what it finds under it). The
-  // terminal is looked up only once something may change (macOS runs `ps` for it), and a process
-  // with none writes nothing.
+  // A prompt and a Stop come every turn, and on Linux and macOS most change nothing: they read the
+  // record and stop, and only a change takes the lock (and then decides again from what it finds
+  // under it). The terminal is looked up only once something may change (macOS runs `ps` for it),
+  // and a process with none writes nothing.
   const noFolder = cwd === undefined ? noFolderToReport(first) : null;
   const unchanged =
     event !== "SessionStart" &&
@@ -598,16 +647,6 @@ async function recordAndReport(
       return `the report went out, but the record could not note it (${error.message}): the next event sends it again`;
     return `the resume record cannot be written (${messageOf(error)}): no report is sent`;
   }
-}
-
-/** Whether a turn of the session runs after this event: a prompt starts one and its Stop ends it. */
-function turnAfter(event: string, input: HookInput, before: boolean): boolean {
-  if (stringField(input.agent_id) === null) {
-    if (event === "UserPromptSubmit") return true;
-    if (event === "Stop") return false;
-  }
-  if (event === "SessionStart" && stringField(input.source) !== "compact") return false;
-  return before;
 }
 
 /** What one plain session's record is made of. */
@@ -647,11 +686,7 @@ async function keepOpenRecord(
         (one) => one.sessionId !== sessionId && sameProcess(one, pid, procStart, since),
       );
       const prior = before ?? replaced.sort((a, b) => b.at - a.at)[0] ?? null;
-      const named = [
-        session.sessionId === sessionId ? session.cwd : null,
-        stringField(input.new_cwd),
-        stringField(input.cwd),
-      ].filter((folder): folder is string => !!folder);
+      const named = eventFolders(input, session, sessionId);
       const cwd = named.find((folder) => existsSync(folder)) ?? before?.cwd ?? named[0];
       if (cwd === undefined) return;
       await writeOpenRecord(paths.stateDir, {
@@ -668,8 +703,11 @@ async function keepOpenRecord(
           session.sessionId === sessionId ? session.name : (before?.name ?? sessionId.slice(0, 8)),
         ...stateAfter(event, input, prior, before !== null),
         turn: turnAfter(event, input, before?.turn ?? false),
+        used:
+          (before?.used ?? false) ||
+          event === "UserPromptSubmit" ||
+          (event === "SessionStart" && stringField(input.source) === "resume"),
         baseUrl: keptBaseUrl(env.ANTHROPIC_BASE_URL),
-        configDir: paths.claudeConfigDir,
         // A start opens the session again; a late event of an ending process keeps its end.
         end: event === "SessionStart" || before?.pid !== pid ? null : before.end,
       });

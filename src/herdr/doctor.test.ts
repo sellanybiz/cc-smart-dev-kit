@@ -217,6 +217,65 @@ test("doctor names what stops a resume on Windows: an elevated core, another she
   });
 });
 
+test("doctor says so on Windows when the kit cannot ask about processes, so no report is sent", () => {
+  expect(windowsCheck({ ...windows(), startTimes: () => false })).toMatchObject({
+    warn: true,
+    text: "Herdr: the kit cannot ask Windows about processes (bun:ffi cannot load), so it cannot send Herdr its resume report, so a Claude session does not come back after a restart.",
+    fix: expect.stringContaining("herdr resume <terminal>"),
+  });
+  expect(windowsCheck({ ...windows(), startTimes: () => true })).toEqual({
+    ok: true,
+    text: KEPT_AND_ABLE,
+  });
+});
+
+test("on Windows a stopped core is said, and nothing else is asked of hc: a command could start it", () => {
+  const calls: string[] = [];
+  const stopped: HcRunner = (args) => {
+    calls.push(args.join(" "));
+    return args[0] === "--version"
+      ? { exitCode: 0, stdout: "hc 0.1.23", stderr: "" }
+      : { exitCode: 1, stdout: "", stderr: "no server" };
+  };
+  const outside = { [TEST_HOST_VAR]: JSON.stringify({ platform: "win32" }) };
+  expect(herdrChecks(stopped, outside).slice(1)).toEqual([
+    {
+      ok: true,
+      info: true,
+      text: "Herdr: the core is not running, so its kit children were not counted.",
+    },
+  ]);
+  expect(calls).toEqual(["--version", "server status --json"]);
+});
+
+// The fake `hc` is a shell script: Windows cannot run one as hc.exe.
+test.skipIf(process.platform === "win32")(
+  "with the real runner, doctor on Windows asks a running core for its children",
+  () => {
+    const dir = tempDir();
+    writeFileSync(
+      join(dir, "hc"),
+      `#!/bin/sh
+case "$1" in
+  --version) echo "hc 0.1.23";;
+  server) echo '{"core":{"id":"core","name":"local"},"version":"0.1.23"}';;
+  ls) echo '{"terminals":[]}';;
+esac
+`,
+    );
+    chmodSync(join(dir, "hc"), 0o755);
+    const old = process.env.PATH;
+    try {
+      process.env.PATH = dir;
+      const outside = { [TEST_HOST_VAR]: JSON.stringify({ platform: "win32" }) };
+      expect(herdrChecks(defaultHcRunner, outside)[1]?.text).toBe("Herdr: core core answers.");
+    } finally {
+      if (old === undefined) delete process.env.PATH;
+      else process.env.PATH = old;
+    }
+  },
+);
+
 test("the shell Herdr's config names is read from its config file, when there is one", () => {
   const appData = tempDir();
   expect(configuredShellOf(appData)).toBeNull();

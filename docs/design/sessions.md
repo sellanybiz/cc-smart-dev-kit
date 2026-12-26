@@ -97,9 +97,14 @@ asked for (`src/sessions/`, `src/worktrees/`):
 The `herdr-resume` hook keeps one record for each Claude session a person started in a terminal that
 is not Herdr's: `<stateDir>/open-sessions/<session id>.json` (`src/sessions/open-records.ts`). It holds
 the folder, the main checkout, the name, the permission mode, the model, whether a turn or background
-work runs, the base URL (never one that may hold a secret) and the Claude process (pid and start
+work runs, whether the session was used (a prompt, or a resumed conversation; one that never was has
+nothing to bring back), the base URL (never one that may hold a secret) and the Claude process (pid and start
 time). The VS Code panel, the desktop app, background sessions and `claude -p` get none, and a start
 in Herdr or another app removes the session's record.
+
+The record lives in the state folder of the session's Claude config folder. The sign-in task runs
+with the default environment, so only sessions of the config folder it runs with come back: a
+session started with another `CLAUDE_CONFIG_DIR` is neither opened nor named.
 
 How the session ended decides what a restart does with it:
 
@@ -110,12 +115,14 @@ How the session ended decides what a restart does with it:
 | Its window closed with the X | the end, with `shutdown: false` | stays closed |
 | Windows shut down or signed out | the end, with `shutdown: true` | comes back |
 | Nothing said so (a power cut, a kill, an end cut off) | no end, or `shutdown: null` | comes back on Windows; on Linux and macOS a missing end comes back and a `null` leaves it to the files' times |
+| An end with no answer, and the PC seen still on a minute later | `shutdown: false` (Linux and macOS: only the end of a process that died) | stays closed |
 
 - **SessionEnd is short**: Claude Code gives a plugin's hook 1.5 seconds. The hook writes the end
   first and only then asks Windows whether it is shutting down (`src/machine/windows-shutdown.ts`):
   that call loads `user32.dll`, which may not return during a shutdown.
 - **A process that died with no end** while the PC stayed on is closed too, in two sightings a minute
-  apart (`sweepOpenRecords`). One sighting is not enough: a shutdown can kill one session just before
+  apart (`sweepOpenRecords`). On Windows the second sighting also closes an end whose shutdown
+  question was never answered, such as a window closed with the X whose hook was cut off. One sighting is not enough: a shutdown can kill one session just before
   a hook of another runs. On Windows only a process that still runs proves the PC stayed on, since
   Fast Startup keeps the uptime across a shutdown.
 - **One lock for the folder**, since a `/clear` changes two records. A record is dropped 14 days after

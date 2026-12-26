@@ -4,6 +4,7 @@ import { TerminalSchema } from "./hc";
 import {
   holdsClaudeSession,
   holdsSession,
+  isLiveClaude,
   leftShell,
   notRunningCounts,
   paneIs,
@@ -232,4 +233,37 @@ test("on Windows hc's resume helper in front is a launch step, and PowerShell at
   expect(paneLife(resumed)).toBe("claude");
   expect(holdsClaudeSession(resumed)).toBe(true);
   expect(paneLife(at({ name: "powershell.exe", argv: prompt, pid: 6052 }))).toBe("shell");
+});
+
+test("Claude's status left on a PowerShell prompt, after Claude was killed, is no running Claude", () => {
+  const prompt = ["powershell.exe", "-NoExit", "-Command", "function global:prompt { }"];
+  const left = { app: "claude-code", state: "idle" };
+  for (const argv of [prompt, ["C:\\Program Files\\PowerShell\\7\\pwsh.exe"]]) {
+    const at = terminal({
+      keep: true,
+      pid: 6052,
+      argv,
+      status: left,
+      foreground: { argv, pid: 6052 },
+    });
+    expect(isLiveClaude(at)).toBe(false);
+    expect(paneLife(at)).toBe("shell");
+    expect(leftShell(at)).toBe(true);
+    expect(holdsClaudeSession(at)).toBe(false);
+  }
+  // A pane Herdr does not keep takes no text either.
+  const lead = terminal({ pid: 7, status: left, foreground: { name: "pwsh.exe", pid: 7 } });
+  expect(isLiveClaude(lead)).toBe(false);
+});
+
+test("Claude's status counts while another process than the PowerShell at the root is in front", () => {
+  const left = { app: "claude-code", state: "working" };
+  const running = (foreground: Record<string, unknown>) =>
+    isLiveClaude(terminal({ keep: true, pid: 6052, status: left, foreground }));
+  // Claude started from the prompt: its tool runs in front, under another pid.
+  expect(running({ argv: ["powershell.exe", "-Command", "ls"], pid: 9112 })).toBe(true);
+  // A program that is no PowerShell, as the terminal's own process.
+  expect(running({ argv: ["node", "cli.js"], pid: 6052 })).toBe(true);
+  // No foreground read: the status is all there is.
+  expect(isLiveClaude(terminal({ pid: 6052, status: left }))).toBe(true);
 });
