@@ -70,15 +70,16 @@ export function lockWrittenAt(worktree: string): number | null {
   }
 }
 
-/** A Windows creation time (FILETIME) has 18 digits; `/proc` counts ticks since the boot. */
-const WINDOWS_CREATION_TIME = /^\d{18,}$/;
-
 /**
  * Was the lock written by another system than the Windows that reads it: Claude Code in WSL or
  * a container, on a repo both see? Its pid and its start say nothing about a process here.
  */
 export function writtenElsewhere(lock: ClaudeLock, platform: NodeJS.Platform): boolean {
-  return platform === "win32" && lock.start !== null && !WINDOWS_CREATION_TIME.test(lock.start);
+  if (platform !== "win32" || lock.start === null) return false;
+  // A creation time Windows wrote counts from 1601, so it is after 1970. `/proc` ticks since a
+  // boot, read as one, come out long before that.
+  const written = filetimeMs(lock.start);
+  return written === null || written < 0;
 }
 
 /** A file's time and a process's start come from one clock, read at slightly different grain. */
