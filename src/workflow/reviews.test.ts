@@ -154,7 +154,8 @@ describe("recording", () => {
     expect(readFileSync(file, "utf8")).toBe(
       text({ [SHA_A]: { at: "2026-10-16T10:00:00.000Z", by: [REVIEWER] } }),
     );
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    // Windows has no POSIX file modes: the profile's own access rules keep the file private there.
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
   test("a commit recorded before by the same writer keeps its first time, and nothing is written again", async () => {

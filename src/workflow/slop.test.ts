@@ -1,7 +1,7 @@
 /** The slop record: what a closed plan adds, what an audit takes away, and when one is due. */
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { withLock } from "../setup/lock";
 import { tempDir } from "../testing/temp";
 import { repoKey } from "./reviews";
@@ -32,7 +32,7 @@ function closed(plan: string, bypassed = 0, drifted = 0, areas: string[] = []) {
 describe("slopFile and areasOf", () => {
   test("the file is the repository's own, under the state folder", () => {
     expect(slopFile("/state", "/home/user/app")).toBe(
-      `/state/slop/${repoKey("/home/user/app")}.json`,
+      join("/state", "slop", `${repoKey("/home/user/app")}.json`),
     );
   });
 
@@ -122,7 +122,8 @@ describe("record", () => {
       ],
     });
     expect(readSlop(file)).toEqual(record);
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    // Windows has no POSIX file modes: the profile's own access rules keep the file private there.
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
   test("no file is an empty record", () => {
