@@ -16,9 +16,9 @@
  * clean this hook starts (D48, below).
  *
  * THE BACKGROUND CLEAN (D48)
- *   At an attended session start, at most once an hour per repo, the hook also STARTS the same
- *   safe clean as `worktrees --clean` in a detached process (`src/worktrees/auto-start.ts`),
- *   and returns at once. It starts nothing in `claude -p`, or with `worktrees.autoClean: false`.
+ *   At the attended session start that looks (below), at most once an hour per repo, the hook
+ *   also STARTS the same safe clean as `worktrees --clean` in a detached process
+ *   (`src/worktrees/auto-start.ts`), and returns at once. It starts nothing in `claude -p`, or with `worktrees.autoClean: false`.
  *   The next attended start says once what that clean removed (one `systemMessage`), and the
  *   note below names the worktrees the clean looked at and kept, with its reason.
  *
@@ -32,12 +32,19 @@
  *   not here. The two agree on everything else. The difference is safe because the note removes
  *   NOTHING: it sends the person to `cc-smart-dev-kit worktrees --clean`, whose own judgment
  *   (`scan.ts` → `verdict.ts`) asks the machine's facts again before anything goes. Keep them
- *   in step: a new reason to keep a worktree belongs in `verdict.ts`, and in `judgeWorktree`
+ *   in step: a new reason to keep a worktree belongs in `verdict.ts`, and in `quickVerdict` or `judgeWorktree`
  *   only when it can be worked out without a probe. A bisect, rebase, merge, cherry-pick or
  *   revert in progress is one: git's own files, read with one git call from the one list
  *   (`worktrees/in-progress.ts`).
  *
  * No fetch: a session start must stay quick, so `origin/<base>` is read as it is.
+ *
+ * A CROWDED START
+ *   After a restart many sessions start in one moment, and Claude Code holds each of them until
+ *   its start hooks end. So one start per repo looks for finished worktrees and the others leave
+ *   it to that one (`claimLook`), nobody looks in `claude -p` (there is no user to tell), and all
+ *   the git calls of a run share one budget (`LEFTOVERS_BUDGET_MS`). A worktree the time did not
+ *   reach is not named as finished, and a note that names others says that there may be more.
  *
  * THE MAIN-CHECKOUT NUDGE
  *   A project that guards its main checkout (`worktrees.guardMainFolder`) also gets one line at an
@@ -46,13 +53,16 @@
  */
 import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { COMMAND } from "../build-info/names";
 import type { CliPaths } from "../cli/paths";
+import { messageOf } from "../error-message";
 import { CONFIG_PATH } from "../project/config-facts";
 import type { Project } from "../project/resolve";
 import { startAutoClean, takeToldLine } from "../worktrees/auto-start";
-import { autoCleanFiles, readRepoRecord } from "../worktrees/auto-state";
+import { autoCleanFiles, claimLook, readRepoRecord } from "../worktrees/auto-state";
 import { inProgressWhy } from "../worktrees/in-progress";
 import { isAttended } from "./attended";
+import { type Budget, startBudget } from "./budget";
 import { cappedHookList } from "./capped-list";
 import { loadCheckedFile } from "./checked-config";
 import {
@@ -74,6 +84,12 @@ import { liveSessions, type SessionRecord } from "./sessions";
 /** The way into a worktree, said once. */
 const ENTER_WORKTREE_PHRASE =
   "`EnterWorktree` with the task's name as its `name` (dashes, not `/`)";
+
+/**
+ * What all the git calls of one run may take together, the margin for the answer included
+ * (`BUDGET_MARGIN_MS`): far less than the hook's own timeout, since the session waits for it.
+ */
+export const LEFTOVERS_BUDGET_MS = 10_000;
 
 /** How long git must have left a worktree alone before it counts as finished. */
 export const IDLE_MINUTES = 60;
@@ -140,10 +156,40 @@ export function idleMinutes(worktree: string, now: number): number {
   return idleMinutesOrNull(worktree, now) ?? 0;
 }
 
-export type Verdict = "finished" | "gone" | "kept";
+/** `unknown`: the time ran out before the answer. */
+export type Verdict = "finished" | "kept" | "unknown";
 
 /**
- * Whether one linked worktree can go. The slow `git status` is asked last.
+ * What can be said of a linked worktree without a git call: its folder is gone, or it stays
+ * because it is locked or a session works in it. Null: git has to be asked (`judgeWorktree`).
+ */
+function quickVerdict(listed: ListedWorktree, sessions: SessionRecord[]): "gone" | "kept" | null {
+  if (listed.locked) return "kept";
+  if (listed.prunable) return "gone";
+  try {
+    statSync(listed.path);
+  } catch {
+    return "gone";
+  }
+  return hasSession(listed, sessions) ? "kept" : null;
+}
+
+function hasSession(listed: ListedWorktree, sessions: SessionRecord[]): boolean {
+  return sessions.some((session) => isInside(session.cwd, listed.path));
+}
+
+/** The running sessions, or null when nobody can say who works where: then none is finished. */
+function sessionsNow(paths: CliPaths): SessionRecord[] | null {
+  try {
+    return liveSessions(paths.claudeConfigDir);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether one linked worktree that `quickVerdict` leaves open can go. The slow `git status` is
+ * asked last.
  *
  * The command's own judgment is `verdict()` (`src/worktrees/verdict.ts`), which also weighs
  * the machine's facts (Docker containers, running programs). This one deliberately does not:
@@ -157,34 +203,41 @@ export function judgeWorktree(
   repo: string,
   listed: ListedWorktree,
   base: string,
-  sessions: SessionRecord[],
   env: Env,
   now: number,
   patterns: readonly Bun.Glob[],
+  budget: Budget,
 ): Verdict {
-  if (listed.locked) return "kept";
-  if (listed.prunable) return "gone";
-  try {
-    statSync(listed.path);
-  } catch {
-    return "gone";
-  }
-  if (sessions.some((session) => isInside(session.cwd, listed.path))) return "kept";
+  // Each call gets all the time that is left, so a call cut off means that the time is over.
+  // It answers like a failed one, and a failed one keeps the worktree.
+  const left = () => budget.timeFor(LEFTOVERS_BUDGET_MS);
+  const kept = (): Verdict => (left() > 0 ? "kept" : "unknown");
+  let time = left();
+  if (time <= 0) return "unknown";
   const ahead = runGit(
     repo,
     ["rev-list", "--count", `refs/remotes/origin/${base}..${listed.head}`],
     env,
+    time,
   );
-  if (!ahead.ok || ahead.out !== "0") return "kept";
+  if (!ahead.ok) return kept();
+  if (ahead.out !== "0") return "kept";
   // The command's own keep (`verdict()`, before the idle hour): a bisect, rebase, merge,
   // cherry-pick or revert is unfinished. One git call, from the one list (`in-progress.ts`).
-  if (inProgressWhy(listed.path, env) !== null) return "kept";
+  time = left();
+  if (time <= 0) return "unknown";
+  if (inProgressWhy(listed.path, env, time) !== null) return kept();
   if (idleMinutes(listed.path, now) < IDLE_MINUTES) return "kept";
   // Past 260 characters a plain git leaves a file out, and the folder would read as clean.
   const seeing = longPathsEnv(env);
-  if (hasChanges(listed.path, seeing)) return "kept";
+  time = left();
+  if (time <= 0) return "unknown";
+  if (hasChanges(listed.path, seeing, time)) return kept();
   // An ignored file that cannot come back (an edited `.env.local`): removing it loses work.
-  return localFiles(listed.path, repo, seeing, patterns)?.length === 0 ? "finished" : "kept";
+  time = left();
+  if (time <= 0) return "unknown";
+  const local = localFiles(listed.path, repo, seeing, patterns, time);
+  return local?.length === 0 ? "finished" : kept();
 }
 
 export function leftoversNote(
@@ -192,6 +245,7 @@ export function leftoversNote(
   finished: ListedWorktree[],
   gone: ListedWorktree[],
   keptBy: ReadonlyMap<string, string> = new Map(),
+  cutShort = false,
 ): string | null {
   const parts: string[] = [];
   if (finished.length > 0) {
@@ -221,11 +275,20 @@ export function leftoversNote(
       `${gone.length === 1 ? "1 worktree is still listed, but its folder is gone" : `${gone.length} worktrees are still listed, but their folders are gone`}: ${cappedHookList(gone, (worktree) => worktree.path, "git worktree list --porcelain")}. \`git worktree prune\` in the main checkout forgets ${gone.length === 1 ? "it" : "them"}.`,
     );
   }
+  if (parts.length > 0 && cutShort) {
+    parts.push(
+      "The time for this check ran out before every worktree was judged: there may be more.",
+    );
+  }
   return parts.length === 0 ? null : parts.join("\n");
 }
 
 /** The operation the main checkout is in the middle of, or null: git's own state files. */
-function operationInProgress(repo: string, env: Env): "merge" | "rebase" | "cherry-pick" | null {
+function operationInProgress(
+  repo: string,
+  env: Env,
+  timeoutMs: number,
+): "merge" | "rebase" | "cherry-pick" | null {
   // One call for all four: `git rev-parse --git-path` prints each path, relative to the repo
   // (or absolute), as git itself spells it.
   const paths = runGit(
@@ -242,7 +305,7 @@ function operationInProgress(repo: string, env: Env): "merge" | "rebase" | "cher
       "CHERRY_PICK_HEAD",
     ],
     env,
-    GUARD_GIT_TIMEOUT_MS,
+    timeoutMs,
   );
   if (!paths.ok) return null;
   const [merge, rebaseMerge, rebaseApply, cherryPick] = paths.out.split(/\r?\n/);
@@ -260,9 +323,9 @@ function operationInProgress(repo: string, env: Env): "merge" | "rebase" | "cher
  * HEAD, so it would start from the wrong branch), it is behind `origin/<base>` as git already
  * knows it (no fetch), or it is stuck in a merge, a rebase or a cherry-pick.
  *
- * Attended sessions only: `claude -p` has nobody to tell (the background session's own rule,
- * `isAttended`). Read-only: nothing here changes the checkout, and every git call is capped
- * like a guard's (`GUARD_GIT_TIMEOUT_MS`), so a session start stays quick.
+ * Read-only: nothing here changes the checkout, and every git call is capped
+ * like a guard's (`GUARD_GIT_TIMEOUT_MS`) and by what is left of the run's budget, so a session
+ * start stays quick.
  *
  * `guarded` (`worktrees.guardMainFolder`): the main checkout is the person's, and a session
  * does not change it, so each line names the command for the person to run there instead of
@@ -275,8 +338,9 @@ export function mainFolderNotes(
   base: string,
   env: Env,
   guarded: boolean,
+  budget: Budget,
 ): string[] {
-  if (!isAttended(env)) return [];
+  const left = () => budget.timeFor(GUARD_GIT_TIMEOUT_MS);
   const notes: string[] = [];
   /** The session's own step, or, in a guarded main checkout, the person's command for it. */
   const fix = (own: string, command: string, when: string): string =>
@@ -285,7 +349,8 @@ export function mainFolderNotes(
       : `${own} ${when}`;
   // A merge, a rebase or a cherry-pick in progress comes first: git refuses a switch until it
   // is finished or aborted.
-  const operation = operationInProgress(repo, env);
+  let time = left();
+  const operation = time > 0 ? operationInProgress(repo, env, time) : null;
   if (operation !== null) {
     notes.push(
       guarded
@@ -302,11 +367,13 @@ export function mainFolderNotes(
   }
   // How far the base branch itself is behind, whatever the checkout is on: the fast-forward
   // the line names is for that branch, never for another one the checkout happens to be on.
+  time = left();
+  if (time <= 0) return notes;
   const behind = runGit(
     repo,
     ["rev-list", "--count", `refs/heads/${base}..refs/remotes/origin/${base}`],
     env,
-    GUARD_GIT_TIMEOUT_MS,
+    time,
   );
   const count = behind.ok && /^\d+$/.test(behind.out) ? Number(behind.out) : 0;
   if (count > 0) {
@@ -331,11 +398,10 @@ export function mainFolderNotes(
  * whatever branch the checkout is on. `project.isWorktree` is the frame's own answer for the
  * session's cwd (true in a linked worktree, even one nested inside the main folder), and a
  * bare repo (`mainCheckout` null) has no main checkout.
- * Attended sessions only, like the notes above: `claude -p` has nobody to tell.
  */
-export function mainCheckoutNudge(project: Project, env: Env): string | null {
+export function mainCheckoutNudge(project: Project): string | null {
   if (project.config?.worktrees?.guardMainFolder !== true) return null;
-  if (project.isWorktree || project.mainCheckout === null || !isAttended(env)) return null;
+  if (project.isWorktree || project.mainCheckout === null) return null;
   return `This session is in the main checkout. Make the first change in a worktree: ${ENTER_WORKTREE_PHRASE}, or \`claude -w <name>\` from a terminal.`;
 }
 
@@ -353,21 +419,36 @@ async function projectPatterns(repo: string, paths: CliPaths): Promise<Bun.Glob[
   }
 }
 
+/** The repo's worktrees, the main checkout first; none when git cannot list them in time. */
+function listInTime(repo: string, env: Env, budget: Budget): ListedWorktree[] {
+  const time = budget.timeFor(LEFTOVERS_BUDGET_MS);
+  if (time <= 0) return [];
+  try {
+    return listWorktrees(repo, env, time);
+  } catch (error) {
+    // The other lines of this start need no list, and the told line is said only once.
+    console.error(`${COMMAND} worktree-leftovers: ${messageOf(error)}`);
+    return [];
+  }
+}
+
 export async function worktreeLeftovers(context: HookContext): Promise<HookResult> {
-  const { project, env, paths, event } = context;
+  const { project, env, paths, event, nowMs } = context;
+  const budget = startBudget(env, Date.now, LEFTOVERS_BUDGET_MS, nowMs);
   const base = project.config?.worktrees?.base;
-  if (base === undefined) return SILENT;
+  // Every line here is for a person, and `claude -p` has none.
+  if (base === undefined || !isAttended(env)) return SILENT;
   const repo = project.mainCheckout ?? project.root;
   // What a background clean removed since this repo's last session start (D48): one line to
   // the person, once. It comes first because the clean may have removed every worktree.
   const told = takeToldLine(context, repo);
-  const [main, ...linked] = listWorktrees(repo, env);
+  const [main, ...linked] = listInTime(repo, env, budget);
   // The main checkout's own notes, before the finished-worktree ones: they are about the
-  // folder the person starts in. Read without a fetch, and only when someone is there.
+  // folder the person starts in. Read without a fetch.
   const guarded = project.config?.worktrees?.guardMainFolder === true;
-  const nudge = mainCheckoutNudge(project, env);
+  const nudge = mainCheckoutNudge(project);
   const mainNotes = [
-    ...(main === undefined ? [] : mainFolderNotes(repo, main, base, env, guarded)),
+    ...(main === undefined ? [] : mainFolderNotes(repo, main, base, env, guarded, budget)),
     ...(nudge === null ? [] : [nudge]),
   ];
   const answer = (note: string | null): HookResult => {
@@ -377,30 +458,45 @@ export async function worktreeLeftovers(context: HookContext): Promise<HookResul
     return told === null ? addContext(event, text) : addContextAndMessage(event, text, told);
   };
   if (linked.length === 0) return answer(null);
+  // In a bare repo `repo` is this session's own worktree, so the claim goes by git's first entry,
+  // the same from every worktree.
+  const claimed = autoCleanFiles(paths.stateDir, project.mainCheckout ?? main?.path ?? repo);
+  if (!(await claimLook(claimed, Date.now()))) return answer(null);
   // Finished worktrees clean themselves: the clean starts detached and judges for itself.
   startAutoClean(context, repo, "session");
   // Without origin/<base> nothing can be judged: no note rather than a wrong one.
-  if (!runGit(repo, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${base}`], env).ok) {
-    return answer(null);
-  }
-  let sessions: SessionRecord[];
-  try {
-    sessions = liveSessions(paths.claudeConfigDir);
-  } catch {
-    // Nobody can say who works where: no worktree counts as finished.
-    return answer(null);
-  }
+  const time = budget.timeFor(LEFTOVERS_BUDGET_MS);
+  if (time <= 0) return answer(null);
+  const ref = `refs/remotes/origin/${base}`;
+  if (!runGit(repo, ["rev-parse", "--verify", "--quiet", ref], env, time).ok) return answer(null);
+  const sessions = sessionsNow(paths);
+  if (sessions === null) return answer(null);
   const patterns = await projectPatterns(repo, paths);
   const now = Date.now();
   const finished: ListedWorktree[] = [];
   const gone: ListedWorktree[] = [];
+  const open: ListedWorktree[] = [];
+  // The quick questions first, for every worktree: a missing folder is named even when the time
+  // runs out while git judges the others.
   for (const listed of linked) {
-    const verdict = judgeWorktree(repo, listed, base, sessions, env, now, patterns);
-    if (verdict === "finished") finished.push(listed);
+    const verdict = quickVerdict(listed, sessions);
     if (verdict === "gone") gone.push(listed);
+    if (verdict === null) open.push(listed);
   }
+  let cutShort = false;
+  for (const listed of open) {
+    const verdict = judgeWorktree(repo, listed, base, env, now, patterns, budget);
+    if (verdict === "unknown") {
+      cutShort = true;
+      break;
+    }
+    if (verdict === "finished") finished.push(listed);
+  }
+  // In a crowded start other sessions start while git judges: ask again who works where.
+  const later = finished.length === 0 ? [] : sessionsNow(paths);
+  const unused = later === null ? [] : finished.filter((listed) => !hasSession(listed, later));
   const kept = readRepoRecord(autoCleanFiles(paths.stateDir, repo))?.kept ?? [];
   return answer(
-    leftoversNote(base, finished, gone, new Map(kept.map((one) => [one.path, one.why]))),
+    leftoversNote(base, unused, gone, new Map(kept.map((one) => [one.path, one.why])), cutShort),
   );
 }

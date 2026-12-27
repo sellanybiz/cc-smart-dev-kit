@@ -309,11 +309,12 @@ export function innermostWorktree(path: string, worktrees: string[]): string | n
  * clean tree). `--no-optional-locks`: `git status` must not rewrite the index.
  * `--untracked-files=all` overrides a `status.showUntrackedFiles=no` setting.
  */
-export function hasChanges(folder: string, env: Env): boolean {
+export function hasChanges(folder: string, env: Env, timeoutMs = 15_000): boolean {
   const status = runGit(
     folder,
     ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"],
     env,
+    timeoutMs,
   );
   return !status.ok || status.out !== "";
 }

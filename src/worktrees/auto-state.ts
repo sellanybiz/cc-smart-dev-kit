@@ -8,11 +8,14 @@
  *                                              what it kept with the reason
  *   worktrees-auto-clean/<key>.told.json       per repo: the number of the last removal a
  *                                              session start showed
+ *   worktrees-auto-clean/<key>.looked.json     per repo: when a session start last looked for
+ *                                              finished worktrees (`claimLook`), with its lock
+ *                                              folder beside it
  *
  * `<key>` is a hash of the repo's main checkout (`pathForm`, so two spellings of one folder
  * share it). Each file has ONE writer, so no write can undo another: the record is written
- * only by the clean, under the machine-wide lock; the told mark only by a session start. A
- * repo has files of its own, so a session start in one repo never rewrites another's. A
+ * only by the clean, under the machine-wide lock; the told and looked marks only by a session
+ * start. A repo has files of its own, so a session start in one repo never rewrites another's. A
  * file that cannot be read or does not match is treated as empty: the state is a
  * convenience, and a broken file must never stop a clean or a session.
  *
@@ -24,6 +27,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { COMMAND } from "../build-info/names";
 import { pathForm } from "../path-compare";
+import { LockBusyError, withLock } from "../setup/lock";
 import { atomicWrite } from "../setup/write";
 import type { KeptWorktree, RemovedWorktree } from "./clean";
 
@@ -34,6 +38,13 @@ export const AUTO_CLEAN_TRIGGERS: readonly AutoCleanTrigger[] = ["merge", "sessi
 
 /** At most one clean an hour per repo at a session start. */
 export const AUTO_CLEAN_INTERVAL_MS = 60 * 60 * 1000;
+
+/**
+ * A session start looks for finished worktrees only when no other start of this repo did within
+ * this time. After a restart many sessions start in one moment, and each look runs several git
+ * calls for every worktree.
+ */
+export const LOOK_INTERVAL_MS = 10 * 60 * 1000;
 
 /** The names a told line spells out; more than this are counted. */
 export const TOLD_NAMES_MAX = 8;
@@ -64,12 +75,17 @@ const recordSchema = z.object({
 
 const toldSchema = z.object({ seq: z.number() });
 
+const lookedSchema = z.object({ at: z.number() });
+
 /** One repo's record. */
 export type RepoRecord = z.infer<typeof recordSchema>;
 
 /** One repo's files, and the log every repo shares. */
 export interface AutoCleanFiles {
   log: string;
+  looked: string;
+  /** The folder of the lock a claim takes (`claimLook`). */
+  lookLock: string;
   result: string;
   told: string;
 }
@@ -85,6 +101,8 @@ export function autoCleanFiles(stateDir: string, repo: string): AutoCleanFiles {
   const dir = join(stateDir, "worktrees-auto-clean");
   return {
     log: autoCleanLog(stateDir),
+    looked: join(dir, `${key}.looked.json`),
+    lookLock: join(dir, `${key}.looked.lock`),
     result: join(dir, `${key}.json`),
     told: join(dir, `${key}.told.json`),
   };
@@ -180,6 +198,26 @@ export function recordStart(files: AutoCleanFiles, repo: string, nowMs: number):
 export function markTold(files: AutoCleanFiles, seq: number): void {
   if (readTold(files) >= seq) return;
   writeJson(files.told, { seq });
+}
+
+/**
+ * Whether this session start is the one that looks for finished worktrees: none did within
+ * `LOOK_INTERVAL_MS` (or the clock moved back). It never waits: a start that finds another one
+ * claiming leaves the look to it. State that cannot be written stops no look.
+ */
+export async function claimLook(files: AutoCleanFiles, nowMs: number): Promise<boolean> {
+  try {
+    // Private, before the lock makes it with the umask's mode.
+    mkdirSync(dirname(files.looked), { recursive: true, mode: 0o700 });
+    return await withLock(files.lookLock, () => {
+      const at = readJson(files.looked, lookedSchema)?.at;
+      if (at !== undefined && nowMs - at < LOOK_INTERVAL_MS && at <= nowMs + 60_000) return false;
+      writeJson(files.looked, { at: nowMs });
+      return true;
+    });
+  } catch (error) {
+    return !(error instanceof LockBusyError);
+  }
 }
 
 /** The record when it holds removals no session has been told about, or null. */

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:f
 import { join, resolve } from "node:path";
 import { cliPaths } from "../cli/paths";
 import * as config from "../project/config";
+import { withLock } from "../setup/lock";
 import {
   hookEnv,
   makeClone,
@@ -13,9 +14,11 @@ import {
 } from "../testing/hooks";
 import { git, gitAt, slashPath, tempDir } from "../testing/temp";
 import { makeWorktreeIdle, worktreeAdmin } from "../testing/worktree-idle";
-import { autoCleanFiles, recordRun, recordStart } from "../worktrees/auto-state";
+import { autoCleanFiles, LOOK_INTERVAL_MS, recordRun, recordStart } from "../worktrees/auto-state";
+import { BUDGET_MARGIN_MS, GUARD_BUDGET_ENV } from "./budget";
+import * as hookGit from "./git";
 import { worktreeLeftoversHook } from "./specs";
-import { idleMinutesOrNull, leftoversNote } from "./worktree-leftovers";
+import { idleMinutesOrNull, LEFTOVERS_BUDGET_MS, leftoversNote } from "./worktree-leftovers";
 
 test.each([8, 10])("caps each worktree list at eight (%i total)", (count) => {
   const trees = Array.from({ length: count }, (_, index) => ({
@@ -219,7 +222,8 @@ describe("worktree-leftovers", () => {
       worktrees: { base: "main", rebuildable: [".tool-cache/"] },
     });
     const inlineRead = spyOn(config, "loadCcSmartDevKitConfig");
-    const result = await runHook(worktreeLeftoversHook, start(repo), env);
+    // A home of its own: the first start has just looked (`claimLook`).
+    const result = await runHook(worktreeLeftoversHook, start(repo), hookEnv());
     expect(result.stdout).toContain("1 finished worktree is left in this repo: app-wt-done.");
     // The patterns came through the checked read, not a second parse of the file.
     expect(inlineRead).not.toHaveBeenCalled();
@@ -294,6 +298,222 @@ describe("worktree-leftovers", () => {
     expect(text.split("\n")).toHaveLength(1);
     expect(text).toStartWith("cc-smart-dev-kit: ");
     expect(text).toEndWith("run claude plugin update cc-smart-dev-kit@cc-smart-dev-kit");
+  });
+});
+
+describe("a crowded start", () => {
+  /** A project with one finished worktree. */
+  function withFinished() {
+    const { repo, add } = project();
+    const done = add("done");
+    makeIdle(done);
+    return { add, done, repo };
+  }
+  const NAMED = "1 finished worktree is left in this repo: app-wt-done";
+  /** The folders a `git status` ran in, the slow call of a look. */
+  const statusFolders = (spy: { mock: { calls: unknown[][] } }) =>
+    spy.mock.calls
+      .filter((call) => (call[1] as string[]).includes("status"))
+      .map((call) => call[0]);
+
+  test("sessions that start together: one looks, the others leave it to that one", async () => {
+    const { repo } = withFinished();
+    const env = hookEnv();
+    const { start: starter, started } = recordingStarter();
+    const git = spyOn(hookGit, "runGit");
+
+    const results = await Promise.all(
+      Array.from({ length: 6 }, () => runHook(worktreeLeftoversHook, start(repo), env, starter)),
+    );
+
+    expect(results.filter((one) => one.stdout?.includes(NAMED))).toHaveLength(1);
+    expect(results.filter((one) => one.stdout === undefined)).toHaveLength(5);
+    // The look's two `git status` calls ran once, and one clean was asked for.
+    expect(statusFolders(git)).toHaveLength(2);
+    expect(started).toHaveLength(1);
+  });
+
+  test("a later start looks again, and so does one whose clock moved back", async () => {
+    const { repo } = withFinished();
+    const env = hookEnv();
+    const { looked } = autoCleanFiles(cliPaths(env).stateDir, repo);
+    const named = async (lookedAt: number) => {
+      mkdirSync(join(looked, ".."), { recursive: true });
+      writeFileSync(looked, JSON.stringify({ at: lookedAt }));
+      const result = await runHook(worktreeLeftoversHook, start(repo), env);
+      return result.stdout?.includes(NAMED) ?? false;
+    };
+    expect(await named(Date.now() - LOOK_INTERVAL_MS + 60_000)).toBe(false);
+    expect(await named(Date.now() - LOOK_INTERVAL_MS)).toBe(true);
+    expect(await named(Date.now() + 60 * 60_000)).toBe(true);
+  });
+
+  test("a start that leaves the look to another still gets the main checkout's own lines", async () => {
+    const { repo } = withFinished();
+    git(repo, "checkout", "-q", "-b", "feature/x");
+    const env = hookEnv();
+    await runHook(worktreeLeftoversHook, start(repo), env);
+    const second = await runHook(worktreeLeftoversHook, start(repo), env);
+    expect(second.stdout).toContain("The main checkout is on `feature/x`");
+    expect(second.stdout).not.toContain("finished worktree");
+  });
+
+  test("`claude -p` does not look, and takes no attended start's look away", async () => {
+    const { repo } = withFinished();
+    const env = hookEnv();
+    const quiet = { ...env, CLAUDE_CODE_SESSION_ATTENDED: "0" };
+    expect(await runHook(worktreeLeftoversHook, start(repo), quiet)).toEqual({});
+    const attended = await runHook(worktreeLeftoversHook, start(repo), env);
+    expect(attended.stdout).toContain(NAMED);
+  });
+
+  test("no time left: no git status runs, and nothing is named", async () => {
+    const { repo } = withFinished();
+    const git = spyOn(hookGit, "runGit");
+    // Less than the margin kept back for the answer: nothing is left for a call.
+    const env = { ...hookEnv(), [GUARD_BUDGET_ENV]: "1000" };
+    expect(await runHook(worktreeLeftoversHook, start(repo), env)).toEqual({});
+    expect(statusFolders(git)).toEqual([]);
+  });
+
+  test("while another start holds the claim, this one leaves the look to it", async () => {
+    const { repo } = withFinished();
+    const env = hookEnv();
+    const { lookLock } = autoCleanFiles(cliPaths(env).stateDir, repo);
+    await withLock(lookLock, async () => {
+      expect(await runHook(worktreeLeftoversHook, start(repo), env)).toEqual({});
+    });
+    expect((await runHook(worktreeLeftoversHook, start(repo), env)).stdout).toContain(NAMED);
+  });
+
+  test("a mark that cannot be written stops no look", async () => {
+    const { repo } = withFinished();
+    const env = hookEnv();
+    // A folder where the mark's file goes.
+    mkdirSync(autoCleanFiles(cliPaths(env).stateDir, repo).looked, { recursive: true });
+    expect((await runHook(worktreeLeftoversHook, start(repo), env)).stdout).toContain(NAMED);
+  });
+
+  test("git cannot list the worktrees: what the clean removed is still said, and the nudge too", async () => {
+    const { repo } = withFinished();
+    writeClaudeFile(repo, "cc-smart-dev-kit.json", {
+      requires: ">=1.9",
+      worktrees: { base: "main", guardMainFolder: true },
+    });
+    const env = hookEnv();
+    const files = autoCleanFiles(cliPaths(env).stateDir, repo);
+    recordRun(files, repo, {
+      base: "main",
+      kept: [],
+      now: Date.now(),
+      removed: [{ branch: "old", name: "app-wt-old", path: join(repo, "..", "old"), why: "w" }],
+    });
+    const realGit = hookGit.runGit;
+    spyOn(hookGit, "runGit").mockImplementation((...args) =>
+      args[1][0] === "worktree"
+        ? { code: null, err: hookGit.GIT_TIMED_OUT, ok: false, out: "" }
+        : realGit(...args),
+    );
+    const logged = spyOn(console, "error").mockImplementation(() => {});
+
+    const out = JSON.parse((await runHook(worktreeLeftoversHook, start(repo), env)).stdout ?? "{}");
+
+    expect(out.systemMessage).toBe(
+      "cc-smart-dev-kit removed 1 finished worktree: app-wt-old (work on main)",
+    );
+    expect(out.hookSpecificOutput.additionalContext).toStartWith(
+      "This session is in the main checkout.",
+    );
+    expect(logged).toHaveBeenCalledTimes(1);
+  });
+
+  test("a git call that is cut off: the note says that there may be more, and missing folders are named", async () => {
+    const { repo, add } = withFinished();
+    makeIdle(add("slow"));
+    const gone = add("zgone");
+    rmSync(gone, { recursive: true, force: true });
+    // The clock stands still, so how fast the machine is does not matter.
+    const at = Date.now();
+    const realGit = hookGit.runGit;
+    let late = 0;
+    spyOn(Date, "now").mockImplementation(() => at + late);
+    let statuses = 0;
+    spyOn(hookGit, "runGit").mockImplementation((...args) => {
+      if (args[1].includes("status") && ++statuses === 3) {
+        // It gets all the time that is left, and the timeout stops it.
+        late = args[3] ?? 0;
+        return { code: null, err: hookGit.GIT_TIMED_OUT, ok: false, out: "" };
+      }
+      return realGit(...args);
+    });
+
+    const result = await runHook(worktreeLeftoversHook, start(repo), hookEnv());
+
+    expect(result.stdout).toContain(NAMED);
+    expect(result.stdout).not.toContain("app-wt-slow");
+    expect(late).toBe(LEFTOVERS_BUDGET_MS - BUDGET_MARGIN_MS);
+    expect(result.stdout).toContain("its folder is gone: ");
+    expect(result.stdout).toContain("there may be more.");
+  });
+
+  test("a session that starts in a worktree while git judges keeps it out of the note", async () => {
+    const { done, repo } = withFinished();
+    const env = hookEnv();
+    const realGit = hookGit.runGit;
+    spyOn(hookGit, "runGit").mockImplementation((...args) => {
+      if (args[1].includes("status")) {
+        writeSessionRecord(env, { sessionId: "s", cwd: done, name: "back" });
+      }
+      return realGit(...args);
+    });
+    expect(await runHook(worktreeLeftoversHook, start(repo), env)).toEqual({});
+  });
+
+  test("a bare repo has one look too, whichever worktree a session starts in", async () => {
+    const { repo } = makeClone();
+    const bare = join(repo, "..", "bare.git");
+    git(repo, "clone", "-q", "--bare", repo, bare);
+    git(bare, "update-ref", "refs/remotes/origin/main", "main");
+    const add = (name: string) => {
+      const folder = resolve(repo, "..", `app-wt-${name}`);
+      git(bare, "worktree", "add", "-q", "-b", name, folder, "main");
+      return folder;
+    };
+    const [one, two] = [add("one"), add("two")];
+    makeIdle(add("done"));
+    for (const folder of [one, two]) {
+      writeClaudeFile(folder, "cc-smart-dev-kit.json", { worktrees: { base: "main" } });
+    }
+    const env = hookEnv();
+    expect((await runHook(worktreeLeftoversHook, start(one), env)).stdout).toContain(NAMED);
+    expect((await runHook(worktreeLeftoversHook, start(two), env)).stdout ?? "").not.toContain(
+      "finished worktree",
+    );
+  });
+
+  test("the time runs out in the middle: what was found is named, the rest is not called finished", async () => {
+    const { repo, add } = withFinished();
+    makeIdle(add("later"));
+    const env = hookEnv();
+    const realNow = Date.now;
+    const realGit = hookGit.runGit;
+    let late = 0;
+    spyOn(Date, "now").mockImplementation(() => realNow() + late);
+    let statuses = 0;
+    spyOn(hookGit, "runGit").mockImplementation((...args) => {
+      const run = realGit(...args);
+      // The first worktree takes two `git status` calls; the clock passes the budget after the
+      // second worktree's first.
+      if (args[1].includes("status") && ++statuses === 3) late = 60_000;
+      return run;
+    });
+
+    const result = await runHook(worktreeLeftoversHook, start(repo), env);
+
+    expect(result.stdout).toContain(NAMED);
+    expect(result.stdout).not.toContain("app-wt-later");
+    expect(result.stdout).toContain("ran out before every worktree was judged: there may be more.");
+    expect(statuses).toBe(3);
   });
 });
 
@@ -508,6 +728,8 @@ describe("worktree-leftovers starts the background clean (D48)", () => {
     const files = autoCleanFiles(cliPaths(env).stateDir, repo);
     const askedAfter = async () => {
       const { start: starter, started } = recordingStarter();
+      // Not the look's own limit, which has its own tests.
+      rmSync(files.looked, { force: true });
       await runHook(worktreeLeftoversHook, start(repo), env, starter);
       return started.length;
     };

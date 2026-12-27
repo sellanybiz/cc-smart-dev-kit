@@ -730,7 +730,7 @@ var init_state = __esm(() => {
 });
 // src/build-info/index.ts
 var info = {
-  version: "7.6.2",
+  version: "7.6.3",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -10340,6 +10340,8 @@ function autoCleanFiles(stateDir, repo) {
   const dir = join13(stateDir, "worktrees-auto-clean");
   return {
     log: autoCleanLog(stateDir),
+    looked: join13(dir, `${key}.looked.json`),
+    lookLock: join13(dir, `${key}.looked.lock`),
     result: join13(dir, `${key}.json`),
     told: join13(dir, `${key}.told.json`)
   };
@@ -10360,13 +10362,15 @@ function hourlyDue(record, nowMs) {
     return true;
   return nowMs - record.lastRunAt >= AUTO_CLEAN_INTERVAL_MS || record.lastRunAt > nowMs + 60000;
 }
-var AUTO_CLEAN_INTERVAL_MS, removedSchema, keptSchema, recordSchema, toldSchema;
+var AUTO_CLEAN_INTERVAL_MS, LOOK_INTERVAL_MS, removedSchema, keptSchema, recordSchema, toldSchema, lookedSchema;
 var init_auto_state = __esm(() => {
   init_zod();
   init_names();
   init_path_compare();
+  init_lock();
   init_write();
   AUTO_CLEAN_INTERVAL_MS = 60 * 60 * 1000;
+  LOOK_INTERVAL_MS = 10 * 60 * 1000;
   removedSchema = object({
     branch: string2().nullable(),
     name: string2(),
@@ -10383,6 +10387,7 @@ var init_auto_state = __esm(() => {
     seq: number2()
   });
   toldSchema = object({ seq: number2() });
+  lookedSchema = object({ at: number2() });
 });
 
 // src/worktrees/auto-start.ts
@@ -10536,7 +10541,7 @@ import {
   unlinkSync as unlinkSync2
 } from "fs";
 import { dirname as dirname4, join as join7 } from "path";
-var PARSER_FINGERPRINT = "33902c98a0c477c16b16f7a2ad00c854f3e10c06ed8366c3ea6454c2e8492030";
+var PARSER_FINGERPRINT = "98e9516098824afd7c02e82964255313eb5b848933336f24d8aabd9d3a33b9e7";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;

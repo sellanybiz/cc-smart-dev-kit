@@ -196,6 +196,7 @@ export function localFiles(
   mainCheckout: string | null,
   env: Env,
   patterns: readonly Bun.Glob[],
+  timeoutMs = 30_000,
 ): string[] | null {
   // `--untracked-files=normal`: an ignored folder is one entry, not every file in it (and a
   // `status.showUntrackedFiles` setting does not change that).
@@ -210,7 +211,7 @@ export function localFiles(
       "--untracked-files=normal",
     ],
     env,
-    30_000,
+    timeoutMs,
   );
   if (!status.ok) return null;
   const safe = (entry: string): boolean => safeEntry(worktree, mainCheckout, entry, patterns);

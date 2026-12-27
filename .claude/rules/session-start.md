@@ -39,7 +39,9 @@ never runs in `claude -p`, never on a `clear` or a `compact`, and its lines go t
 SessionStart runs the worktree-leftovers and session-name notes, the Fable-session note,
 the task note, the portal starter, the background update and the Herdr resume report
 (`herdr-resume`, below). The leftovers note reads the
-main checkout without fetching. In a guarded main checkout it names the person's command,
+main checkout without fetching. Many sessions start together after a restart, so work that grows with
+the repo is done by one start, not by each (`claimLook`), under one time budget for all its git
+calls (`LEFTOVERS_BUDGET_MS`). In a guarded main checkout it names the person's command,
 not a step for the session, and adds, as the last of the main-checkout lines, one that this session is in the main checkout
 and its first change goes into a worktree (`mainCheckoutNudge`: no git call, none in
 `claude -p`). The update hook refreshes an outdated managed instructions copy and an outdated
