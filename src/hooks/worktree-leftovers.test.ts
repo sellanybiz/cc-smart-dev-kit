@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:f
 import { join, resolve } from "node:path";
 import { cliPaths } from "../cli/paths";
 import * as config from "../project/config";
+import { withLock } from "../setup/lock";
 import {
   hookEnv,
   makeClone,
@@ -373,6 +374,85 @@ describe("a crowded start", () => {
     const env = { ...hookEnv(), [GUARD_BUDGET_ENV]: "1000" };
     expect(await runHook(worktreeLeftoversHook, start(repo), env)).toEqual({});
     expect(statusFolders(git)).toEqual([]);
+  });
+
+  test("while another start holds the claim, this one leaves the look to it", async () => {
+    const { repo } = withFinished();
+    const env = hookEnv();
+    const { lookLock } = autoCleanFiles(cliPaths(env).stateDir, repo);
+    await withLock(lookLock, async () => {
+      expect(await runHook(worktreeLeftoversHook, start(repo), env)).toEqual({});
+    });
+    expect((await runHook(worktreeLeftoversHook, start(repo), env)).stdout).toContain(NAMED);
+  });
+
+  test("a mark that cannot be written stops no look", async () => {
+    const { repo } = withFinished();
+    const env = hookEnv();
+    // A folder where the mark's file goes.
+    mkdirSync(autoCleanFiles(cliPaths(env).stateDir, repo).looked, { recursive: true });
+    expect((await runHook(worktreeLeftoversHook, start(repo), env)).stdout).toContain(NAMED);
+  });
+
+  test("git cannot list the worktrees: what the clean removed is still said, and the nudge too", async () => {
+    const { repo } = withFinished();
+    writeClaudeFile(repo, "cc-smart-dev-kit.json", {
+      requires: ">=1.9",
+      worktrees: { base: "main", guardMainFolder: true },
+    });
+    const env = hookEnv();
+    const files = autoCleanFiles(cliPaths(env).stateDir, repo);
+    recordRun(files, repo, {
+      base: "main",
+      kept: [],
+      now: Date.now(),
+      removed: [{ branch: "old", name: "app-wt-old", path: join(repo, "..", "old"), why: "w" }],
+    });
+    const realGit = hookGit.runGit;
+    spyOn(hookGit, "runGit").mockImplementation((...args) =>
+      args[1][0] === "worktree"
+        ? { code: null, err: hookGit.GIT_TIMED_OUT, ok: false, out: "" }
+        : realGit(...args),
+    );
+    const logged = spyOn(console, "error").mockImplementation(() => {});
+
+    const out = JSON.parse((await runHook(worktreeLeftoversHook, start(repo), env)).stdout ?? "{}");
+
+    expect(out.systemMessage).toBe(
+      "cc-smart-dev-kit removed 1 finished worktree: app-wt-old (work on main)",
+    );
+    expect(out.hookSpecificOutput.additionalContext).toStartWith(
+      "This session is in the main checkout.",
+    );
+    expect(logged).toHaveBeenCalledTimes(1);
+  });
+
+  test("a git call that is cut off: the note says that there may be more, and missing folders are named", async () => {
+    const { repo, add } = withFinished();
+    makeIdle(add("slow"));
+    const gone = add("zgone");
+    rmSync(gone, { recursive: true, force: true });
+    const realNow = Date.now;
+    const realGit = hookGit.runGit;
+    let late = 0;
+    spyOn(Date, "now").mockImplementation(() => realNow() + late);
+    let statuses = 0;
+    spyOn(hookGit, "runGit").mockImplementation((...args) => {
+      if (args[1].includes("status") && ++statuses === 3) {
+        // It gets all the time that is left, and the timeout stops it.
+        expect(args[3]).toBeGreaterThan(5_000);
+        late = args[3] ?? 0;
+        return { code: null, err: hookGit.GIT_TIMED_OUT, ok: false, out: "" };
+      }
+      return realGit(...args);
+    });
+
+    const result = await runHook(worktreeLeftoversHook, start(repo), hookEnv());
+
+    expect(result.stdout).toContain(NAMED);
+    expect(result.stdout).not.toContain("app-wt-slow");
+    expect(result.stdout).toContain("its folder is gone: ");
+    expect(result.stdout).toContain("there may be more.");
   });
 
   test("the time runs out in the middle: what was found is named, the rest is not called finished", async () => {

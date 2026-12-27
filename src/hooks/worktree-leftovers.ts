@@ -16,9 +16,9 @@
  * clean this hook starts (D48, below).
  *
  * THE BACKGROUND CLEAN (D48)
- *   At an attended session start, at most once an hour per repo, the hook also STARTS the same
- *   safe clean as `worktrees --clean` in a detached process (`src/worktrees/auto-start.ts`),
- *   and returns at once. It starts nothing in `claude -p`, or with `worktrees.autoClean: false`.
+ *   At the attended session start that looks (below), at most once an hour per repo, the hook
+ *   also STARTS the same safe clean as `worktrees --clean` in a detached process
+ *   (`src/worktrees/auto-start.ts`), and returns at once. It starts nothing in `claude -p`, or with `worktrees.autoClean: false`.
  *   The next attended start says once what that clean removed (one `systemMessage`), and the
  *   note below names the worktrees the clean looked at and kept, with its reason.
  *
@@ -44,7 +44,7 @@
  *   its start hooks end. So one start per repo looks for finished worktrees and the others leave
  *   it to that one (`claimLook`), nobody looks in `claude -p` (there is no user to tell), and all
  *   the git calls of a run share one budget (`LEFTOVERS_BUDGET_MS`). A worktree the time did not
- *   reach is not named, and the note says that there may be more.
+ *   reach is not named as finished, and a note that names others says that there may be more.
  *
  * THE MAIN-CHECKOUT NUDGE
  *   A project that guards its main checkout (`worktrees.guardMainFolder`) also gets one line at an
@@ -53,7 +53,9 @@
  */
 import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { COMMAND } from "../build-info/names";
 import type { CliPaths } from "../cli/paths";
+import { messageOf } from "../error-message";
 import { CONFIG_PATH } from "../project/config-facts";
 import type { Project } from "../project/resolve";
 import { startAutoClean, takeToldLine } from "../worktrees/auto-start";
@@ -88,8 +90,6 @@ const ENTER_WORKTREE_PHRASE =
  * (`BUDGET_MARGIN_MS`): far less than the hook's own timeout, since the session waits for it.
  */
 export const LEFTOVERS_BUDGET_MS = 10_000;
-/** The longest one git call of the look may take. */
-const LOOK_GIT_TIMEOUT_MS = 5_000;
 
 /** How long git must have left a worktree alone before it counts as finished. */
 export const IDLE_MINUTES = 60;
@@ -157,10 +157,26 @@ export function idleMinutes(worktree: string, now: number): number {
 }
 
 /** `unknown`: the time ran out before the answer. */
-export type Verdict = "finished" | "gone" | "kept" | "unknown";
+export type Verdict = "finished" | "kept" | "unknown";
 
 /**
- * Whether one linked worktree can go. The slow `git status` is asked last.
+ * What can be said of a linked worktree without a git call: its folder is gone, or it stays
+ * because it is locked or a session works in it. Null: git has to be asked (`judgeWorktree`).
+ */
+function quickVerdict(listed: ListedWorktree, sessions: SessionRecord[]): "gone" | "kept" | null {
+  if (listed.locked) return "kept";
+  if (listed.prunable) return "gone";
+  try {
+    statSync(listed.path);
+  } catch {
+    return "gone";
+  }
+  return sessions.some((session) => isInside(session.cwd, listed.path)) ? "kept" : null;
+}
+
+/**
+ * Whether one linked worktree that `quickVerdict` leaves open can go. The slow `git status` is
+ * asked last.
  *
  * The command's own judgment is `verdict()` (`src/worktrees/verdict.ts`), which also weighs
  * the machine's facts (Docker containers, running programs). This one deliberately does not:
@@ -174,44 +190,40 @@ export function judgeWorktree(
   repo: string,
   listed: ListedWorktree,
   base: string,
-  sessions: SessionRecord[],
   env: Env,
   now: number,
   patterns: readonly Bun.Glob[],
   budget: Budget,
 ): Verdict {
-  // A call that is out of time answers like a failed one, and a failed one keeps the worktree.
-  const left = () => budget.timeFor(LOOK_GIT_TIMEOUT_MS);
+  // Each call gets all the time that is left, so a call cut off means that the time is over.
+  // It answers like a failed one, and a failed one keeps the worktree.
+  const left = () => budget.timeFor(LEFTOVERS_BUDGET_MS);
   const kept = (): Verdict => (left() > 0 ? "kept" : "unknown");
-  if (listed.locked) return "kept";
-  if (listed.prunable) return "gone";
-  try {
-    statSync(listed.path);
-  } catch {
-    return "gone";
-  }
-  if (sessions.some((session) => isInside(session.cwd, listed.path))) return "kept";
-  if (left() <= 0) return "unknown";
+  let time = left();
+  if (time <= 0) return "unknown";
   const ahead = runGit(
     repo,
     ["rev-list", "--count", `refs/remotes/origin/${base}..${listed.head}`],
     env,
-    left(),
+    time,
   );
   if (!ahead.ok) return kept();
   if (ahead.out !== "0") return "kept";
   // The command's own keep (`verdict()`, before the idle hour): a bisect, rebase, merge,
   // cherry-pick or revert is unfinished. One git call, from the one list (`in-progress.ts`).
-  if (left() <= 0) return "unknown";
-  if (inProgressWhy(listed.path, env, left()) !== null) return kept();
+  time = left();
+  if (time <= 0) return "unknown";
+  if (inProgressWhy(listed.path, env, time) !== null) return kept();
   if (idleMinutes(listed.path, now) < IDLE_MINUTES) return "kept";
   // Past 260 characters a plain git leaves a file out, and the folder would read as clean.
   const seeing = longPathsEnv(env);
-  if (left() <= 0) return "unknown";
-  if (hasChanges(listed.path, seeing, left())) return kept();
+  time = left();
+  if (time <= 0) return "unknown";
+  if (hasChanges(listed.path, seeing, time)) return kept();
   // An ignored file that cannot come back (an edited `.env.local`): removing it loses work.
-  if (left() <= 0) return "unknown";
-  const local = localFiles(listed.path, repo, seeing, patterns, left());
+  time = left();
+  if (time <= 0) return "unknown";
+  const local = localFiles(listed.path, repo, seeing, patterns, time);
   return local?.length === 0 ? "finished" : kept();
 }
 
@@ -326,7 +338,8 @@ export function mainFolderNotes(
       : `${own} ${when}`;
   // A merge, a rebase or a cherry-pick in progress comes first: git refuses a switch until it
   // is finished or aborted.
-  const operation = left() > 0 ? operationInProgress(repo, env, left()) : null;
+  let time = left();
+  const operation = time > 0 ? operationInProgress(repo, env, time) : null;
   if (operation !== null) {
     notes.push(
       guarded
@@ -343,12 +356,13 @@ export function mainFolderNotes(
   }
   // How far the base branch itself is behind, whatever the checkout is on: the fast-forward
   // the line names is for that branch, never for another one the checkout happens to be on.
-  if (left() <= 0) return notes;
+  time = left();
+  if (time <= 0) return notes;
   const behind = runGit(
     repo,
     ["rev-list", "--count", `refs/heads/${base}..refs/remotes/origin/${base}`],
     env,
-    left(),
+    time,
   );
   const count = behind.ok && /^\d+$/.test(behind.out) ? Number(behind.out) : 0;
   if (count > 0) {
@@ -395,20 +409,32 @@ async function projectPatterns(repo: string, paths: CliPaths): Promise<Bun.Glob[
   }
 }
 
+/** The repo's worktrees, the main checkout first; none when git cannot list them in time. */
+function listInTime(repo: string, env: Env, budget: Budget): ListedWorktree[] {
+  const time = budget.timeFor(LEFTOVERS_BUDGET_MS);
+  if (time <= 0) return [];
+  try {
+    return listWorktrees(repo, env, time);
+  } catch (error) {
+    // The other lines of this start need no list, and the told line is said only once.
+    console.error(`${COMMAND} worktree-leftovers: ${messageOf(error)}`);
+    return [];
+  }
+}
+
 export async function worktreeLeftovers(context: HookContext): Promise<HookResult> {
   const { project, env, paths, event, nowMs } = context;
   const budget = startBudget(env, Date.now, LEFTOVERS_BUDGET_MS, nowMs);
   const base = project.config?.worktrees?.base;
-  if (base === undefined) return SILENT;
+  // Every line here is for a person, and `claude -p` has none.
+  if (base === undefined || !isAttended(env)) return SILENT;
   const repo = project.mainCheckout ?? project.root;
   // What a background clean removed since this repo's last session start (D48): one line to
   // the person, once. It comes first because the clean may have removed every worktree.
   const told = takeToldLine(context, repo);
-  const listTime = budget.timeFor(LOOK_GIT_TIMEOUT_MS);
-  if (listTime <= 0) return told === null ? SILENT : systemMessage(told);
-  const [main, ...linked] = listWorktrees(repo, env, listTime);
+  const [main, ...linked] = listInTime(repo, env, budget);
   // The main checkout's own notes, before the finished-worktree ones: they are about the
-  // folder the person starts in. Read without a fetch, and only when someone is there.
+  // folder the person starts in. Read without a fetch.
   const guarded = project.config?.worktrees?.guardMainFolder === true;
   const nudge = mainCheckoutNudge(project, env);
   const mainNotes = [
@@ -421,16 +447,16 @@ export async function worktreeLeftovers(context: HookContext): Promise<HookResul
     const text = lines.join("\n");
     return told === null ? addContext(event, text) : addContextAndMessage(event, text, told);
   };
-  if (linked.length === 0 || !isAttended(env)) return answer(null);
-  if (!(await claimLook(autoCleanFiles(paths.stateDir, repo), Date.now()))) return answer(null);
+  if (linked.length === 0) return answer(null);
+  const files = autoCleanFiles(paths.stateDir, repo);
+  if (!(await claimLook(files, Date.now()))) return answer(null);
   // Finished worktrees clean themselves: the clean starts detached and judges for itself.
   startAutoClean(context, repo, "session");
   // Without origin/<base> nothing can be judged: no note rather than a wrong one.
-  const refTime = budget.timeFor(LOOK_GIT_TIMEOUT_MS);
-  if (refTime <= 0) return answer(null);
+  const time = budget.timeFor(LEFTOVERS_BUDGET_MS);
+  if (time <= 0) return answer(null);
   const ref = `refs/remotes/origin/${base}`;
-  if (!runGit(repo, ["rev-parse", "--verify", "--quiet", ref], env, refTime).ok)
-    return answer(null);
+  if (!runGit(repo, ["rev-parse", "--verify", "--quiet", ref], env, time).ok) return answer(null);
   let sessions: SessionRecord[];
   try {
     sessions = liveSessions(paths.claudeConfigDir);
@@ -442,17 +468,24 @@ export async function worktreeLeftovers(context: HookContext): Promise<HookResul
   const now = Date.now();
   const finished: ListedWorktree[] = [];
   const gone: ListedWorktree[] = [];
-  let cutShort = false;
+  const open: ListedWorktree[] = [];
+  // The quick questions first, for every worktree: a missing folder is named however little
+  // time is left.
   for (const listed of linked) {
-    const verdict = judgeWorktree(repo, listed, base, sessions, env, now, patterns, budget);
+    const verdict = quickVerdict(listed, sessions);
+    if (verdict === "gone") gone.push(listed);
+    if (verdict === null) open.push(listed);
+  }
+  let cutShort = false;
+  for (const listed of open) {
+    const verdict = judgeWorktree(repo, listed, base, env, now, patterns, budget);
     if (verdict === "unknown") {
       cutShort = true;
       break;
     }
     if (verdict === "finished") finished.push(listed);
-    if (verdict === "gone") gone.push(listed);
   }
-  const kept = readRepoRecord(autoCleanFiles(paths.stateDir, repo))?.kept ?? [];
+  const kept = readRepoRecord(files)?.kept ?? [];
   return answer(
     leftoversNote(base, finished, gone, new Map(kept.map((one) => [one.path, one.why])), cutShort),
   );

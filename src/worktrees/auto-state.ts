@@ -207,6 +207,8 @@ export function markTold(files: AutoCleanFiles, seq: number): void {
  */
 export async function claimLook(files: AutoCleanFiles, nowMs: number): Promise<boolean> {
   try {
+    // Private, before the lock makes it with the umask's mode.
+    mkdirSync(dirname(files.looked), { recursive: true, mode: 0o700 });
     return await withLock(files.lookLock, () => {
       const at = readJson(files.looked, lookedSchema)?.at;
       if (at !== undefined && nowMs - at < LOOK_INTERVAL_MS && at <= nowMs + 60_000) return false;

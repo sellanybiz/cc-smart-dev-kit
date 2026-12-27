@@ -199,7 +199,8 @@ export async function runAutoClean(
     // WA1: a project may run its own after-merge step in the main checkout (a fetch, a
     // fast-forward, an install), and it holds git's own lock files while it does. Back off:
     // skip this round with one line, and run at the next trigger — never sleep or retry here.
-    // The hourly mark is not written, so the next session start is free to run.
+    // The hourly mark is not written, so the next session start that looks (`claimLook`, once
+    // in 10 minutes) is free to run.
     const held = gitLockHeld(checkout.commonDir);
     if (held !== null) {
       log(`${main} (${trigger}): git is writing here (${held}); skipped this round`);

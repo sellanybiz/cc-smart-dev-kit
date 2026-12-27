@@ -31473,6 +31473,7 @@ function markTold(files, seq) {
 }
 async function claimLook(files, nowMs) {
   try {
+    mkdirSync20(dirname26(files.looked), { recursive: true, mode: 448 });
     return await withLock(files.lookLock, () => {
       const at = readJson3(files.looked, lookedSchema)?.at;
       if (at !== undefined && nowMs - at < LOOK_INTERVAL_MS && at <= nowMs + 60000)
@@ -32750,9 +32751,7 @@ function idleMinutesOrNull(worktree, now) {
 function idleMinutes(worktree, now) {
   return idleMinutesOrNull(worktree, now) ?? 0;
 }
-function judgeWorktree(repo, listed, base, sessions, env, now, patterns, budget) {
-  const left = () => budget.timeFor(LOOK_GIT_TIMEOUT_MS);
-  const kept = () => left() > 0 ? "kept" : "unknown";
+function quickVerdict(listed, sessions) {
   if (listed.locked)
     return "kept";
   if (listed.prunable)
@@ -32762,29 +32761,36 @@ function judgeWorktree(repo, listed, base, sessions, env, now, patterns, budget)
   } catch {
     return "gone";
   }
-  if (sessions.some((session) => isInside(session.cwd, listed.path)))
-    return "kept";
-  if (left() <= 0)
+  return sessions.some((session) => isInside(session.cwd, listed.path)) ? "kept" : null;
+}
+function judgeWorktree(repo, listed, base, env, now, patterns, budget) {
+  const left = () => budget.timeFor(LEFTOVERS_BUDGET_MS);
+  const kept = () => left() > 0 ? "kept" : "unknown";
+  let time = left();
+  if (time <= 0)
     return "unknown";
-  const ahead = runGit(repo, ["rev-list", "--count", `refs/remotes/origin/${base}..${listed.head}`], env, left());
+  const ahead = runGit(repo, ["rev-list", "--count", `refs/remotes/origin/${base}..${listed.head}`], env, time);
   if (!ahead.ok)
     return kept();
   if (ahead.out !== "0")
     return "kept";
-  if (left() <= 0)
+  time = left();
+  if (time <= 0)
     return "unknown";
-  if (inProgressWhy(listed.path, env, left()) !== null)
+  if (inProgressWhy(listed.path, env, time) !== null)
     return kept();
   if (idleMinutes(listed.path, now) < IDLE_MINUTES)
     return "kept";
   const seeing = longPathsEnv(env);
-  if (left() <= 0)
+  time = left();
+  if (time <= 0)
     return "unknown";
-  if (hasChanges(listed.path, seeing, left()))
+  if (hasChanges(listed.path, seeing, time))
     return kept();
-  if (left() <= 0)
+  time = left();
+  if (time <= 0)
     return "unknown";
-  const local = localFiles(listed.path, repo, seeing, patterns, left());
+  const local = localFiles(listed.path, repo, seeing, patterns, time);
   return local?.length === 0 ? "finished" : kept();
 }
 function leftoversNote(base, finished, gone, keptBy = new Map, cutShort = false) {
@@ -32836,7 +32842,8 @@ function mainFolderNotes(repo, main, base, env, guarded, budget) {
   const left = () => budget.timeFor(GUARD_GIT_TIMEOUT_MS);
   const notes = [];
   const fix = (own, command, when) => guarded ? `ask the person to run \`${command}\` in the main checkout ${when}` : `${own} ${when}`;
-  const operation = left() > 0 ? operationInProgress(repo, env, left()) : null;
+  let time = left();
+  const operation = time > 0 ? operationInProgress(repo, env, time) : null;
   if (operation !== null) {
     notes.push(guarded ? `The main checkout is in the middle of a ${operation}: ask the person to finish it or abort it before starting a new worktree.` : `The main checkout is in the middle of a ${operation}: finish it or abort it before starting a new worktree.`);
   }
@@ -32845,9 +32852,10 @@ function mainFolderNotes(repo, main, base, env, guarded, budget) {
     const where = main.branch === null ? "a detached HEAD" : `\`${main.branch}\``;
     notes.push(`The main checkout is on ${where}, not \`${base}\`: a new worktree starts from its HEAD, so ${fix(`switch it to \`${base}\``, `git switch ${base}`, "first.")}`);
   }
-  if (left() <= 0)
+  time = left();
+  if (time <= 0)
     return notes;
-  const behind = runGit(repo, ["rev-list", "--count", `refs/heads/${base}..refs/remotes/origin/${base}`], env, left());
+  const behind = runGit(repo, ["rev-list", "--count", `refs/heads/${base}..refs/remotes/origin/${base}`], env, time);
   const count = behind.ok && /^\d+$/.test(behind.out) ? Number(behind.out) : 0;
   if (count > 0) {
     const commits = `${count} ${count === 1 ? "commit" : "commits"} behind origin/${base}`;
@@ -32871,18 +32879,26 @@ async function projectPatterns(repo, paths) {
     return [];
   }
 }
+function listInTime(repo, env, budget) {
+  const time = budget.timeFor(LEFTOVERS_BUDGET_MS);
+  if (time <= 0)
+    return [];
+  try {
+    return listWorktrees(repo, env, time);
+  } catch (error) {
+    console.error(`${COMMAND} worktree-leftovers: ${messageOf(error)}`);
+    return [];
+  }
+}
 async function worktreeLeftovers(context) {
   const { project, env, paths, event, nowMs } = context;
   const budget = startBudget(env, Date.now, LEFTOVERS_BUDGET_MS, nowMs);
   const base = project.config?.worktrees?.base;
-  if (base === undefined)
+  if (base === undefined || !isAttended(env))
     return SILENT;
   const repo = project.mainCheckout ?? project.root;
   const told = takeToldLine(context, repo);
-  const listTime = budget.timeFor(LOOK_GIT_TIMEOUT_MS);
-  if (listTime <= 0)
-    return told === null ? SILENT : systemMessage(told);
-  const [main, ...linked] = listWorktrees(repo, env, listTime);
+  const [main, ...linked] = listInTime(repo, env, budget);
   const guarded = project.config?.worktrees?.guardMainFolder === true;
   const nudge = mainCheckoutNudge(project, env);
   const mainNotes = [
@@ -32897,16 +32913,17 @@ async function worktreeLeftovers(context) {
 `);
     return told === null ? addContext(event, text) : addContextAndMessage(event, text, told);
   };
-  if (linked.length === 0 || !isAttended(env))
+  if (linked.length === 0)
     return answer(null);
-  if (!await claimLook(autoCleanFiles(paths.stateDir, repo), Date.now()))
+  const files = autoCleanFiles(paths.stateDir, repo);
+  if (!await claimLook(files, Date.now()))
     return answer(null);
   startAutoClean(context, repo, "session");
-  const refTime = budget.timeFor(LOOK_GIT_TIMEOUT_MS);
-  if (refTime <= 0)
+  const time = budget.timeFor(LEFTOVERS_BUDGET_MS);
+  if (time <= 0)
     return answer(null);
   const ref = `refs/remotes/origin/${base}`;
-  if (!runGit(repo, ["rev-parse", "--verify", "--quiet", ref], env, refTime).ok)
+  if (!runGit(repo, ["rev-parse", "--verify", "--quiet", ref], env, time).ok)
     return answer(null);
   let sessions;
   try {
@@ -32918,23 +32935,30 @@ async function worktreeLeftovers(context) {
   const now = Date.now();
   const finished = [];
   const gone = [];
-  let cutShort = false;
+  const open = [];
   for (const listed of linked) {
-    const verdict = judgeWorktree(repo, listed, base, sessions, env, now, patterns, budget);
+    const verdict = quickVerdict(listed, sessions);
+    if (verdict === "gone")
+      gone.push(listed);
+    if (verdict === null)
+      open.push(listed);
+  }
+  let cutShort = false;
+  for (const listed of open) {
+    const verdict = judgeWorktree(repo, listed, base, env, now, patterns, budget);
     if (verdict === "unknown") {
       cutShort = true;
       break;
     }
     if (verdict === "finished")
       finished.push(listed);
-    if (verdict === "gone")
-      gone.push(listed);
   }
-  const kept = readRepoRecord(autoCleanFiles(paths.stateDir, repo))?.kept ?? [];
+  const kept = readRepoRecord(files)?.kept ?? [];
   return answer(leftoversNote(base, finished, gone, new Map(kept.map((one) => [one.path, one.why])), cutShort));
 }
-var ENTER_WORKTREE_PHRASE = "`EnterWorktree` with the task's name as its `name` (dashes, not `/`)", LEFTOVERS_BUDGET_MS = 1e4, LOOK_GIT_TIMEOUT_MS = 5000, IDLE_MINUTES = 60, REFLOG_TAIL_BYTES;
+var ENTER_WORKTREE_PHRASE = "`EnterWorktree` with the task's name as its `name` (dashes, not `/`)", LEFTOVERS_BUDGET_MS = 1e4, IDLE_MINUTES = 60, REFLOG_TAIL_BYTES;
 var init_worktree_leftovers = __esm(() => {
+  init_names();
   init_config_facts();
   init_auto_start();
   init_auto_state();
