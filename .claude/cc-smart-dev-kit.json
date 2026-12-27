@@ -1,5 +1,5 @@
 {
-  "requires": ">=5.2",
+  "requires": ">=6.1",
   "worktrees": {
     "base": "main",
     "guardMainFolder": true,
@@ -24,7 +24,6 @@
   "sessionNames": false,
   "workflow": {
     "reviewBeforePush": true,
-    "autoMerge": false,
     "crew": {
       "enabled": true
     },
@@ -38,6 +37,7 @@
         "plugin/portal-ui/",
         "bun.lock"
       ]
-    }
+    },
+    "allowMerge": true
   }
 }
