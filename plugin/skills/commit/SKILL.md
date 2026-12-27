@@ -37,11 +37,14 @@ old key.
 `cc-smart-dev-kit workflow merge-check <pr>` (exit 0: merge; any other exit: do not). Its rule,
 exactly: `allowMerge` is on (`workflow show`); the pull request's base is the project's integration
 base (`worktrees.base`) or the repository's default branch, the main branch included, and any
-other base is refused (that merge is the person's); every required check is green; the head
+other base is refused (that merge is the person's); every required check has started and is green,
+and GitHub itself would accept the merge; the head
 commit has a recorded review (`/cc-smart-dev-kit:review` § Second opinion); and the fixes after
 that review are within `fixesAfterReview` (when they are over it, say so in the pull request body
 and leave it unmerged). **Wait for CI yourself:** run `gh pr checks <pr> --watch` in the
 background, run `merge-check`, and on exit 0 a plain `gh pr merge <pr>`; never GitHub's `--auto`.
+`--watch` can end before a required check has started: `merge-check` then names it
+`(not started)`, so watch again.
 With `allowMerge` on and the check passing there is no question to the person. `mergeMethod` and
 `deleteBranch` say how. With `allowMerge` off, open the pull request and leave the merge to the
 person; move on, and with the whole plan done say so once, listing every open pull request with

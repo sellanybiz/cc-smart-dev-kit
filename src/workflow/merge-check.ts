@@ -7,15 +7,16 @@
  *
  * **A pull request** is judged with the policy committed on its base (`resolveGate`), never a
  * checkout's working copy: `allowMerge` on, its base the project's integration base or the
- * repository's default branch, every required check green, and — with `reviewBeforePush` on —
- * the head covered by a review under D17 (`readCover`: a review of an earlier commit of the
+ * repository's default branch, every check its base requires reported and green (`requiredNames`:
+ * a check that has not started is in no list of gh's), GitHub's own merge state not one that
+ * `gh pr merge` refuses (`REFUSED_STATES`), and — with `reviewBeforePush` on — the head covered by a review under D17 (`readCover`: a review of an earlier commit of the
  * head's branch counts while the fixes after it stay within `workflow.fixesAfterReview`), and
  * the pull request not stacked on another open one (`stackedVerdict`: its own commits, the
  * ones its base lacks by GitHub's compare, share none with another open pull request's, unless
  * that one is opened against this one's branch, which makes it the upper one). Only
  * then is it allowed; everything else is refused, with the reason. Every fact is read read-only
- * (`gh pr view`, `gh pr list`, `gh api` compare, `gh repo view`, `gh pr checks`, the review
- * record, git); a `gh` that is
+ * (`gh pr view`, `gh pr list`, `gh api` compare, branch rules and branch, `gh repo view`,
+ * `gh pr checks`, the review record, git); a `gh` that is
  * missing or answers nothing is "could not read", never a guess.
  *
  * **`asked`** (`workflow merge-check <pr> --asked`): the person said yes to this merge. That sets
@@ -126,8 +127,11 @@ export const spawnGh: GhRunner = async (args, call) => {
   return out;
 };
 
-/** The fields `gh pr view --json` gives: the number, the base, and the head's branch and commit. */
-export const PULL_REQUEST_FACTS = "number,baseRefName,headRefName,headRefOid";
+/**
+ * The fields `gh pr view --json` gives: the number, the base, the head's branch and commit, and
+ * GitHub's merge state.
+ */
+export const PULL_REQUEST_FACTS = "number,baseRefName,headRefName,headRefOid,mergeStateStatus";
 
 /** The pull request facts the check judges with. */
 export interface PullRequestFacts {
@@ -139,17 +143,26 @@ export interface PullRequestFacts {
   headRef: string;
   /** The commit at its head. */
   headOid: string;
+  /** GitHub's own word on the merge (GraphQL `MergeStateStatus`: CLEAN, BLOCKED, UNKNOWN, …). */
+  mergeState: string;
 }
 
 /** The facts from `gh pr view`'s JSON, or null when it is not the shape asked for. */
 export function parsePullRequestFacts(json: string): PullRequestFacts | null {
   try {
     const view = JSON.parse(json) as Record<string, unknown>;
-    const { baseRefName, headRefName, headRefOid, number } = view;
+    const { baseRefName, headRefName, headRefOid, mergeStateStatus, number } = view;
     if (typeof number !== "number" || typeof baseRefName !== "string") return null;
     if (typeof headRefName !== "string" || headRefName === "") return null;
     if (typeof headRefOid !== "string" || !COMMIT_SHA.test(headRefOid)) return null;
-    return { number, base: baseRefName, headRef: headRefName, headOid: headRefOid };
+    if (typeof mergeStateStatus !== "string" || mergeStateStatus === "") return null;
+    return {
+      number,
+      base: baseRefName,
+      headRef: headRefName,
+      headOid: headRefOid,
+      mergeState: mergeStateStatus,
+    };
   } catch {
     return null;
   }
@@ -283,6 +296,18 @@ export function parseRequiredChecks(json: string): RequiredCheck[] | null {
  * a merge it would allow is not held up here either; `fail`, `pending` and `cancel` do not.
  */
 export const PASSING_BUCKETS: ReadonlySet<string> = new Set(["pass", "skipping"]);
+
+/**
+ * GitHub's merge states in which a plain `gh pr merge` refuses, with the words for each: gh's own
+ * list (`blockedReason` in its `pr merge`, read in 2.108.0). UNKNOWN is not one: GitHub is still
+ * working it out, and it judges the merge again when it is made.
+ */
+const REFUSED_STATES: Readonly<Record<string, string>> = {
+  BEHIND: "its branch is not up to date with its base, which the base's rules ask for",
+  BLOCKED:
+    "a rule of its base is not met yet (a check, an approval, or who may merge); the pull request's page names it",
+  DIRTY: "it has conflicts with its base",
+};
 
 /**
  * The review gate's own numbers behind a verdict (D17, D22), for the portal's project page:
@@ -477,24 +502,38 @@ export interface MergeFacts {
   reviewRefusal: string | null;
   /** The required checks gh reported; null when gh did not say. */
   checks: RequiredCheck[] | null;
+  /** The names of the checks the base requires, reported or not. */
+  required: ReadonlySet<string>;
+  /** GitHub's own merge state (`PullRequestFacts.mergeState`). */
+  mergeState: string;
 }
 
 /**
  * The reason the person must decide this merge, or null when it may happen by itself. With
  * `checks` null the answer here is null: gh did not answer, and that has its own question
- * (`notChecked`). The review comes last, so a merge whose checks are red never pays for the
+ * (`notChecked`). A required check that is not in the list has not started, and is named like a
+ * red one. GitHub's own state comes after the checks, which say more. The review comes last, so a merge whose checks are red never pays for the
  * measurement.
  */
 export function mergeRefusal(facts: MergeFacts): string | null {
   if (facts.branchRefusal !== null) return facts.branchRefusal;
   if (facts.checks === null) return null;
-  if (facts.checks.length === 0) {
+  const reported = new Set(facts.checks.map((check) => check.name));
+  const missing = [...facts.required].filter((name) => !reported.has(name));
+  if (facts.checks.length === 0 && missing.length === 0) {
     return "gh reports no required checks for it, so there is nothing green to trust";
   }
   const failing = facts.checks.filter((check) => !PASSING_BUCKETS.has(check.bucket));
-  if (failing.length > 0) {
-    const list = failing.map((check) => `${check.name} (${check.bucket})`).join(", ");
+  if (failing.length > 0 || missing.length > 0) {
+    const list = [
+      ...failing.map((check) => `${check.name} (${check.bucket})`),
+      ...missing.map((name) => `${name} (not started)`),
+    ].join(", ");
     return `its required checks are not all green: ${list}`;
+  }
+  const state = REFUSED_STATES[facts.mergeState];
+  if (state !== undefined) {
+    return `GitHub does not allow this merge now (${facts.mergeState}): ${state}`;
   }
   return facts.reviewRefusal;
 }
@@ -574,8 +613,9 @@ export async function viewPullRequest(
 }
 
 /**
- * The required checks of one pull request, or null when gh cannot say. A branch with none is an
- * empty list (`NO_REQUIRED_CHECKS`), which `mergeRefusal` refuses in its own words.
+ * The required checks of one pull request that have reported, or null when gh cannot say. A
+ * required check whose job has not started yet (it waits for other jobs) is not in the list:
+ * `requiredNames` knows it. A list with none is empty (`NO_REQUIRED_CHECKS`).
  */
 export async function requiredChecks(
   number: number,
@@ -641,13 +681,13 @@ async function gateFor(world: MergeWorld, branch: string): Promise<GateRead | "l
   });
 }
 
-/** One read the stacked check shares: its value, or why there is none (`late`: the deadline). */
+/** One read a run shares: its value, or why there is none (`late`: the deadline). */
 type StackRead<T> = { ok: true; value: T } | { late: boolean; ok: false; why: string };
 
 /**
  * What one run of `merge-check` shares between the pull requests it judges: the open pull
- * requests (read once per repository) and each pull request's own commits (read once per base
- * and head). The portal's project page and a command given several pull requests pass one, so
+ * requests (read once per repository), each pull request's own commits (read once per base
+ * and head) and the checks a base requires (read once per base). The portal's project page and a command given several pull requests pass one, so
  * ten rows cost one list and one read of each pull request's commits, not ten of each.
  */
 export interface StackCache {
@@ -655,11 +695,13 @@ export interface StackCache {
   commits: Map<string, Promise<StackRead<ReadonlySet<string>>>>;
   /** The open pull requests, by folder and repository. */
   open: Map<string, Promise<StackRead<OpenPullRequest[]>>>;
+  /** The names of the checks a base requires, by folder, repository and base. */
+  required: Map<string, Promise<StackRead<ReadonlySet<string>>>>;
 }
 
 /** A fresh cache for one run. */
 export function newStackCache(): StackCache {
-  return { commits: new Map(), open: new Map() };
+  return { commits: new Map(), open: new Map(), required: new Map() };
 }
 
 /** Where gh runs a stacked read: the repository it names, or the folder's own. */
@@ -731,6 +773,93 @@ function openPullRequestsOf(
   if (read === undefined) {
     read = askOpenPullRequests(world, target);
     cache.open.set(key, read);
+  }
+  return read;
+}
+
+/** The most branch rules one page holds (`per_page`'s maximum): a full page may be cut. */
+const RULES_PER_PAGE = 100;
+
+/**
+ * Where GitHub keeps the checks a branch requires, each with a `--jq` that prints one line of
+ * JSON: how many entries the page held, then the names. The rulesets' rules in force on the branch
+ * (https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch), and classic protection, from
+ * the branch itself (https://docs.github.com/en/rest/branches/branches#get-a-branch): its own
+ * `/protection` page needs admin rights.
+ */
+const REQUIRED_READS = [
+  {
+    path: (branch: string) => `rules/branches/${branch}?per_page=${RULES_PER_PAGE}`,
+    names:
+      '[length, [.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context]] | tojson',
+  },
+  {
+    path: (branch: string) => `branches/${branch}`,
+    names: "[1, [.protection.required_status_checks.contexts[]?]] | tojson",
+  },
+];
+
+/**
+ * One answer of `REQUIRED_READS`, or null for anything else: an HTTP error's body, which gh prints
+ * on stdout, or a page so full that it may be cut.
+ */
+function parseRequiredNames(out: string): string[] | null {
+  try {
+    const parsed: unknown = JSON.parse(out);
+    if (!Array.isArray(parsed)) return null;
+    const [count, names] = parsed as unknown[];
+    if (typeof count !== "number" || count >= RULES_PER_PAGE || !Array.isArray(names)) return null;
+    return names.every((name) => typeof name === "string") ? names : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The names of the checks `base` requires, from both of GitHub's places, or why there is none. */
+async function askRequiredNames(
+  world: MergeWorld,
+  target: StackTarget,
+  base: string,
+): Promise<StackRead<ReadonlySet<string>>> {
+  const left = world.timeFor(GH_TIMEOUT_MS);
+  if (left <= 0) return { late: true, ok: false, why: "" };
+  const reads = await Promise.all(
+    REQUIRED_READS.map(async ({ names, path }) => {
+      const out = await ghStdout(
+        [
+          "api",
+          `repos/${target.repo ?? "{owner}/{repo}"}/${path(encodeURIComponent(base))}`,
+          "--jq",
+          names,
+        ],
+        world.folder,
+        world.env,
+        left,
+        world.gh ?? spawnGh,
+      );
+      return out === null ? null : parseRequiredNames(out);
+    }),
+  );
+  const names = new Set<string>();
+  for (const read of reads) {
+    if (read === null) return noAnswer(world, `gh could not read the checks ${base} requires`);
+    for (const name of read) names.add(name);
+  }
+  return { ok: true, value: names };
+}
+
+/** The names of the checks `base` requires, read once per base for every caller of `cache`. */
+function requiredNames(
+  world: MergeWorld,
+  target: StackTarget,
+  cache: StackCache,
+  base: string,
+): Promise<StackRead<ReadonlySet<string>>> {
+  const key = stackKey(world, target, `required ${base}`);
+  let read = cache.required.get(key);
+  if (read === undefined) {
+    read = askRequiredNames(world, target, base);
+    cache.required.set(key, read);
   }
   return read;
 }
@@ -991,7 +1120,7 @@ export interface PullRequestOptions {
   asked?: boolean;
   /**
    * What this run shares between pull requests (`newStackCache`): the open pull requests'
-   * heads and GitHub's compare answers. Left out: one fresh cache for this call alone.
+   * heads, GitHub's compare answers and the checks each base requires. Left out: one fresh cache for this call alone.
    */
   stack?: StackCache;
 }
@@ -1062,23 +1191,29 @@ export async function checkPullRequest(
     : autoMergeRefusal(resolved, committed, view.base, defaultBranch);
   const onTheYes = asked && autoMergeOff(resolved, view.base) !== null;
   let checks: RequiredCheck[] | null = null;
+  let required: ReadonlySet<string> = new Set();
   if (branchRefusal === null) {
+    const cache = options.stack ?? newStackCache();
     // After the base rule, before the checks: a stack is refused whatever the checks say, and
     // never set aside by `asked`.
-    const stacked = await stackedVerdict(world, view, target, options.stack ?? newStackCache());
+    const stacked = await stackedVerdict(world, view, target, cache);
     if (stacked !== null) return stacked;
     const checksLeft = world.timeFor(GH_TIMEOUT_MS);
     if (checksLeft <= 0) {
       return { kind: "late", number: view.number, what: `the required checks of #${view.number}` };
     }
-    checks = await requiredChecks(
-      view.number,
-      target.repo,
-      world.folder,
-      world.env,
-      checksLeft,
-      world.gh ?? spawnGh,
-    );
+    const [reported, names] = await Promise.all([
+      requiredChecks(
+        view.number,
+        target.repo,
+        world.folder,
+        world.env,
+        checksLeft,
+        world.gh ?? spawnGh,
+      ),
+      requiredNames(world, target, cache, view.base),
+    ]);
+    checks = reported;
     if (checks === null) {
       return {
         kind: "unread",
@@ -1086,9 +1221,21 @@ export async function checkPullRequest(
         what: `the required checks of #${view.number}`,
       };
     }
+    if (names.ok) required = names.value;
+    // With no check reported the merge is refused whatever the base requires.
+    else if (checks.length > 0) {
+      const what = `the checks ${view.base} requires`;
+      return { kind: names.late ? "late" : "unread", number: view.number, what };
+    }
   }
   // The review is measured only when everything else passed: a red check never pays for git.
-  const before = mergeRefusal({ branchRefusal, checks, reviewRefusal: null });
+  const before = mergeRefusal({
+    branchRefusal,
+    checks,
+    mergeState: view.mergeState,
+    required,
+    reviewRefusal: null,
+  });
   if (before !== null) {
     return { detail: null, kind: "refused", number: view.number, reason: before };
   }

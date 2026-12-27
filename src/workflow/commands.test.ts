@@ -1263,12 +1263,12 @@ describe("workflow merge-check", () => {
       [
         `echo "$*" >> "${log}"`,
         'case "$1 $2" in',
-        `  "pr view") echo '{"baseRefName":"main","headRefName":"feat","headRefOid":"${head}","number":'"$3"'}' ;;`,
+        `  "pr view") echo '{"baseRefName":"main","headRefName":"feat","headRefOid":"${head}","mergeStateStatus":"CLEAN","number":'"$3"'}' ;;`,
         `  "repo view") echo '{"defaultBranchRef":{"name":"main"}}' ;;`,
         `  "pr list") echo '[{"baseRefName":"main","headRefName":"other","headRefOid":"${"c".repeat(40)}","isCrossRepository":false,"number":9}]' ;;`,
         `  "pr checks") echo '[{"bucket":"pass","name":"ci"}]' ;;`,
         // Each head's own commits: the two share none, so neither is stacked.
-        `  api*) case "$2" in *compare/main...${head}*) printf "1\\n${head}\\n" ;; *) printf "1\\n${"c".repeat(40)}\\n" ;; esac ;;`,
+        `  api*) case "$2" in */branches/*) echo '[1,["ci"]]' ;; *compare/main...${head}*) printf "1\\n${head}\\n" ;; *) printf "1\\n${"c".repeat(40)}\\n" ;; esac ;;`,
         "esac",
       ].join("\n"),
     );
@@ -1278,7 +1278,9 @@ describe("workflow merge-check", () => {
     const calls = readFileSync(log, "utf8").trim().split("\n");
     expect(calls.filter((line) => line.startsWith("pr list --state open"))).toHaveLength(1);
     // The head both pull requests share is read once, and #9's commits once.
-    expect(calls.filter((line) => line.startsWith("api "))).toHaveLength(2);
+    expect(calls.filter((line) => line.includes("/compare/"))).toHaveLength(2);
+    // What their one base requires: its rules and its classic protection, once each.
+    expect(calls.filter((line) => line.includes("/branches/"))).toHaveLength(2);
   });
 
   test("the usage text names --asked and says what it sets aside", () => {

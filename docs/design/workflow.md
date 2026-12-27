@@ -166,9 +166,10 @@ place (`auto-merge.ts`).
 | `fixesAfterReview.*` | `readCover` (`src/workflow/review-cover.ts`, § The review record): the limits a change after a review may reach and still be covered. Resolved, shown by `workflow show` with their source (and as one `in force` line), and written by `workflow set`; `merge-check.ts` judges with them. |
 
 **The merge is the session's own step.** It merges its pull request itself, with `gh pr merge`,
-only when **all** of these hold: `allowMerge` is on; the merge names **this project's own repository**; every required check
-`gh pr checks --required` reports is green (a `skipping` check counts as passed, which is
-GitHub's own rule for a merge); the pull request is **not stacked on another open one**
+only when **all** of these hold: `allowMerge` is on; the merge names **this project's own repository**; every check
+its base requires is reported and green (a `skipping` check counts as passed, which is
+GitHub's own rule for a merge; the paragraph "A required check that has not started", below);
+GitHub itself would accept the merge; the pull request is **not stacked on another open one**
 (the paragraph "A stacked pull request waits", below); and — with `reviewBeforePush` on — the head is covered by a
 review (D17, § The review record). **The judgment is one home**, `src/workflow/merge-check.ts`:
 `checkPullRequest` reads those facts and decides, `checkBranch` does the same for a local
@@ -179,6 +180,28 @@ No hook runs it any more: it is a command the session runs, and the skill says t
 `merge-guard` hook that called it before every `gh pr merge` is retired (§ Retired in 6.0.0 in
 `docs/design/hooks.md`). Opening a pull request follows `openPr` the same way, as an
 instruction.
+
+**A required check that has not started (`requiredNames` in `merge-check.ts`, since 7.6.1).**
+`gh pr checks --required` lists only the checks that have reported. A job that waits for other jobs
+(a "Tests" job that needs the test shards) has none until they end, so for some minutes the list is
+all green and one required check is missing from it. So the check reads the required names too, once
+per base in a run, from both places GitHub keeps them, and refuses with each missing name, as
+`Tests (not started)`:
+
+- the rulesets: `gh api 'repos/{owner}/{repo}/rules/branches/<base>?per_page=100'` ([REST: Get rules
+  for a branch](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch));
+- classic branch protection: `gh api repos/{owner}/{repo}/branches/<base>`, whose `protection` names
+  them ([REST: Get a branch](https://docs.github.com/en/rest/branches/branches#get-a-branch)). The
+  `/protection` page needs admin rights; this one was read on public repositories without them.
+
+When either cannot be read, or a page of rules is full and may be cut, the verdict is "could not
+read", never "allowed". A required check whose workflow never runs for this pull request (a path
+filter) stays `(not started)`: GitHub holds that merge as well.
+
+After the checks comes GitHub's own answer, `mergeStateStatus`. The merge is refused in the three states in
+which a plain `gh pr merge` refuses (`REFUSED_STATES`, from gh's own source): `BLOCKED` (a rule of the
+base is not met: an approval, who may merge), `BEHIND` and `DIRTY` (conflicts). `UNKNOWN` is not
+refused: GitHub is still working it out, and it judges the merge again when it is made.
 
 **A stacked pull request waits (`stackedVerdict` in `merge-check.ts`).** Plan B's pull request
 may be stacked on plan A's open one: B's branch started from A's, so B's commits include A's. B's
@@ -232,8 +255,8 @@ a refusal. A branch name in the compare path is encoded (`encodeURIComponent`, s
 `release%2F1`) and the `...` between the names stays.
 
 **One read per run**: `newStackCache` is what the portal's project page (`readBranches`) and a
-`merge-check` line of several pull requests pass on, so the open list is read once for all rows
-and each pull request's commits once. Its keys carry the folder, repository, base and head they
+`merge-check` line of several pull requests pass on, so the open list is read once for all rows,
+each pull request's commits once, and what a base requires once. Its keys carry the folder, repository, base and head they
 answer for, so one cache can never mix two projects. Nothing is compared when no other pull
 request is open, or when every other one is skipped.
 

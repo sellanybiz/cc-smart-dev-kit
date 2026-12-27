@@ -30,6 +30,7 @@ import {
   writeClaudeFile,
   writePersonalWorkflow,
 } from "../../testing/hooks";
+import { requiredAnswer } from "../../testing/required-checks";
 import { cleanGitEnv, git, linkProgram, tempDir } from "../../testing/temp";
 import { PROCESS_TEST_TIMEOUT_MS } from "../../testing/timeouts";
 import type { GhRunner } from "../../workflow/merge-check";
@@ -229,6 +230,7 @@ function mergeableRunner(numbers: number[], onCall?: (args: string[]) => Promise
         baseRefName: "integration",
         headRefName: `feat/${args[2]}`,
         headRefOid: "c".repeat(40),
+        mergeStateStatus: "CLEAN",
         number: Number(args[2]),
       });
     }
@@ -238,7 +240,7 @@ function mergeableRunner(numbers: number[], onCall?: (args: string[]) => Promise
     if (args[0] === "pr" && args[1] === "checks") {
       return JSON.stringify([{ bucket: "pass", name: "ci" }]);
     }
-    return null;
+    return requiredAnswer(args) ?? null;
   };
 }
 
@@ -630,7 +632,9 @@ describe("/api/projects/<id> (B8)", () => {
     sessionRecord(w.paths.projectsDir, repo, "s-alpha", T0);
     let inFlight = 0;
     let mostAtOnce = 0;
-    const run = mergeableRunner([1, 2, 3, 4, 5, 6], async () => {
+    const run = mergeableRunner([1, 2, 3, 4, 5, 6], async (args) => {
+      // A verdict asks for its view and its checks one after the other, so these count verdicts.
+      if (args[0] !== "pr" || args[1] === "list") return;
       inFlight += 1;
       mostAtOnce = Math.max(mostAtOnce, inFlight);
       await Bun.sleep(10);
@@ -1030,6 +1034,7 @@ test("an open pull request with the merge guard's own verdict", async () => {
         baseRefName: "integration",
         headRefName: "feat/x",
         headRefOid: "c".repeat(40),
+        mergeStateStatus: "CLEAN",
         number: 7,
       });
     }
@@ -1039,7 +1044,7 @@ test("an open pull request with the merge guard's own verdict", async () => {
     if (args[0] === "pr" && args[1] === "checks") {
       return JSON.stringify([{ bucket: "pass", name: "ci" }]);
     }
-    return null;
+    return requiredAnswer(args) ?? null;
   };
   const world = { ...w.projects, gh: run };
   const answer = await projectBranches(world, await projectOf(world, repo));

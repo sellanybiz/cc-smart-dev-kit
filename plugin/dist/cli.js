@@ -40,7 +40,7 @@ var MIN_BUN = "1.4.3";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.6.0",
+  version: "7.6.1",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -25160,7 +25160,7 @@ function checkedCacheProblem(paths, exists = existsSync30) {
     return `cannot be written${code === undefined ? "" : ` (${code})`}`;
   }
 }
-var PARSER_FINGERPRINT = "a7e9f1e59e388409a25d53d444e1e190ceec715892b94dc802ddf3237f6dd855", CHECKED_DIR = "checked", CHECKED_CACHE_LIMIT = 64, CHECKED_FILE_MAX_BYTES, CHECKED_TEMP_MAX_AGE_MS = 60000, ENTRY_FORMAT = 1, TEMP_NAME, PARSE;
+var PARSER_FINGERPRINT = "bcafe0fc9492d57785eec52d4ae6b77bbd9057cea40382722add827211eafbc9", CHECKED_DIR = "checked", CHECKED_CACHE_LIMIT = 64, CHECKED_FILE_MAX_BYTES, CHECKED_TEMP_MAX_AGE_MS = 60000, ENTRY_FORMAT = 1, TEMP_NAME, PARSE;
 var init_checked_config = __esm(() => {
   init_build_info();
   init_locate();
@@ -33999,14 +33999,22 @@ var init_review_cover = __esm(() => {
 function parsePullRequestFacts(json) {
   try {
     const view = JSON.parse(json);
-    const { baseRefName, headRefName, headRefOid, number } = view;
+    const { baseRefName, headRefName, headRefOid, mergeStateStatus, number } = view;
     if (typeof number !== "number" || typeof baseRefName !== "string")
       return null;
     if (typeof headRefName !== "string" || headRefName === "")
       return null;
     if (typeof headRefOid !== "string" || !COMMIT_SHA.test(headRefOid))
       return null;
-    return { number, base: baseRefName, headRef: headRefName, headOid: headRefOid };
+    if (typeof mergeStateStatus !== "string" || mergeStateStatus === "")
+      return null;
+    return {
+      number,
+      base: baseRefName,
+      headRef: headRefName,
+      headOid: headRefOid,
+      mergeState: mergeStateStatus
+    };
   } catch {
     return null;
   }
@@ -34142,13 +34150,22 @@ function mergeRefusal(facts) {
     return facts.branchRefusal;
   if (facts.checks === null)
     return null;
-  if (facts.checks.length === 0) {
+  const reported = new Set(facts.checks.map((check) => check.name));
+  const missing = [...facts.required].filter((name) => !reported.has(name));
+  if (facts.checks.length === 0 && missing.length === 0) {
     return "gh reports no required checks for it, so there is nothing green to trust";
   }
   const failing = facts.checks.filter((check) => !PASSING_BUCKETS.has(check.bucket));
-  if (failing.length > 0) {
-    const list = failing.map((check) => `${check.name} (${check.bucket})`).join(", ");
+  if (failing.length > 0 || missing.length > 0) {
+    const list = [
+      ...failing.map((check) => `${check.name} (${check.bucket})`),
+      ...missing.map((name) => `${name} (not started)`)
+    ].join(", ");
     return `its required checks are not all green: ${list}`;
+  }
+  const state = REFUSED_STATES[facts.mergeState];
+  if (state !== undefined) {
+    return `GitHub does not allow this merge now (${facts.mergeState}): ${state}`;
   }
   return facts.reviewRefusal;
 }
@@ -34213,7 +34230,7 @@ async function gateFor(world, branch) {
   });
 }
 function newStackCache() {
-  return { commits: new Map, open: new Map };
+  return { commits: new Map, open: new Map, required: new Map };
 }
 function noAnswer(world, why) {
   return world.timeFor(GH_TIMEOUT_MS) <= 0 ? { late: true, ok: false, why: "" } : { late: false, ok: false, why };
@@ -34255,6 +34272,50 @@ function openPullRequestsOf(world, target, cache) {
   if (read === undefined) {
     read = askOpenPullRequests(world, target);
     cache.open.set(key, read);
+  }
+  return read;
+}
+function parseRequiredNames(out) {
+  try {
+    const parsed = JSON.parse(out);
+    if (!Array.isArray(parsed))
+      return null;
+    const [count, names] = parsed;
+    if (typeof count !== "number" || count >= RULES_PER_PAGE || !Array.isArray(names))
+      return null;
+    return names.every((name) => typeof name === "string") ? names : null;
+  } catch {
+    return null;
+  }
+}
+async function askRequiredNames(world, target, base) {
+  const left = world.timeFor(GH_TIMEOUT_MS);
+  if (left <= 0)
+    return { late: true, ok: false, why: "" };
+  const reads = await Promise.all(REQUIRED_READS.map(async ({ names, path }) => {
+    const out = await ghStdout([
+      "api",
+      `repos/${target.repo ?? "{owner}/{repo}"}/${path(encodeURIComponent(base))}`,
+      "--jq",
+      names
+    ], world.folder, world.env, left, world.gh ?? spawnGh);
+    return out === null ? null : parseRequiredNames(out);
+  }));
+  const names = new Set;
+  for (const read of reads) {
+    if (read === null)
+      return noAnswer(world, `gh could not read the checks ${base} requires`);
+    for (const name of read)
+      names.add(name);
+  }
+  return { ok: true, value: names };
+}
+function requiredNames(world, target, cache, base) {
+  const key = stackKey2(world, target, `required ${base}`);
+  let read = cache.required.get(key);
+  if (read === undefined) {
+    read = askRequiredNames(world, target, base);
+    cache.required.set(key, read);
   }
   return read;
 }
@@ -34448,15 +34509,21 @@ async function checkPullRequest(world, target, defaultBranches = new Map, option
   const branchRefusal = asked ? baseRefusal(committed, view.base, defaultBranch) : autoMergeRefusal(resolved, committed, view.base, defaultBranch);
   const onTheYes = asked && autoMergeOff(resolved, view.base) !== null;
   let checks = null;
+  let required = new Set;
   if (branchRefusal === null) {
-    const stacked = await stackedVerdict(world, view, target, options.stack ?? newStackCache());
+    const cache = options.stack ?? newStackCache();
+    const stacked = await stackedVerdict(world, view, target, cache);
     if (stacked !== null)
       return stacked;
     const checksLeft = world.timeFor(GH_TIMEOUT_MS);
     if (checksLeft <= 0) {
       return { kind: "late", number: view.number, what: `the required checks of #${view.number}` };
     }
-    checks = await requiredChecks(view.number, target.repo, world.folder, world.env, checksLeft, world.gh ?? spawnGh);
+    const [reported, names] = await Promise.all([
+      requiredChecks(view.number, target.repo, world.folder, world.env, checksLeft, world.gh ?? spawnGh),
+      requiredNames(world, target, cache, view.base)
+    ]);
+    checks = reported;
     if (checks === null) {
       return {
         kind: "unread",
@@ -34464,8 +34531,20 @@ async function checkPullRequest(world, target, defaultBranches = new Map, option
         what: `the required checks of #${view.number}`
       };
     }
+    if (names.ok)
+      required = names.value;
+    else if (checks.length > 0) {
+      const what = `the checks ${view.base} requires`;
+      return { kind: names.late ? "late" : "unread", number: view.number, what };
+    }
   }
-  const before = mergeRefusal({ branchRefusal, checks, reviewRefusal: null });
+  const before = mergeRefusal({
+    branchRefusal,
+    checks,
+    mergeState: view.mergeState,
+    required,
+    reviewRefusal: null
+  });
   if (before !== null) {
     return { detail: null, kind: "refused", number: view.number, reason: before };
   }
@@ -34565,7 +34644,7 @@ var GH_WRITE_TIMEOUT_MS = 30000, runGh = async (args, call) => {
   if (out.trim() === "")
     return kind === "failed" && NO_REQUIRED_CHECKS.test(err) ? err : null;
   return out;
-}, PULL_REQUEST_FACTS = "number,baseRefName,headRefName,headRefOid", OPEN_PULL_REQUESTS_LIMIT = 500, OPEN_PULL_REQUEST_FIELDS = "number,headRefOid,headRefName,baseRefName,isCrossRepository", COMMITS_FIELDS = ".total_commits, .commits[].sha", COMMITS_PER_PAGE = 100, STACK_COMMITS_LIMIT = 1000, STACK_READS_AT_ONCE = 4, PASSING_BUCKETS;
+}, PULL_REQUEST_FACTS = "number,baseRefName,headRefName,headRefOid,mergeStateStatus", OPEN_PULL_REQUESTS_LIMIT = 500, OPEN_PULL_REQUEST_FIELDS = "number,headRefOid,headRefName,baseRefName,isCrossRepository", COMMITS_FIELDS = ".total_commits, .commits[].sha", COMMITS_PER_PAGE = 100, STACK_COMMITS_LIMIT = 1000, STACK_READS_AT_ONCE = 4, PASSING_BUCKETS, REFUSED_STATES, RULES_PER_PAGE = 100, REQUIRED_READS;
 var init_merge_check = __esm(() => {
   init_gh();
   init_git();
@@ -34575,6 +34654,21 @@ var init_merge_check = __esm(() => {
   init_reviews();
   NO_REQUIRED_CHECKS = /^no (?:required )?checks reported on the '.*' branch$/;
   PASSING_BUCKETS = new Set(["pass", "skipping"]);
+  REFUSED_STATES = {
+    BEHIND: "its branch is not up to date with its base, which the base's rules ask for",
+    BLOCKED: "a rule of its base is not met yet (a check, an approval, or who may merge); the pull request's page names it",
+    DIRTY: "it has conflicts with its base"
+  };
+  REQUIRED_READS = [
+    {
+      path: (branch) => `rules/branches/${branch}?per_page=${RULES_PER_PAGE}`,
+      names: '[length, [.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context]] | tojson'
+    },
+    {
+      path: (branch) => `branches/${branch}`,
+      names: "[1, [.protection.required_status_checks.contexts[]?]] | tojson"
+    }
+  ];
 });
 
 // src/workflow/pr-switches.ts
@@ -44068,9 +44162,9 @@ pull request number, or a local branch against a base (--branch <b> --base <base
 request is allowed when the committed policy passes: allowMerge on, its base the project's
 integration base or the repository's default branch, not stacked on another open pull request
 (its commits that its base lacks, by GitHub's compare, share none with another open one's, unless
-that one is opened against its branch: the lower one merges first), every required check green,
-and a review covering its head under
-fixesAfterReview. When gh cannot say, or may have cut the open list, it asks: a stack is never
+that one is opened against its branch: the lower one merges first), every check its base
+requires started and green, a merge GitHub itself would accept now, and a review covering its
+head under fixesAfterReview. When gh cannot say, or may have cut the open list, it asks: a stack is never
 read as absent. A branch is allowed when the review
 record covers its head. One line per verdict; exit 0 when every merge is allowed, 1 when any asks.
 --asked (one pull request only) says the person gave their own yes to this merge. It

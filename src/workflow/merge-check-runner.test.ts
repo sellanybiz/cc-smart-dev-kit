@@ -10,6 +10,7 @@ import { cliPaths } from "../cli/paths";
 import { locateCheckout } from "../project/resolve";
 import { fakeGhEnv } from "../testing/fake-gh";
 import { commitConfig, makeRepo } from "../testing/hooks";
+import { requiredAnswer } from "../testing/required-checks";
 import { cleanGitEnv, tempDir } from "../testing/temp";
 import {
   checkBranch,
@@ -84,6 +85,7 @@ describe("the merge check never blocks its caller (B8)", () => {
           baseRefName: "integration",
           headRefName: "feat",
           headRefOid: "a".repeat(40),
+          mergeStateStatus: "CLEAN",
           number: 7,
         });
       }
@@ -93,7 +95,7 @@ describe("the merge check never blocks its caller (B8)", () => {
       if (args[0] === "pr" && args[1] === "checks") {
         return JSON.stringify([{ bucket: "pass", name: "ci" }]);
       }
-      return null;
+      return requiredAnswer(args) ?? null;
     };
     // The policy committed on the pull request's base, so the check gets past it and asks the
     // other two gh questions: a plain integration base, green checks, no review gate.
@@ -113,7 +115,7 @@ describe("the merge check never blocks its caller (B8)", () => {
     );
     // The stacked questions sit after the base rule and before the checks, in that order.
     expect(asked).toEqual([
-      ["pr", "view", "7", "--json", "number,baseRefName,headRefName,headRefOid"],
+      ["pr", "view", "7", "--json", "number,baseRefName,headRefName,headRefOid,mergeStateStatus"],
       ["repo", "view", "--json", "defaultBranchRef"],
       [
         "pr",
@@ -126,6 +128,13 @@ describe("the merge check never blocks its caller (B8)", () => {
         "number,headRefOid,headRefName,baseRefName,isCrossRepository",
       ],
       ["pr", "checks", "7", "--required", "--json", "name,bucket"],
+      [
+        "api",
+        "repos/{owner}/{repo}/rules/branches/integration?per_page=100",
+        "--jq",
+        expect.any(String),
+      ],
+      ["api", "repos/{owner}/{repo}/branches/integration", "--jq", expect.any(String)],
     ]);
     expect(verdict).toEqual({
       detail: {
@@ -154,6 +163,7 @@ describe("the merge check never blocks its caller (B8)", () => {
           baseRefName: "main",
           headRefName: "feat",
           headRefOid: head,
+          mergeStateStatus: "CLEAN",
           number: 7,
         });
       }
@@ -214,6 +224,7 @@ describe("the merge check never blocks its caller (B8)", () => {
           baseRefName: base,
           headRefName: "feat",
           headRefOid: "a".repeat(40),
+          mergeStateStatus: "CLEAN",
           number: 7,
         });
       }
@@ -221,7 +232,7 @@ describe("the merge check never blocks its caller (B8)", () => {
         return JSON.stringify({ defaultBranchRef: { name: "main" } });
       }
       if (args[0] === "pr" && args[1] === "checks") return JSON.stringify([{ bucket, name: "ci" }]);
-      return null;
+      return requiredAnswer(args) ?? null;
     };
   const checkInto = (base: string, bucket: string, workflow: Record<string, unknown>) =>
     checkPullRequest(
@@ -301,10 +312,17 @@ describe("the merge check never blocks its caller (B8)", () => {
         baseRefName: "main",
         headRefName: "feat",
         headRefOid: "b".repeat(40),
+        mergeStateStatus: "CLEAN",
         number: 7,
       }),
     );
-    expect(facts).toEqual({ base: "main", headRef: "feat", headOid: "b".repeat(40), number: 7 });
+    expect(facts).toEqual({
+      base: "main",
+      headRef: "feat",
+      headOid: "b".repeat(40),
+      mergeState: "CLEAN",
+      number: 7,
+    });
     expect(
       await viewPullRequest({ ref: "7", repo: null }, "/tmp", {}, 1_000, async () => null),
     ).toBeNull();
