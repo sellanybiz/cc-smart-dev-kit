@@ -9,7 +9,7 @@
  * checkout's working copy: `allowMerge` on, its base the project's integration base or the
  * repository's default branch, every check its base requires reported and green (`requiredNames`:
  * a check that has not started is in no list of gh's), open and no draft, with a merge state GitHub
- * lets merge (`REFUSED_STATES`), and — with `reviewBeforePush` on — the head covered by a review
+ * lets merge (`MERGEABLE_STATES`), and — with `reviewBeforePush` on — the head covered by a review
  * under D17 (`readCover`: a review of an earlier commit of the head's branch counts while the
  * fixes after it stay within `workflow.fixesAfterReview`), and
  * the pull request not stacked on another open one (`stackedVerdict`: its own commits, the
@@ -162,7 +162,7 @@ export interface MergeState {
 }
 
 /** The merge state from `gh pr view --json <MERGE_STATE_FIELDS>`, or null when not that shape. */
-export function parseMergeState(json: string): MergeState | null {
+function parseMergeState(json: string): MergeState | null {
   try {
     const { headRefOid, isDraft, mergeStateStatus, state } = JSON.parse(json) as Record<
       string,
@@ -325,8 +325,12 @@ export function parseRequiredChecks(json: string): RequiredCheck[] | null {
  */
 export const PASSING_BUCKETS: ReadonlySet<string> = new Set(["pass", "skipping"]);
 
+/** The merge states in which GitHub can merge now: gh's own list (`isImmediatelyMergeable`). */
+const MERGEABLE_STATES: ReadonlySet<string> = new Set(["CLEAN", "HAS_HOOKS", "UNSTABLE"]);
+
 /**
- * GitHub's merge states that refuse, with the words for each. The first three are gh's own list
+ * The words for the merge states that refuse: every one that is not in `MERGEABLE_STATES`, one
+ * GitHub adds later included. The first three are gh's own list
  * (`blockedReason` in its `pr merge`, read in 2.108.0). UNKNOWN is GitHub still working it out: it
  * can turn into any of them, so it is never read as a yes.
  */
@@ -544,7 +548,8 @@ export interface MergeFacts {
  */
 export function mergeRefusal(facts: MergeFacts): string | null {
   if (facts.merge?.open === false) return "it is not open any more";
-  if (facts.merge?.draft === true) return "it is a draft: mark it ready for review first";
+  if (facts.merge?.draft === true)
+    return "it is a draft: it waits until it is marked ready for review";
   if (facts.merge !== null && facts.merge.headOid !== facts.headOid) {
     return "a commit was pushed to it while it was checked: check it again";
   }
@@ -565,10 +570,10 @@ export function mergeRefusal(facts: MergeFacts): string | null {
     ].join(", ");
     return `its required checks are not all green: ${list}`;
   }
-  const status = facts.merge?.status ?? "";
-  const state = REFUSED_STATES[status];
-  if (state !== undefined) return `GitHub does not allow this merge now (${status}): ${state}`;
-  return null;
+  if (facts.merge === null || MERGEABLE_STATES.has(facts.merge.status)) return null;
+  const { status } = facts.merge;
+  const why = REFUSED_STATES[status] ?? "a merge state this version does not know";
+  return `GitHub does not allow this merge now (${status}): ${why}`;
 }
 
 /**

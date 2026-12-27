@@ -34160,7 +34160,7 @@ function mergeRefusal(facts) {
   if (facts.merge?.open === false)
     return "it is not open any more";
   if (facts.merge?.draft === true)
-    return "it is a draft: mark it ready for review first";
+    return "it is a draft: it waits until it is marked ready for review";
   if (facts.merge !== null && facts.merge.headOid !== facts.headOid) {
     return "a commit was pushed to it while it was checked: check it again";
   }
@@ -34180,11 +34180,11 @@ function mergeRefusal(facts) {
     ].join(", ");
     return `its required checks are not all green: ${list}`;
   }
-  const status = facts.merge?.status ?? "";
-  const state = REFUSED_STATES[status];
-  if (state !== undefined)
-    return `GitHub does not allow this merge now (${status}): ${state}`;
-  return null;
+  if (facts.merge === null || MERGEABLE_STATES.has(facts.merge.status))
+    return null;
+  const { status } = facts.merge;
+  const why = REFUSED_STATES[status] ?? "a merge state this version does not know";
+  return `GitHub does not allow this merge now (${status}): ${why}`;
 }
 function policyUnread(branch, why, policy = "merge policy") {
   const where = branch === null ? "the workflow settings" : `the ${policy} committed on ${branch}`;
@@ -34669,7 +34669,7 @@ var GH_WRITE_TIMEOUT_MS = 30000, runGh = async (args, call) => {
   if (out.trim() === "")
     return kind === "failed" && NO_REQUIRED_CHECKS.test(err) ? err : null;
   return out;
-}, PULL_REQUEST_FACTS = "number,baseRefName,headRefName,headRefOid,mergeStateStatus", MERGE_STATE_FIELDS = "headRefOid,isDraft,mergeStateStatus,state", OPEN_PULL_REQUESTS_LIMIT = 500, OPEN_PULL_REQUEST_FIELDS = "number,headRefOid,headRefName,baseRefName,isCrossRepository", COMMITS_FIELDS = ".total_commits, .commits[].sha", COMMITS_PER_PAGE = 100, STACK_COMMITS_LIMIT = 1000, STACK_READS_AT_ONCE = 4, PASSING_BUCKETS, REFUSED_STATES, RULES_PER_PAGE = 100, REQUIRED_READS;
+}, PULL_REQUEST_FACTS = "number,baseRefName,headRefName,headRefOid,mergeStateStatus", MERGE_STATE_FIELDS = "headRefOid,isDraft,mergeStateStatus,state", OPEN_PULL_REQUESTS_LIMIT = 500, OPEN_PULL_REQUEST_FIELDS = "number,headRefOid,headRefName,baseRefName,isCrossRepository", COMMITS_FIELDS = ".total_commits, .commits[].sha", COMMITS_PER_PAGE = 100, STACK_COMMITS_LIMIT = 1000, STACK_READS_AT_ONCE = 4, PASSING_BUCKETS, MERGEABLE_STATES, REFUSED_STATES, RULES_PER_PAGE = 100, REQUIRED_READS;
 var init_merge_check = __esm(() => {
   init_gh();
   init_git();
@@ -34679,6 +34679,7 @@ var init_merge_check = __esm(() => {
   init_reviews();
   NO_REQUIRED_CHECKS = /^no (?:required )?checks reported on the '.*' branch$/;
   PASSING_BUCKETS = new Set(["pass", "skipping"]);
+  MERGEABLE_STATES = new Set(["CLEAN", "HAS_HOOKS", "UNSTABLE"]);
   REFUSED_STATES = {
     BEHIND: "its branch is not up to date with its base, which the base's rules ask for",
     BLOCKED: "a rule of its base is not met yet (a check, an approval, or who may merge); the pull request's page names it",

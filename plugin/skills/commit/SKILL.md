@@ -46,7 +46,8 @@ background, run `merge-check`, and on exit 0 a plain `gh pr merge <pr>`; never G
 `--watch` can end before a required check has started: `merge-check` then names it
 `(not started)`. Wait a minute, then watch and check again. Still not started ten minutes after
 the other checks ended: its workflow may not run for this change (a path filter), so leave the pull
-request open and say so.
+request open and say so. Refused as `UNKNOWN`, or as `BLOCKED` just after the checks turned green:
+wait a minute and check once more.
 With `allowMerge` on and the check passing there is no question to the person. `mergeMethod` and
 `deleteBranch` say how. With `allowMerge` off, open the pull request and leave the merge to the
 person; move on, and with the whole plan done say so once, listing every open pull request with

@@ -445,6 +445,7 @@ describe("checkPullRequest: every condition of an unattended merge", () => {
     ["DIRTY", "it has conflicts with its base"],
     // GitHub has not worked it out yet, and it can turn into any of the others.
     ["UNKNOWN", "it is still working out whether the merge can be made; check again"],
+    ["A_NEW_STATE", "a merge state this version does not know"],
   ])("green checks, but GitHub says %s: refused, in GitHub's word", async (state, why) => {
     const github = { required: ["ci"], state };
     const { world } = prWorld(ON, "main", (b) => b.reviewed, GREEN, true, undefined, github);
@@ -463,7 +464,7 @@ describe("checkPullRequest: every condition of an unattended merge", () => {
   );
 
   test.each([
-    ["a draft", { draft: true }, "it is a draft: mark it ready for review first"],
+    ["a draft", { draft: true }, "it is a draft: it waits until it is marked ready for review"],
     ["merged already", { closed: true }, "it is not open any more"],
   ])("%s: refused, whatever its checks say", async (_what, now, reason) => {
     const github = { ...CLEAN, ...now };

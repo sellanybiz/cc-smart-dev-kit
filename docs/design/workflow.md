@@ -200,12 +200,14 @@ filter) stays `(not started)`: GitHub holds that merge as well.
 
 Beside the checks, not before them, it reads GitHub's own word on the merge (`askMergeState`: a state
 read before the last check ended would still say `BLOCKED`). A pull request that is a draft (GitHub
-calls it `CLEAN`), is not open, or got a new head during the check is refused. So are four merge
-states (`REFUSED_STATES`): the three in which a plain `gh pr merge` refuses, from gh's own source,
+calls it `CLEAN`), is not open, or got a new head during the check is refused, whatever its checks say. Only
+the states in which GitHub can merge now pass (`MERGEABLE_STATES`: `CLEAN`, `HAS_HOOKS`, `UNSTABLE`).
+Every other one refuses: the three in which a plain `gh pr merge` refuses, from gh's own source,
 `BLOCKED` (a rule of the base is not met: an approval, who may merge), `BEHIND` and `DIRTY`
-(conflicts); and `UNKNOWN`, which is GitHub still working it out and can turn into any of them. The
+(conflicts); `UNKNOWN`, which is GitHub still working it out and can turn into any of them; and a
+state GitHub adds later. The
 check's first `gh pr view` asks for the state too, only so that GitHub starts on it. A red or missing
-check is named first, also when another of these reads failed.
+check is named before the merge state, also when another of these reads failed.
 
 **A stacked pull request waits (`stackedVerdict` in `merge-check.ts`).** Plan B's pull request
 may be stacked on plan A's open one: B's branch started from A's, so B's commits include A's. B's

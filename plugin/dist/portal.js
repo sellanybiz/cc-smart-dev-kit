@@ -24701,6 +24701,7 @@ function parseRequiredChecks(json) {
   }
 }
 var PASSING_BUCKETS = new Set(["pass", "skipping"]);
+var MERGEABLE_STATES = new Set(["CLEAN", "HAS_HOOKS", "UNSTABLE"]);
 var REFUSED_STATES = {
   BEHIND: "its branch is not up to date with its base, which the base's rules ask for",
   BLOCKED: "a rule of its base is not met yet (a check, an approval, or who may merge); the pull request's page names it",
@@ -24766,7 +24767,7 @@ function mergeRefusal(facts) {
   if (facts.merge?.open === false)
     return "it is not open any more";
   if (facts.merge?.draft === true)
-    return "it is a draft: mark it ready for review first";
+    return "it is a draft: it waits until it is marked ready for review";
   if (facts.merge !== null && facts.merge.headOid !== facts.headOid) {
     return "a commit was pushed to it while it was checked: check it again";
   }
@@ -24786,11 +24787,11 @@ function mergeRefusal(facts) {
     ].join(", ");
     return `its required checks are not all green: ${list}`;
   }
-  const status = facts.merge?.status ?? "";
-  const state = REFUSED_STATES[status];
-  if (state !== undefined)
-    return `GitHub does not allow this merge now (${status}): ${state}`;
-  return null;
+  if (facts.merge === null || MERGEABLE_STATES.has(facts.merge.status))
+    return null;
+  const { status } = facts.merge;
+  const why = REFUSED_STATES[status] ?? "a merge state this version does not know";
+  return `GitHub does not allow this merge now (${status}): ${why}`;
 }
 function policyUnread(branch, why, policy = "merge policy") {
   const where = branch === null ? "the workflow settings" : `the ${policy} committed on ${branch}`;
