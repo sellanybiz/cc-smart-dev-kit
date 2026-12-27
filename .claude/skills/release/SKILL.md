@@ -79,11 +79,12 @@ version and rebuilds the bundle counts as a small fix.
    the router (a restart cuts the answers in flight). A version bump alone does not
    change `router.js`: the router takes no baked version (`src/build-info/names.ts`).
 4. Wait for CI to go green.
-5. **The merge follows `allowMerge`** (`cc-smart-dev-kit workflow show`). On, and
-   `cc-smart-dev-kit workflow merge-check <pr>` exits 0: merge, with no question. Off: ask the
-   owner once, and merge on their yes. **A major version always waits for the owner's yes.** A
-   merge is a release: machines install it by themselves within about an hour of use, except a
-   major version.
+5. **The merge follows `allowMerge`** (`cc-smart-dev-kit workflow show`). On,
+   every CI job is green and `cc-smart-dev-kit workflow merge-check <pr>` exits 0: merge, with no
+   question. Look at the jobs yourself (`gh pr checks <pr>`): `merge-check` reads only the required
+   ones, not the Windows `suite` and `tasks`. Any other result: leave it open and say why. Off: ask
+   the owner once, and merge on their yes. **A major version always waits for the owner's yes**, also
+   while they are away. A merge is a release (the top of this page).
 
 ## 5. After the merge, on one machine
 
