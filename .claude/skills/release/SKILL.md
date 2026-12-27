@@ -1,6 +1,6 @@
 ---
 name: release
-description: Ship a new version of the cc-smart-dev-kit plugin — pick the semver step, bump plugin.json, build, run every check and both validates, open the pull request, wait for the owner's yes, then update one machine and run doctor. Also covers a rollback. Use for "release", "bump the version", "ship the plugin", "roll back".
+description: Ship a new version of the cc-smart-dev-kit plugin — pick the semver step, bump plugin.json, build, run every check and both validates, open the pull request, merge as `allowMerge` says, then update one machine and run doctor. Also covers a rollback. Use for "release", "bump the version", "ship the plugin", "roll back".
 ---
 
 # Release the `cc-smart-dev-kit` plugin
@@ -79,7 +79,12 @@ version and rebuilds the bundle counts as a small fix.
    the router (a restart cuts the answers in flight). A version bump alone does not
    change `router.js`: the router takes no baked version (`src/build-info/names.ts`).
 4. Wait for CI to go green.
-5. **The merge waits for the owner's yes.** Ask once; do not merge on your own.
+5. **The merge follows `allowMerge`** (`cc-smart-dev-kit workflow show`). On,
+   every CI job is green and `cc-smart-dev-kit workflow merge-check <pr>` exits 0: merge, with no
+   question. Look at the jobs yourself (`gh pr checks <pr>`): `merge-check` reads only the required
+   ones, not the Windows `suite` and `tasks`. Any other result: leave it open and say why. Off: ask
+   the owner once, and merge on their yes. **A major version always waits for the owner's yes**, also
+   while they are away. A merge is a release (the top of this page).
 
 ## 5. After the merge, on one machine
 
