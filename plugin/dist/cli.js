@@ -56741,7 +56741,11 @@ async function resumeReport(input, event, context, facts = MACHINE, checkout = n
     return answerWith(problems);
   }
   const pid = sessionPid(env, process.ppid);
-  problems.push(...await followHerdr(input, event, context, facts, pid));
+  try {
+    problems.push(...await followHerdr(input, event, context, facts, pid));
+  } catch (error) {
+    problems.push(`nothing is reported to Herdr (${messageOf(error)})`);
+  }
   try {
     await followOpenRecords(input, event, context, facts, checkout, pid);
   } catch (error) {

@@ -951,7 +951,11 @@ export async function resumeReport(
   const pid = sessionPid(env, process.ppid);
   // Herdr first: in its terminal the plain records hold nothing a restart needs, and all sessions
   // share their one lock, so a crowded start must not spend the hook's time there.
-  problems.push(...(await followHerdr(input, event, context, facts, pid)));
+  try {
+    problems.push(...(await followHerdr(input, event, context, facts, pid)));
+  } catch (error) {
+    problems.push(`nothing is reported to Herdr (${messageOf(error)})`);
+  }
   try {
     await followOpenRecords(input, event, context, facts, checkout, pid);
   } catch (error) {

@@ -1401,7 +1401,6 @@ describe("a start whose hook was cut off (a crowded start after a restart)", () 
     ["UserPromptSubmit", {}],
     ["Stop", {}],
     ["CwdChanged", {}],
-    ["SessionStart", { source: "compact" }],
   ])(
     "%s, the first event after it, sends the report that start owed, once",
     async (event, input) => {
@@ -1420,12 +1419,23 @@ describe("a start whose hook was cut off (a crowded start after a restart)", () 
     },
   );
 
-  test("the agents and tasks of the process that ended are gone", async () => {
+  test.each([
+    ["UserPromptSubmit", {}],
+    ["SessionStart", { source: "compact" }],
+  ])("%s: the agents and tasks of the process that ended are gone", async (event, input) => {
     const w = world();
     await old(w, { agents: ["a1"], tasks: 2, reported: "background" });
-    await w.run("UserPromptSubmit");
+    await w.run(event, input);
     expect(w.record()).toMatchObject({ agents: [], tasks: 0, reported: "plain" });
     expect(w.sent.map((one) => one.bytes)).toEqual([report(RESUME_ARGV, w.repo)]);
+  });
+
+  test("a subagent that starts first is kept, and the old process's agents are not", async () => {
+    const w = world();
+    await old(w, { agents: ["a1"] });
+    await w.run("SubagentStart", { agent_id: "b1" });
+    expect(w.record()).toMatchObject({ agents: ["b1"], pid: process.pid });
+    expect(w.sent.map((one) => one.bytes)).toEqual([report(BACKGROUND_ARGV, w.repo)]);
   });
 
   test("on Windows a turn the restart cut is marked continued, as the start would have", async () => {
@@ -1448,6 +1458,23 @@ describe("a start whose hook was cut off (a crowded start after a restart)", () 
     await w.run("Stop");
     expect(w.sent).toHaveLength(1);
     expect(w.record()?.reported).toBe("plain");
+  });
+});
+
+describe("a session record that cannot be read", () => {
+  test("is one line, and the session's plain record still goes", async () => {
+    const w = world();
+    const sessions = join(cliPaths(w.env).claudeConfigDir, "sessions");
+    writeFileSync(join(sessions, `${process.pid}.json`), "{ half");
+    mkdirSync(join(w.stateDir, "open-sessions"), { recursive: true });
+    const plain = join(w.stateDir, "open-sessions", `${SESSION}.json`);
+    writeFileSync(plain, "{}");
+    expect(await w.run("SessionStart", { source: "resume" })).toEqual({
+      exitCode: 0,
+      stderr: `cc-smart-dev-kit herdr-resume: nothing is reported to Herdr (the record of running session ${process.pid} in ${sessions} cannot be read, so it is unknown where it works)`,
+    });
+    expect(w.sent).toEqual([]);
+    expect(existsSync(plain)).toBe(false);
   });
 });
 
