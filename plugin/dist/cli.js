@@ -32761,7 +32761,17 @@ function quickVerdict(listed, sessions) {
   } catch {
     return "gone";
   }
-  return sessions.some((session) => isInside(session.cwd, listed.path)) ? "kept" : null;
+  return hasSession(listed, sessions) ? "kept" : null;
+}
+function hasSession(listed, sessions) {
+  return sessions.some((session) => isInside(session.cwd, listed.path));
+}
+function sessionsNow(paths) {
+  try {
+    return liveSessions(paths.claudeConfigDir);
+  } catch {
+    return null;
+  }
 }
 function judgeWorktree(repo, listed, base, env, now, patterns, budget) {
   const left = () => budget.timeFor(LEFTOVERS_BUDGET_MS);
@@ -32913,8 +32923,8 @@ async function worktreeLeftovers(context) {
   };
   if (linked.length === 0)
     return answer(null);
-  const files = autoCleanFiles(paths.stateDir, repo);
-  if (!await claimLook(files, Date.now()))
+  const claimed = autoCleanFiles(paths.stateDir, project.mainCheckout ?? main?.path ?? repo);
+  if (!await claimLook(claimed, Date.now()))
     return answer(null);
   startAutoClean(context, repo, "session");
   const time = budget.timeFor(LEFTOVERS_BUDGET_MS);
@@ -32923,12 +32933,9 @@ async function worktreeLeftovers(context) {
   const ref = `refs/remotes/origin/${base}`;
   if (!runGit(repo, ["rev-parse", "--verify", "--quiet", ref], env, time).ok)
     return answer(null);
-  let sessions;
-  try {
-    sessions = liveSessions(paths.claudeConfigDir);
-  } catch {
+  const sessions = sessionsNow(paths);
+  if (sessions === null)
     return answer(null);
-  }
   const patterns = await projectPatterns(repo, paths);
   const now = Date.now();
   const finished = [];
@@ -32951,8 +32958,10 @@ async function worktreeLeftovers(context) {
     if (verdict === "finished")
       finished.push(listed);
   }
-  const kept = readRepoRecord(files)?.kept ?? [];
-  return answer(leftoversNote(base, finished, gone, new Map(kept.map((one) => [one.path, one.why])), cutShort));
+  const later = finished.length === 0 ? [] : sessionsNow(paths);
+  const unused = later === null ? [] : finished.filter((listed) => !hasSession(listed, later));
+  const kept = readRepoRecord(autoCleanFiles(paths.stateDir, repo))?.kept ?? [];
+  return answer(leftoversNote(base, unused, gone, new Map(kept.map((one) => [one.path, one.why])), cutShort));
 }
 var ENTER_WORKTREE_PHRASE = "`EnterWorktree` with the task's name as its `name` (dashes, not `/`)", LEFTOVERS_BUDGET_MS = 1e4, IDLE_MINUTES = 60, REFLOG_TAIL_BYTES;
 var init_worktree_leftovers = __esm(() => {

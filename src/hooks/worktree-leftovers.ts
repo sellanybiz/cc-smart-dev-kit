@@ -171,7 +171,20 @@ function quickVerdict(listed: ListedWorktree, sessions: SessionRecord[]): "gone"
   } catch {
     return "gone";
   }
-  return sessions.some((session) => isInside(session.cwd, listed.path)) ? "kept" : null;
+  return hasSession(listed, sessions) ? "kept" : null;
+}
+
+function hasSession(listed: ListedWorktree, sessions: SessionRecord[]): boolean {
+  return sessions.some((session) => isInside(session.cwd, listed.path));
+}
+
+/** The running sessions, or null when nobody can say who works where: then none is finished. */
+function sessionsNow(paths: CliPaths): SessionRecord[] | null {
+  try {
+    return liveSessions(paths.claudeConfigDir);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -445,8 +458,10 @@ export async function worktreeLeftovers(context: HookContext): Promise<HookResul
     return told === null ? addContext(event, text) : addContextAndMessage(event, text, told);
   };
   if (linked.length === 0) return answer(null);
-  const files = autoCleanFiles(paths.stateDir, repo);
-  if (!(await claimLook(files, Date.now()))) return answer(null);
+  // In a bare repo `repo` is this session's own worktree, so the claim goes by git's first entry,
+  // the same from every worktree.
+  const claimed = autoCleanFiles(paths.stateDir, project.mainCheckout ?? main?.path ?? repo);
+  if (!(await claimLook(claimed, Date.now()))) return answer(null);
   // Finished worktrees clean themselves: the clean starts detached and judges for itself.
   startAutoClean(context, repo, "session");
   // Without origin/<base> nothing can be judged: no note rather than a wrong one.
@@ -454,13 +469,8 @@ export async function worktreeLeftovers(context: HookContext): Promise<HookResul
   if (time <= 0) return answer(null);
   const ref = `refs/remotes/origin/${base}`;
   if (!runGit(repo, ["rev-parse", "--verify", "--quiet", ref], env, time).ok) return answer(null);
-  let sessions: SessionRecord[];
-  try {
-    sessions = liveSessions(paths.claudeConfigDir);
-  } catch {
-    // Nobody can say who works where: no worktree counts as finished.
-    return answer(null);
-  }
+  const sessions = sessionsNow(paths);
+  if (sessions === null) return answer(null);
   const patterns = await projectPatterns(repo, paths);
   const now = Date.now();
   const finished: ListedWorktree[] = [];
@@ -482,8 +492,11 @@ export async function worktreeLeftovers(context: HookContext): Promise<HookResul
     }
     if (verdict === "finished") finished.push(listed);
   }
-  const kept = readRepoRecord(files)?.kept ?? [];
+  // In a crowded start other sessions start while git judges: ask again who works where.
+  const later = finished.length === 0 ? [] : sessionsNow(paths);
+  const unused = later === null ? [] : finished.filter((listed) => !hasSession(listed, later));
+  const kept = readRepoRecord(autoCleanFiles(paths.stateDir, repo))?.kept ?? [];
   return answer(
-    leftoversNote(base, finished, gone, new Map(kept.map((one) => [one.path, one.why])), cutShort),
+    leftoversNote(base, unused, gone, new Map(kept.map((one) => [one.path, one.why])), cutShort),
   );
 }

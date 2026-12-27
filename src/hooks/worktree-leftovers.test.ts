@@ -456,6 +456,41 @@ describe("a crowded start", () => {
     expect(result.stdout).toContain("there may be more.");
   });
 
+  test("a session that starts in a worktree while git judges keeps it out of the note", async () => {
+    const { done, repo } = withFinished();
+    const env = hookEnv();
+    const realGit = hookGit.runGit;
+    spyOn(hookGit, "runGit").mockImplementation((...args) => {
+      if (args[1].includes("status")) {
+        writeSessionRecord(env, { sessionId: "s", cwd: done, name: "back" });
+      }
+      return realGit(...args);
+    });
+    expect(await runHook(worktreeLeftoversHook, start(repo), env)).toEqual({});
+  });
+
+  test("a bare repo has one look too, whichever worktree a session starts in", async () => {
+    const { repo } = makeClone();
+    const bare = join(repo, "..", "bare.git");
+    git(repo, "clone", "-q", "--bare", repo, bare);
+    git(bare, "update-ref", "refs/remotes/origin/main", "main");
+    const add = (name: string) => {
+      const folder = resolve(repo, "..", `app-wt-${name}`);
+      git(bare, "worktree", "add", "-q", "-b", name, folder, "main");
+      return folder;
+    };
+    const [one, two] = [add("one"), add("two")];
+    makeIdle(add("done"));
+    for (const folder of [one, two]) {
+      writeClaudeFile(folder, "cc-smart-dev-kit.json", { worktrees: { base: "main" } });
+    }
+    const env = hookEnv();
+    expect((await runHook(worktreeLeftoversHook, start(one), env)).stdout).toContain(NAMED);
+    expect((await runHook(worktreeLeftoversHook, start(two), env)).stdout ?? "").not.toContain(
+      "finished worktree",
+    );
+  });
+
   test("the time runs out in the middle: what was found is named, the rest is not called finished", async () => {
     const { repo, add } = withFinished();
     makeIdle(add("later"));

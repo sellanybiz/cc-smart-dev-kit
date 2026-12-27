@@ -4,7 +4,7 @@
  *
  * Two hooks start it, each with ONE call (`startAutoClean`):
  *   - `after-merge`: a pull request merged into the base (`trigger` "merge");
- *   - `worktree-leftovers`: a session starts (`trigger` "session"), at most once an hour per
+ *   - `worktree-leftovers`: a session start that looks (`trigger` "session"), at most once an hour per
  *     repo and never in `claude -p`, where nobody would be told.
  * `worktrees.autoClean: false` in the project's file stops both.
  *
