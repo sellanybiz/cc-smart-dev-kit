@@ -32,7 +32,7 @@
  *   not here. The two agree on everything else. The difference is safe because the note removes
  *   NOTHING: it sends the person to `cc-smart-dev-kit worktrees --clean`, whose own judgment
  *   (`scan.ts` → `verdict.ts`) asks the machine's facts again before anything goes. Keep them
- *   in step: a new reason to keep a worktree belongs in `verdict.ts`, and in `judgeWorktree`
+ *   in step: a new reason to keep a worktree belongs in `verdict.ts`, and in `quickVerdict` or `judgeWorktree`
  *   only when it can be worked out without a probe. A bisect, rebase, merge, cherry-pick or
  *   revert in progress is one: git's own files, read with one git call from the one list
  *   (`worktrees/in-progress.ts`).
@@ -310,8 +310,7 @@ function operationInProgress(
  * HEAD, so it would start from the wrong branch), it is behind `origin/<base>` as git already
  * knows it (no fetch), or it is stuck in a merge, a rebase or a cherry-pick.
  *
- * Attended sessions only: `claude -p` has nobody to tell (the background session's own rule,
- * `isAttended`). Read-only: nothing here changes the checkout, and every git call is capped
+ * Read-only: nothing here changes the checkout, and every git call is capped
  * like a guard's (`GUARD_GIT_TIMEOUT_MS`) and by what is left of the run's budget, so a session
  * start stays quick.
  *
@@ -328,7 +327,6 @@ export function mainFolderNotes(
   guarded: boolean,
   budget: Budget,
 ): string[] {
-  if (!isAttended(env)) return [];
   const left = () => budget.timeFor(GUARD_GIT_TIMEOUT_MS);
   const notes: string[] = [];
   /** The session's own step, or, in a guarded main checkout, the person's command for it. */
@@ -387,11 +385,10 @@ export function mainFolderNotes(
  * whatever branch the checkout is on. `project.isWorktree` is the frame's own answer for the
  * session's cwd (true in a linked worktree, even one nested inside the main folder), and a
  * bare repo (`mainCheckout` null) has no main checkout.
- * Attended sessions only, like the notes above: `claude -p` has nobody to tell.
  */
-export function mainCheckoutNudge(project: Project, env: Env): string | null {
+export function mainCheckoutNudge(project: Project): string | null {
   if (project.config?.worktrees?.guardMainFolder !== true) return null;
-  if (project.isWorktree || project.mainCheckout === null || !isAttended(env)) return null;
+  if (project.isWorktree || project.mainCheckout === null) return null;
   return `This session is in the main checkout. Make the first change in a worktree: ${ENTER_WORKTREE_PHRASE}, or \`claude -w <name>\` from a terminal.`;
 }
 
@@ -436,7 +433,7 @@ export async function worktreeLeftovers(context: HookContext): Promise<HookResul
   // The main checkout's own notes, before the finished-worktree ones: they are about the
   // folder the person starts in. Read without a fetch.
   const guarded = project.config?.worktrees?.guardMainFolder === true;
-  const nudge = mainCheckoutNudge(project, env);
+  const nudge = mainCheckoutNudge(project);
   const mainNotes = [
     ...(main === undefined ? [] : mainFolderNotes(repo, main, base, env, guarded, budget)),
     ...(nudge === null ? [] : [nudge]),
@@ -469,8 +466,8 @@ export async function worktreeLeftovers(context: HookContext): Promise<HookResul
   const finished: ListedWorktree[] = [];
   const gone: ListedWorktree[] = [];
   const open: ListedWorktree[] = [];
-  // The quick questions first, for every worktree: a missing folder is named however little
-  // time is left.
+  // The quick questions first, for every worktree: a missing folder is named even when the time
+  // runs out while git judges the others.
   for (const listed of linked) {
     const verdict = quickVerdict(listed, sessions);
     if (verdict === "gone") gone.push(listed);

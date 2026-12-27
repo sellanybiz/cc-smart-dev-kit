@@ -15,10 +15,10 @@ import {
 import { git, gitAt, slashPath, tempDir } from "../testing/temp";
 import { makeWorktreeIdle, worktreeAdmin } from "../testing/worktree-idle";
 import { autoCleanFiles, LOOK_INTERVAL_MS, recordRun, recordStart } from "../worktrees/auto-state";
-import { GUARD_BUDGET_ENV } from "./budget";
+import { BUDGET_MARGIN_MS, GUARD_BUDGET_ENV } from "./budget";
 import * as hookGit from "./git";
 import { worktreeLeftoversHook } from "./specs";
-import { idleMinutesOrNull, leftoversNote } from "./worktree-leftovers";
+import { idleMinutesOrNull, LEFTOVERS_BUDGET_MS, leftoversNote } from "./worktree-leftovers";
 
 test.each([8, 10])("caps each worktree list at eight (%i total)", (count) => {
   const trees = Array.from({ length: count }, (_, index) => ({
@@ -432,15 +432,15 @@ describe("a crowded start", () => {
     makeIdle(add("slow"));
     const gone = add("zgone");
     rmSync(gone, { recursive: true, force: true });
-    const realNow = Date.now;
+    // The clock stands still, so how fast the machine is does not matter.
+    const at = Date.now();
     const realGit = hookGit.runGit;
     let late = 0;
-    spyOn(Date, "now").mockImplementation(() => realNow() + late);
+    spyOn(Date, "now").mockImplementation(() => at + late);
     let statuses = 0;
     spyOn(hookGit, "runGit").mockImplementation((...args) => {
       if (args[1].includes("status") && ++statuses === 3) {
         // It gets all the time that is left, and the timeout stops it.
-        expect(args[3]).toBeGreaterThan(5_000);
         late = args[3] ?? 0;
         return { code: null, err: hookGit.GIT_TIMED_OUT, ok: false, out: "" };
       }
@@ -451,6 +451,7 @@ describe("a crowded start", () => {
 
     expect(result.stdout).toContain(NAMED);
     expect(result.stdout).not.toContain("app-wt-slow");
+    expect(late).toBe(LEFTOVERS_BUDGET_MS - BUDGET_MARGIN_MS);
     expect(result.stdout).toContain("its folder is gone: ");
     expect(result.stdout).toContain("there may be more.");
   });

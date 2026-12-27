@@ -7393,8 +7393,6 @@ function operationInProgress(repo, env, timeoutMs) {
   return null;
 }
 function mainFolderNotes(repo, main, base, env, guarded, budget) {
-  if (!isAttended(env))
-    return [];
   const left = () => budget.timeFor(GUARD_GIT_TIMEOUT_MS);
   const notes = [];
   const fix = (own, command, when) => guarded ? `ask the person to run \`${command}\` in the main checkout ${when}` : `${own} ${when}`;
@@ -7420,10 +7418,10 @@ function mainFolderNotes(repo, main, base, env, guarded, budget) {
   }
   return notes;
 }
-function mainCheckoutNudge(project, env) {
+function mainCheckoutNudge(project) {
   if (project.config?.worktrees?.guardMainFolder !== true)
     return null;
-  if (project.isWorktree || project.mainCheckout === null || !isAttended(env))
+  if (project.isWorktree || project.mainCheckout === null)
     return null;
   return `This session is in the main checkout. Make the first change in a worktree: ${ENTER_WORKTREE_PHRASE}, or \`claude -w <name>\` from a terminal.`;
 }
@@ -7456,7 +7454,7 @@ async function worktreeLeftovers(context) {
   const told = takeToldLine(context, repo);
   const [main, ...linked] = listInTime(repo, env, budget);
   const guarded = project.config?.worktrees?.guardMainFolder === true;
-  const nudge = mainCheckoutNudge(project, env);
+  const nudge = mainCheckoutNudge(project);
   const mainNotes = [
     ...main === undefined ? [] : mainFolderNotes(repo, main, base, env, guarded, budget),
     ...nudge === null ? [] : [nudge]
