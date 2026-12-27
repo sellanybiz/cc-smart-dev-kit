@@ -40,7 +40,7 @@ var MIN_BUN = "1.4.3";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.6.1",
+  version: "7.6.2",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -25795,7 +25795,7 @@ import {
   unlinkSync as unlinkSync4
 } from "fs";
 import { dirname as dirname18, join as join37 } from "path";
-var PARSER_FINGERPRINT = "bcafe0fc9492d57785eec52d4ae6b77bbd9057cea40382722add827211eafbc9";
+var PARSER_FINGERPRINT = "33902c98a0c477c16b16f7a2ad00c854f3e10c06ed8366c3ea6454c2e8492030";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -40765,6 +40765,10 @@ function hasNotPersonWrapper(prompt2) {
 // src/hooks/herdr-resume.ts
 init_sessions();
 var HERDR_RESUME_HOOK_TIMEOUT_MS = 5000;
+var HERDR_RESUME_START_TIMEOUT_MS = 30000;
+function herdrResumeTimeoutMs(event) {
+  return event === "SessionStart" ? HERDR_RESUME_START_TIMEOUT_MS : HERDR_RESUME_HOOK_TIMEOUT_MS;
+}
 var LOCK_WAIT_MS = 2000;
 var END_LOCK_WAIT_MS = 500;
 var ENDED_BY_PERSON = new Set(["prompt_input_exit", "logout", "resume"]);
@@ -40961,6 +40965,16 @@ function stateAfter(event, input, prior, sameSession) {
     finished: finishedAfter(event, input, known?.finished ?? null)
   };
 }
+function afterMissedStart(before) {
+  return {
+    ...before,
+    agents: [],
+    tasks: 0,
+    turn: false,
+    continued: before.continued === true || before.turn === true || recordWorking(before),
+    reported: null
+  };
+}
 function sendReport(terminal, device, facts, report, command) {
   const frame = osc7577Report({
     pid: terminal.pid,
@@ -40999,7 +41013,10 @@ async function recordAndReport(input, event, context, terminal, facts) {
   if (first === undefined)
     return noFolderToReport("none named");
   const cwd = named.find((folder) => existsSync64(folder));
-  const decide = (before) => {
+  const decide = (kept) => {
+    const startsProcess = event === "SessionStart" && stringField(input.source) !== "compact";
+    const missedStart = !startsProcess && kept?.sessionId === sessionId && kept.pid !== terminal.pid;
+    const before = missedStart ? afterMissedStart(kept) : kept;
     const sameSession = before?.sessionId === sessionId;
     const sameTerminal = sameSession || before?.pid === terminal.pid;
     const state = stateAfter(event, input, sameTerminal ? before : null, sameSession);
@@ -41012,7 +41029,7 @@ async function recordAndReport(input, event, context, terminal, facts) {
     const command = resumeCommandOf({ agents, tasks, mode, model, finished, child, continued });
     const wanted = reportedCommand(command);
     const report = cwd !== undefined && (event === "SessionStart" || !sameSession || before.reported !== wanted || before.cwd !== cwd);
-    if (!report && event !== "SessionStart" && sameSession && agents.length === before.agents.length && tasks === before.tasks && mode === before.mode && model === before.model && finished === before.finished && turn === (before.turn ?? false) && continued === (before.continued ?? false))
+    if (!report && !missedStart && event !== "SessionStart" && sameSession && agents.length === before.agents.length && tasks === before.tasks && mode === before.mode && model === before.model && finished === before.finished && turn === (before.turn ?? false) && continued === (before.continued ?? false))
       return { record: null };
     const record = {
       sessionId,
@@ -41056,7 +41073,7 @@ async function recordAndReport(input, event, context, terminal, facts) {
   device = found;
   if (unchanged)
     return noFolder;
-  const budget = startBudget(env, Date.now, HERDR_RESUME_HOOK_TIMEOUT_MS, nowMs);
+  const budget = startBudget(env, Date.now, herdrResumeTimeoutMs(event), nowMs);
   try {
     const answer = await updateResumeRecord(paths.stateDir, terminal.socket, terminal.address, decide, {
       waitMs: Math.max(0, budget.timeFor(LOCK_WAIT_MS))
@@ -41107,7 +41124,7 @@ async function keepOpenRecord(input, event, context, facts, plain, waitMs) {
 }
 async function followOpenRecords(input, event, context, facts, checkout, pid) {
   const { env, paths, nowMs } = context;
-  const budget = startBudget(env, Date.now, HERDR_RESUME_HOOK_TIMEOUT_MS, nowMs);
+  const budget = startBudget(env, Date.now, herdrResumeTimeoutMs(event), nowMs);
   const waitMs = Math.max(0, budget.timeFor(LOCK_WAIT_MS));
   const sessionId = stringField(input.session_id);
   const file = sessionId === null ? null : openRecordPath(paths.stateDir, sessionId);
@@ -41163,8 +41180,38 @@ function openRecordProblem(error) {
 function answerWith(problems) {
   return problems.length === 0 ? SILENT : { exitCode: 0, stderr: `cc-smart-dev-kit herdr-resume: ${problems.join("; ")}` };
 }
-async function resumeReport(input, event, context, facts = MACHINE, checkout = null) {
+async function followHerdr(input, event, context, facts, pid) {
   const { env, paths } = context;
+  const problems = [];
+  const token = env.OSC7577_TOKEN;
+  const address = env.HC_TERMINAL_ID;
+  if (!token || !address)
+    return problems;
+  if (event === "SessionStart" && env.CLAUDE_ENV_FILE) {
+    try {
+      hideFromTools(env.CLAUDE_ENV_FILE);
+    } catch (error) {
+      problems.push(`the token cannot be kept from Claude's tools (${messageOf(error)})`);
+    }
+  }
+  const socket = env.HC_TERMINAL_SOCKET;
+  if (!socket) {
+    problems.push("Herdr gave this terminal a token but no core socket (HC_TERMINAL_SOCKET)");
+    return problems;
+  }
+  const session = pid === null ? null : sessionRecordOf(paths.claudeConfigDir, pid);
+  if (pid !== null && session === null) {
+    problems.push(`Claude Code has no session record for process ${String(pid)} yet, so nothing is reported`);
+  }
+  if (pid !== null && session?.kind === "interactive") {
+    const problem = await recordAndReport(input, event, context, { token, address, socket, pid, session }, facts);
+    if (problem !== null)
+      problems.push(problem);
+  }
+  return problems;
+}
+async function resumeReport(input, event, context, facts = MACHINE, checkout = null) {
+  const { env } = context;
   if (!isAttended(env))
     return SILENT;
   const problems = [];
@@ -41177,35 +41224,11 @@ async function resumeReport(input, event, context, facts = MACHINE, checkout = n
     return answerWith(problems);
   }
   const pid = sessionPid(env, process.ppid);
+  problems.push(...await followHerdr(input, event, context, facts, pid));
   try {
     await followOpenRecords(input, event, context, facts, checkout, pid);
   } catch (error) {
     problems.push(openRecordProblem(error));
-  }
-  const token = env.OSC7577_TOKEN;
-  const address = env.HC_TERMINAL_ID;
-  if (!token || !address)
-    return answerWith(problems);
-  if (event === "SessionStart" && env.CLAUDE_ENV_FILE) {
-    try {
-      hideFromTools(env.CLAUDE_ENV_FILE);
-    } catch (error) {
-      problems.push(`the token cannot be kept from Claude's tools (${messageOf(error)})`);
-    }
-  }
-  const socket = env.HC_TERMINAL_SOCKET;
-  if (!socket) {
-    problems.push("Herdr gave this terminal a token but no core socket (HC_TERMINAL_SOCKET)");
-  } else {
-    const session = pid === null ? null : sessionRecordOf(paths.claudeConfigDir, pid);
-    if (pid !== null && session === null) {
-      problems.push(`Claude Code has no session record for process ${String(pid)} yet, so nothing is reported`);
-    }
-    if (pid !== null && session?.kind === "interactive") {
-      const problem = await recordAndReport(input, event, context, { token, address, socket, pid, session }, facts);
-      if (problem !== null)
-        problems.push(problem);
-    }
   }
   return answerWith(problems);
 }

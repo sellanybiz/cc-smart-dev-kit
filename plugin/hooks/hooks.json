@@ -182,7 +182,7 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cc-smart-dev-kit-bun.sh\" --missing=quiet \"${CLAUDE_PLUGIN_ROOT}/dist/herdr-resume.js\"",
-            "timeout": 5
+            "timeout": 30
           }
         ]
       },

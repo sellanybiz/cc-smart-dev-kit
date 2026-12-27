@@ -16,6 +16,7 @@ import {
   RESUME_NOTE,
   RESUME_PROMPT_ENV,
   RESUME_TURN_ENV,
+  type ResumeRecord,
   readResumeRecord,
   resumeArgv,
   resumeLockFolder,
@@ -31,7 +32,7 @@ import { PROCESS_TEST_TIMEOUT_MS } from "../testing/timeouts";
 import { GUARD_BUDGET_ENV } from "./budget";
 import {
   ENV_FILE_LINES,
-  HERDR_RESUME_HOOK_TIMEOUT_MS,
+  herdrResumeTimeoutMs,
   machineFacts,
   type PsRunner,
   type ResumeFacts,
@@ -1374,6 +1375,107 @@ describe("a report that did not reach hc", () => {
   });
 });
 
+describe("a start whose hook was cut off (a crowded start after a restart)", () => {
+  /** The record the process before the restart left: hc was told the plain command then. */
+  const old = (w: World, over: Partial<ResumeRecord> = {}) =>
+    writeResumeRecord(w.stateDir, {
+      sessionId: SESSION,
+      pid: process.pid + 1,
+      cwd: w.repo,
+      at: 1,
+      socket: SOCKET,
+      address: ADDRESS,
+      name: "plan-hook",
+      labels: { "kit.lead": "lead-1" },
+      child: null,
+      agents: [],
+      tasks: 0,
+      mode: null,
+      model: null,
+      finished: true,
+      reported: "plain",
+      ...over,
+    });
+
+  test.each([
+    ["UserPromptSubmit", {}],
+    ["Stop", {}],
+    ["CwdChanged", {}],
+    ["SessionStart", { source: "compact" }],
+  ])(
+    "%s, the first event after it, sends the report that start owed, once",
+    async (event, input) => {
+      const w = world();
+      await old(w);
+      expect(await w.run(event, input)).toEqual({});
+      expect(w.sent.map((one) => one.bytes)).toEqual([report(RESUME_ARGV, w.repo)]);
+      expect(w.record()).toMatchObject({
+        pid: process.pid,
+        name: "plan-hook",
+        labels: { "kit.lead": "lead-1" },
+        reported: "plain",
+      });
+      await w.run("Stop");
+      expect(w.sent).toHaveLength(1);
+    },
+  );
+
+  test("the agents and tasks of the process that ended are gone", async () => {
+    const w = world();
+    await old(w, { agents: ["a1"], tasks: 2, reported: "background" });
+    await w.run("UserPromptSubmit");
+    expect(w.record()).toMatchObject({ agents: [], tasks: 0, reported: "plain" });
+    expect(w.sent.map((one) => one.bytes)).toEqual([report(RESUME_ARGV, w.repo)]);
+  });
+
+  test("on Windows a turn the restart cut is marked continued, as the start would have", async () => {
+    const w = world({ platform: "win32" });
+    await old(w, { turn: true });
+    await w.run("CwdChanged");
+    expect(w.record()).toMatchObject({ continued: true, reported: "idle" });
+    expect(w.record()?.turn).toBeUndefined();
+    expect(w.sent.map((one) => one.bytes)).toEqual([
+      report(["claude", "--resume", SESSION], w.repo),
+    ]);
+  });
+
+  test("a report that cannot go out then is still owed at the next event", async () => {
+    const w = world();
+    await old(w);
+    w.failures.left = 1;
+    await w.run("UserPromptSubmit");
+    expect(w.record()).toMatchObject({ pid: process.pid, reported: null });
+    await w.run("Stop");
+    expect(w.sent).toHaveLength(1);
+    expect(w.record()?.reported).toBe("plain");
+  });
+});
+
+describe("a start in a crowd", () => {
+  test("Herdr is told before the hook waits for the plain sessions' shared lock", async () => {
+    // A budget of 1 ms leaves no time to wait for the lock.
+    const w = world({ env: { [GUARD_BUDGET_ENV]: "1" } });
+    // This session has a plain record, which a start inside Herdr takes away under that lock.
+    mkdirSync(join(w.stateDir, "open-sessions"), { recursive: true });
+    writeFileSync(join(w.stateDir, "open-sessions", `${SESSION}.json`), "{}");
+    mkdirSync(join(w.stateDir, "open-sessions.lock"), { recursive: true });
+    const me = currentHolder();
+    const lock = join(w.stateDir, "open-sessions.lock", "lock");
+    writeFileSync(lock, JSON.stringify({ ...me, time: Date.now(), token: "someone-else" }));
+    const seen: boolean[] = [];
+    const send = w.facts.send;
+    // The lock is let go at the send: a hook that waited for it first would have given up by then.
+    w.facts.send = (device, bytes) => {
+      seen.push(existsSync(lock));
+      rmSync(lock);
+      send(device, bytes);
+    };
+    expect(await w.run("SessionStart", { source: "resume" })).toEqual({});
+    expect(seen).toEqual([true]);
+    expect(w.sent).toHaveLength(1);
+  });
+});
+
 describe("the report's time", () => {
   test("is read inside the lock, after the wait for it, so hc never gets a stale one", async () => {
     const w = world();
@@ -1873,17 +1975,21 @@ console.log(JSON.stringify(result));
 });
 
 describe("the hook's time", () => {
-  test("the lock's wait is cut to the seconds hooks.json gives the hook", () => {
+  test("hooks.json gives the hook the seconds its budget counts on, and a session start more", () => {
     const hooks = JSON.parse(
       readFileSync(join(import.meta.dir, "..", "..", "plugin", "hooks", "hooks.json"), "utf8"),
     ) as { hooks: Record<string, { hooks: { command: string; timeout?: number }[] }[]> };
-    const timeouts = Object.values(hooks.hooks)
-      .flat()
-      .flatMap((entry) => entry.hooks)
-      .filter((hook) => hook.command.includes("herdr-resume.js"))
-      .map((hook) => (hook.timeout ?? 0) * 1000);
-    expect(timeouts).toHaveLength(herdrResumeSpec().events.length);
-    expect(timeouts.every((one) => one === HERDR_RESUME_HOOK_TIMEOUT_MS)).toBe(true);
+    const timeouts = Object.entries(hooks.hooks).flatMap(([event, entries]) =>
+      entries
+        .flatMap((entry) => entry.hooks)
+        .filter((hook) => hook.command.includes("herdr-resume.js"))
+        .map((hook): [string, number] => [event, (hook.timeout ?? 0) * 1000]),
+    );
+    expect(timeouts.map(([event]) => event).sort()).toEqual([...herdrResumeSpec().events].sort());
+    for (const [event, ms] of timeouts) {
+      expect([event, ms]).toEqual([event, event === "SessionStart" ? 30_000 : 5_000]);
+      expect(herdrResumeTimeoutMs(event)).toBe(ms);
+    }
   });
 });
 

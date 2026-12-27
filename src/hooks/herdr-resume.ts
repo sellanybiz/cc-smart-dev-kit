@@ -137,6 +137,17 @@ import { modelCommandGiven } from "./transcript";
  * together): the lock's wait is cut to what is left of it.
  */
 export const HERDR_RESUME_HOOK_TIMEOUT_MS = 5_000;
+/**
+ * The same at a SessionStart. After a restart Herdr starts every kept session at once, and in that
+ * crowd a hook can need many times its usual second: one that Claude Code cuts off reports
+ * nothing, and an idle session has no later event that would.
+ */
+export const HERDR_RESUME_START_TIMEOUT_MS = 30_000;
+
+/** The time `plugin/hooks/hooks.json` gives the hook at `event`. */
+export function herdrResumeTimeoutMs(event: string): number {
+  return event === "SessionStart" ? HERDR_RESUME_START_TIMEOUT_MS : HERDR_RESUME_HOOK_TIMEOUT_MS;
+}
 /** The longest the hook waits for another run's hold on a record, which lasts milliseconds. */
 const LOCK_WAIT_MS = 2_000;
 /** The same at a SessionEnd, whose whole budget is 1.5 seconds (a plugin's timeout does not raise it). */
@@ -493,6 +504,23 @@ function stateAfter(
   };
 }
 
+/**
+ * The record as the start of its session's new process would have left it. A record of this
+ * conversation with another process means that start's hook never got to it (it was cut off): the
+ * old process took its agents, tasks and turn with it, and hc, which forgets a report once it has
+ * run it, was told nothing since.
+ */
+function afterMissedStart(before: ResumeRecord): ResumeRecord {
+  return {
+    ...before,
+    agents: [],
+    tasks: 0,
+    turn: false,
+    continued: before.continued === true || before.turn === true || recordWorking(before),
+    reported: null,
+  };
+}
+
 /** What one terminal's record and report are made of. */
 interface Terminal {
   token: string;
@@ -568,7 +596,12 @@ async function recordAndReport(
   if (first === undefined) return noFolderToReport("none named");
   const cwd = named.find((folder) => existsSync(folder));
 
-  const decide = (before: ResumeRecord | null): RecordChange<string | null> => {
+  const decide = (kept: ResumeRecord | null): RecordChange<string | null> => {
+    // A compaction is a session start too, but it starts no process.
+    const startsProcess = event === "SessionStart" && stringField(input.source) !== "compact";
+    const missedStart =
+      !startsProcess && kept?.sessionId === sessionId && kept.pid !== terminal.pid;
+    const before = missedStart ? afterMissedStart(kept) : kept;
     const sameSession = before?.sessionId === sessionId;
     // A new session at this address is the same terminal only when it is the same conversation
     // or the same Claude process (a /clear): an address can come back after a core's state is
@@ -585,8 +618,8 @@ async function recordAndReport(
     const command = resumeCommandOf({ agents, tasks, mode, model, finished, child, continued });
     const wanted = reportedCommand(command);
     // The report goes out when hc may hold something else: a session start, a new session, a
-    // command that differs from what hc was last told (the work's flip, a change of mode, or a
-    // send that failed), or a folder that changed.
+    // command that differs from what hc was last told (the work's flip, a change of mode, a send
+    // that failed, or a start that was missed), or a folder that changed.
     const report =
       cwd !== undefined &&
       (event === "SessionStart" ||
@@ -597,6 +630,7 @@ async function recordAndReport(
     // start, a new session, the work, the mode, the model, a turn finished.
     if (
       !report &&
+      !missedStart &&
       event !== "SessionStart" &&
       sameSession &&
       agents.length === before.agents.length &&
@@ -654,7 +688,7 @@ async function recordAndReport(
   if (found === null) return null;
   device = found;
   if (unchanged) return noFolder;
-  const budget = startBudget(env, Date.now, HERDR_RESUME_HOOK_TIMEOUT_MS, nowMs);
+  const budget = startBudget(env, Date.now, herdrResumeTimeoutMs(event), nowMs);
   try {
     const answer = await updateResumeRecord(
       paths.stateDir,
@@ -754,7 +788,7 @@ async function followOpenRecords(
   pid: number | null,
 ): Promise<void> {
   const { env, paths, nowMs } = context;
-  const budget = startBudget(env, Date.now, HERDR_RESUME_HOOK_TIMEOUT_MS, nowMs);
+  const budget = startBudget(env, Date.now, herdrResumeTimeoutMs(event), nowMs);
   const waitMs = Math.max(0, budget.timeFor(LOCK_WAIT_MS));
   const sessionId = stringField(input.session_id);
   const file = sessionId === null ? null : openRecordPath(paths.stateDir, sessionId);
@@ -845,6 +879,51 @@ function answerWith(problems: readonly string[]): HookResult {
     : { exitCode: 0, stderr: `cc-smart-dev-kit herdr-resume: ${problems.join("; ")}` };
 }
 
+/** The record and the report of a Herdr terminal at this event; nothing in any other terminal. */
+async function followHerdr(
+  input: HookInput,
+  event: string,
+  context: HookEnvContext,
+  facts: ResumeFacts,
+  pid: number | null,
+): Promise<string[]> {
+  const { env, paths } = context;
+  const problems: string[] = [];
+  const token = env.OSC7577_TOKEN;
+  const address = env.HC_TERMINAL_ID;
+  if (!token || !address) return problems;
+  if (event === "SessionStart" && env.CLAUDE_ENV_FILE) {
+    try {
+      hideFromTools(env.CLAUDE_ENV_FILE);
+    } catch (error) {
+      problems.push(`the token cannot be kept from Claude's tools (${messageOf(error)})`);
+    }
+  }
+
+  const socket = env.HC_TERMINAL_SOCKET;
+  if (!socket) {
+    problems.push("Herdr gave this terminal a token but no core socket (HC_TERMINAL_SOCKET)");
+    return problems;
+  }
+  const session = pid === null ? null : sessionRecordOf(paths.claudeConfigDir, pid);
+  if (pid !== null && session === null) {
+    problems.push(
+      `Claude Code has no session record for process ${String(pid)} yet, so nothing is reported`,
+    );
+  }
+  if (pid !== null && session?.kind === "interactive") {
+    const problem = await recordAndReport(
+      input,
+      event,
+      context,
+      { token, address, socket, pid, session },
+      facts,
+    );
+    if (problem !== null) problems.push(problem);
+  }
+  return problems;
+}
+
 /**
  * The hook's whole work, with or without a project (`specs/herdr-resume.ts` gives it to `run`,
  * `outsideGit` and `onConfigProblem` alike). `facts` is the machine; a test hands in its own.
@@ -857,7 +936,7 @@ export async function resumeReport(
   facts: ResumeFacts = MACHINE,
   checkout: Checkout | null = null,
 ): Promise<HookResult> {
-  const { env, paths } = context;
+  const { env } = context;
   if (!isAttended(env)) return SILENT;
   const problems: string[] = [];
   if (event === "SessionEnd") {
@@ -870,43 +949,13 @@ export async function resumeReport(
   }
 
   const pid = sessionPid(env, process.ppid);
+  // Herdr first: in its terminal the plain records hold nothing a restart needs, and all sessions
+  // share their one lock, so a crowded start must not spend the hook's time there.
+  problems.push(...(await followHerdr(input, event, context, facts, pid)));
   try {
     await followOpenRecords(input, event, context, facts, checkout, pid);
   } catch (error) {
     problems.push(openRecordProblem(error));
-  }
-
-  const token = env.OSC7577_TOKEN;
-  const address = env.HC_TERMINAL_ID;
-  if (!token || !address) return answerWith(problems);
-  if (event === "SessionStart" && env.CLAUDE_ENV_FILE) {
-    try {
-      hideFromTools(env.CLAUDE_ENV_FILE);
-    } catch (error) {
-      problems.push(`the token cannot be kept from Claude's tools (${messageOf(error)})`);
-    }
-  }
-
-  const socket = env.HC_TERMINAL_SOCKET;
-  if (!socket) {
-    problems.push("Herdr gave this terminal a token but no core socket (HC_TERMINAL_SOCKET)");
-  } else {
-    const session = pid === null ? null : sessionRecordOf(paths.claudeConfigDir, pid);
-    if (pid !== null && session === null) {
-      problems.push(
-        `Claude Code has no session record for process ${String(pid)} yet, so nothing is reported`,
-      );
-    }
-    if (pid !== null && session?.kind === "interactive") {
-      const problem = await recordAndReport(
-        input,
-        event,
-        context,
-        { token, address, socket, pid, session },
-        facts,
-      );
-      if (problem !== null) problems.push(problem);
-    }
   }
   return answerWith(problems);
 }

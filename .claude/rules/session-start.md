@@ -64,8 +64,9 @@ says which command hc was last told (the work, and the permission mode it passes
 failed is sent again at the next event, and a change of mode is a new report. A `Stop` comes every
 turn: with nothing changed the hook reads the record and ends, with no lock, write or report (on
 Windows the record also holds whether a turn runs, so a prompt and a Stop write it there). The lock is
-the one wait the hook may have, bounded to 2 seconds inside its 5-second timeout; a lock it cannot
-have is one stderr line and no report. It acts only in a Herdr terminal
+the one wait the hook may have, bounded to 2 seconds inside its timeout (30 seconds at a session
+start, 5 at any other event); a lock it cannot have is one stderr line and no report. The Herdr report
+goes before the open-session records, whose one lock every session shares. It acts only in a Herdr terminal
 that holds the token, in an attended session. It never prints to stdout, never waits
 for the terminal, and a failure is one stderr line with exit 0. The token comes from the environment
 only, is hashed in the hook's own process, and is never written to a file or a log. It then appends

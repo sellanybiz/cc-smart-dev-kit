@@ -3,6 +3,17 @@
 What each release changed, newest first. A release's **What to run** steps are the ones to do
 in your own terminal after the update; the user guide is [README.md](README.md).
 
+## 7.6.2
+
+- **Herdr children no longer turn into plain shells after a crowded start.** After a restart
+  Herdr starts all kept sessions together. The kit's hook tells Herdr how to bring each one back next
+  time, and it had 5 seconds for that. In a crowded start some hooks were cut off, so at the restart
+  after it those children came back as plain shells. The hook now has 30 seconds at a session start and
+  tells Herdr first. If it is still cut off, the next message in that session repairs it.
+
+**What to run:** nothing. The background update installs it. A child that is a plain shell now comes
+back with `cc-smart-dev-kit herdr resume <terminal>`, run in its lead's session.
+
 ## 7.6.1
 
 - **`workflow merge-check` waits for a required check that has not started.** It could say "allowed"
