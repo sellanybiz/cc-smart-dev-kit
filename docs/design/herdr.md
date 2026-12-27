@@ -674,6 +674,16 @@ hook blocked a `Stop`: the record says no turn runs while the turn goes on, so t
 the conversation too. On Linux and macOS the kit starts no core, and the command is as it always
 was.
 
+**A crowded start.** After a restart Herdr starts every kept session at once, and hc forgets each
+report once it has run it, so each start must report again. In that crowd a hook can take many times
+its usual second. Until 7.6.2 it had 5 seconds: of 13 children that came back together, five hooks
+were cut off, and at the next power cut those five came back as plain shells. So a session start has
+30 seconds, and the report goes out before the plain sessions' records are looked at, since all
+sessions share the one lock on those. When a start is cut off all the same, the next event repairs
+it: a record of this conversation that names another process means that the start never got to it, so
+the hook drops the agents and tasks of the old process and reports. An idle session has no next event
+until somebody types in it.
+
 **What it reports.** `claude --resume <session id>` through `env`, with bare names only (`env`,
 `claude`), so a plugin update never breaks a saved command. A kit child also carries the launch
 facts that `--resume` does not restore: the command adds `--model <model> --effort <effort>`, and a
@@ -829,7 +839,8 @@ waiting, within its own wait: `withLock` does this for every lock, so the folder
 to fail. Claude Code runs the matching hooks of one
 event in parallel, and a lead starts its builders together, so without it one start would overwrite
 another's agent id and the last report would not match the last record. The hook waits at most 2
-seconds for another run's hold (cut to what is left of its 5-second timeout). If it cannot have
+seconds for another run's hold (cut to what is left of its own timeout: 30 seconds at a session
+start, 5 at any other event, `herdrResumeTimeoutMs`). If it cannot have
 the lock in that time, it prints one line to stderr and sends no report: never a wrong one.
 `herdr` waits up to 5 seconds. A `herdr stop` or a relaunch that cannot have the lock in that time
 warns and goes on, since the terminal is already stopped or relaunched: the record stays (a stopped

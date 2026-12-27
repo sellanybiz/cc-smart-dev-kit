@@ -21527,7 +21527,7 @@ var COMMAND = "cc-smart-dev-kit";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.6.1",
+  version: "7.6.2",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
