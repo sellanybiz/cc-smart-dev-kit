@@ -3051,7 +3051,10 @@ stays yours.
 CI is green, the review is done and the pull request is not stacked on another open one (a pull
 request that shares commits its base lacks with another open pull request waits, unless that one
 is opened against its branch; open a stacked pull request against the one below it) is the session's own
-check (`workflow merge-check` prints it; no hook runs it since 6.0.0). `merge-check <pr> --asked`
+check (`workflow merge-check` prints it; no hook runs it since 6.0.0). A required check that has not
+started yet counts as not green, and is named. A draft waits too, and so does a pull request whose
+merge GitHub does not allow yet (a rule of the base not met, a branch behind its base, conflicts, or
+GitHub still working it out). `merge-check <pr> --asked`
 takes exactly one pull request.
 `mergeMethod` and `deleteBranch` say how the merge is made, not that it skips a check.
 
