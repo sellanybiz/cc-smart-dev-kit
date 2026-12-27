@@ -21527,7 +21527,7 @@ var COMMAND = "cc-smart-dev-kit";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.6.2",
+  version: "7.6.3",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -25130,6 +25130,7 @@ function meetsRequires(file, version) {
 
 // src/worktrees/auto-state.ts
 var AUTO_CLEAN_INTERVAL_MS = 60 * 60 * 1000;
+var LOOK_INTERVAL_MS = 10 * 60 * 1000;
 var removedSchema = object({
   branch: string2().nullable(),
   name: string2(),
@@ -25146,6 +25147,7 @@ var recordSchema = object({
   seq: number2()
 });
 var toldSchema = object({ seq: number2() });
+var lookedSchema = object({ at: number2() });
 
 // src/tasks/work/graph.ts
 function isOpen(task) {

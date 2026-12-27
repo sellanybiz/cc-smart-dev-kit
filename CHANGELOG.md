@@ -3,6 +3,18 @@
 What each release changed, newest first. A release's **What to run** steps are the ones to do
 in your own terminal after the update; the user guide is [README.md](README.md).
 
+## 7.6.3
+
+- **Sessions of one repository that start together check its worktrees once, not once each.** At a
+  session start the kit looks for finished worktrees. With many worktrees that takes seconds, and
+  after a restart every session did it at the same moment, so the check ran into its 30-second
+  limit, held the sessions up, and its note was lost. Now one session per repository looks, at most
+  once in 10 minutes, and the others go on at once. The check also stops after about 8 seconds: it names
+  what it found, and says that there may be more. A `claude -p` run no longer looks at all, since
+  nobody is there to be told.
+
+**What to run:** nothing. The background update installs it.
+
 ## 7.6.2
 
 - **A crowded start no longer cuts off how Herdr brings a session back.** After a restart

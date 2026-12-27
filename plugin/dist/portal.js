@@ -40,7 +40,7 @@ var MIN_BUN = "1.4.3";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.6.2",
+  version: "7.6.3",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -7813,8 +7813,8 @@ function innermostWorktree(path, worktrees) {
   }
   return deepest;
 }
-function hasChanges(folder, env) {
-  const status = runGit(folder, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"], env);
+function hasChanges(folder, env, timeoutMs = 15000) {
+  const status = runGit(folder, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"], env, timeoutMs);
   return !status.ok || status.out !== "";
 }
 function worktreeAdminDir(worktree) {
@@ -12647,6 +12647,8 @@ function autoCleanFiles(stateDir, repo) {
   const dir = join51(stateDir, "worktrees-auto-clean");
   return {
     log: autoCleanLog(stateDir),
+    looked: join51(dir, `${key}.looked.json`),
+    lookLock: join51(dir, `${key}.looked.lock`),
     result: join51(dir, `${key}.json`),
     told: join51(dir, `${key}.told.json`)
   };
@@ -12680,6 +12682,19 @@ function markTold(files, seq) {
     return;
   writeJson(files.told, { seq });
 }
+async function claimLook(files, nowMs) {
+  try {
+    return await withLock(files.lookLock, () => {
+      const at = readJson3(files.looked, lookedSchema)?.at;
+      if (at !== undefined && nowMs - at < LOOK_INTERVAL_MS && at <= nowMs + 60000)
+        return false;
+      writeJson(files.looked, { at: nowMs });
+      return true;
+    });
+  } catch (error) {
+    return !(error instanceof LockBusyError);
+  }
+}
 function untold(record, told) {
   return record !== null && record.seq > told && record.removed.length > 0 ? record : null;
 }
@@ -12690,13 +12705,15 @@ function toldLine(record) {
   const noun = count === 1 ? "1 finished worktree" : `${String(count)} finished worktrees`;
   return `${COMMAND} removed ${noun}: ${names} (work on ${record.base})`;
 }
-var AUTO_CLEAN_INTERVAL_MS, TOLD_NAMES_MAX = 8, removedSchema, keptSchema, recordSchema2, toldSchema;
+var AUTO_CLEAN_INTERVAL_MS, LOOK_INTERVAL_MS, TOLD_NAMES_MAX = 8, removedSchema, keptSchema, recordSchema2, toldSchema, lookedSchema;
 var init_auto_state = __esm(() => {
   init_zod();
   init_names();
   init_path_compare();
+  init_lock();
   init_write();
   AUTO_CLEAN_INTERVAL_MS = 60 * 60 * 1000;
+  LOOK_INTERVAL_MS = 10 * 60 * 1000;
   removedSchema = object({
     branch: string2().nullable(),
     name: string2(),
@@ -12713,6 +12730,7 @@ var init_auto_state = __esm(() => {
     seq: number2()
   });
   toldSchema = object({ seq: number2() });
+  lookedSchema = object({ at: number2() });
 });
 
 // src/tasks/work/graph.ts
@@ -25795,7 +25813,7 @@ import {
   unlinkSync as unlinkSync4
 } from "fs";
 import { dirname as dirname18, join as join37 } from "path";
-var PARSER_FINGERPRINT = "33902c98a0c477c16b16f7a2ad00c854f3e10c06ed8366c3ea6454c2e8492030";
+var PARSER_FINGERPRINT = "98e9516098824afd7c02e82964255313eb5b848933336f24d8aabd9d3a33b9e7";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -32685,7 +32703,7 @@ function safeEntry(worktree, mainCheckout, entry, patterns) {
   }
   return mainCheckout !== null && (sameAsMain(worktree, mainCheckout, entry) || untouchedCopy(worktree, mainCheckout, entry));
 }
-function localFiles(worktree, mainCheckout, env, patterns) {
+function localFiles(worktree, mainCheckout, env, patterns, timeoutMs = 30000) {
   const status = runGit(worktree, [
     "--no-optional-locks",
     "status",
@@ -32693,7 +32711,7 @@ function localFiles(worktree, mainCheckout, env, patterns) {
     "-z",
     "--ignored=traditional",
     "--untracked-files=normal"
-  ], env, 30000);
+  ], env, timeoutMs);
   if (!status.ok)
     return null;
   const safe = (entry) => safeEntry(worktree, mainCheckout, entry, patterns);
@@ -32762,10 +32780,10 @@ var OPERATIONS = [
   { ...REVERT, kind: "file", namesBranch: false, path: "REVERT_HEAD" },
   { ...SERIES, kind: "folder", namesBranch: false, path: "sequencer" }
 ];
-function readInProgress(worktree, env) {
+function readInProgress(worktree, env, timeoutMs) {
   if (!existsSync49(worktree))
     return { running: [], state: "read" };
-  const located = runGit(worktree, ["rev-parse", ...OPERATIONS.flatMap((operation) => ["--git-path", operation.path])], env);
+  const located = runGit(worktree, ["rev-parse", ...OPERATIONS.flatMap((operation) => ["--git-path", operation.path])], env, timeoutMs);
   if (!located.ok)
     return { state: "unreadable", why: located.err };
   const paths = located.out.split(/\r?\n/);
@@ -32799,14 +32817,28 @@ function readInProgress(worktree, env) {
   }
   return { running, state: "read" };
 }
-function inProgressWhy(worktree, env) {
-  const read = readInProgress(worktree, env);
+function inProgressWhy(worktree, env, timeoutMs) {
+  const read = readInProgress(worktree, env, timeoutMs);
   if (read.state === "unreadable") {
     return `git could not say whether a bisect, rebase, git am, merge, cherry-pick or revert is in progress in it (${read.why}), so it is kept`;
   }
   const first = read.running[0];
   return first === undefined ? null : `${first.what} is in progress (end it in that worktree with ${first.ending})`;
 }
+// src/hooks/budget.ts
+var GUARD_BUDGET_MS = 25000;
+var SHORT_GUARD_BUDGET_MS = 8000;
+var BUDGET_MARGIN_MS = 2000;
+var GUARD_BUDGET_ENV = "CC_SMART_DEV_KIT_GUARD_BUDGET_MS";
+function budgetMs(env, ceilingMs = GUARD_BUDGET_MS) {
+  const given = Number(env[GUARD_BUDGET_ENV]);
+  return Number.isFinite(given) && given > 0 ? Math.min(given, ceilingMs) : ceilingMs;
+}
+function startBudget(env, now = Date.now, ceilingMs = GUARD_BUDGET_MS, startedAtMs) {
+  const budgetAt = (startedAtMs ?? now()) + budgetMs(env, ceilingMs);
+  return { timeFor: (limitMs) => Math.min(limitMs, budgetAt - now() - BUDGET_MARGIN_MS) };
+}
+
 // src/hooks/capped-list.ts
 var HOOK_LIST_LIMIT = 8;
 function cappedHookList(items, render, command, separator = ", ") {
@@ -32820,6 +32852,8 @@ function cappedHookList(items, render, command, separator = ", ") {
 init_git();
 init_sessions();
 var ENTER_WORKTREE_PHRASE = "`EnterWorktree` with the task's name as its `name` (dashes, not `/`)";
+var LEFTOVERS_BUDGET_MS = 1e4;
+var LOOK_GIT_TIMEOUT_MS = 5000;
 var IDLE_MINUTES = 60;
 var REFLOG_TAIL_BYTES = 8 * 1024;
 function lastReflogTime(file, now) {
@@ -32863,7 +32897,9 @@ function idleMinutesOrNull(worktree, now) {
 function idleMinutes(worktree, now) {
   return idleMinutesOrNull(worktree, now) ?? 0;
 }
-function judgeWorktree(repo, listed, base, sessions, env, now, patterns) {
+function judgeWorktree(repo, listed, base, sessions, env, now, patterns, budget) {
+  const left = () => budget.timeFor(LOOK_GIT_TIMEOUT_MS);
+  const kept = () => left() > 0 ? "kept" : "unknown";
   if (listed.locked)
     return "kept";
   if (listed.prunable)
@@ -32875,19 +32911,30 @@ function judgeWorktree(repo, listed, base, sessions, env, now, patterns) {
   }
   if (sessions.some((session) => isInside(session.cwd, listed.path)))
     return "kept";
-  const ahead = runGit(repo, ["rev-list", "--count", `refs/remotes/origin/${base}..${listed.head}`], env);
-  if (!ahead.ok || ahead.out !== "0")
+  if (left() <= 0)
+    return "unknown";
+  const ahead = runGit(repo, ["rev-list", "--count", `refs/remotes/origin/${base}..${listed.head}`], env, left());
+  if (!ahead.ok)
+    return kept();
+  if (ahead.out !== "0")
     return "kept";
-  if (inProgressWhy(listed.path, env) !== null)
-    return "kept";
+  if (left() <= 0)
+    return "unknown";
+  if (inProgressWhy(listed.path, env, left()) !== null)
+    return kept();
   if (idleMinutes(listed.path, now) < IDLE_MINUTES)
     return "kept";
   const seeing = longPathsEnv(env);
-  if (hasChanges(listed.path, seeing))
-    return "kept";
-  return localFiles(listed.path, repo, seeing, patterns)?.length === 0 ? "finished" : "kept";
+  if (left() <= 0)
+    return "unknown";
+  if (hasChanges(listed.path, seeing, left()))
+    return kept();
+  if (left() <= 0)
+    return "unknown";
+  const local = localFiles(listed.path, repo, seeing, patterns, left());
+  return local?.length === 0 ? "finished" : kept();
 }
-function leftoversNote(base, finished, gone, keptBy = new Map) {
+function leftoversNote(base, finished, gone, keptBy = new Map, cutShort = false) {
   const parts = [];
   if (finished.length > 0) {
     const names = cappedHookList(finished, (worktree) => {
@@ -32900,10 +32947,13 @@ function leftoversNote(base, finished, gone, keptBy = new Map) {
   if (gone.length > 0) {
     parts.push(`${gone.length === 1 ? "1 worktree is still listed, but its folder is gone" : `${gone.length} worktrees are still listed, but their folders are gone`}: ${cappedHookList(gone, (worktree) => worktree.path, "git worktree list --porcelain")}. \`git worktree prune\` in the main checkout forgets ${gone.length === 1 ? "it" : "them"}.`);
   }
+  if (parts.length > 0 && cutShort) {
+    parts.push("The time for this check ran out before every worktree was judged: there may be more.");
+  }
   return parts.length === 0 ? null : parts.join(`
 `);
 }
-function operationInProgress(repo, env) {
+function operationInProgress(repo, env, timeoutMs) {
   const paths = runGit(repo, [
     "rev-parse",
     "--git-path",
@@ -32914,7 +32964,7 @@ function operationInProgress(repo, env) {
     "rebase-apply",
     "--git-path",
     "CHERRY_PICK_HEAD"
-  ], env, GUARD_GIT_TIMEOUT_MS);
+  ], env, timeoutMs);
   if (!paths.ok)
     return null;
   const [merge, rebaseMerge, rebaseApply, cherryPick] = paths.out.split(/\r?\n/);
@@ -32927,12 +32977,13 @@ function operationInProgress(repo, env) {
     return "cherry-pick";
   return null;
 }
-function mainFolderNotes(repo, main, base, env, guarded) {
+function mainFolderNotes(repo, main, base, env, guarded, budget) {
   if (!isAttended(env))
     return [];
+  const left = () => budget.timeFor(GUARD_GIT_TIMEOUT_MS);
   const notes = [];
   const fix = (own, command, when) => guarded ? `ask the person to run \`${command}\` in the main checkout ${when}` : `${own} ${when}`;
-  const operation = operationInProgress(repo, env);
+  const operation = left() > 0 ? operationInProgress(repo, env, left()) : null;
   if (operation !== null) {
     notes.push(guarded ? `The main checkout is in the middle of a ${operation}: ask the person to finish it or abort it before starting a new worktree.` : `The main checkout is in the middle of a ${operation}: finish it or abort it before starting a new worktree.`);
   }
@@ -32941,7 +32992,9 @@ function mainFolderNotes(repo, main, base, env, guarded) {
     const where = main.branch === null ? "a detached HEAD" : `\`${main.branch}\``;
     notes.push(`The main checkout is on ${where}, not \`${base}\`: a new worktree starts from its HEAD, so ${fix(`switch it to \`${base}\``, `git switch ${base}`, "first.")}`);
   }
-  const behind = runGit(repo, ["rev-list", "--count", `refs/heads/${base}..refs/remotes/origin/${base}`], env, GUARD_GIT_TIMEOUT_MS);
+  if (left() <= 0)
+    return notes;
+  const behind = runGit(repo, ["rev-list", "--count", `refs/heads/${base}..refs/remotes/origin/${base}`], env, left());
   const count = behind.ok && /^\d+$/.test(behind.out) ? Number(behind.out) : 0;
   if (count > 0) {
     const commits = `${count} ${count === 1 ? "commit" : "commits"} behind origin/${base}`;
@@ -32966,17 +33019,21 @@ async function projectPatterns(repo, paths) {
   }
 }
 async function worktreeLeftovers(context) {
-  const { project, env, paths, event } = context;
+  const { project, env, paths, event, nowMs } = context;
+  const budget = startBudget(env, Date.now, LEFTOVERS_BUDGET_MS, nowMs);
   const base = project.config?.worktrees?.base;
   if (base === undefined)
     return SILENT;
   const repo = project.mainCheckout ?? project.root;
   const told = takeToldLine(context, repo);
-  const [main, ...linked] = listWorktrees(repo, env);
+  const listTime = budget.timeFor(LOOK_GIT_TIMEOUT_MS);
+  if (listTime <= 0)
+    return told === null ? SILENT : systemMessage(told);
+  const [main, ...linked] = listWorktrees(repo, env, listTime);
   const guarded = project.config?.worktrees?.guardMainFolder === true;
   const nudge = mainCheckoutNudge(project, env);
   const mainNotes = [
-    ...main === undefined ? [] : mainFolderNotes(repo, main, base, env, guarded),
+    ...main === undefined ? [] : mainFolderNotes(repo, main, base, env, guarded, budget),
     ...nudge === null ? [] : [nudge]
   ];
   const answer = (note) => {
@@ -32987,12 +33044,17 @@ async function worktreeLeftovers(context) {
 `);
     return told === null ? addContext(event, text) : addContextAndMessage(event, text, told);
   };
-  if (linked.length === 0)
+  if (linked.length === 0 || !isAttended(env))
+    return answer(null);
+  if (!await claimLook(autoCleanFiles(paths.stateDir, repo), Date.now()))
     return answer(null);
   startAutoClean(context, repo, "session");
-  if (!runGit(repo, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${base}`], env).ok) {
+  const refTime = budget.timeFor(LOOK_GIT_TIMEOUT_MS);
+  if (refTime <= 0)
     return answer(null);
-  }
+  const ref = `refs/remotes/origin/${base}`;
+  if (!runGit(repo, ["rev-parse", "--verify", "--quiet", ref], env, refTime).ok)
+    return answer(null);
   let sessions;
   try {
     sessions = liveSessions(paths.claudeConfigDir);
@@ -33003,15 +33065,20 @@ async function worktreeLeftovers(context) {
   const now = Date.now();
   const finished = [];
   const gone = [];
+  let cutShort = false;
   for (const listed of linked) {
-    const verdict = judgeWorktree(repo, listed, base, sessions, env, now, patterns);
+    const verdict = judgeWorktree(repo, listed, base, sessions, env, now, patterns, budget);
+    if (verdict === "unknown") {
+      cutShort = true;
+      break;
+    }
     if (verdict === "finished")
       finished.push(listed);
     if (verdict === "gone")
       gone.push(listed);
   }
   const kept = readRepoRecord(autoCleanFiles(paths.stateDir, repo))?.kept ?? [];
-  return answer(leftoversNote(base, finished, gone, new Map(kept.map((one) => [one.path, one.why]))));
+  return answer(leftoversNote(base, finished, gone, new Map(kept.map((one) => [one.path, one.why])), cutShort));
 }
 
 // src/worktrees/scan.ts
@@ -38870,22 +38937,6 @@ function gitCalls(args) {
 
 // src/hooks/after-merge.ts
 init_words();
-
-// src/hooks/budget.ts
-var GUARD_BUDGET_MS = 25000;
-var SHORT_GUARD_BUDGET_MS = 8000;
-var BUDGET_MARGIN_MS = 2000;
-var GUARD_BUDGET_ENV = "CC_SMART_DEV_KIT_GUARD_BUDGET_MS";
-function budgetMs(env, ceilingMs = GUARD_BUDGET_MS) {
-  const given = Number(env[GUARD_BUDGET_ENV]);
-  return Number.isFinite(given) && given > 0 ? Math.min(given, ceilingMs) : ceilingMs;
-}
-function startBudget(env, now = Date.now, ceilingMs = GUARD_BUDGET_MS, startedAtMs) {
-  const budgetAt = (startedAtMs ?? now()) + budgetMs(env, ceilingMs);
-  return { timeFor: (limitMs) => Math.min(limitMs, budgetAt - now() - BUDGET_MARGIN_MS) };
-}
-
-// src/hooks/after-merge.ts
 init_git();
 var GH_COMMANDS = new Set([
   "accessibility",

@@ -145,12 +145,12 @@ function maskedLine(text, known, max, options = {}) {
 }
 
 // src/project/locate.ts
-import { existsSync as existsSync3, realpathSync as realpathSync3, statSync as statSync2 } from "fs";
-import { join as join5 } from "path";
+import { existsSync as existsSync3, realpathSync as realpathSync3, statSync as statSync3 } from "fs";
+import { join as join6 } from "path";
 
 // src/hooks/git.ts
-import { readFileSync as readFileSync3, realpathSync as realpathSync2 } from "fs";
-import { basename as basename2, dirname as dirname3, join as join4, resolve as resolve3 } from "path";
+import { readFileSync as readFileSync4, realpathSync as realpathSync2 } from "fs";
+import { basename as basename2, dirname as dirname3, join as join5, resolve as resolve3 } from "path";
 
 // src/path-compare.ts
 import { dirname, resolve } from "path";
@@ -184,6 +184,20 @@ function gitEnv(base) {
   }
   return env;
 }
+
+// src/setup/lock.ts
+import {
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync as readFileSync2,
+  readlinkSync,
+  statSync,
+  unlinkSync,
+  writeSync
+} from "fs";
+import { hostname } from "os";
+import { join as join3 } from "path";
 
 // src/machine/proc.ts
 import { readdirSync, readFileSync } from "fs";
@@ -330,39 +344,257 @@ function setFileMode(fileOrFd, mode, platform = hostPlatform()) {
 
 // src/setup/lock.ts
 var FALLBACK_STALE_MS = 10 * 60 * 1000;
+var LOCK_FILE = "lock";
+var TAKEOVER_SUFFIX = ".takeover";
+var WINDOWS_START_PREFIX = "win:";
+var PROC_START_PREFIX = "proc:";
+
+class LockBusyError extends Error {
+  name = "LockBusyError";
+}
+function procStartTime(pid) {
+  const stat = readProcFile(pid, "stat");
+  return stat === null ? null : startTimeFromStat(stat);
+}
+function psEnvironment(env) {
+  return { ...env.PATH === undefined ? {} : { PATH: env.PATH }, LC_ALL: "C" };
+}
+function psStartTime(pid) {
+  try {
+    const result = Bun.spawnSync(["ps", "-o", "lstart=", "-p", String(pid)], {
+      env: psEnvironment(process.env),
+      stdout: "pipe",
+      stderr: "ignore"
+    });
+    const text = result.stdout.toString().trim();
+    return result.exitCode === 0 && text !== "" ? text : null;
+  } catch {
+    return null;
+  }
+}
+function processStartTime(pid, like, ticksOf = startTicks) {
+  if (like === undefined || like.startsWith(WINDOWS_START_PREFIX)) {
+    const ticks = ticksOf(pid);
+    if (ticks !== null)
+      return `${WINDOWS_START_PREFIX}${ticks}`;
+  }
+  if (like === undefined || like.startsWith(PROC_START_PREFIX)) {
+    const proc = procStartTime(pid);
+    if (proc !== null)
+      return `${PROC_START_PREFIX}${proc}`;
+  }
+  if (like === undefined || like.startsWith("ps:")) {
+    const ps = psStartTime(pid);
+    if (ps !== null)
+      return `ps:${ps}`;
+  }
+  return null;
+}
+function ownPidNamespace() {
+  try {
+    return readlinkSync("/proc/self/ns/pid");
+  } catch {
+    return null;
+  }
+}
+var ownPidns;
+function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+function parseLock(text) {
+  try {
+    const parsed = JSON.parse(text);
+    if (typeof parsed.pid !== "number" || typeof parsed.time !== "number" || typeof parsed.token !== "string") {
+      return null;
+    }
+    return {
+      pid: parsed.pid,
+      startTime: typeof parsed.startTime === "string" ? parsed.startTime : null,
+      host: typeof parsed.host === "string" ? parsed.host : "",
+      pidns: typeof parsed.pidns === "string" ? parsed.pidns : null,
+      time: parsed.time,
+      token: parsed.token
+    };
+  } catch {
+    return null;
+  }
+}
+function readHeld(file) {
+  let stat;
+  try {
+    stat = statSync(file);
+  } catch (error) {
+    if (error.code === "ENOENT")
+      return null;
+    throw error;
+  }
+  let info;
+  try {
+    info = parseLock(readFileSync2(file, "utf8"));
+  } catch (error) {
+    const code = error.code;
+    if (code === "ENOENT")
+      return null;
+    if (code !== "EACCES" && code !== "EPERM")
+      throw error;
+    info = null;
+  }
+  return { info, ino: stat.ino, mtimeMs: stat.mtimeMs, size: stat.size };
+}
+function sameHeld(a, b) {
+  if (a.info && b.info)
+    return a.info.token === b.info.token;
+  if (a.info || b.info)
+    return false;
+  return a.ino === b.ino && a.mtimeMs === b.mtimeMs && a.size === b.size;
+}
+function holderIsGone(holder, lastSeenMs, fallbackStaleMs, startTimeOf = processStartTime) {
+  const oldEnough = Date.now() - lastSeenMs > fallbackStaleMs;
+  if (holder === null || holder.host !== hostname())
+    return oldEnough;
+  ownPidns ??= ownPidNamespace();
+  const theirs = holder.pidns ?? null;
+  if (theirs !== null && ownPidns !== null && theirs !== ownPidns)
+    return oldEnough;
+  if (!isAlive(holder.pid))
+    return true;
+  if (holder.startTime === null)
+    return oldEnough;
+  const now = startTimeOf(holder.pid, holder.startTime);
+  if (now === null)
+    return oldEnough;
+  return now !== holder.startTime;
+}
+function isStale(held, fallbackStaleMs) {
+  return holderIsGone(held.info, held.info?.time ?? held.mtimeMs, fallbackStaleMs);
+}
+function tryCreate(file, info, mode) {
+  let fd;
+  try {
+    fd = openSync(file, "wx", mode);
+  } catch (error) {
+    if (error.code === "EEXIST")
+      return false;
+    throw error;
+  }
+  try {
+    setFileMode(fd, mode);
+    writeSync(fd, JSON.stringify(info));
+  } finally {
+    closeSync(fd);
+  }
+  return true;
+}
+var ownStartTime;
+function currentHolder() {
+  ownStartTime ??= processStartTime(process.pid);
+  ownPidns ??= ownPidNamespace();
+  return { pid: process.pid, startTime: ownStartTime, host: hostname(), pidns: ownPidns };
+}
+function newLockInfo() {
+  return { ...currentHolder(), time: Date.now(), token: crypto.randomUUID() };
+}
+function takeOverStale(file, judged, fallbackStaleMs, mode) {
+  const claim = `${file}${TAKEOVER_SUFFIX}`;
+  const me = newLockInfo();
+  if (!tryCreate(claim, me, mode)) {
+    const other = readHeld(claim);
+    if (other && isStale(other, fallbackStaleMs)) {
+      const again = readHeld(claim);
+      if (again && sameHeld(again, other))
+        unlinkSync(claim);
+    }
+    return false;
+  }
+  try {
+    const now = readHeld(file);
+    if (now && sameHeld(now, judged))
+      unlinkSync(file);
+    return true;
+  } finally {
+    if (readHeld(claim)?.info?.token === me.token)
+      unlinkSync(claim);
+  }
+}
+async function withLock(stateDir, fn, options = {}) {
+  mkdirSync(stateDir, { recursive: true });
+  const file = join3(stateDir, LOCK_FILE);
+  const mine = newLockInfo();
+  const deadline = Date.now() + (options.waitMs ?? 0);
+  const fallbackStaleMs = options.fallbackStaleMs ?? FALLBACK_STALE_MS;
+  const mode = options.mode ?? 384;
+  for (;; ) {
+    mine.time = Date.now();
+    let created;
+    try {
+      created = tryCreate(file, mine, mode);
+    } catch (error) {
+      if (error.code !== "ENOENT" || Date.now() > deadline)
+        throw error;
+      mkdirSync(stateDir, { recursive: true });
+      continue;
+    }
+    if (created)
+      break;
+    const held = readHeld(file);
+    if (held === null)
+      continue;
+    if (isStale(held, fallbackStaleMs) && takeOverStale(file, held, fallbackStaleMs, mode)) {
+      continue;
+    }
+    if (Date.now() >= deadline) {
+      const info = held.info;
+      const where = info && info.host !== hostname() ? ` on ${info.host || "another host"}` : "";
+      const who = info ? `process ${info.pid}${where}` : "another run";
+      throw new LockBusyError(`cc-smart-dev-kit is busy: ${who} holds ${file}. Wait for it to finish, then try again.`);
+    }
+    await Bun.sleep(100);
+  }
+  try {
+    return await fn();
+  } finally {
+    if (readHeld(file)?.info?.token === mine.token)
+      unlinkSync(file);
+  }
+}
 
 // src/setup/write.ts
 import {
-  closeSync,
+  closeSync as closeSync2,
   existsSync,
   fsyncSync,
   lstatSync,
-  mkdirSync,
-  openSync,
+  mkdirSync as mkdirSync2,
+  openSync as openSync2,
   readdirSync as readdirSync2,
-  readFileSync as readFileSync2,
-  readlinkSync,
+  readFileSync as readFileSync3,
+  readlinkSync as readlinkSync2,
   realpathSync,
   renameSync,
   rmSync,
-  statSync,
-  unlinkSync,
+  statSync as statSync2,
+  unlinkSync as unlinkSync2,
   writeFileSync
 } from "fs";
-import { basename, dirname as dirname2, join as join3, resolve as resolve2 } from "path";
+import { basename, dirname as dirname2, join as join4, resolve as resolve2 } from "path";
 var RENAME_RETRY_MS = [10, 20, 40, 80, 160, 320];
 var RENAME_HELD = new Set(["EPERM", "EACCES", "EBUSY"]);
 function writeTemp(file, content, mode) {
   const dir = dirname2(file);
-  mkdirSync(dir, { recursive: true });
-  const temp = join3(dir, `.${basename(file)}.cc-smart-dev-kit-tmp-${process.pid}-${crypto.randomUUID()}`);
+  mkdirSync2(dir, { recursive: true });
+  const temp = join4(dir, `.${basename(file)}.cc-smart-dev-kit-tmp-${process.pid}-${crypto.randomUUID()}`);
   try {
-    const fd = openSync(temp, "wx", mode);
+    const fd = openSync2(temp, "wx", mode);
     try {
       writeFileSync(fd, content);
       fsyncSync(fd);
     } finally {
-      closeSync(fd);
+      closeSync2(fd);
     }
     setFileMode(temp, mode);
   } catch (error) {
@@ -482,14 +714,14 @@ function listWorktrees(cwd, env, timeoutMs = 15000) {
     throw new Error(`git worktree list failed: ${listed.err}`);
   return parseWorktreeList(listed.out);
 }
-function hasChanges(folder, env) {
-  const status = runGit(folder, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"], env);
+function hasChanges(folder, env, timeoutMs = 15000) {
+  const status = runGit(folder, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"], env, timeoutMs);
   return !status.ok || status.out !== "";
 }
 function worktreeAdminDir(worktree) {
   let text;
   try {
-    text = readFileSync3(join4(worktree, ".git"), "utf8");
+    text = readFileSync4(join5(worktree, ".git"), "utf8");
   } catch {
     return null;
   }
@@ -510,7 +742,7 @@ function reflogEntryTime(line) {
 import { existsSync as existsSync2 } from "fs";
 
 // src/setup/user-json.ts
-import { readFileSync as readFileSync4 } from "fs";
+import { readFileSync as readFileSync5 } from "fs";
 var BOM = "\uFEFF";
 function withoutBom(text) {
   return text.startsWith(BOM) ? text.slice(BOM.length) : text;
@@ -519,7 +751,7 @@ function parseUserJson(text) {
   return JSON.parse(withoutBom(text));
 }
 function readUserJson(file) {
-  return parseUserJson(readFileSync4(file, "utf8"));
+  return parseUserJson(readFileSync5(file, "utf8"));
 }
 
 // src/project/config-facts.ts
@@ -633,7 +865,7 @@ function checkoutRoots(parts) {
   return { commonDir, isWorktree: realpathSync3(parts.gitDir) !== commonDir, root };
 }
 function locateCheckout(cwd, options = {}) {
-  if (!existsSync3(cwd) || !statSync2(cwd).isDirectory()) {
+  if (!existsSync3(cwd) || !statSync3(cwd).isDirectory()) {
     throw new Error(`resolveProject: ${cwd} is not a folder`);
   }
   const git = gitIn(cwd, gitEnv(options.env ?? process.env), undefined, options.timeFor);
@@ -664,12 +896,12 @@ function locateCheckout(cwd, options = {}) {
 }
 function projectFileFor(checkout) {
   const { root, mainCheckout } = checkout;
-  const own = join5(root, CONFIG_PATH);
+  const own = join6(root, CONFIG_PATH);
   if (existsSync3(own))
     return own;
   if (mainCheckout === null || mainCheckout === root)
     return null;
-  const main = join5(mainCheckout, CONFIG_PATH);
+  const main = join6(mainCheckout, CONFIG_PATH);
   return existsSync3(main) ? main : null;
 }
 function ownHooksOf(checkout) {
@@ -678,10 +910,10 @@ function ownHooksOf(checkout) {
 }
 
 // src/hooks/ask-log.ts
-import { join as join6 } from "path";
+import { join as join7 } from "path";
 
 // src/hooks/jsonl-log.ts
-import { appendFileSync, mkdirSync as mkdirSync2, readFileSync as readFileSync5, statSync as statSync3 } from "fs";
+import { appendFileSync, mkdirSync as mkdirSync3, readFileSync as readFileSync6, statSync as statSync4 } from "fs";
 import { dirname as dirname4 } from "path";
 
 // src/update/state.ts
@@ -694,19 +926,19 @@ var UNREACHABLE_FAILS_AFTER_MS = UNREACHABLE_FAILS_AFTER_HOURS * 60 * 60 * 1000;
 function cutBack(file) {
   let size;
   try {
-    size = statSync3(file).size;
+    size = statSync4(file).size;
   } catch {
     return;
   }
   if (size <= LOG_MAX_BYTES)
     return;
-  const text = readFileSync5(file, "utf8");
+  const text = readFileSync6(file, "utf8");
   const keep = text.slice(text.length - LOG_MAX_BYTES / 2);
   atomicWrite(file, keep.slice(keep.indexOf(`
 `) + 1), 384);
 }
 function appendJsonLine(file, value) {
-  mkdirSync2(dirname4(file), { recursive: true, mode: 448 });
+  mkdirSync3(dirname4(file), { recursive: true, mode: 448 });
   cutBack(file);
   appendFileSync(file, `${JSON.stringify(value)}
 `, { mode: 384 });
@@ -716,7 +948,7 @@ function appendJsonLine(file, value) {
 var ASK_LOG_FILE = "guard-asks.jsonl";
 var ASK_REASON_MAX = 200;
 function askLogFile(stateDir) {
-  return join6(stateDir, ASK_LOG_FILE);
+  return join7(stateDir, ASK_LOG_FILE);
 }
 function appendAsk(file, ask) {
   appendJsonLine(file, ask);
@@ -728,17 +960,17 @@ import {
   accessSync,
   constants,
   existsSync as existsSync4,
-  mkdirSync as mkdirSync3,
+  mkdirSync as mkdirSync4,
   readdirSync as readdirSync3,
-  readFileSync as readFileSync6,
-  statSync as statSync4,
-  unlinkSync as unlinkSync2
+  readFileSync as readFileSync7,
+  statSync as statSync5,
+  unlinkSync as unlinkSync3
 } from "fs";
-import { dirname as dirname5, join as join7 } from "path";
+import { dirname as dirname5, join as join8 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.6.2",
+  version: "7.6.3",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -755,7 +987,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "33902c98a0c477c16b16f7a2ad00c854f3e10c06ed8366c3ea6454c2e8492030";
+var PARSER_FINGERPRINT = "98e9516098824afd7c02e82964255313eb5b848933336f24d8aabd9d3a33b9e7";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -770,8 +1002,8 @@ function reinstallMessage(why) {
   return `The plugin's config checker is not usable (${why}): run \`${PLUGIN_INSTALL_COMMAND}\` to reinstall the plugin, then try again.`;
 }
 async function loadSibling() {
-  const built = join7(import.meta.dir, "config-check.js");
-  const entry = existsSync4(built) ? built : join7(import.meta.dir, "..", "entries", "config-check.ts");
+  const built = join8(import.meta.dir, "config-check.js");
+  const entry = existsSync4(built) ? built : join8(import.meta.dir, "..", "entries", "config-check.ts");
   const loaded = await import(entry);
   for (const name of ["checkProjectText", "checkWorkflowText"]) {
     if (typeof loaded[name] !== "function") {
@@ -787,7 +1019,7 @@ ${kind}
 }
 function readEntry(file, key, kind) {
   try {
-    const entry = JSON.parse(readFileSync6(file, "utf8"));
+    const entry = JSON.parse(readFileSync7(file, "utf8"));
     if (entry?.format !== ENTRY_FORMAT || entry.key !== key || entry.kind !== kind)
       return null;
     const { value } = entry;
@@ -800,43 +1032,43 @@ function readEntry(file, key, kind) {
 function prune(dir, nowMs) {
   const entries = [];
   for (const name of readdirSync3(dir)) {
-    const path = join7(dir, name);
+    const path = join8(dir, name);
     try {
       if (TEMP_NAME.test(name)) {
-        if (nowMs - statSync4(path).mtimeMs > CHECKED_TEMP_MAX_AGE_MS)
-          unlinkSync2(path);
+        if (nowMs - statSync5(path).mtimeMs > CHECKED_TEMP_MAX_AGE_MS)
+          unlinkSync3(path);
       } else if (name.endsWith(".json")) {
-        entries.push({ path, mtimeMs: statSync4(path).mtimeMs });
+        entries.push({ path, mtimeMs: statSync5(path).mtimeMs });
       }
     } catch {}
   }
   entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
   for (const old of entries.slice(0, Math.max(0, entries.length - (CHECKED_CACHE_LIMIT - 1)))) {
     try {
-      unlinkSync2(old.path);
+      unlinkSync3(old.path);
     } catch {}
   }
 }
 function writeEntry(dir, key, kind, value) {
   try {
     if (!existsSync4(dir)) {
-      mkdirSync3(dir, { recursive: true, mode: 448 });
+      mkdirSync4(dir, { recursive: true, mode: 448 });
       setFileMode(dir, 448);
     }
     prune(dir, Date.now());
     const entry = { format: ENTRY_FORMAT, key, kind, value };
-    atomicWrite(join7(dir, `${key}.json`), JSON.stringify(entry), 384);
+    atomicWrite(join8(dir, `${key}.json`), JSON.stringify(entry), 384);
   } catch {}
 }
 async function loadCheckedFile(file, kind, { paths }) {
   if (!existsSync4(file))
     return { ok: true, value: null, fact: "none" };
-  const bytes = readFileSync6(file);
+  const bytes = readFileSync7(file);
   const cacheable = bytes.length <= CHECKED_FILE_MAX_BYTES;
-  const dir = join7(paths.stateDir, CHECKED_DIR);
+  const dir = join8(paths.stateDir, CHECKED_DIR);
   const key = checkedKey(PARSER_FINGERPRINT, kind, bytes);
   if (cacheable) {
-    const hit = readEntry(join7(dir, `${key}.json`), key, kind);
+    const hit = readEntry(join8(dir, `${key}.json`), key, kind);
     if (hit !== null)
       return { ok: true, value: hit, fact: "cached" };
   }
@@ -1044,11 +1276,11 @@ async function runHookEntry(spec) {
 }
 
 // src/hooks/worktree-leftovers.ts
-import { closeSync as closeSync3, existsSync as existsSync7, fstatSync, openSync as openSync3, readSync as readSync2, statSync as statSync7 } from "fs";
-import { basename as basename5, join as join13, resolve as resolve5 } from "path";
+import { closeSync as closeSync4, existsSync as existsSync7, fstatSync, openSync as openSync4, readSync as readSync2, statSync as statSync8 } from "fs";
+import { basename as basename5, join as join14, resolve as resolve5 } from "path";
 
 // src/worktrees/auto-start.ts
-import { basename as basename4, join as join10 } from "path";
+import { basename as basename4, join as join11 } from "path";
 
 // src/hooks/attended.ts
 function isAttended(env) {
@@ -1134,22 +1366,22 @@ function startDetached(platform, argv, options) {
 }
 
 // src/setup/bun-config.ts
-import { basename as basename3, join as join8 } from "path";
+import { basename as basename3, join as join9 } from "path";
 var BUN_CONFIG_NAME = "bunfig.toml";
 function bunConfigPath(pluginDir) {
-  return join8(pluginDir, BUN_CONFIG_NAME);
+  return join9(pluginDir, BUN_CONFIG_NAME);
 }
 function bunConfigArg(pluginDir) {
   return `--config=${bunConfigPath(pluginDir)}`;
 }
 function pluginFolderBeside(importDir) {
-  return basename3(importDir) === "dist" ? join8(importDir, "..") : join8(importDir, "..", "..", "plugin");
+  return basename3(importDir) === "dist" ? join9(importDir, "..") : join9(importDir, "..", "..", "plugin");
 }
 
 // src/worktrees/auto-state.ts
 import { createHash as createHash2 } from "crypto";
-import { mkdirSync as mkdirSync4, readFileSync as readFileSync7 } from "fs";
-import { dirname as dirname6, join as join9 } from "path";
+import { mkdirSync as mkdirSync5, readFileSync as readFileSync8 } from "fs";
+import { dirname as dirname6, join as join10 } from "path";
 
 // node_modules/zod/v4/core/util.js
 function getEnumValues(entries) {
@@ -6540,6 +6772,7 @@ function superRefine(fn, params) {
 }
 // src/worktrees/auto-state.ts
 var AUTO_CLEAN_INTERVAL_MS = 60 * 60 * 1000;
+var LOOK_INTERVAL_MS = 10 * 60 * 1000;
 var TOLD_NAMES_MAX = 8;
 var removedSchema = object({
   branch: string2().nullable(),
@@ -6557,28 +6790,31 @@ var recordSchema = object({
   seq: number2()
 });
 var toldSchema = object({ seq: number2() });
+var lookedSchema = object({ at: number2() });
 function autoCleanLog(stateDir) {
-  return join9(stateDir, "worktrees-auto-clean.log");
+  return join10(stateDir, "worktrees-auto-clean.log");
 }
 function autoCleanFiles(stateDir, repo) {
   const key = createHash2("sha256").update(pathForm(repo)).digest("hex").slice(0, 16);
-  const dir = join9(stateDir, "worktrees-auto-clean");
+  const dir = join10(stateDir, "worktrees-auto-clean");
   return {
     log: autoCleanLog(stateDir),
-    result: join9(dir, `${key}.json`),
-    told: join9(dir, `${key}.told.json`)
+    looked: join10(dir, `${key}.looked.json`),
+    lookLock: join10(dir, `${key}.looked.lock`),
+    result: join10(dir, `${key}.json`),
+    told: join10(dir, `${key}.told.json`)
   };
 }
 function readJson(file, schema) {
   try {
-    const parsed = schema.safeParse(JSON.parse(readFileSync7(file, "utf8")));
+    const parsed = schema.safeParse(JSON.parse(readFileSync8(file, "utf8")));
     return parsed.success ? parsed.data : null;
   } catch {
     return null;
   }
 }
 function writeJson(file, value) {
-  mkdirSync4(dirname6(file), { recursive: true, mode: 448 });
+  mkdirSync5(dirname6(file), { recursive: true, mode: 448 });
   atomicWrite(file, `${JSON.stringify(value, null, 2)}
 `, 384);
 }
@@ -6598,6 +6834,19 @@ function markTold(files, seq) {
     return;
   writeJson(files.told, { seq });
 }
+async function claimLook(files, nowMs) {
+  try {
+    return await withLock(files.lookLock, () => {
+      const at = readJson(files.looked, lookedSchema)?.at;
+      if (at !== undefined && nowMs - at < LOOK_INTERVAL_MS && at <= nowMs + 60000)
+        return false;
+      writeJson(files.looked, { at: nowMs });
+      return true;
+    });
+  } catch (error) {
+    return !(error instanceof LockBusyError);
+  }
+}
 function untold(record, told) {
   return record !== null && record.seq > told && record.removed.length > 0 ? record : null;
 }
@@ -6615,7 +6864,7 @@ function autoCleanOn(context) {
   return context.project.config?.worktrees?.autoClean !== false;
 }
 function autoCleanEntry(importDir) {
-  return basename4(importDir) === "dist" ? join10(importDir, `${AUTO_CLEAN_BUNDLE}.js`) : join10(importDir, "..", "entries", `${AUTO_CLEAN_BUNDLE}.ts`);
+  return basename4(importDir) === "dist" ? join11(importDir, `${AUTO_CLEAN_BUNDLE}.js`) : join11(importDir, "..", "entries", `${AUTO_CLEAN_BUNDLE}.ts`);
 }
 function autoCleanArgv(bun, entry, pluginDir, repo, trigger, keep) {
   return [bun, "--no-env-file", bunConfigArg(pluginDir), entry, repo, trigger, keep];
@@ -6656,7 +6905,7 @@ function takeToldLine(context, repo) {
 }
 
 // src/worktrees/in-progress.ts
-import { existsSync as existsSync5, readFileSync as readFileSync8, statSync as statSync5 } from "fs";
+import { existsSync as existsSync5, readFileSync as readFileSync9, statSync as statSync6 } from "fs";
 import { resolve as resolve4 } from "path";
 var BISECT = { ending: "`git bisect reset`", what: "a bisect" };
 var REBASE = { ending: "`git rebase --abort`", what: "a rebase" };
@@ -6684,10 +6933,10 @@ var OPERATIONS = [
   { ...REVERT, kind: "file", namesBranch: false, path: "REVERT_HEAD" },
   { ...SERIES, kind: "folder", namesBranch: false, path: "sequencer" }
 ];
-function readInProgress(worktree, env) {
+function readInProgress(worktree, env, timeoutMs) {
   if (!existsSync5(worktree))
     return { running: [], state: "read" };
-  const located = runGit(worktree, ["rev-parse", ...OPERATIONS.flatMap((operation) => ["--git-path", operation.path])], env);
+  const located = runGit(worktree, ["rev-parse", ...OPERATIONS.flatMap((operation) => ["--git-path", operation.path])], env, timeoutMs);
   if (!located.ok)
     return { state: "unreadable", why: located.err };
   const paths = located.out.split(/\r?\n/);
@@ -6703,9 +6952,9 @@ function readInProgress(worktree, env) {
     let text = "";
     try {
       if (operation.kind === "folder")
-        statSync5(marker);
+        statSync6(marker);
       else
-        text = readFileSync8(marker, "utf8");
+        text = readFileSync9(marker, "utf8");
     } catch (error) {
       const code = error.code;
       if (code === "ENOENT" || code === "ENOTDIR")
@@ -6721,13 +6970,26 @@ function readInProgress(worktree, env) {
   }
   return { running, state: "read" };
 }
-function inProgressWhy(worktree, env) {
-  const read = readInProgress(worktree, env);
+function inProgressWhy(worktree, env, timeoutMs) {
+  const read = readInProgress(worktree, env, timeoutMs);
   if (read.state === "unreadable") {
     return `git could not say whether a bisect, rebase, git am, merge, cherry-pick or revert is in progress in it (${read.why}), so it is kept`;
   }
   const first = read.running[0];
   return first === undefined ? null : `${first.what} is in progress (end it in that worktree with ${first.ending})`;
+}
+
+// src/hooks/budget.ts
+var GUARD_BUDGET_MS = 25000;
+var BUDGET_MARGIN_MS = 2000;
+var GUARD_BUDGET_ENV = "CC_SMART_DEV_KIT_GUARD_BUDGET_MS";
+function budgetMs(env, ceilingMs = GUARD_BUDGET_MS) {
+  const given = Number(env[GUARD_BUDGET_ENV]);
+  return Number.isFinite(given) && given > 0 ? Math.min(given, ceilingMs) : ceilingMs;
+}
+function startBudget(env, now = Date.now, ceilingMs = GUARD_BUDGET_MS, startedAtMs) {
+  const budgetAt = (startedAtMs ?? now()) + budgetMs(env, ceilingMs);
+  return { timeFor: (limitMs) => Math.min(limitMs, budgetAt - now() - BUDGET_MARGIN_MS) };
 }
 
 // src/hooks/capped-list.ts
@@ -6741,15 +7003,15 @@ function cappedHookList(items, render, command, separator = ", ") {
 
 // src/hooks/local-files.ts
 import {
-  closeSync as closeSync2,
+  closeSync as closeSync3,
   lstatSync as lstatSync2,
-  openSync as openSync2,
+  openSync as openSync3,
   readdirSync as readdirSync4,
-  readFileSync as readFileSync9,
-  readlinkSync as readlinkSync2,
+  readFileSync as readFileSync10,
+  readlinkSync as readlinkSync3,
   readSync
 } from "fs";
-import { join as join11 } from "path";
+import { join as join12 } from "path";
 var REBUILDABLE = [
   /(?:^|\/)(?:node_modules|bower_components|jspm_packages|\.venv|venv|\.tox|\.nox|\.bundle|\.gradle|\.pnpm-store|\.yarn\/cache)\/$/,
   /(?:^|\/)(?:dist|build|out|target|coverage|\.next|\.nuxt|\.output|\.svelte-kit|\.turbo|\.vercel|\.parcel-cache|\.angular|storybook-static|test-results|playwright-report|htmlcov|\.nyc_output)\/$/,
@@ -6772,12 +7034,12 @@ function setupTime(worktree) {
     return null;
   const times = [];
   try {
-    const time = lstatSync2(join11(admin, "commondir")).mtimeMs;
+    const time = lstatSync2(join12(admin, "commondir")).mtimeMs;
     if (Number.isFinite(time))
       times.push(time);
   } catch {}
   try {
-    const fd = openSync2(join11(admin, "logs", "HEAD"), "r");
+    const fd = openSync3(join12(admin, "logs", "HEAD"), "r");
     try {
       const buffer = Buffer.alloc(FIRST_REFLOG_BYTES);
       const size = readSync(fd, buffer, 0, buffer.length, 0);
@@ -6790,15 +7052,15 @@ function setupTime(worktree) {
           times.push(time);
       }
     } finally {
-      closeSync2(fd);
+      closeSync3(fd);
     }
   } catch {}
   return times.length === 0 ? null : Math.min(...times);
 }
 function untouchedCopy(worktree, mainCheckout, entry) {
   try {
-    const here = lstatSync2(join11(worktree, entry));
-    if (!here.isFile() || !lstatSync2(join11(mainCheckout, entry)).isFile())
+    const here = lstatSync2(join12(worktree, entry));
+    if (!here.isFile() || !lstatSync2(join12(mainCheckout, entry)).isFile())
       return false;
     const setup = setupTime(worktree);
     return setup !== null && here.mtimeMs <= setup + INCLUDE_COPY_SLACK_MS;
@@ -6814,18 +7076,18 @@ function sameAsMain(worktree, mainCheckout, path) {
   const same = (relative) => {
     if (--budget < 0)
       return false;
-    const here = join11(worktree, relative);
-    const there = join11(mainCheckout, relative);
+    const here = join12(worktree, relative);
+    const there = join12(mainCheckout, relative);
     try {
       const a = lstatSync2(here);
       const b = lstatSync2(there);
       if (a.isSymbolicLink() || b.isSymbolicLink()) {
-        return a.isSymbolicLink() && b.isSymbolicLink() && readlinkSync2(here) === readlinkSync2(there);
+        return a.isSymbolicLink() && b.isSymbolicLink() && readlinkSync3(here) === readlinkSync3(there);
       }
       if (a.isDirectory()) {
-        return b.isDirectory() && readdirSync4(here).every((entry) => same(join11(relative, entry)));
+        return b.isDirectory() && readdirSync4(here).every((entry) => same(join12(relative, entry)));
       }
-      return a.isFile() && b.isFile() && a.size === b.size && readFileSync9(here).equals(readFileSync9(there));
+      return a.isFile() && b.isFile() && a.size === b.size && readFileSync10(here).equals(readFileSync10(there));
     } catch {
       return false;
     }
@@ -6842,7 +7104,7 @@ function safeEntry(worktree, mainCheckout, entry, patterns) {
     if (!entry.endsWith("/cli-latest"))
       return true;
     try {
-      if (lstatSync2(join11(worktree, entry)).isFile())
+      if (lstatSync2(join12(worktree, entry)).isFile())
         return true;
     } catch {
       return false;
@@ -6850,7 +7112,7 @@ function safeEntry(worktree, mainCheckout, entry, patterns) {
   }
   return mainCheckout !== null && (sameAsMain(worktree, mainCheckout, entry) || untouchedCopy(worktree, mainCheckout, entry));
 }
-function localFiles(worktree, mainCheckout, env, patterns) {
+function localFiles(worktree, mainCheckout, env, patterns, timeoutMs = 30000) {
   const status = runGit(worktree, [
     "--no-optional-locks",
     "status",
@@ -6858,7 +7120,7 @@ function localFiles(worktree, mainCheckout, env, patterns) {
     "-z",
     "--ignored=traditional",
     "--untracked-files=normal"
-  ], env, 30000);
+  ], env, timeoutMs);
   if (!status.ok)
     return null;
   const safe = (entry) => safeEntry(worktree, mainCheckout, entry, patterns);
@@ -6870,10 +7132,10 @@ function localFiles(worktree, mainCheckout, env, patterns) {
       if (--budget < 0)
         return false;
       try {
-        if (!lstatSync2(join11(worktree, path)).isDirectory())
+        if (!lstatSync2(join12(worktree, path)).isDirectory())
           return safe(path);
         const folder = `${path.replace(/\/$/, "")}/`;
-        return safe(folder) || readdirSync4(join11(worktree, path)).every((name) => visit(`${folder}${name}`));
+        return safe(folder) || readdirSync4(join12(worktree, path)).every((name) => visit(`${folder}${name}`));
       } catch {
         return false;
       }
@@ -6884,9 +7146,9 @@ function localFiles(worktree, mainCheckout, env, patterns) {
 }
 
 // src/hooks/sessions.ts
-import { existsSync as existsSync6, readdirSync as readdirSync5, readFileSync as readFileSync10, statSync as statSync6 } from "fs";
+import { existsSync as existsSync6, readdirSync as readdirSync5, readFileSync as readFileSync11, statSync as statSync7 } from "fs";
 import { uptime } from "os";
-import { join as join12 } from "path";
+import { join as join13 } from "path";
 
 // src/shell/program-name.ts
 function programName(word) {
@@ -6960,14 +7222,14 @@ function processGone(holder, facts = {}) {
 function sessionRecordOf(claudeConfigDir, pid, facts = {}) {
   if (!(facts.running ?? isRunning)(pid))
     return null;
-  const dir = join12(claudeConfigDir, "sessions");
-  const file = join12(dir, `${pid}.json`);
+  const dir = join13(claudeConfigDir, "sessions");
+  const file = join13(dir, `${pid}.json`);
   const bootedAt = Date.now() - uptime() * 1000;
   let text;
   try {
-    if (statSync6(file).mtimeMs < bootedAt)
+    if (statSync7(file).mtimeMs < bootedAt)
       return null;
-    text = readFileSync10(file, "utf8");
+    text = readFileSync11(file, "utf8");
   } catch (error) {
     if (error.code === "ENOENT")
       return null;
@@ -6983,7 +7245,7 @@ function sessionRecordOf(claudeConfigDir, pid, facts = {}) {
   return record;
 }
 function liveSessions(claudeConfigDir, facts = {}) {
-  const dir = join12(claudeConfigDir, "sessions");
+  const dir = join13(claudeConfigDir, "sessions");
   if (!existsSync6(dir))
     return [];
   const live = [];
@@ -7000,11 +7262,13 @@ function liveSessions(claudeConfigDir, facts = {}) {
 
 // src/hooks/worktree-leftovers.ts
 var ENTER_WORKTREE_PHRASE = "`EnterWorktree` with the task's name as its `name` (dashes, not `/`)";
+var LEFTOVERS_BUDGET_MS = 1e4;
+var LOOK_GIT_TIMEOUT_MS = 5000;
 var IDLE_MINUTES = 60;
 var REFLOG_TAIL_BYTES = 8 * 1024;
 function lastReflogTime(file, now) {
   try {
-    const fd = openSync3(file, "r");
+    const fd = openSync4(file, "r");
     try {
       const size = fstatSync(fd).size;
       const start = Math.max(0, size - REFLOG_TAIL_BYTES);
@@ -7022,7 +7286,7 @@ function lastReflogTime(file, now) {
       const time = reflogEntryTime(tail.slice(previous + 1, end));
       return time !== null && time <= now ? time : null;
     } finally {
-      closeSync3(fd);
+      closeSync4(fd);
     }
   } catch {
     return null;
@@ -7032,10 +7296,10 @@ function idleMinutesOrNull(worktree, now) {
   const admin = worktreeAdminDir(worktree);
   if (admin === null)
     return null;
-  let last = lastReflogTime(join13(admin, "logs", "HEAD"), now) ?? 0;
+  let last = lastReflogTime(join14(admin, "logs", "HEAD"), now) ?? 0;
   for (const file of ["index", "HEAD"]) {
     try {
-      last = Math.max(last, statSync7(join13(admin, file)).mtimeMs);
+      last = Math.max(last, statSync8(join14(admin, file)).mtimeMs);
     } catch {}
   }
   return last === 0 ? null : (now - last) / 60000;
@@ -7043,31 +7307,44 @@ function idleMinutesOrNull(worktree, now) {
 function idleMinutes(worktree, now) {
   return idleMinutesOrNull(worktree, now) ?? 0;
 }
-function judgeWorktree(repo, listed, base, sessions, env, now, patterns) {
+function judgeWorktree(repo, listed, base, sessions, env, now, patterns, budget) {
+  const left = () => budget.timeFor(LOOK_GIT_TIMEOUT_MS);
+  const kept = () => left() > 0 ? "kept" : "unknown";
   if (listed.locked)
     return "kept";
   if (listed.prunable)
     return "gone";
   try {
-    statSync7(listed.path);
+    statSync8(listed.path);
   } catch {
     return "gone";
   }
   if (sessions.some((session) => isInside(session.cwd, listed.path)))
     return "kept";
-  const ahead = runGit(repo, ["rev-list", "--count", `refs/remotes/origin/${base}..${listed.head}`], env);
-  if (!ahead.ok || ahead.out !== "0")
+  if (left() <= 0)
+    return "unknown";
+  const ahead = runGit(repo, ["rev-list", "--count", `refs/remotes/origin/${base}..${listed.head}`], env, left());
+  if (!ahead.ok)
+    return kept();
+  if (ahead.out !== "0")
     return "kept";
-  if (inProgressWhy(listed.path, env) !== null)
-    return "kept";
+  if (left() <= 0)
+    return "unknown";
+  if (inProgressWhy(listed.path, env, left()) !== null)
+    return kept();
   if (idleMinutes(listed.path, now) < IDLE_MINUTES)
     return "kept";
   const seeing = longPathsEnv(env);
-  if (hasChanges(listed.path, seeing))
-    return "kept";
-  return localFiles(listed.path, repo, seeing, patterns)?.length === 0 ? "finished" : "kept";
+  if (left() <= 0)
+    return "unknown";
+  if (hasChanges(listed.path, seeing, left()))
+    return kept();
+  if (left() <= 0)
+    return "unknown";
+  const local = localFiles(listed.path, repo, seeing, patterns, left());
+  return local?.length === 0 ? "finished" : kept();
 }
-function leftoversNote(base, finished, gone, keptBy = new Map) {
+function leftoversNote(base, finished, gone, keptBy = new Map, cutShort = false) {
   const parts = [];
   if (finished.length > 0) {
     const names = cappedHookList(finished, (worktree) => {
@@ -7080,10 +7357,13 @@ function leftoversNote(base, finished, gone, keptBy = new Map) {
   if (gone.length > 0) {
     parts.push(`${gone.length === 1 ? "1 worktree is still listed, but its folder is gone" : `${gone.length} worktrees are still listed, but their folders are gone`}: ${cappedHookList(gone, (worktree) => worktree.path, "git worktree list --porcelain")}. \`git worktree prune\` in the main checkout forgets ${gone.length === 1 ? "it" : "them"}.`);
   }
+  if (parts.length > 0 && cutShort) {
+    parts.push("The time for this check ran out before every worktree was judged: there may be more.");
+  }
   return parts.length === 0 ? null : parts.join(`
 `);
 }
-function operationInProgress(repo, env) {
+function operationInProgress(repo, env, timeoutMs) {
   const paths = runGit(repo, [
     "rev-parse",
     "--git-path",
@@ -7094,7 +7374,7 @@ function operationInProgress(repo, env) {
     "rebase-apply",
     "--git-path",
     "CHERRY_PICK_HEAD"
-  ], env, GUARD_GIT_TIMEOUT_MS);
+  ], env, timeoutMs);
   if (!paths.ok)
     return null;
   const [merge, rebaseMerge, rebaseApply, cherryPick] = paths.out.split(/\r?\n/);
@@ -7107,12 +7387,13 @@ function operationInProgress(repo, env) {
     return "cherry-pick";
   return null;
 }
-function mainFolderNotes(repo, main, base, env, guarded) {
+function mainFolderNotes(repo, main, base, env, guarded, budget) {
   if (!isAttended(env))
     return [];
+  const left = () => budget.timeFor(GUARD_GIT_TIMEOUT_MS);
   const notes = [];
   const fix = (own, command, when) => guarded ? `ask the person to run \`${command}\` in the main checkout ${when}` : `${own} ${when}`;
-  const operation = operationInProgress(repo, env);
+  const operation = left() > 0 ? operationInProgress(repo, env, left()) : null;
   if (operation !== null) {
     notes.push(guarded ? `The main checkout is in the middle of a ${operation}: ask the person to finish it or abort it before starting a new worktree.` : `The main checkout is in the middle of a ${operation}: finish it or abort it before starting a new worktree.`);
   }
@@ -7121,7 +7402,9 @@ function mainFolderNotes(repo, main, base, env, guarded) {
     const where = main.branch === null ? "a detached HEAD" : `\`${main.branch}\``;
     notes.push(`The main checkout is on ${where}, not \`${base}\`: a new worktree starts from its HEAD, so ${fix(`switch it to \`${base}\``, `git switch ${base}`, "first.")}`);
   }
-  const behind = runGit(repo, ["rev-list", "--count", `refs/heads/${base}..refs/remotes/origin/${base}`], env, GUARD_GIT_TIMEOUT_MS);
+  if (left() <= 0)
+    return notes;
+  const behind = runGit(repo, ["rev-list", "--count", `refs/heads/${base}..refs/remotes/origin/${base}`], env, left());
   const count = behind.ok && /^\d+$/.test(behind.out) ? Number(behind.out) : 0;
   if (count > 0) {
     const commits = `${count} ${count === 1 ? "commit" : "commits"} behind origin/${base}`;
@@ -7139,24 +7422,28 @@ function mainCheckoutNudge(project, env) {
 }
 async function projectPatterns(repo, paths) {
   try {
-    const checked = await loadCheckedFile(join13(repo, CONFIG_PATH), "project", { paths });
+    const checked = await loadCheckedFile(join14(repo, CONFIG_PATH), "project", { paths });
     return checked.ok ? rebuildableGlobs(checked.value) : [];
   } catch {
     return [];
   }
 }
 async function worktreeLeftovers(context) {
-  const { project, env, paths, event } = context;
+  const { project, env, paths, event, nowMs } = context;
+  const budget = startBudget(env, Date.now, LEFTOVERS_BUDGET_MS, nowMs);
   const base = project.config?.worktrees?.base;
   if (base === undefined)
     return SILENT;
   const repo = project.mainCheckout ?? project.root;
   const told = takeToldLine(context, repo);
-  const [main, ...linked] = listWorktrees(repo, env);
+  const listTime = budget.timeFor(LOOK_GIT_TIMEOUT_MS);
+  if (listTime <= 0)
+    return told === null ? SILENT : systemMessage(told);
+  const [main, ...linked] = listWorktrees(repo, env, listTime);
   const guarded = project.config?.worktrees?.guardMainFolder === true;
   const nudge = mainCheckoutNudge(project, env);
   const mainNotes = [
-    ...main === undefined ? [] : mainFolderNotes(repo, main, base, env, guarded),
+    ...main === undefined ? [] : mainFolderNotes(repo, main, base, env, guarded, budget),
     ...nudge === null ? [] : [nudge]
   ];
   const answer = (note) => {
@@ -7167,12 +7454,17 @@ async function worktreeLeftovers(context) {
 `);
     return told === null ? addContext(event, text) : addContextAndMessage(event, text, told);
   };
-  if (linked.length === 0)
+  if (linked.length === 0 || !isAttended(env))
+    return answer(null);
+  if (!await claimLook(autoCleanFiles(paths.stateDir, repo), Date.now()))
     return answer(null);
   startAutoClean(context, repo, "session");
-  if (!runGit(repo, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${base}`], env).ok) {
+  const refTime = budget.timeFor(LOOK_GIT_TIMEOUT_MS);
+  if (refTime <= 0)
     return answer(null);
-  }
+  const ref = `refs/remotes/origin/${base}`;
+  if (!runGit(repo, ["rev-parse", "--verify", "--quiet", ref], env, refTime).ok)
+    return answer(null);
   let sessions;
   try {
     sessions = liveSessions(paths.claudeConfigDir);
@@ -7183,15 +7475,20 @@ async function worktreeLeftovers(context) {
   const now = Date.now();
   const finished = [];
   const gone = [];
+  let cutShort = false;
   for (const listed of linked) {
-    const verdict = judgeWorktree(repo, listed, base, sessions, env, now, patterns);
+    const verdict = judgeWorktree(repo, listed, base, sessions, env, now, patterns, budget);
+    if (verdict === "unknown") {
+      cutShort = true;
+      break;
+    }
     if (verdict === "finished")
       finished.push(listed);
     if (verdict === "gone")
       gone.push(listed);
   }
   const kept = readRepoRecord(autoCleanFiles(paths.stateDir, repo))?.kept ?? [];
-  return answer(leftoversNote(base, finished, gone, new Map(kept.map((one) => [one.path, one.why]))));
+  return answer(leftoversNote(base, finished, gone, new Map(kept.map((one) => [one.path, one.why])), cutShort));
 }
 
 // src/hooks/specs/worktree-leftovers.ts

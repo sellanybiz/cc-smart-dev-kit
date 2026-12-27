@@ -76,12 +76,13 @@ interface Running extends Named {
 type Read = { state: "read"; running: Running[] } | { state: "unreadable"; why: string };
 
 /** What is unfinished in `worktree`, or why that cannot be said. A folder that is gone has none. */
-function readInProgress(worktree: string, env: Env): Read {
+function readInProgress(worktree: string, env: Env, timeoutMs?: number): Read {
   if (!existsSync(worktree)) return { running: [], state: "read" };
   const located = runGit(
     worktree,
     ["rev-parse", ...OPERATIONS.flatMap((operation) => ["--git-path", operation.path])],
     env,
+    timeoutMs,
   );
   if (!located.ok) return { state: "unreadable", why: located.err };
   const paths = located.out.split(/\r?\n/);
@@ -121,8 +122,8 @@ function readInProgress(worktree: string, env: Env): Read {
  * command that ends it (`a bisect is in progress (end it in that worktree with ...)`). Null when
  * none is. When git cannot say, the worktree stays and the reason says so.
  */
-export function inProgressWhy(worktree: string, env: Env): string | null {
-  const read = readInProgress(worktree, env);
+export function inProgressWhy(worktree: string, env: Env, timeoutMs?: number): string | null {
+  const read = readInProgress(worktree, env, timeoutMs);
   if (read.state === "unreadable") {
     return `git could not say whether a bisect, rebase, git am, merge, cherry-pick or revert is in progress in it (${read.why}), so it is kept`;
   }

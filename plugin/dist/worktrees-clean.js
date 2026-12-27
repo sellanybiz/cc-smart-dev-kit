@@ -6490,7 +6490,7 @@ function preprocess(fn, schema) {
 }
 // src/build-info/index.ts
 var info = {
-  version: "7.6.2",
+  version: "7.6.3",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -8803,6 +8803,7 @@ import { mkdirSync as mkdirSync4, readFileSync as readFileSync8 } from "fs";
 import { dirname as dirname4, join as join8 } from "path";
 var AUTO_CLEAN_TRIGGERS = ["merge", "session"];
 var AUTO_CLEAN_INTERVAL_MS = 60 * 60 * 1000;
+var LOOK_INTERVAL_MS = 10 * 60 * 1000;
 var removedSchema = object({
   branch: string2().nullable(),
   name: string2(),
@@ -8819,6 +8820,7 @@ var recordSchema = object({
   seq: number2()
 });
 var toldSchema = object({ seq: number2() });
+var lookedSchema = object({ at: number2() });
 function autoCleanLog(stateDir) {
   return join8(stateDir, "worktrees-auto-clean.log");
 }
@@ -8827,6 +8829,8 @@ function autoCleanFiles(stateDir, repo) {
   const dir = join8(stateDir, "worktrees-auto-clean");
   return {
     log: autoCleanLog(stateDir),
+    looked: join8(dir, `${key}.looked.json`),
+    lookLock: join8(dir, `${key}.looked.lock`),
     result: join8(dir, `${key}.json`),
     told: join8(dir, `${key}.told.json`)
   };
@@ -9980,7 +9984,7 @@ function safeEntry(worktree, mainCheckout, entry, patterns) {
   }
   return mainCheckout !== null && (sameAsMain(worktree, mainCheckout, entry) || untouchedCopy(worktree, mainCheckout, entry));
 }
-function localFiles(worktree, mainCheckout, env, patterns) {
+function localFiles(worktree, mainCheckout, env, patterns, timeoutMs = 30000) {
   const status = runGit(worktree, [
     "--no-optional-locks",
     "status",
@@ -9988,7 +9992,7 @@ function localFiles(worktree, mainCheckout, env, patterns) {
     "-z",
     "--ignored=traditional",
     "--untracked-files=normal"
-  ], env, 30000);
+  ], env, timeoutMs);
   if (!status.ok)
     return null;
   const safe = (entry) => safeEntry(worktree, mainCheckout, entry, patterns);
@@ -10256,10 +10260,10 @@ var OPERATIONS = [
   { ...REVERT, kind: "file", namesBranch: false, path: "REVERT_HEAD" },
   { ...SERIES, kind: "folder", namesBranch: false, path: "sequencer" }
 ];
-function readInProgress(worktree, env) {
+function readInProgress(worktree, env, timeoutMs) {
   if (!existsSync9(worktree))
     return { running: [], state: "read" };
-  const located = runGit(worktree, ["rev-parse", ...OPERATIONS.flatMap((operation) => ["--git-path", operation.path])], env);
+  const located = runGit(worktree, ["rev-parse", ...OPERATIONS.flatMap((operation) => ["--git-path", operation.path])], env, timeoutMs);
   if (!located.ok)
     return { state: "unreadable", why: located.err };
   const paths = located.out.split(/\r?\n/);
@@ -10293,8 +10297,8 @@ function readInProgress(worktree, env) {
   }
   return { running, state: "read" };
 }
-function inProgressWhy(worktree, env) {
-  const read = readInProgress(worktree, env);
+function inProgressWhy(worktree, env, timeoutMs) {
+  const read = readInProgress(worktree, env, timeoutMs);
   if (read.state === "unreadable") {
     return `git could not say whether a bisect, rebase, git am, merge, cherry-pick or revert is in progress in it (${read.why}), so it is kept`;
   }
