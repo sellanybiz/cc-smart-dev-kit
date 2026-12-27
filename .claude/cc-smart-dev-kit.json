@@ -24,7 +24,6 @@
   "sessionNames": false,
   "workflow": {
     "reviewBeforePush": true,
-    "autoMerge": false,
     "crew": {
       "enabled": true
     },

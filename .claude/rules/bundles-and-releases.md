@@ -121,6 +121,7 @@ you touch a check that names a plugin, a launcher or a folder.
 ## Releasing
 
 A new version follows the `release` skill: semver, bump, build, check, both validates,
-pull request, the owner's yes, then the update on one machine. CI fails a pull request
+pull request, the merge (`release` § 4 says when it needs the owner's yes), then the update on one
+machine. CI fails a pull request
 that changes `plugin/` without the bump (above). A rollback is a new
 version with the old behaviour, never a lower version number.

@@ -183,5 +183,7 @@ lives in one file, `.claude-code-version` at the repo root.
 
 ## Shipping
 
-Work on a branch, open a pull request into `main`, and let CI go green. The merge waits
-for the owner's yes. A new plugin version follows the `release` skill.
+Work on a branch, open a pull request into `main`, and let CI go green. The merge
+follows the person's own `allowMerge` (`cc-smart-dev-kit workflow show`): on, and `workflow merge-check`
+allows it, merge without asking; off, it waits for the owner's yes. A new **major** version always
+waits for that yes. A new plugin version follows the `release` skill.
