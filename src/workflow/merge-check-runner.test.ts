@@ -85,8 +85,10 @@ describe("the merge check never blocks its caller (B8)", () => {
           baseRefName: "integration",
           headRefName: "feat",
           headRefOid: "a".repeat(40),
+          isDraft: false,
           mergeStateStatus: "CLEAN",
           number: 7,
+          state: "OPEN",
         });
       }
       if (args[0] === "repo" && args[1] === "view") {
@@ -128,6 +130,8 @@ describe("the merge check never blocks its caller (B8)", () => {
         "number,headRefOid,headRefName,baseRefName,isCrossRepository",
       ],
       ["pr", "checks", "7", "--required", "--json", "name,bucket"],
+      // Read again, now beside the checks: the first view only made GitHub work it out.
+      ["pr", "view", "7", "--json", "headRefOid,isDraft,mergeStateStatus,state"],
       [
         "api",
         "repos/{owner}/{repo}/rules/branches/integration?per_page=100",
@@ -163,8 +167,10 @@ describe("the merge check never blocks its caller (B8)", () => {
           baseRefName: "main",
           headRefName: "feat",
           headRefOid: head,
+          isDraft: false,
           mergeStateStatus: "CLEAN",
           number: 7,
+          state: "OPEN",
         });
       }
       if (args[0] === "repo" && args[1] === "view") {
@@ -224,8 +230,10 @@ describe("the merge check never blocks its caller (B8)", () => {
           baseRefName: base,
           headRefName: "feat",
           headRefOid: "a".repeat(40),
+          isDraft: false,
           mergeStateStatus: "CLEAN",
           number: 7,
+          state: "OPEN",
         });
       }
       if (args[0] === "repo" && args[1] === "view") {
@@ -312,15 +320,16 @@ describe("the merge check never blocks its caller (B8)", () => {
         baseRefName: "main",
         headRefName: "feat",
         headRefOid: "b".repeat(40),
+        isDraft: false,
         mergeStateStatus: "CLEAN",
         number: 7,
+        state: "OPEN",
       }),
     );
     expect(facts).toEqual({
       base: "main",
       headRef: "feat",
       headOid: "b".repeat(40),
-      mergeState: "CLEAN",
       number: 7,
     });
     expect(

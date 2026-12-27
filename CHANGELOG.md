@@ -9,9 +9,9 @@ in your own terminal after the update; the user guide is [README.md](README.md).
   while a required check was still to come: GitHub lists a check only once its job starts, and a job
   that waits for others (a "Tests" job after the test shards) starts late. The check now asks GitHub
   which checks the base requires, and refuses with the missing one named, as `Tests (not started)`. It
-  also refuses when GitHub itself would not accept the merge: a rule of the base is not met, the branch
-  is behind its base, or it has conflicts. When it cannot read what the base requires, it says so and
-  allows nothing.
+  also refuses a draft, and a merge GitHub does not allow yet: a rule of the base is not met, the branch
+  is behind its base, it has conflicts, or GitHub is still working it out. When it cannot read what the
+  base requires, it says so and allows nothing.
 
 **What to run:** nothing. The background update installs it.
 

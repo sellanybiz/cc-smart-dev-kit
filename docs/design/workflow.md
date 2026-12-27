@@ -169,7 +169,7 @@ place (`auto-merge.ts`).
 only when **all** of these hold: `allowMerge` is on; the merge names **this project's own repository**; every check
 its base requires is reported and green (a `skipping` check counts as passed, which is
 GitHub's own rule for a merge; the paragraph "A required check that has not started", below);
-GitHub itself would accept the merge; the pull request is **not stacked on another open one**
+it is open, no draft, and GitHub's merge state allows the merge; the pull request is **not stacked on another open one**
 (the paragraph "A stacked pull request waits", below); and — with `reviewBeforePush` on — the head is covered by a
 review (D17, § The review record). **The judgment is one home**, `src/workflow/merge-check.ts`:
 `checkPullRequest` reads those facts and decides, `checkBranch` does the same for a local
@@ -198,10 +198,14 @@ When either cannot be read, or a page of rules is full and may be cut, the verdi
 read", never "allowed". A required check whose workflow never runs for this pull request (a path
 filter) stays `(not started)`: GitHub holds that merge as well.
 
-After the checks comes GitHub's own answer, `mergeStateStatus`. The merge is refused in the three states in
-which a plain `gh pr merge` refuses (`REFUSED_STATES`, from gh's own source): `BLOCKED` (a rule of the
-base is not met: an approval, who may merge), `BEHIND` and `DIRTY` (conflicts). `UNKNOWN` is not
-refused: GitHub is still working it out, and it judges the merge again when it is made.
+Beside the checks, not before them, it reads GitHub's own word on the merge (`askMergeState`: a state
+read before the last check ended would still say `BLOCKED`). A pull request that is a draft (GitHub
+calls it `CLEAN`), is not open, or got a new head during the check is refused. So are four merge
+states (`REFUSED_STATES`): the three in which a plain `gh pr merge` refuses, from gh's own source,
+`BLOCKED` (a rule of the base is not met: an approval, who may merge), `BEHIND` and `DIRTY`
+(conflicts); and `UNKNOWN`, which is GitHub still working it out and can turn into any of them. The
+check's first `gh pr view` asks for the state too, only so that GitHub starts on it. A red or missing
+check is named first, also when another of these reads failed.
 
 **A stacked pull request waits (`stackedVerdict` in `merge-check.ts`).** Plan B's pull request
 may be stacked on plan A's open one: B's branch started from A's, so B's commits include A's. B's

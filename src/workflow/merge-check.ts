@@ -8,9 +8,10 @@
  * **A pull request** is judged with the policy committed on its base (`resolveGate`), never a
  * checkout's working copy: `allowMerge` on, its base the project's integration base or the
  * repository's default branch, every check its base requires reported and green (`requiredNames`:
- * a check that has not started is in no list of gh's), GitHub's own merge state not one that
- * `gh pr merge` refuses (`REFUSED_STATES`), and — with `reviewBeforePush` on — the head covered by a review under D17 (`readCover`: a review of an earlier commit of the
- * head's branch counts while the fixes after it stay within `workflow.fixesAfterReview`), and
+ * a check that has not started is in no list of gh's), open and no draft, with a merge state GitHub
+ * lets merge (`REFUSED_STATES`), and — with `reviewBeforePush` on — the head covered by a review
+ * under D17 (`readCover`: a review of an earlier commit of the head's branch counts while the
+ * fixes after it stay within `workflow.fixesAfterReview`), and
  * the pull request not stacked on another open one (`stackedVerdict`: its own commits, the
  * ones its base lacks by GitHub's compare, share none with another open pull request's, unless
  * that one is opened against this one's branch, which makes it the upper one). Only
@@ -128,8 +129,9 @@ export const spawnGh: GhRunner = async (args, call) => {
 };
 
 /**
- * The fields `gh pr view --json` gives: the number, the base, the head's branch and commit, and
- * GitHub's merge state.
+ * The fields the first `gh pr view --json` asks for: the number, the base, and the head's branch
+ * and commit. The merge state is asked for too and not used: GitHub works it out in the background
+ * once someone asks, so it is ready when `askMergeState` reads it, beside the checks.
  */
 export const PULL_REQUEST_FACTS = "number,baseRefName,headRefName,headRefOid,mergeStateStatus";
 
@@ -143,26 +145,52 @@ export interface PullRequestFacts {
   headRef: string;
   /** The commit at its head. */
   headOid: string;
-  /** GitHub's own word on the merge (GraphQL `MergeStateStatus`: CLEAN, BLOCKED, UNKNOWN, …). */
-  mergeState: string;
+}
+
+/** What `askMergeState` reads, beside the checks. */
+const MERGE_STATE_FIELDS = "headRefOid,isDraft,mergeStateStatus,state";
+
+/** GitHub's own word on the merge, read beside the checks. */
+export interface MergeState {
+  draft: boolean;
+  /** The commit at the head now: another one than the view's means a push came in between. */
+  headOid: string;
+  /** False once it is merged or closed. */
+  open: boolean;
+  /** GraphQL `MergeStateStatus`: CLEAN, BLOCKED, UNKNOWN, … */
+  status: string;
+}
+
+/** The merge state from `gh pr view --json <MERGE_STATE_FIELDS>`, or null when not that shape. */
+export function parseMergeState(json: string): MergeState | null {
+  try {
+    const { headRefOid, isDraft, mergeStateStatus, state } = JSON.parse(json) as Record<
+      string,
+      unknown
+    >;
+    if (typeof headRefOid !== "string" || !COMMIT_SHA.test(headRefOid)) return null;
+    if (typeof isDraft !== "boolean" || typeof state !== "string") return null;
+    if (typeof mergeStateStatus !== "string" || mergeStateStatus === "") return null;
+    return {
+      draft: isDraft,
+      headOid: headRefOid,
+      open: state === "OPEN",
+      status: mergeStateStatus,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** The facts from `gh pr view`'s JSON, or null when it is not the shape asked for. */
 export function parsePullRequestFacts(json: string): PullRequestFacts | null {
   try {
     const view = JSON.parse(json) as Record<string, unknown>;
-    const { baseRefName, headRefName, headRefOid, mergeStateStatus, number } = view;
+    const { baseRefName, headRefName, headRefOid, number } = view;
     if (typeof number !== "number" || typeof baseRefName !== "string") return null;
     if (typeof headRefName !== "string" || headRefName === "") return null;
     if (typeof headRefOid !== "string" || !COMMIT_SHA.test(headRefOid)) return null;
-    if (typeof mergeStateStatus !== "string" || mergeStateStatus === "") return null;
-    return {
-      number,
-      base: baseRefName,
-      headRef: headRefName,
-      headOid: headRefOid,
-      mergeState: mergeStateStatus,
-    };
+    return { number, base: baseRefName, headRef: headRefName, headOid: headRefOid };
   } catch {
     return null;
   }
@@ -298,15 +326,16 @@ export function parseRequiredChecks(json: string): RequiredCheck[] | null {
 export const PASSING_BUCKETS: ReadonlySet<string> = new Set(["pass", "skipping"]);
 
 /**
- * GitHub's merge states in which a plain `gh pr merge` refuses, with the words for each: gh's own
- * list (`blockedReason` in its `pr merge`, read in 2.108.0). UNKNOWN is not one: GitHub is still
- * working it out, and it judges the merge again when it is made.
+ * GitHub's merge states that refuse, with the words for each. The first three are gh's own list
+ * (`blockedReason` in its `pr merge`, read in 2.108.0). UNKNOWN is GitHub still working it out: it
+ * can turn into any of them, so it is never read as a yes.
  */
 const REFUSED_STATES: Readonly<Record<string, string>> = {
   BEHIND: "its branch is not up to date with its base, which the base's rules ask for",
   BLOCKED:
     "a rule of its base is not met yet (a check, an approval, or who may merge); the pull request's page names it",
   DIRTY: "it has conflicts with its base",
+  UNKNOWN: "it is still working out whether the merge can be made; check again in a moment",
 };
 
 /**
@@ -496,32 +525,37 @@ function branchAllowed(branch: string, head: string, cover: Covered | null): str
 
 /** What the guard knows when it decides a pull request merge: every field is a fact it read. */
 export interface MergeFacts {
-  /** Why the branch policy refuses, or null when it allows. */
-  branchRefusal: string | null;
-  /** Why the review does not cover the head, or null when it does (or none is required). */
-  reviewRefusal: string | null;
   /** The required checks gh reported; null when gh did not say. */
   checks: RequiredCheck[] | null;
-  /** The names of the checks the base requires, reported or not. */
-  required: ReadonlySet<string>;
-  /** GitHub's own merge state (`PullRequestFacts.mergeState`). */
-  mergeState: string;
+  /** The names of the checks the base requires, reported or not; null when they could not be read. */
+  required: ReadonlySet<string> | null;
+  /** GitHub's own word on the merge; null when gh did not say. */
+  merge: MergeState | null;
+  /** The head every other fact was read for. */
+  headOid: string;
 }
 
 /**
- * The reason the person must decide this merge, or null when it may happen by itself. With
- * `checks` null the answer here is null: gh did not answer, and that has its own question
- * (`notChecked`). A required check that is not in the list has not started, and is named like a
- * red one. GitHub's own state comes after the checks, which say more. The review comes last, so a merge whose checks are red never pays for the
- * measurement.
+ * The reason the person must decide this merge, or null when nothing read so far refuses it. A
+ * fact that is null was not read: it refuses nothing here, and the caller then says what gh could
+ * not read, so a red check is named even when another read failed. A required check that is not in
+ * gh's list has not started, and is named like a red one. GitHub's own state comes after the
+ * checks, which say more.
  */
 export function mergeRefusal(facts: MergeFacts): string | null {
-  if (facts.branchRefusal !== null) return facts.branchRefusal;
+  if (facts.merge?.open === false) return "it is not open any more";
+  if (facts.merge?.draft === true) return "it is a draft: mark it ready for review first";
+  if (facts.merge !== null && facts.merge.headOid !== facts.headOid) {
+    return "a commit was pushed to it while it was checked: check it again";
+  }
   if (facts.checks === null) return null;
-  const reported = new Set(facts.checks.map((check) => check.name));
-  const missing = [...facts.required].filter((name) => !reported.has(name));
+  // Without case: GitHub reads a commit status's name that way.
+  const reported = new Set(facts.checks.map((check) => check.name.toLowerCase()));
+  const missing = [...(facts.required ?? [])].filter((name) => !reported.has(name.toLowerCase()));
   if (facts.checks.length === 0 && missing.length === 0) {
-    return "gh reports no required checks for it, so there is nothing green to trust";
+    const unread =
+      facts.required === null ? " (which checks its base requires could not be read)" : "";
+    return `gh reports no required checks for it, so there is nothing green to trust${unread}`;
   }
   const failing = facts.checks.filter((check) => !PASSING_BUCKETS.has(check.bucket));
   if (failing.length > 0 || missing.length > 0) {
@@ -531,11 +565,10 @@ export function mergeRefusal(facts: MergeFacts): string | null {
     ].join(", ");
     return `its required checks are not all green: ${list}`;
   }
-  const state = REFUSED_STATES[facts.mergeState];
-  if (state !== undefined) {
-    return `GitHub does not allow this merge now (${facts.mergeState}): ${state}`;
-  }
-  return facts.reviewRefusal;
+  const status = facts.merge?.status ?? "";
+  const state = REFUSED_STATES[status];
+  if (state !== undefined) return `GitHub does not allow this merge now (${status}): ${state}`;
+  return null;
 }
 
 /**
@@ -644,6 +677,32 @@ export async function requiredChecks(
   return NO_REQUIRED_CHECKS.test(out.trim()) ? [] : parseRequiredChecks(out);
 }
 
+/** GitHub's own word on one pull request's merge (`MergeState`), or null when gh cannot say. */
+async function askMergeState(
+  number: number,
+  repo: string | null,
+  folder: string,
+  env: Env,
+  timeoutMs: number,
+  run: GhRunner,
+): Promise<MergeState | null> {
+  const out = await ghStdout(
+    [
+      "pr",
+      "view",
+      String(number),
+      ...(repo === null ? [] : ["--repo", repo]),
+      "--json",
+      MERGE_STATE_FIELDS,
+    ],
+    folder,
+    env,
+    timeoutMs,
+    run,
+  );
+  return out === null ? null : parseMergeState(out);
+}
+
 /**
  * The repository's default branch, or null when gh cannot say. A merge command that named
  * this project's own repository (`--repo owner/name`) is judged against THAT repository's
@@ -687,7 +746,8 @@ type StackRead<T> = { ok: true; value: T } | { late: boolean; ok: false; why: st
 /**
  * What one run of `merge-check` shares between the pull requests it judges: the open pull
  * requests (read once per repository), each pull request's own commits (read once per base
- * and head) and the checks a base requires (read once per base). The portal's project page and a command given several pull requests pass one, so
+ * and head) and the checks a base requires (read once per base). The portal's project page and a
+ * command given several pull requests pass one, so
  * ten rows cost one list and one read of each pull request's commits, not ten of each.
  */
 export interface StackCache {
@@ -795,7 +855,7 @@ const REQUIRED_READS = [
   },
   {
     path: (branch: string) => `branches/${branch}`,
-    names: "[1, [.protection.required_status_checks.contexts[]?]] | tojson",
+    names: "[1, .protection.required_status_checks.contexts] | tojson",
   },
 ];
 
@@ -1120,7 +1180,8 @@ export interface PullRequestOptions {
   asked?: boolean;
   /**
    * What this run shares between pull requests (`newStackCache`): the open pull requests'
-   * heads, GitHub's compare answers and the checks each base requires. Left out: one fresh cache for this call alone.
+   * heads, GitHub's compare answers and the checks each base requires. Left out: one fresh cache
+   * for this call alone.
    */
   stack?: StackCache;
 }
@@ -1190,54 +1251,44 @@ export async function checkPullRequest(
     ? baseRefusal(committed, view.base, defaultBranch)
     : autoMergeRefusal(resolved, committed, view.base, defaultBranch);
   const onTheYes = asked && autoMergeOff(resolved, view.base) !== null;
-  let checks: RequiredCheck[] | null = null;
-  let required: ReadonlySet<string> = new Set();
-  if (branchRefusal === null) {
-    const cache = options.stack ?? newStackCache();
-    // After the base rule, before the checks: a stack is refused whatever the checks say, and
-    // never set aside by `asked`.
-    const stacked = await stackedVerdict(world, view, target, cache);
-    if (stacked !== null) return stacked;
-    const checksLeft = world.timeFor(GH_TIMEOUT_MS);
-    if (checksLeft <= 0) {
-      return { kind: "late", number: view.number, what: `the required checks of #${view.number}` };
-    }
-    const [reported, names] = await Promise.all([
-      requiredChecks(
-        view.number,
-        target.repo,
-        world.folder,
-        world.env,
-        checksLeft,
-        world.gh ?? spawnGh,
-      ),
-      requiredNames(world, target, cache, view.base),
-    ]);
-    checks = reported;
-    if (checks === null) {
-      return {
-        kind: "unread",
-        number: view.number,
-        what: `the required checks of #${view.number}`,
-      };
-    }
-    if (names.ok) required = names.value;
-    // With no check reported the merge is refused whatever the base requires.
-    else if (checks.length > 0) {
-      const what = `the checks ${view.base} requires`;
-      return { kind: names.late ? "late" : "unread", number: view.number, what };
-    }
+  if (branchRefusal !== null) {
+    return { detail: null, kind: "refused", number: view.number, reason: branchRefusal };
   }
+  // After the base rule, before the checks: a stack is refused whatever the checks say, and
+  // never set aside by `asked`.
+  const cache = options.stack ?? newStackCache();
+  const stacked = await stackedVerdict(world, view, target, cache);
+  if (stacked !== null) return stacked;
+  const left = world.timeFor(GH_TIMEOUT_MS);
+  if (left <= 0) {
+    return { kind: "late", number: view.number, what: `the required checks of #${view.number}` };
+  }
+  const ask = [target.repo, world.folder, world.env, left, world.gh ?? spawnGh] as const;
+  const [checks, merge, names] = await Promise.all([
+    requiredChecks(view.number, ...ask),
+    askMergeState(view.number, ...ask),
+    requiredNames(world, target, cache, view.base),
+  ]);
   // The review is measured only when everything else passed: a red check never pays for git.
   const before = mergeRefusal({
-    branchRefusal,
     checks,
-    mergeState: view.mergeState,
-    required,
-    reviewRefusal: null,
+    headOid: view.headOid,
+    merge,
+    required: names.ok ? names.value : null,
   });
   if (before !== null) {
     return { detail: null, kind: "refused", number: view.number, reason: before };
+  }
+  if (checks === null) {
+    return { kind: "unread", number: view.number, what: `the required checks of #${view.number}` };
+  }
+  if (!names.ok) {
+    const what = `the checks ${view.base} requires`;
+    return { kind: names.late ? "late" : "unread", number: view.number, what };
+  }
+  if (merge === null) {
+    const what = `whether GitHub lets #${view.number} merge`;
+    return { kind: "unread", number: view.number, what };
   }
   const review = reviewGateOf(world.paths, world.checkout, resolved);
   const cover = await coverOf(world, review, {

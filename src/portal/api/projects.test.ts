@@ -230,8 +230,10 @@ function mergeableRunner(numbers: number[], onCall?: (args: string[]) => Promise
         baseRefName: "integration",
         headRefName: `feat/${args[2]}`,
         headRefOid: "c".repeat(40),
+        isDraft: false,
         mergeStateStatus: "CLEAN",
         number: Number(args[2]),
+        state: "OPEN",
       });
     }
     if (args[0] === "repo" && args[1] === "view") {
@@ -613,10 +615,11 @@ describe("/api/projects/<id> (B8)", () => {
       [8, "allowed"],
       [9, "allowed"],
     ]);
-    // One default branch for the page, one view per pull request, and (for the stacked
+    // One default branch for the page, two views per pull request (its facts, then its merge state
+    // beside the checks), and (for the stacked
     // question) one list of the open heads for all three rows.
     expect(asked.filter((one) => one[0] === "repo" && one[1] === "view")).toHaveLength(1);
-    expect(asked.filter((one) => one[0] === "pr" && one[1] === "view")).toHaveLength(3);
+    expect(asked.filter((one) => one[0] === "pr" && one[1] === "view")).toHaveLength(6);
     expect(
       asked.filter(
         (one) =>
@@ -633,8 +636,8 @@ describe("/api/projects/<id> (B8)", () => {
     let inFlight = 0;
     let mostAtOnce = 0;
     const run = mergeableRunner([1, 2, 3, 4, 5, 6], async (args) => {
-      // A verdict asks for its view and its checks one after the other, so these count verdicts.
-      if (args[0] !== "pr" || args[1] === "list") return;
+      // One call of each verdict, so these count verdicts.
+      if (args[0] !== "pr" || args[1] !== "checks") return;
       inFlight += 1;
       mostAtOnce = Math.max(mostAtOnce, inFlight);
       await Bun.sleep(10);
@@ -1034,8 +1037,10 @@ test("an open pull request with the merge guard's own verdict", async () => {
         baseRefName: "integration",
         headRefName: "feat/x",
         headRefOid: "c".repeat(40),
+        isDraft: false,
         mergeStateStatus: "CLEAN",
         number: 7,
+        state: "OPEN",
       });
     }
     if (args[0] === "repo" && args[1] === "view") {

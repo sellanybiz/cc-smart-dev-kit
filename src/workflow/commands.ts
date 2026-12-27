@@ -171,8 +171,8 @@ request is allowed when the committed policy passes: allowMerge on, its base the
 integration base or the repository's default branch, not stacked on another open pull request
 (its commits that its base lacks, by GitHub's compare, share none with another open one's, unless
 that one is opened against its branch: the lower one merges first), every check its base
-requires started and green, a merge GitHub itself would accept now, and a review covering its
-head under fixesAfterReview. When gh cannot say, or may have cut the open list, it asks: a stack is never
+requires started and green, open, no draft, with a merge state GitHub lets merge, and a review
+covering its head under fixesAfterReview. When gh cannot say, or may have cut the open list, it asks: a stack is never
 read as absent. A branch is allowed when the review
 record covers its head. One line per verdict; exit 0 when every merge is allowed, 1 when any asks.
 --asked (one pull request only) says the person gave their own yes to this merge. It

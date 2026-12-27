@@ -309,6 +309,8 @@ function isCompare(args: string[]): boolean {
 
 /** What GitHub itself says about the merge: the checks the base requires, and its merge state. */
 interface GithubSays {
+  closed?: boolean;
+  draft?: boolean;
   required: string[];
   state: string;
 }
@@ -337,8 +339,10 @@ describe("checkPullRequest: every condition of an unattended merge", () => {
           baseRefName: base,
           headRefName: "feat",
           headRefOid: head,
+          isDraft: github.draft === true,
           mergeStateStatus: github.state,
           number: 7,
+          state: github.closed === true ? "MERGED" : "OPEN",
         });
       }
       if (args[0] === "repo" && args[1] === "view") {
@@ -439,6 +443,8 @@ describe("checkPullRequest: every condition of an unattended merge", () => {
     ["BLOCKED", "a rule of its base is not met yet"],
     ["BEHIND", "its branch is not up to date with its base"],
     ["DIRTY", "it has conflicts with its base"],
+    // GitHub has not worked it out yet, and it can turn into any of the others.
+    ["UNKNOWN", "it is still working out whether the merge can be made; check again"],
   ])("green checks, but GitHub says %s: refused, in GitHub's word", async (state, why) => {
     const github = { required: ["ci"], state };
     const { world } = prWorld(ON, "main", (b) => b.reviewed, GREEN, true, undefined, github);
@@ -447,7 +453,7 @@ describe("checkPullRequest: every condition of an unattended merge", () => {
     expect(reasonOf(verdict)).toContain(`GitHub does not allow this merge now (${state}): ${why}`);
   });
 
-  test.each(["UNKNOWN", "UNSTABLE", "HAS_HOOKS"])(
+  test.each(["UNSTABLE", "HAS_HOOKS"])(
     "green checks and GitHub says %s, which gh pr merge accepts: allowed",
     async (state) => {
       const github = { required: ["ci"], state };
@@ -456,9 +462,51 @@ describe("checkPullRequest: every condition of an unattended merge", () => {
     },
   );
 
+  test.each([
+    ["a draft", { draft: true }, "it is a draft: mark it ready for review first"],
+    ["merged already", { closed: true }, "it is not open any more"],
+  ])("%s: refused, whatever its checks say", async (_what, now, reason) => {
+    const github = { ...CLEAN, ...now };
+    const { world } = prWorld(ON, "main", (b) => b.reviewed, GREEN, true, undefined, github);
+    expect(await check(world)).toMatchObject({ kind: "refused", reason });
+  });
+
+  /** `world` where the read of GitHub's merge state, and nothing else, gives `answer`. */
+  function mergeStateSaid(checks: string, answer: (real: string) => null | string) {
+    const { world } = prWorld(ON, "main", (built) => built.reviewed, checks, true);
+    const inner = world.gh;
+    const said: MergeWorld = {
+      ...world,
+      gh: async (args, call) => {
+        const real = (await inner?.(args, call)) ?? null;
+        const isState = args.at(-1) === "headRefOid,isDraft,mergeStateStatus,state";
+        return isState && real !== null ? answer(real) : real;
+      },
+    };
+    return said;
+  }
+
+  test("a push while it was checked: refused, never judged on two heads", async () => {
+    const said = mergeStateSaid(GREEN, (real) =>
+      JSON.stringify({ ...JSON.parse(real), headRefOid: BELOW }),
+    );
+    expect(await check(said)).toMatchObject({
+      kind: "refused",
+      reason: "a commit was pushed to it while it was checked: check it again",
+    });
+  });
+
+  test("GitHub's merge state cannot be read: not read, but a red check is still named", async () => {
+    for (const answer of [null, "{}"]) {
+      const green = await check(mergeStateSaid(GREEN, () => answer));
+      expect(green).toEqual({ kind: "unread", number: 7, what: "whether GitHub lets #7 merge" });
+      expect(reasonOf(await check(mergeStateSaid(RED, () => answer)))).toContain("ci (fail)");
+    }
+  });
+
   /** `world` where gh answers `answer(path)` to the two reads of what the base requires. */
-  function requiredSaid(answer: (path: string) => null | string, base = "main") {
-    const { world } = prWorld(ON, base, (built) => built.reviewed, GREEN, true);
+  function requiredSaid(answer: (path: string) => null | string, checks = GREEN) {
+    const { world } = prWorld(ON, "main", (built) => built.reviewed, checks, true);
     const inner = world.gh;
     const asked: string[][] = [];
     const said: MergeWorld = {
@@ -490,7 +538,7 @@ describe("checkPullRequest: every condition of an unattended merge", () => {
         "api",
         "repos/{owner}/{repo}/branches/main",
         "--jq",
-        "[1, [.protection.required_status_checks.contexts[]?]] | tojson",
+        "[1, .protection.required_status_checks.contexts] | tojson",
       ],
     ]);
   });
@@ -500,6 +548,7 @@ describe("checkPullRequest: every condition of an unattended merge", () => {
     ["GitHub's error body", '{"message":"Not Found","status":"404"}'],
     ["a page so full it may be cut", '[100,["ci"]]'],
     ["another shape", '[2,["ci",7]]'],
+    ["a branch that says nothing of its protection", "[1,null]"],
   ])("what the base requires cannot be read (%s): not read, never allowed", async (_what, out) => {
     for (const part of ["/rules/branches/", "}/branches/"]) {
       const { said } = requiredSaid((path) => (path.includes(part) ? out : '[1,["ci"]]'));
@@ -507,6 +556,68 @@ describe("checkPullRequest: every condition of an unattended merge", () => {
       expect(verdict.kind).toBe("unread");
       expect(reasonOf(verdict)).toBe("the checks main requires");
     }
+  });
+
+  test("what the base requires cannot be read: a red check is still named", async () => {
+    expect(reasonOf(await check(requiredSaid(() => null, RED).said))).toBe(
+      "its required checks are not all green: ci (fail)",
+    );
+    expect(reasonOf(await check(requiredSaid(() => null, "[]").said))).toBe(
+      "gh reports no required checks for it, so there is nothing green to trust (which checks its base requires could not be read)",
+    );
+  });
+
+  test("the time runs out while the base's required checks are read: late, not unread", async () => {
+    let over = false;
+    const { said } = requiredSaid(() => {
+      over = true;
+      return null;
+    });
+    const verdict = await check({ ...said, timeFor: (limit) => (over ? 0 : limit) });
+    expect(verdict).toEqual({ kind: "late", number: 7, what: "the checks main requires" });
+  });
+
+  test("a required name is matched without case, as GitHub reads a status's name", async () => {
+    const { said } = requiredSaid(() => '[1,["CI"]]');
+    expect((await check(said)).kind).toBe("allowed");
+  });
+
+  test("a base with a slash and a named repository: both reads ask for exactly that branch", async () => {
+    const built = branchWorld({ ...ON, worktrees: { base: "release/1" } });
+    git(built.repo, "update-ref", "refs/remotes/origin/release/1", "main");
+    recordReview(built.env, built.repo, built.reviewed, "feat");
+    const inner = ghFor("release/1", built.reviewed, GREEN);
+    const asked: string[] = [];
+    const world: MergeWorld = {
+      ...worldOf(built.repo, built.env),
+      gh: async (args, call) => {
+        if (args[0] === "api") asked.push(args[1] ?? "");
+        return await inner(args, call);
+      },
+    };
+    const target = { ref: "7", repo: "example-org/my-app" };
+    expect((await checkPullRequest(world, target, new Map())).kind).toBe("allowed");
+    expect(asked).toEqual([
+      "repos/example-org/my-app/rules/branches/release%2F1?per_page=100",
+      "repos/example-org/my-app/branches/release%2F1",
+    ]);
+  });
+
+  test("one cache for two bases never mixes what they require", async () => {
+    const built = branchWorld({ ...ON, worktrees: { base: "next" } });
+    git(built.repo, "update-ref", "refs/remotes/origin/next", "main");
+    recordReview(built.env, built.repo, built.reviewed, "feat");
+    const stack = newStackCache();
+    const into = async (base: string) => {
+      const github = { required: base === "next" ? ["ci", "Tests"] : ["ci"], state: "CLEAN" };
+      const gh = ghFor(base, built.reviewed, GREEN, notStacked(), github);
+      const world: MergeWorld = { ...worldOf(built.repo, built.env), gh };
+      return reasonOf(
+        await checkPullRequest(world, { ref: "7", repo: null }, new Map(), { stack }),
+      );
+    };
+    expect(await into("main")).toContain("its required checks are green");
+    expect(await into("next")).toBe("its required checks are not all green: Tests (not started)");
   });
 
   test("two pull requests of one run ask what their base requires once", async () => {
@@ -1182,8 +1293,10 @@ describe("checkPullRequest: the person's yes sets aside only allowMerge", () => 
           baseRefName: base,
           headRefName: "feat",
           headRefOid: head,
+          isDraft: github.draft === true,
           mergeStateStatus: github.state,
           number: 7,
+          state: github.closed === true ? "MERGED" : "OPEN",
         });
       }
       if (args[0] === "repo" && args[1] === "view") {
@@ -1396,7 +1509,9 @@ describe("the stacked check over real git histories", () => {
           baseRefName: view.base,
           headRefName: view.headRef,
           headRefOid: view.head,
+          isDraft: false,
           mergeStateStatus: "CLEAN",
+          state: "OPEN",
           number: view.number,
         });
       }

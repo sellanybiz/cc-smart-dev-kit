@@ -33996,25 +33996,36 @@ var init_review_cover = __esm(() => {
 });
 
 // src/workflow/merge-check.ts
+function parseMergeState(json) {
+  try {
+    const { headRefOid, isDraft, mergeStateStatus, state } = JSON.parse(json);
+    if (typeof headRefOid !== "string" || !COMMIT_SHA.test(headRefOid))
+      return null;
+    if (typeof isDraft !== "boolean" || typeof state !== "string")
+      return null;
+    if (typeof mergeStateStatus !== "string" || mergeStateStatus === "")
+      return null;
+    return {
+      draft: isDraft,
+      headOid: headRefOid,
+      open: state === "OPEN",
+      status: mergeStateStatus
+    };
+  } catch {
+    return null;
+  }
+}
 function parsePullRequestFacts(json) {
   try {
     const view = JSON.parse(json);
-    const { baseRefName, headRefName, headRefOid, mergeStateStatus, number } = view;
+    const { baseRefName, headRefName, headRefOid, number } = view;
     if (typeof number !== "number" || typeof baseRefName !== "string")
       return null;
     if (typeof headRefName !== "string" || headRefName === "")
       return null;
     if (typeof headRefOid !== "string" || !COMMIT_SHA.test(headRefOid))
       return null;
-    if (typeof mergeStateStatus !== "string" || mergeStateStatus === "")
-      return null;
-    return {
-      number,
-      base: baseRefName,
-      headRef: headRefName,
-      headOid: headRefOid,
-      mergeState: mergeStateStatus
-    };
+    return { number, base: baseRefName, headRef: headRefName, headOid: headRefOid };
   } catch {
     return null;
   }
@@ -34146,14 +34157,20 @@ function branchAllowed(branch, head, cover) {
   return `the review of ${short2(cover.review)} covers ${short2(head)}, with the fixes after it within the limits`;
 }
 function mergeRefusal(facts) {
-  if (facts.branchRefusal !== null)
-    return facts.branchRefusal;
+  if (facts.merge?.open === false)
+    return "it is not open any more";
+  if (facts.merge?.draft === true)
+    return "it is a draft: mark it ready for review first";
+  if (facts.merge !== null && facts.merge.headOid !== facts.headOid) {
+    return "a commit was pushed to it while it was checked: check it again";
+  }
   if (facts.checks === null)
     return null;
-  const reported = new Set(facts.checks.map((check) => check.name));
-  const missing = [...facts.required].filter((name) => !reported.has(name));
+  const reported = new Set(facts.checks.map((check) => check.name.toLowerCase()));
+  const missing = [...facts.required ?? []].filter((name) => !reported.has(name.toLowerCase()));
   if (facts.checks.length === 0 && missing.length === 0) {
-    return "gh reports no required checks for it, so there is nothing green to trust";
+    const unread = facts.required === null ? " (which checks its base requires could not be read)" : "";
+    return `gh reports no required checks for it, so there is nothing green to trust${unread}`;
   }
   const failing = facts.checks.filter((check) => !PASSING_BUCKETS.has(check.bucket));
   if (failing.length > 0 || missing.length > 0) {
@@ -34163,11 +34180,11 @@ function mergeRefusal(facts) {
     ].join(", ");
     return `its required checks are not all green: ${list}`;
   }
-  const state = REFUSED_STATES[facts.mergeState];
-  if (state !== undefined) {
-    return `GitHub does not allow this merge now (${facts.mergeState}): ${state}`;
-  }
-  return facts.reviewRefusal;
+  const status = facts.merge?.status ?? "";
+  const state = REFUSED_STATES[status];
+  if (state !== undefined)
+    return `GitHub does not allow this merge now (${status}): ${state}`;
+  return null;
 }
 function policyUnread(branch, why, policy = "merge policy") {
   const where = branch === null ? "the workflow settings" : `the ${policy} committed on ${branch}`;
@@ -34213,6 +34230,17 @@ async function requiredChecks(number, repo, folder, env, timeoutMs = GH_TIMEOUT_
   if (out === null)
     return null;
   return NO_REQUIRED_CHECKS.test(out.trim()) ? [] : parseRequiredChecks(out);
+}
+async function askMergeState(number, repo, folder, env, timeoutMs, run) {
+  const out = await ghStdout([
+    "pr",
+    "view",
+    String(number),
+    ...repo === null ? [] : ["--repo", repo],
+    "--json",
+    MERGE_STATE_FIELDS
+  ], folder, env, timeoutMs, run);
+  return out === null ? null : parseMergeState(out);
 }
 async function defaultBranchOf(folder, env, repo = null, timeoutMs = GH_TIMEOUT_MS, run = spawnGh) {
   const out = await ghStdout(["repo", "view", ...repo === null ? [] : [repo], "--json", "defaultBranchRef"], folder, env, timeoutMs, run);
@@ -34508,45 +34536,42 @@ async function checkPullRequest(world, target, defaultBranches = new Map, option
   const asked = options.asked === true;
   const branchRefusal = asked ? baseRefusal(committed, view.base, defaultBranch) : autoMergeRefusal(resolved, committed, view.base, defaultBranch);
   const onTheYes = asked && autoMergeOff(resolved, view.base) !== null;
-  let checks = null;
-  let required = new Set;
-  if (branchRefusal === null) {
-    const cache = options.stack ?? newStackCache();
-    const stacked = await stackedVerdict(world, view, target, cache);
-    if (stacked !== null)
-      return stacked;
-    const checksLeft = world.timeFor(GH_TIMEOUT_MS);
-    if (checksLeft <= 0) {
-      return { kind: "late", number: view.number, what: `the required checks of #${view.number}` };
-    }
-    const [reported, names] = await Promise.all([
-      requiredChecks(view.number, target.repo, world.folder, world.env, checksLeft, world.gh ?? spawnGh),
-      requiredNames(world, target, cache, view.base)
-    ]);
-    checks = reported;
-    if (checks === null) {
-      return {
-        kind: "unread",
-        number: view.number,
-        what: `the required checks of #${view.number}`
-      };
-    }
-    if (names.ok)
-      required = names.value;
-    else if (checks.length > 0) {
-      const what = `the checks ${view.base} requires`;
-      return { kind: names.late ? "late" : "unread", number: view.number, what };
-    }
+  if (branchRefusal !== null) {
+    return { detail: null, kind: "refused", number: view.number, reason: branchRefusal };
   }
+  const cache = options.stack ?? newStackCache();
+  const stacked = await stackedVerdict(world, view, target, cache);
+  if (stacked !== null)
+    return stacked;
+  const left = world.timeFor(GH_TIMEOUT_MS);
+  if (left <= 0) {
+    return { kind: "late", number: view.number, what: `the required checks of #${view.number}` };
+  }
+  const ask = [target.repo, world.folder, world.env, left, world.gh ?? spawnGh];
+  const [checks, merge, names] = await Promise.all([
+    requiredChecks(view.number, ...ask),
+    askMergeState(view.number, ...ask),
+    requiredNames(world, target, cache, view.base)
+  ]);
   const before = mergeRefusal({
-    branchRefusal,
     checks,
-    mergeState: view.mergeState,
-    required,
-    reviewRefusal: null
+    headOid: view.headOid,
+    merge,
+    required: names.ok ? names.value : null
   });
   if (before !== null) {
     return { detail: null, kind: "refused", number: view.number, reason: before };
+  }
+  if (checks === null) {
+    return { kind: "unread", number: view.number, what: `the required checks of #${view.number}` };
+  }
+  if (!names.ok) {
+    const what = `the checks ${view.base} requires`;
+    return { kind: names.late ? "late" : "unread", number: view.number, what };
+  }
+  if (merge === null) {
+    const what = `whether GitHub lets #${view.number} merge`;
+    return { kind: "unread", number: view.number, what };
   }
   const review = reviewGateOf(world.paths, world.checkout, resolved);
   const cover = await coverOf(world, review, {
@@ -34644,7 +34669,7 @@ var GH_WRITE_TIMEOUT_MS = 30000, runGh = async (args, call) => {
   if (out.trim() === "")
     return kind === "failed" && NO_REQUIRED_CHECKS.test(err) ? err : null;
   return out;
-}, PULL_REQUEST_FACTS = "number,baseRefName,headRefName,headRefOid,mergeStateStatus", OPEN_PULL_REQUESTS_LIMIT = 500, OPEN_PULL_REQUEST_FIELDS = "number,headRefOid,headRefName,baseRefName,isCrossRepository", COMMITS_FIELDS = ".total_commits, .commits[].sha", COMMITS_PER_PAGE = 100, STACK_COMMITS_LIMIT = 1000, STACK_READS_AT_ONCE = 4, PASSING_BUCKETS, REFUSED_STATES, RULES_PER_PAGE = 100, REQUIRED_READS;
+}, PULL_REQUEST_FACTS = "number,baseRefName,headRefName,headRefOid,mergeStateStatus", MERGE_STATE_FIELDS = "headRefOid,isDraft,mergeStateStatus,state", OPEN_PULL_REQUESTS_LIMIT = 500, OPEN_PULL_REQUEST_FIELDS = "number,headRefOid,headRefName,baseRefName,isCrossRepository", COMMITS_FIELDS = ".total_commits, .commits[].sha", COMMITS_PER_PAGE = 100, STACK_COMMITS_LIMIT = 1000, STACK_READS_AT_ONCE = 4, PASSING_BUCKETS, REFUSED_STATES, RULES_PER_PAGE = 100, REQUIRED_READS;
 var init_merge_check = __esm(() => {
   init_gh();
   init_git();
@@ -34657,7 +34682,8 @@ var init_merge_check = __esm(() => {
   REFUSED_STATES = {
     BEHIND: "its branch is not up to date with its base, which the base's rules ask for",
     BLOCKED: "a rule of its base is not met yet (a check, an approval, or who may merge); the pull request's page names it",
-    DIRTY: "it has conflicts with its base"
+    DIRTY: "it has conflicts with its base",
+    UNKNOWN: "it is still working out whether the merge can be made; check again in a moment"
   };
   REQUIRED_READS = [
     {
@@ -34666,7 +34692,7 @@ var init_merge_check = __esm(() => {
     },
     {
       path: (branch) => `branches/${branch}`,
-      names: "[1, [.protection.required_status_checks.contexts[]?]] | tojson"
+      names: "[1, .protection.required_status_checks.contexts] | tojson"
     }
   ];
 });
@@ -44163,8 +44189,8 @@ request is allowed when the committed policy passes: allowMerge on, its base the
 integration base or the repository's default branch, not stacked on another open pull request
 (its commits that its base lacks, by GitHub's compare, share none with another open one's, unless
 that one is opened against its branch: the lower one merges first), every check its base
-requires started and green, a merge GitHub itself would accept now, and a review covering its
-head under fixesAfterReview. When gh cannot say, or may have cut the open list, it asks: a stack is never
+requires started and green, open, no draft, with a merge state GitHub lets merge, and a review
+covering its head under fixesAfterReview. When gh cannot say, or may have cut the open list, it asks: a stack is never
 read as absent. A branch is allowed when the review
 record covers its head. One line per verdict; exit 0 when every merge is allowed, 1 when any asks.
 --asked (one pull request only) says the person gave their own yes to this merge. It

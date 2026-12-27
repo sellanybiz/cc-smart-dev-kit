@@ -1263,7 +1263,7 @@ describe("workflow merge-check", () => {
       [
         `echo "$*" >> "${log}"`,
         'case "$1 $2" in',
-        `  "pr view") echo '{"baseRefName":"main","headRefName":"feat","headRefOid":"${head}","mergeStateStatus":"CLEAN","number":'"$3"'}' ;;`,
+        `  "pr view") echo '{"baseRefName":"main","headRefName":"feat","headRefOid":"${head}","mergeStateStatus":"CLEAN","isDraft":false,"state":"OPEN","number":'"$3"'}' ;;`,
         `  "repo view") echo '{"defaultBranchRef":{"name":"main"}}' ;;`,
         `  "pr list") echo '[{"baseRefName":"main","headRefName":"other","headRefOid":"${"c".repeat(40)}","isCrossRepository":false,"number":9}]' ;;`,
         `  "pr checks") echo '[{"bucket":"pass","name":"ci"}]' ;;`,
