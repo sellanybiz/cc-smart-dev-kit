@@ -351,7 +351,7 @@ project file at all. So a project that never opted in sees only Claude Code's ow
 and the one limit a session may not get around. `job-route` is `alwaysOn`: `ownHooks` cannot
 switch it off, because it limits what the session itself may launch. `user-away` is the second
 `alwaysOn` hook, for another reason: the switch is the person's (§ While the person is away).
-The former notification hooks are retired (§ The notifier), and so are six guard hooks, `user-away`'s blocking and `job-route`'s launch judge
+The former notification hooks are retired (§ The notifier), and so are six guard hooks, `user-away`'s parking and `job-route`'s launch judge
 (§ Retired in 6.0.0).
 
 **`job-route` is the kit's only guard.** Every other hook here informs Claude, records, or stops
@@ -607,21 +607,25 @@ project decide there.
   `cc-smart-dev-kit user park --kind decision` ('Decision: …')". A plan waiting for approval is
   the same wait as a question.
 - **Claude Code's own permission dialog (`PermissionRequest`):** denied while the person is away,
-  with the step to take: use a way that is allowed or leave the step out, and record it. Never
+  with the step to take: go on with work that needs no approval or leave the step out, and record it. Never
   approved, and nothing is parked. 6.0.0 had left the dialog alone; the owner asked for this on
-  2027-01-01, after one dialog held a session for 6 hours 48 minutes of a night. It works in every
-  permission mode and for a subagent's call (`docs/claude-code-contract.md` § Hooks).
-  - **The way back stays open:** `user available`, `user status` and `user list`, alone on their
-    line, keep their dialog, so the person who is back can answer it (`isStateCommand`).
+  2027-01-01, after one dialog held a session for 6 hours 48 minutes of a night. It works for a
+  subagent's call too (`docs/claude-code-contract.md` § Hooks: what was proved in which mode).
+  - **The way back stays open:** `user available` and `user status`, alone on their line, keep
+    their dialog, so the person who is back can answer it (`isStateCommand`). The refusal and the
+    note at a prompt both name `/cc-smart-dev-kit:user-available`, for a person who forgot.
   - **A worktree that is gone** (`goneWorktree`) is denied **away or not**: `EnterWorktree` with the
-    path of a folder that does not exist. Claude Code cannot tell where a missing folder is, so it
+    full path of a folder that does not exist (a relative path is not judged: its base is Claude
+    Code's to say). Claude Code cannot tell where a missing folder is, so it
     asks as if it were outside `.claude/worktrees/`, and a yes only fails with `ENOENT`. The kit's own
     clean removes finished worktrees, so a session that kept the path meets this. The answer says so.
   - **The commands that ask anyway:** in Claude Code's default permission mode a session's own
     `user park` call raises the dialog and is denied too, so the `user-unavailable` skill tells the
     person once to allow `Bash(cc-smart-dev-kit user park:*)`.
   - **Not covered:** a dialog that was already open when the person was marked away. The event comes
-    once, when Claude Code raises the dialog.
+    once, when Claude Code raises the dialog. A sandboxed command's network request raises a dialog
+    with no `PermissionRequest` at all (Claude Code's hooks docs). With `--permission-prompt-tool` or
+    the SDK's `canUseTool`, the hook and the host both answer, and the first one counts.
 - **`UserPromptSubmit`, the note:** one short line to Claude — "the person is unavailable since
   …: follow `/cc-smart-dev-kit:user-unavailable`", with the expected return and how many items
   there are — **said once per change** (`since|until|count`, per session, in `said`), never at

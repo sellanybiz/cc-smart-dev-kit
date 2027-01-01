@@ -38855,7 +38855,7 @@ import {
   realpathSync as realpathSync13,
   statSync as statSync29
 } from "fs";
-import { isAbsolute as isAbsolute7, join as join82, relative as relative6, resolve as resolve19 } from "path";
+import { isAbsolute as isAbsolute8, join as join82, relative as relative6, resolve as resolve18 } from "path";
 
 // src/hooks/after-merge.ts
 init_names();
@@ -42449,7 +42449,7 @@ function judgesCall(inDomain, input) {
 // src/hooks/user-away.ts
 init_names();
 import { statSync as statSync28 } from "fs";
-import { resolve as resolve16 } from "path";
+import { isAbsolute as isAbsolute6 } from "path";
 
 // src/user-away/state.ts
 init_zod();
@@ -42751,7 +42751,7 @@ function permissionDeny(message) {
     })
   };
 }
-var STATE_COMMAND = new RegExp(`^\\s*(?:\\S*[\\\\/])?${COMMAND}(?:\\.cmd)?\\s+user\\s+(?:available|status|list)(?:\\s+--json)?\\s*$`);
+var STATE_COMMAND = new RegExp(`^\\s*(?:\\S*[\\\\/])?${COMMAND}(?:\\.cmd)?\\s+user\\s+(?:available|status)(?:\\s+--json)?\\s*$`);
 function isStateCommand(input) {
   return STATE_COMMAND.test(stringField(toolInput(input).command) ?? "");
 }
@@ -42759,12 +42759,12 @@ function goneWorktree(input) {
   if (input.tool_name !== "EnterWorktree")
     return null;
   const path = stringField(toolInput(input).path);
-  if (path === null || path.startsWith("~"))
+  if (path === null || !isAbsolute6(path))
     return null;
   if (process.platform === "win32" && path.startsWith("/"))
     return null;
   try {
-    statSync28(resolve16(stringField(input.cwd) ?? "", path));
+    statSync28(path);
     return null;
   } catch (error) {
     const code = error.code;
@@ -42774,12 +42774,12 @@ function goneWorktree(input) {
 function permissionAnswer(input, paths, nowMs, options) {
   const gone = goneWorktree(input);
   if (gone !== null) {
-    return permissionDeny(`There is no folder at ${gone}, so there is nothing to enter and no approval would help. A worktree whose work is merged is removed by itself. \`git worktree list\` shows the ones there are. To work on its branch again, make the worktree again with \`git worktree add\`.`);
+    return permissionDeny(`There is no folder at ${gone}, so there is nothing to enter and no approval would help. A worktree whose work is merged is removed by itself. \`git worktree list\` shows the ones there are. Its branch may be gone too: to go on, make a new worktree with \`EnterWorktree\` and a \`name\`.`);
   }
   const state = readAway(paths.stateDir);
   if (!state.unavailable || isStateCommand(input))
     return SILENT;
-  return permissionDeny(`The person is unavailable${whenText(state, nowMs, options)}: nobody can answer Claude Code's permission prompt for this call, so it is refused. Do not run the same thing another way. Use a way that is allowed or leave this step out, keep working, and record it with \`${DECISION_COMMAND}\`. If that is refused too, say it in your last message. The rules: ${UNAVAILABLE_SKILL}.`);
+  return permissionDeny(`The person is unavailable${whenText(state, nowMs, options)}: nobody can answer Claude Code's permission prompt for this call, so it is refused. Nothing was approved: do not reach the same result with another tool or command. Go on with work that needs no approval, or leave this step out, and record it with \`${DECISION_COMMAND}\`. If that is refused too, say it in your last message. If the person is here, tell them to end this with ${AVAILABLE_SKILL}; never end it yourself. The rules: ${UNAVAILABLE_SKILL}.`);
 }
 function isPersonsPrompt(input) {
   const prompt2 = stringField(input.prompt);
@@ -42830,7 +42830,7 @@ async function noteAnswer(input, env, paths, nowMs, options) {
   const heardAtStop = state.stopSaid[session] === key && !saidCovers(state, session);
   const first = await sayOnce(paths.stateDir, session, key) && !heardAtStop;
   if (isPersonsPrompt(input)) {
-    const waiting = count === 0 ? "Nothing is recorded yet." : `${plural3(count, "item waits", "items wait")} for ${AVAILABLE_SKILL}.`;
+    const waiting = count === 0 ? `Nothing is recorded yet. ${AVAILABLE_SKILL} ends it.` : `${plural3(count, "item waits", "items wait")} for ${AVAILABLE_SKILL}.`;
     return addContext("UserPromptSubmit", `The person wrote, and is still marked unavailable${when}: a message does not switch it back (it may come from a phone). Do what it asks, and keep following ${UNAVAILABLE_SKILL}. ${waiting}`);
   }
   if (!first)
@@ -42878,13 +42878,13 @@ init_path_compare();
 init_locate();
 init_command();
 init_git();
-import { extname, isAbsolute as isAbsolute6, resolve as resolve18 } from "path";
+import { extname, isAbsolute as isAbsolute7, resolve as resolve17 } from "path";
 
 // src/hooks/plans-folders.ts
 init_paths2();
 init_managed_json();
 init_git();
-import { join as join81, resolve as resolve17 } from "path";
+import { join as join81, resolve as resolve16 } from "path";
 function plansDirectory(root, env) {
   const paths = cliPaths(env);
   let plans = join81(paths.claudeConfigDir, "plans");
@@ -42895,7 +42895,7 @@ function plansDirectory(root, env) {
   ]) {
     const configured = stringField(readJsonObject(settings).data.plansDirectory);
     if (configured !== null)
-      plans = configured.startsWith("~/") ? join81(paths.home, configured.slice(2)) : resolve17(root, configured);
+      plans = configured.startsWith("~/") ? join81(paths.home, configured.slice(2)) : resolve16(root, configured);
   }
   return realPath(plans);
 }
@@ -43057,9 +43057,9 @@ function verifyGateWouldBlock(input, config, env, real = realPath) {
   const seen = seenIn(lines, check, (block, editCwd) => {
     const fields = objectOf(block.input);
     const path = stringField(block.name === "NotebookEdit" ? fields?.notebook_path : fields?.file_path);
-    if (path === null || path.trim() === "" || path.includes("\x00") || !isAbsolute6(path) && (editCwd === null || !isAbsolute6(editCwd)))
+    if (path === null || path.trim() === "" || path.includes("\x00") || !isAbsolute7(path) && (editCwd === null || !isAbsolute7(editCwd)))
       return true;
-    const file = real(isAbsolute6(path) ? resolve18(path) : resolve18(editCwd ?? cwd, path));
+    const file = real(isAbsolute7(path) ? resolve17(path) : resolve17(editCwd ?? cwd, path));
     return isInsideOnDisk(file, root) && ![".md", ".mdx"].includes(extname(file).toLowerCase()) && !excluded.some((folder) => isInsideOnDisk(file, folder));
   });
   return seen.lastEdit > Math.max(seen.lastCheck, seen.lastReminder);
@@ -43809,9 +43809,9 @@ function shadcnFolders(root) {
       const workspaces = isObject2(pkg) ? pkg.workspaces : null;
       const entries = Array.isArray(workspaces) ? workspaces : isObject2(workspaces) && Array.isArray(workspaces.packages) ? workspaces.packages : [];
       for (const entry of entries) {
-        if (typeof entry !== "string" || isAbsolute7(entry))
+        if (typeof entry !== "string" || isAbsolute8(entry))
           continue;
-        const folder = resolve19(root, entry.replace(/\/\*$/, ""));
+        const folder = resolve18(root, entry.replace(/\/\*$/, ""));
         if (!isInside(folder, root))
           continue;
         if (entry.endsWith("/*") && !entry.slice(0, -2).includes("*")) {
@@ -45510,7 +45510,7 @@ function jobsFingerprint(home) {
 // src/portal/actions.ts
 import { createHash as createHash13 } from "crypto";
 import { existsSync as existsSync72, statSync as statSync33 } from "fs";
-import { isAbsolute as isAbsolute9, join as join89 } from "path";
+import { isAbsolute as isAbsolute10, join as join89 } from "path";
 init_build_info();
 init_paths2();
 
@@ -45863,7 +45863,7 @@ import { join as join88, relative as relative7 } from "path";
 init_zod();
 init_format();
 init_words();
-import { isAbsolute as isAbsolute8 } from "path";
+import { isAbsolute as isAbsolute9 } from "path";
 var fields = deployTaskSchema.shape;
 var subject = string2().trim().min(1).max(SUBJECT_LIMIT);
 var description = string2().max(DESCRIPTION_LIMIT);
@@ -45876,7 +45876,7 @@ var stackedOn = string2().trim().min(1);
 var bindings = {
   agent: string2().describe("The builder subagent's name or id.").optional(),
   branch: string2().describe("The builder's git branch.").optional(),
-  worktree: string2().refine(isAbsolute8, "worktree must be an absolute path").describe("The builder's absolute worktree path.").optional(),
+  worktree: string2().refine(isAbsolute9, "worktree must be an absolute path").describe("The builder's absolute worktree path.").optional(),
   base: string2().describe("The commit the builder started from: any name git reads, a full or a short sha (a short one is not refused). A phase started with a base warns when the default branch changed the plan's files since its brief was written.").optional()
 };
 var deployFields = {
@@ -48462,7 +48462,7 @@ async function projectAdd(action, body) {
   if (folder === "") {
     return { lines: ["Type the folder to add, with its full path."], ok: false };
   }
-  if (!isAbsolute9(folder)) {
+  if (!isAbsolute10(folder)) {
     return {
       lines: [`"${folder}" is not an absolute path: give the folder's full path.`],
       ok: false
@@ -51313,7 +51313,7 @@ function createLiveSources(deps) {
 
 // src/portal/static.ts
 import { existsSync as existsSync73, readFileSync as readFileSync82, statSync as statSync35 } from "fs";
-import { extname as extname2, join as join90, resolve as resolve20, sep as sep4 } from "path";
+import { extname as extname2, join as join90, resolve as resolve19, sep as sep4 } from "path";
 var TYPES = {
   ".css": "text/css; charset=utf-8",
   ".html": "text/html; charset=utf-8",
@@ -51342,7 +51342,7 @@ function fileInside(folder, pathname) {
   }
   if (decoded.includes("\x00") || decoded.includes("\\"))
     return null;
-  const file = resolve20(join90(folder, decoded));
+  const file = resolve19(join90(folder, decoded));
   if (file !== folder && !file.startsWith(`${folder}${sep4}`))
     return null;
   try {
@@ -51378,7 +51378,7 @@ function readCsp(folder) {
 function readExport(folder) {
   if (folder === null)
     return null;
-  const absolute = resolve20(folder);
+  const absolute = resolve19(folder);
   if (!existsSync73(join90(absolute, "index.html")))
     return null;
   return { csp: readCsp(absolute), folder: absolute };
@@ -51426,7 +51426,7 @@ function exportServer(source) {
       if (!pathname.startsWith("/_next/static/"))
         return null;
       const file = fileInside(source.folder, pathname.slice(1));
-      const build = resolve20(source.folder, "_next", "static");
+      const build = resolve19(source.folder, "_next", "static");
       return file?.startsWith(`${build}${sep4}`) === true ? file : null;
     }
   };

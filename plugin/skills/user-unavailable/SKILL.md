@@ -8,7 +8,7 @@ description: Use when the person is away or cannot answer. Take the recommended 
 **Project add-on:** `.claude/cc-smart-dev-kit/user-unavailable.md` — read it first when it exists.
 Where it differs, the add-on wins (`core.md`, top).
 
-The person is away: asleep, in a meeting, or on a phone. A question or a permission prompt now
+The person is away: asleep, in a meeting, or on a phone. A question now
 stops the work for hours and nobody reads it. So you **decide**: take the recommended option,
 record what you chose, and go on. They read the decisions when they are back, with
 `/cc-smart-dev-kit:user-available`. `cc-smart-dev-kit user status` says whether this is on, and
@@ -16,7 +16,7 @@ since when.
 
 **Once a hook note says the person is away, never run `user status`, `user list` or `user
 available`.** The note holds the state and the count, and in the default permission mode the
-prompt for those three goes to the person, who is not there: the session would wait for hours.
+prompt of `status` and `available` goes to the person, who is not there: the session would wait for hours.
 They are for the person's return (`/cc-smart-dev-kit:user-available`).
 
 ## 0. Switch it on, once

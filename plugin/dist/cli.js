@@ -32477,7 +32477,7 @@ Use ${AVAILABLE_SKILL} when the person is back: it goes through the list with th
 
 // src/worktrees/in-progress.ts
 import { existsSync as existsSync65, readFileSync as readFileSync64, statSync as statSync25 } from "fs";
-import { resolve as resolve15 } from "path";
+import { resolve as resolve14 } from "path";
 function readInProgress(worktree, env, timeoutMs) {
   if (!existsSync65(worktree))
     return { running: [], state: "read" };
@@ -32493,7 +32493,7 @@ function readInProgress(worktree, env, timeoutMs) {
   }
   const running = [];
   for (const [index, operation] of OPERATIONS.entries()) {
-    const marker = resolve15(worktree, paths[index] ?? "");
+    const marker = resolve14(worktree, paths[index] ?? "");
     let text = "";
     try {
       if (operation.kind === "folder")
@@ -32709,7 +32709,7 @@ var init_local_files = __esm(() => {
 
 // src/hooks/worktree-leftovers.ts
 import { closeSync as closeSync10, existsSync as existsSync66, fstatSync as fstatSync2, openSync as openSync10, readSync as readSync5, statSync as statSync26 } from "fs";
-import { basename as basename13, join as join70, resolve as resolve16 } from "path";
+import { basename as basename13, join as join70, resolve as resolve15 } from "path";
 function lastReflogTime(file, now) {
   try {
     const fd = openSync10(file, "r");
@@ -32837,7 +32837,7 @@ function operationInProgress(repo, env, timeoutMs) {
   if (!paths.ok)
     return null;
   const [merge, rebaseMerge, rebaseApply, cherryPick] = paths.out.split(/\r?\n/);
-  const held = (path) => path !== undefined && path !== "" && existsSync66(resolve16(repo, path));
+  const held = (path) => path !== undefined && path !== "" && existsSync66(resolve15(repo, path));
   if (held(merge))
     return "merge";
   if (held(rebaseMerge) || held(rebaseApply))
@@ -35297,7 +35297,7 @@ import {
   unlinkSync as unlinkSync7,
   writeFileSync as writeFileSync13
 } from "fs";
-import { basename as basename14, dirname as dirname32, join as join74, relative as relative3, resolve as resolve17 } from "path";
+import { basename as basename14, dirname as dirname32, join as join74, relative as relative3, resolve as resolve16 } from "path";
 function skillsFolder(root) {
   return join74(root, ...SKILLS_DIR);
 }
@@ -35416,7 +35416,7 @@ function blockLines(text) {
 }
 function outsideMessage(root, file, real) {
   const shown = shownPath(root, file);
-  const link = real === resolve17(file) ? "" : ` (a link to ${real})`;
+  const link = real === resolve16(file) ? "" : ` (a link to ${real})`;
   return `${shown} is outside this checkout${link}: not changed`;
 }
 function linesOnlyIn(from, other) {
@@ -36185,7 +36185,7 @@ var MIN_MERGE_TREE_GIT = "2.38.0", IDLE_MINUTES2 = 60;
 // src/worktrees/scan.ts
 import { existsSync as existsSync70, mkdtempSync as mkdtempSync6, readdirSync as readdirSync27, readlinkSync as readlinkSync7, rmSync as rmSync21, statSync as statSync29 } from "fs";
 import { tmpdir as tmpdir9 } from "os";
-import { basename as basename15, isAbsolute as isAbsolute7, join as join77, relative as relative4 } from "path";
+import { basename as basename15, isAbsolute as isAbsolute8, join as join77, relative as relative4 } from "path";
 function parkedOriginal(path) {
   const found = PARKED_END.exec(path);
   return found === null || found.index === 0 ? null : path.slice(0, found.index);
@@ -36559,7 +36559,7 @@ function scanWorktrees(repo, given) {
 function ownLinks(folder, env) {
   let tracked = null;
   return (path) => {
-    if (isAbsolute7(readlinkSync7(path)))
+    if (isAbsolute8(readlinkSync7(path)))
       return false;
     if (tracked === null) {
       const listed = runGitRaw(folder, ["ls-files", "-z", "--stage"], env);
@@ -37173,7 +37173,7 @@ var init_clean = __esm(() => {
 });
 
 // src/worktrees/command.ts
-import { basename as basename17, resolve as resolve18 } from "path";
+import { basename as basename17, resolve as resolve17 } from "path";
 function originHeadName(out) {
   const prefix = "refs/remotes/origin/";
   const ref = out.trim();
@@ -37316,7 +37316,7 @@ async function runWorktrees(paths, options, env, cwd = process.cwd(), sinks = CO
     return 0;
   }
   const checkout = locateCheckout(cwd, { env });
-  const repo = checkout?.mainCheckout ?? resolve18(cwd);
+  const repo = checkout?.mainCheckout ?? resolve17(cwd);
   const { base, from } = baseBranch(checkout, env, repo);
   if (from !== "config") {
     print(`No \`worktrees.base\` in .claude/cc-smart-dev-kit.json: judging against ${base}.
@@ -37328,7 +37328,7 @@ async function runWorktrees(paths, options, env, cwd = process.cwd(), sinks = CO
       error(`Run this in the main checkout, ${repo}. A session working in a worktree leaves it first (ExitWorktree, action "keep").`);
       return 1;
     }
-    if (options.remove !== null && isInside(realPath(cwd), realPath(resolve18(options.remove)))) {
+    if (options.remove !== null && isInside(realPath(cwd), realPath(resolve17(options.remove)))) {
       error('A session leaves its worktree first (ExitWorktree, action "keep") before removing it.');
       return 1;
     }
@@ -37365,7 +37365,7 @@ async function runWorktrees(paths, options, env, cwd = process.cwd(), sinks = CO
     }
     const recorded = recordedBranches(paths, projectKeyOf(checkout, cwd));
     if (options.remove !== null) {
-      const target = resolve18(options.remove);
+      const target = resolve17(options.remove);
       const judged = {
         base,
         claudeConfigDir: paths.claudeConfigDir,
@@ -37462,7 +37462,7 @@ var init_command2 = __esm(() => {
 
 // src/cli/project-init.ts
 import { existsSync as existsSync72, readFileSync as readFileSync68, statSync as statSync30 } from "fs";
-import { join as join79, resolve as resolve19 } from "path";
+import { join as join79, resolve as resolve18 } from "path";
 function realGh(env) {
   if (ghMissing(env))
     return null;
@@ -37977,7 +37977,7 @@ function chosenDeploySkills(context, flags, prompts) {
   let fresh = null;
   const found = findDeploySkills(root);
   if (flags.deploySkill !== undefined) {
-    const file = resolve19(context.cwd ?? process.cwd(), flags.deploySkill);
+    const file = resolve18(context.cwd ?? process.cwd(), flags.deploySkill);
     files = [file];
     const others = found.holders.filter((holder) => realTarget(holder) !== realTarget(file));
     if (others.length > 0) {
@@ -38038,7 +38038,7 @@ ${PROJECT_INIT_USAGE}`);
     return 2;
   }
   const flags = parsed.flags;
-  if (flags.deploySkill !== undefined && statSync30(resolve19(context.cwd ?? process.cwd(), flags.deploySkill), {
+  if (flags.deploySkill !== undefined && statSync30(resolve18(context.cwd ?? process.cwd(), flags.deploySkill), {
     throwIfNoEntry: false
   })?.isFile() !== true) {
     context.error(`--deploy-skill: ${flags.deploySkill} is not a file
@@ -38735,7 +38735,7 @@ var init_fixed = __esm(() => {
 
 // src/issues/command.ts
 import { readFileSync as readFileSync71 } from "fs";
-import { resolve as resolve21 } from "path";
+import { resolve as resolve20 } from "path";
 function parseOptions2(argv, valued) {
   const given = {};
   for (let index = 0;index < argv.length; index += 1) {
@@ -38883,7 +38883,7 @@ ${ISSUE_USAGE}`);
   }
   let body;
   try {
-    body = parsed.bodyFile === "-" ? await context.readStdin() : readFileSync71(resolve21(context.cwd, parsed.bodyFile), "utf8");
+    body = parsed.bodyFile === "-" ? await context.readStdin() : readFileSync71(resolve20(context.cwd, parsed.bodyFile), "utf8");
   } catch (error) {
     context.error(`Cannot read the body: ${error instanceof Error ? error.message : String(error)}`);
     return 2;
@@ -43526,7 +43526,7 @@ var init_slop = __esm(() => {
 });
 
 // src/workflow/commands.ts
-import { resolve as resolve22 } from "path";
+import { resolve as resolve21 } from "path";
 function renamedLine(typed, current) {
   return typed === current ? null : `${typed} is now called ${current}: using ${current} (the old name still works in a file)`;
 }
@@ -44173,7 +44173,7 @@ ${WORKFLOW_USAGE}`);
     context.print(renamed);
   return await proposeWorkflow({
     env: context.env,
-    folder: parsed.folder === null ? context.cwd : resolve22(context.cwd, parsed.folder),
+    folder: parsed.folder === null ? context.cwd : resolve21(context.cwd, parsed.folder),
     paths: context.paths,
     print: context.print,
     error: context.error,
@@ -44420,7 +44420,7 @@ var init_release = __esm(() => {
 
 // src/tasks/deploy/branch.ts
 import { existsSync as existsSync77, readFileSync as readFileSync78 } from "fs";
-import { join as join87, relative as relative7, resolve as resolve23, sep as sep4 } from "path";
+import { join as join87, relative as relative7, resolve as resolve22, sep as sep4 } from "path";
 function taskGit(repo, args, env = process.env) {
   const result = runGit(repo, args, env, RESOLVE_GIT_TIMEOUT_MS, {
     GIT_TERMINAL_PROMPT: "0"
@@ -44478,7 +44478,7 @@ function resolveListBase(repo, base, env = process.env) {
   return { ref: named, note: null };
 }
 function taskRepoPath(repo, dir) {
-  return relative7(resolve23(repo), taskFolderIn(repo, dir)).split(sep4).join("/");
+  return relative7(resolve22(repo), taskFolderIn(repo, dir)).split(sep4).join("/");
 }
 function taskPlace(path, prefix) {
   if (prefix && !path.startsWith(`${prefix}/`))
@@ -44681,7 +44681,7 @@ var init_branch = __esm(() => {
 });
 
 // src/tasks/schemas.ts
-import { isAbsolute as isAbsolute9 } from "path";
+import { isAbsolute as isAbsolute10 } from "path";
 var fields, subject, description, note, ref2, type, blockedBy, files, stackedOn, bindings, deployFields, taskSchemas, READ_ONLY_OPERATIONS;
 var init_schemas3 = __esm(() => {
   init_zod();
@@ -44699,7 +44699,7 @@ var init_schemas3 = __esm(() => {
   bindings = {
     agent: string2().describe("The builder subagent's name or id.").optional(),
     branch: string2().describe("The builder's git branch.").optional(),
-    worktree: string2().refine(isAbsolute9, "worktree must be an absolute path").describe("The builder's absolute worktree path.").optional(),
+    worktree: string2().refine(isAbsolute10, "worktree must be an absolute path").describe("The builder's absolute worktree path.").optional(),
     base: string2().describe("The commit the builder started from: any name git reads, a full or a short sha (a short one is not refused). A phase started with a base warns when the default branch changed the plan's files since its brief was written.").optional()
   };
   deployFields = {
@@ -46516,7 +46516,7 @@ function transcriptChangedAt(ref) {
 var init_transcripts = () => {};
 
 // src/cli/usage.ts
-import { basename as basename19, resolve as resolve24 } from "path";
+import { basename as basename19, resolve as resolve23 } from "path";
 function isJsonObject14(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -46569,7 +46569,7 @@ function matches(project, folder, cwd) {
     return true;
   if (cwd === null)
     return false;
-  return cwd === resolve24(project) || basename19(cwd) === project;
+  return cwd === resolve23(project) || basename19(cwd) === project;
 }
 function count3(into, replies) {
   for (const model of replies.values())
@@ -48518,7 +48518,7 @@ import {
   rmSync as rmSync27,
   statSync as statSync37
 } from "fs";
-import { dirname as dirname36, join as join96, resolve as resolve25 } from "path";
+import { dirname as dirname36, join as join96, resolve as resolve24 } from "path";
 function readTail(path, size) {
   const start = Math.max(0, size - TAIL_BYTES);
   const buffer = Buffer.alloc(size - start);
@@ -48865,9 +48865,9 @@ async function runSessions(paths, options, deps, cwd = process.cwd()) {
   }
   if (options.finished) {
     const term = currentTerminal(process.env);
-    return finishedPart(paths, options, deps, resolve25(cwd), createOut(term), term);
+    return finishedPart(paths, options, deps, resolve24(cwd), createOut(term), term);
   }
-  let mainCheckout = resolve25(cwd);
+  let mainCheckout = resolve24(cwd);
   try {
     const checkout = locateCheckout(cwd, { env: process.env });
     if (checkout !== null)
@@ -49727,7 +49727,7 @@ Print the version.`;
 // src/entries/cli.ts
 import { existsSync as existsSync91, statSync as statSync40 } from "fs";
 import { uptime as uptime4 } from "os";
-import { join as join112, resolve as resolve28 } from "path";
+import { join as join112, resolve as resolve27 } from "path";
 
 // src/browser/check.ts
 init_build_info();
@@ -54431,7 +54431,7 @@ import {
   realpathSync as realpathSync14,
   statSync as statSync31
 } from "fs";
-import { isAbsolute as isAbsolute8, join as join80, relative as relative6, resolve as resolve20 } from "path";
+import { isAbsolute as isAbsolute9, join as join80, relative as relative6, resolve as resolve19 } from "path";
 
 // src/hooks/after-merge.ts
 init_names();
@@ -57887,7 +57887,7 @@ function judgesCall(inDomain, input) {
 init_names();
 init_limit_state();
 import { statSync as statSync24 } from "fs";
-import { resolve as resolve12 } from "path";
+import { isAbsolute as isAbsolute6 } from "path";
 
 // src/user-away/state.ts
 init_zod();
@@ -58210,7 +58210,7 @@ function permissionDeny(message) {
     })
   };
 }
-var STATE_COMMAND = new RegExp(`^\\s*(?:\\S*[\\\\/])?${COMMAND}(?:\\.cmd)?\\s+user\\s+(?:available|status|list)(?:\\s+--json)?\\s*$`);
+var STATE_COMMAND = new RegExp(`^\\s*(?:\\S*[\\\\/])?${COMMAND}(?:\\.cmd)?\\s+user\\s+(?:available|status)(?:\\s+--json)?\\s*$`);
 function isStateCommand(input) {
   return STATE_COMMAND.test(stringField(toolInput(input).command) ?? "");
 }
@@ -58218,12 +58218,12 @@ function goneWorktree(input) {
   if (input.tool_name !== "EnterWorktree")
     return null;
   const path = stringField(toolInput(input).path);
-  if (path === null || path.startsWith("~"))
+  if (path === null || !isAbsolute6(path))
     return null;
   if (process.platform === "win32" && path.startsWith("/"))
     return null;
   try {
-    statSync24(resolve12(stringField(input.cwd) ?? "", path));
+    statSync24(path);
     return null;
   } catch (error) {
     const code = error.code;
@@ -58233,12 +58233,12 @@ function goneWorktree(input) {
 function permissionAnswer(input, paths, nowMs, options) {
   const gone = goneWorktree(input);
   if (gone !== null) {
-    return permissionDeny(`There is no folder at ${gone}, so there is nothing to enter and no approval would help. A worktree whose work is merged is removed by itself. \`git worktree list\` shows the ones there are. To work on its branch again, make the worktree again with \`git worktree add\`.`);
+    return permissionDeny(`There is no folder at ${gone}, so there is nothing to enter and no approval would help. A worktree whose work is merged is removed by itself. \`git worktree list\` shows the ones there are. Its branch may be gone too: to go on, make a new worktree with \`EnterWorktree\` and a \`name\`.`);
   }
   const state = readAway(paths.stateDir);
   if (!state.unavailable || isStateCommand(input))
     return SILENT;
-  return permissionDeny(`The person is unavailable${whenText(state, nowMs, options)}: nobody can answer Claude Code's permission prompt for this call, so it is refused. Do not run the same thing another way. Use a way that is allowed or leave this step out, keep working, and record it with \`${DECISION_COMMAND}\`. If that is refused too, say it in your last message. The rules: ${UNAVAILABLE_SKILL}.`);
+  return permissionDeny(`The person is unavailable${whenText(state, nowMs, options)}: nobody can answer Claude Code's permission prompt for this call, so it is refused. Nothing was approved: do not reach the same result with another tool or command. Go on with work that needs no approval, or leave this step out, and record it with \`${DECISION_COMMAND}\`. If that is refused too, say it in your last message. If the person is here, tell them to end this with ${AVAILABLE_SKILL}; never end it yourself. The rules: ${UNAVAILABLE_SKILL}.`);
 }
 function isPersonsPrompt(input) {
   const prompt2 = stringField(input.prompt);
@@ -58289,7 +58289,7 @@ async function noteAnswer(input, env, paths, nowMs, options) {
   const heardAtStop = state.stopSaid[session] === key && !saidCovers(state, session);
   const first = await sayOnce(paths.stateDir, session, key) && !heardAtStop;
   if (isPersonsPrompt(input)) {
-    const waiting = count === 0 ? "Nothing is recorded yet." : `${plural3(count, "item waits", "items wait")} for ${AVAILABLE_SKILL}.`;
+    const waiting = count === 0 ? `Nothing is recorded yet. ${AVAILABLE_SKILL} ends it.` : `${plural3(count, "item waits", "items wait")} for ${AVAILABLE_SKILL}.`;
     return addContext("UserPromptSubmit", `The person wrote, and is still marked unavailable${when}: a message does not switch it back (it may come from a phone). Do what it asks, and keep following ${UNAVAILABLE_SKILL}. ${waiting}`);
   }
   if (!first)
@@ -58338,14 +58338,14 @@ init_locate();
 init_command();
 init_git();
 init_io();
-import { extname, isAbsolute as isAbsolute6, resolve as resolve14 } from "path";
+import { extname, isAbsolute as isAbsolute7, resolve as resolve13 } from "path";
 
 // src/hooks/plans-folders.ts
 init_paths2();
 init_managed_json();
 init_git();
 init_io();
-import { join as join68, resolve as resolve13 } from "path";
+import { join as join68, resolve as resolve12 } from "path";
 function plansDirectory(root, env) {
   const paths = cliPaths(env);
   let plans = join68(paths.claudeConfigDir, "plans");
@@ -58356,7 +58356,7 @@ function plansDirectory(root, env) {
   ]) {
     const configured = stringField(readJsonObject(settings).data.plansDirectory);
     if (configured !== null)
-      plans = configured.startsWith("~/") ? join68(paths.home, configured.slice(2)) : resolve13(root, configured);
+      plans = configured.startsWith("~/") ? join68(paths.home, configured.slice(2)) : resolve12(root, configured);
   }
   return realPath(plans);
 }
@@ -58518,9 +58518,9 @@ function verifyGateWouldBlock(input, config, env, real = realPath) {
   const seen = seenIn(lines, check, (block, editCwd) => {
     const fields = objectOf(block.input);
     const path = stringField(block.name === "NotebookEdit" ? fields?.notebook_path : fields?.file_path);
-    if (path === null || path.trim() === "" || path.includes("\x00") || !isAbsolute6(path) && (editCwd === null || !isAbsolute6(editCwd)))
+    if (path === null || path.trim() === "" || path.includes("\x00") || !isAbsolute7(path) && (editCwd === null || !isAbsolute7(editCwd)))
       return true;
-    const file = real(isAbsolute6(path) ? resolve14(path) : resolve14(editCwd ?? cwd, path));
+    const file = real(isAbsolute7(path) ? resolve13(path) : resolve13(editCwd ?? cwd, path));
     return isInsideOnDisk(file, root) && ![".md", ".mdx"].includes(extname(file).toLowerCase()) && !excluded.some((folder) => isInsideOnDisk(file, folder));
   });
   return seen.lastEdit > Math.max(seen.lastCheck, seen.lastReminder);
@@ -59193,9 +59193,9 @@ function shadcnFolders(root) {
       const workspaces = isObject(pkg) ? pkg.workspaces : null;
       const entries = Array.isArray(workspaces) ? workspaces : isObject(workspaces) && Array.isArray(workspaces.packages) ? workspaces.packages : [];
       for (const entry of entries) {
-        if (typeof entry !== "string" || isAbsolute8(entry))
+        if (typeof entry !== "string" || isAbsolute9(entry))
           continue;
-        const folder = resolve20(root, entry.replace(/\/\*$/, ""));
+        const folder = resolve19(root, entry.replace(/\/\*$/, ""));
         if (!isInside(folder, root))
           continue;
         if (entry.endsWith("/*") && !entry.slice(0, -2).includes("*")) {
@@ -62701,7 +62701,7 @@ init_targets();
 init_user_json();
 init_opt_out();
 import { readFileSync as readFileSync91, statSync as statSync39 } from "fs";
-import { basename as basename23, dirname as dirname40, join as join104, resolve as resolve26 } from "path";
+import { basename as basename23, dirname as dirname40, join as join104, resolve as resolve25 } from "path";
 var AUTOCOMPACT_WINDOW_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
 var AUTOCOMPACT_PERCENT_ENV = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE";
 var AUTOCOMPACT_OFF_ENVS = ["DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"];
@@ -62837,12 +62837,12 @@ function compactWindowsOf(sources, model) {
   };
 }
 function mainCheckoutOfFolder(folder) {
-  for (let dir = resolve26(folder);; dir = dirname40(dir)) {
+  for (let dir = resolve25(folder);; dir = dirname40(dir)) {
     const root = checkoutRootAt(dir);
     if (root !== null)
       return root;
     if (dirname40(dir) === dir)
-      return resolve26(folder);
+      return resolve25(folder);
   }
 }
 function checkoutRootAt(dir) {
@@ -62854,7 +62854,7 @@ function checkoutRootAt(dir) {
 `, 1)[0] ?? "";
     if (!line.startsWith("gitdir:"))
       return dir;
-    const gitdir = resolve26(dir, line.slice("gitdir:".length).trim());
+    const gitdir = resolve25(dir, line.slice("gitdir:".length).trim());
     const worktrees = dirname40(gitdir);
     const common = dirname40(worktrees);
     return basename23(worktrees) === "worktrees" && basename23(common) === ".git" ? dirname40(common) : dir;
@@ -63434,7 +63434,7 @@ init_scan();
 init_brief();
 init_hc();
 import { existsSync as existsSync88, readdirSync as readdirSync37, readFileSync as readFileSync96 } from "fs";
-import { basename as basename24, dirname as dirname41, join as join107, posix as posix5, relative as relative11, resolve as resolve27, sep as sep5 } from "path";
+import { basename as basename24, dirname as dirname41, join as join107, posix as posix5, relative as relative11, resolve as resolve26, sep as sep5 } from "path";
 
 // src/herdr/identity.ts
 init_ancestry();
@@ -64047,7 +64047,7 @@ function listedWorktrees(ctx, r, on, at) {
   const listed = runGit(at, args.slice(1), ctx.env);
   if (!listed.ok)
     return null;
-  return parseWorktreeList(listed.out).map((one) => ({ ...one, path: resolve27(one.path) }));
+  return parseWorktreeList(listed.out).map((one) => ({ ...one, path: resolve26(one.path) }));
 }
 async function boundWorktree(ctx, r, on, at, name, waitMs) {
   const deadline = ctx.now() + waitMs;
@@ -64496,7 +64496,7 @@ async function startChild(a, ctx, r, run, localResumable, forced) {
     return refuse4(ctx, "This model and effort need the person's approval (--asked).");
   if (a.on && !a.cwd)
     return refuse4(ctx, "A remote start needs --cwd on that machine.");
-  const cwd = a.on ? a.cwd ?? ctx.cwd : resolve27(ctx.cwd, a.cwd ?? ".");
+  const cwd = a.on ? a.cwd ?? ctx.cwd : resolve26(ctx.cwd, a.cwd ?? ".");
   if (a.task && a.on)
     return refuse4(ctx, TASK_STAYS_HERE);
   const project = taskContext(a.on ? ctx.cwd : cwd, ctx.env), caller = taskContext(ctx.cwd, ctx.env);
@@ -64858,7 +64858,7 @@ function pendingLines(r, pending) {
 function withFileText(ctx, args) {
   if (args.verb !== "start" && args.verb !== "send" || args.briefFile === undefined)
     return args;
-  const file = resolve27(ctx.cwd, args.briefFile);
+  const file = resolve26(ctx.cwd, args.briefFile);
   let text;
   try {
     text = readFileSync96(file, "utf8");
@@ -66664,7 +66664,7 @@ async function main(argv) {
             console.error(usageError("--project needs a folder", "setup"));
             return 2;
           }
-          project = resolve28(dir);
+          project = resolve27(dir);
           index += 1;
         } else if (!flags.includes(arg)) {
           unknown.push(arg);

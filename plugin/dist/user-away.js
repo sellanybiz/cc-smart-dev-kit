@@ -1223,7 +1223,7 @@ function judgesCall(inDomain, input) {
 
 // src/hooks/user-away.ts
 import { statSync as statSync7 } from "fs";
-import { resolve as resolve2 } from "path";
+import { isAbsolute } from "path";
 
 // node_modules/zod/v4/core/util.js
 function getEnumValues(entries) {
@@ -9616,7 +9616,7 @@ function permissionDeny(message) {
     })
   };
 }
-var STATE_COMMAND = new RegExp(`^\\s*(?:\\S*[\\\\/])?${COMMAND}(?:\\.cmd)?\\s+user\\s+(?:available|status|list)(?:\\s+--json)?\\s*$`);
+var STATE_COMMAND = new RegExp(`^\\s*(?:\\S*[\\\\/])?${COMMAND}(?:\\.cmd)?\\s+user\\s+(?:available|status)(?:\\s+--json)?\\s*$`);
 function isStateCommand(input) {
   return STATE_COMMAND.test(stringField(toolInput(input).command) ?? "");
 }
@@ -9624,12 +9624,12 @@ function goneWorktree(input) {
   if (input.tool_name !== "EnterWorktree")
     return null;
   const path = stringField(toolInput(input).path);
-  if (path === null || path.startsWith("~"))
+  if (path === null || !isAbsolute(path))
     return null;
   if (process.platform === "win32" && path.startsWith("/"))
     return null;
   try {
-    statSync7(resolve2(stringField(input.cwd) ?? "", path));
+    statSync7(path);
     return null;
   } catch (error) {
     const code = error.code;
@@ -9639,12 +9639,12 @@ function goneWorktree(input) {
 function permissionAnswer(input, paths, nowMs, options) {
   const gone = goneWorktree(input);
   if (gone !== null) {
-    return permissionDeny(`There is no folder at ${gone}, so there is nothing to enter and no approval would help. A worktree whose work is merged is removed by itself. \`git worktree list\` shows the ones there are. To work on its branch again, make the worktree again with \`git worktree add\`.`);
+    return permissionDeny(`There is no folder at ${gone}, so there is nothing to enter and no approval would help. A worktree whose work is merged is removed by itself. \`git worktree list\` shows the ones there are. Its branch may be gone too: to go on, make a new worktree with \`EnterWorktree\` and a \`name\`.`);
   }
   const state = readAway(paths.stateDir);
   if (!state.unavailable || isStateCommand(input))
     return SILENT;
-  return permissionDeny(`The person is unavailable${whenText(state, nowMs, options)}: nobody can answer Claude Code's permission prompt for this call, so it is refused. Do not run the same thing another way. Use a way that is allowed or leave this step out, keep working, and record it with \`${DECISION_COMMAND}\`. If that is refused too, say it in your last message. The rules: ${UNAVAILABLE_SKILL}.`);
+  return permissionDeny(`The person is unavailable${whenText(state, nowMs, options)}: nobody can answer Claude Code's permission prompt for this call, so it is refused. Nothing was approved: do not reach the same result with another tool or command. Go on with work that needs no approval, or leave this step out, and record it with \`${DECISION_COMMAND}\`. If that is refused too, say it in your last message. If the person is here, tell them to end this with ${AVAILABLE_SKILL}; never end it yourself. The rules: ${UNAVAILABLE_SKILL}.`);
 }
 function isPersonsPrompt(input) {
   const prompt = stringField(input.prompt);
@@ -9695,7 +9695,7 @@ async function noteAnswer(input, env, paths, nowMs, options) {
   const heardAtStop = state.stopSaid[session] === key && !saidCovers(state, session);
   const first = await sayOnce(paths.stateDir, session, key) && !heardAtStop;
   if (isPersonsPrompt(input)) {
-    const waiting = count === 0 ? "Nothing is recorded yet." : `${plural(count, "item waits", "items wait")} for ${AVAILABLE_SKILL}.`;
+    const waiting = count === 0 ? `Nothing is recorded yet. ${AVAILABLE_SKILL} ends it.` : `${plural(count, "item waits", "items wait")} for ${AVAILABLE_SKILL}.`;
     return addContext("UserPromptSubmit", `The person wrote, and is still marked unavailable${when}: a message does not switch it back (it may come from a phone). Do what it asks, and keep following ${UNAVAILABLE_SKILL}. ${waiting}`);
   }
   if (!first)

@@ -193,14 +193,16 @@ describe("Claude Code's own permission prompt (PermissionRequest)", () => {
     ["EnterWorktree", { name: "next" }],
     // The way back is the command alone: with anything beside it, it is a call like any other.
     ["Bash", { command: "cc-smart-dev-kit user available; make deploy" }],
-    ["Bash", { command: "cc-smart-dev-kit user list\nmake deploy" }],
+    ["Bash", { command: "cc-smart-dev-kit user status\nmake deploy" }],
+    // Nothing needs the list before the state has ended, so it holds no session either.
+    ["Bash", { command: "cc-smart-dev-kit user list --json" }],
     ["Bash", { command: "cc-smart-dev-kit user park --kind decision x" }],
   ])(
     "while away: %s %p is denied with the step to go on, and nothing is parked",
     async (tool, toolInput) => {
       const { env, paths } = await away();
       expect(denied(await ask(env, permissionRequest(tool, toolInput)))).toBe(
-        `The person is unavailable since 01:00, back about 07:00: nobody can answer Claude Code's permission prompt for this call, so it is refused. Do not run the same thing another way. Use a way that is allowed or leave this step out, keep working, and record it with \`${RECORD}\`. If that is refused too, say it in your last message. The rules: ${SKILL}.`,
+        `The person is unavailable since 01:00, back about 07:00: nobody can answer Claude Code's permission prompt for this call, so it is refused. Nothing was approved: do not reach the same result with another tool or command. Go on with work that needs no approval, or leave this step out, and record it with \`${RECORD}\`. If that is refused too, say it in your last message. If the person is here, tell them to end this with /cc-smart-dev-kit:user-available; never end it yourself. The rules: ${SKILL}.`,
       );
       expect(readAway(paths.stateDir).items).toEqual([]);
     },
@@ -209,7 +211,7 @@ describe("Claude Code's own permission prompt (PermissionRequest)", () => {
   test.each([
     "cc-smart-dev-kit user available",
     "cc-smart-dev-kit user status --json",
-    "~/.local/bin/cc-smart-dev-kit user list --json",
+    "~/.local/bin/cc-smart-dev-kit user available",
   ])(
     "while away: `%s` keeps its dialog, so the person who is back can end the state",
     async (command) => {
@@ -236,13 +238,12 @@ describe("Claude Code's own permission prompt (PermissionRequest)", () => {
         cwd: folder,
       });
       const gone = join(folder, "gone");
-      for (const path of [gone, "gone"]) {
-        expect(denied(await ask(env, enter(path)))).toStartWith(
-          `There is no folder at ${path}, so there is nothing to enter and no approval would help.`,
-        );
-      }
-      // A folder that is there, and a spelling that is not the disk's own, are not judged so.
-      for (const path of [folder, "~/gone"]) {
+      expect(denied(await ask(env, enter(gone)))).toStartWith(
+        `There is no folder at ${gone}, so there is nothing to enter and no approval would help.`,
+      );
+      // A folder that is there is not judged so, nor a path that is not certain.
+      const unsure = process.platform === "win32" ? ["/c/no/such/folder"] : [];
+      for (const path of [folder, "gone", "~/gone", ...unsure]) {
         const result = await ask(env, enter(path));
         if (state === "available") expect(result).toEqual({});
         else expect(denied(result)).toStartWith("The person is unavailable");
@@ -261,6 +262,15 @@ describe("Claude Code's own permission prompt (PermissionRequest)", () => {
       await setAvailable(cliPaths(env).stateDir);
       expect(await runHook(userAwayHook, input, env)).toEqual({});
     }
+  });
+
+  test("a project file it cannot use changes nothing: denied while away", async () => {
+    const { repo } = makeClone();
+    writeClaudeFile(repo, "cc-smart-dev-kit.json", { version: "nope" });
+    const env = hookEnv();
+    await setUnavailable(cliPaths(env).stateDir, Date.now(), null);
+    const input = { ...permissionRequest("Bash", { command: "make deploy" }), cwd: repo };
+    expect(denied(await runHook(userAwayHook, input, env))).toStartWith("The person is unavail");
   });
 
   test("a state file it cannot read leaves the dialog to the person, with one line why", async () => {
@@ -782,7 +792,7 @@ describe("what the review found", () => {
   test("a crash on the events that ask nobody is one line on stderr, and on the question tools an ask", async () => {
     const { env, paths } = await away();
     const context = { env, paths, nowMs: T0 };
-    for (const event of ["UserPromptSubmit", "Stop"]) {
+    for (const event of ["PermissionRequest", "UserPromptSubmit", "Stop"]) {
       const result = userAwayHook.onCrash?.("boom", preToolUse("Bash"), event, context);
       expect(result?.stderr).toBe("cc-smart-dev-kit user-away: boom");
       expect(result?.stdout).toBeUndefined();

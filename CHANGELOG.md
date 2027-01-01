@@ -7,10 +7,11 @@ in your own terminal after the update; the user guide is [README.md](README.md).
 
 - **A session no longer waits on a yes/no box while you are away.** When you are marked unavailable,
   the kit now refuses Claude Code's own permission question at once and tells the session to go on
-  another way, or to leave that step out and record it. Before, such a box could hold a session all
+  with work that needs no approval, or to leave that step out and record it. Before, such a box could hold a session all
   night. The kit never says yes for you. When you are available, the box shows as always, and the
   commands that switch you back keep their box. A box that was already open when you were marked
-  away stays open.
+  away stays open, and so does the network question of a sandboxed command: Claude Code asks no hook
+  about it.
 - **Entering a worktree that is gone fails at once, with the reason.** Claude Code asked for
   permission there, and a yes only ended in an error.
 

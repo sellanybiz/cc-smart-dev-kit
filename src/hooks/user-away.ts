@@ -11,7 +11,7 @@
  *   records. Nothing is parked here either: the session records its own decision.
  * - **PermissionRequest**, Claude Code's own permission dialog: denied while the person is away,
  *   with the step to go on another way, because an open dialog holds the session until they are
- *   back. Two exceptions. The commands that read or end the away state keep their dialog: the
+ *   back. Two exceptions. `user available` and `user status` keep their dialog: the
  *   person who is back answers it (`isStateCommand`). And `EnterWorktree` into a folder that is
  *   gone is denied always, away or not (`goneWorktree`): Claude Code cannot tell where a missing
  *   folder is, so it asks, and a yes only fails.
@@ -35,7 +35,7 @@
  */
 
 import { statSync } from "node:fs";
-import { resolve } from "node:path";
+import { isAbsolute } from "node:path";
 import { COMMAND } from "../build-info/names";
 import type { CliPaths } from "../cli/paths";
 import { formatClock } from "../gateway/limit-state";
@@ -119,9 +119,9 @@ function permissionDeny(message: string): HookResult {
   };
 }
 
-/** One of the kit's own commands that read or end the away state, alone on its line. */
+/** The two kit commands the person's return starts with (`AVAILABLE_SKILL`), alone on their line. */
 const STATE_COMMAND = new RegExp(
-  `^\\s*(?:\\S*[\\\\/])?${COMMAND}(?:\\.cmd)?\\s+user\\s+(?:available|status|list)(?:\\s+--json)?\\s*$`,
+  `^\\s*(?:\\S*[\\\\/])?${COMMAND}(?:\\.cmd)?\\s+user\\s+(?:available|status)(?:\\s+--json)?\\s*$`,
 );
 
 /** True for a shell call that is nothing but such a command: denied, it would lock the state on. */
@@ -133,11 +133,12 @@ function isStateCommand(input: HookInput): boolean {
 function goneWorktree(input: HookInput): string | null {
   if (input.tool_name !== "EnterWorktree") return null;
   const path = stringField(toolInput(input).path);
-  // `~`, and on Windows a Git Bash path (`/c/…`), are not the disk's own spelling.
-  if (path === null || path.startsWith("~")) return null;
+  // Only a path that is certain: which folder a relative one starts from is Claude Code's to say,
+  // and on Windows a Git Bash path (`/c/…`) is not the disk's own spelling.
+  if (path === null || !isAbsolute(path)) return null;
   if (process.platform === "win32" && path.startsWith("/")) return null;
   try {
-    statSync(resolve(stringField(input.cwd) ?? "", path));
+    statSync(path);
     return null;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
@@ -154,13 +155,13 @@ function permissionAnswer(
   const gone = goneWorktree(input);
   if (gone !== null) {
     return permissionDeny(
-      `There is no folder at ${gone}, so there is nothing to enter and no approval would help. A worktree whose work is merged is removed by itself. \`git worktree list\` shows the ones there are. To work on its branch again, make the worktree again with \`git worktree add\`.`,
+      `There is no folder at ${gone}, so there is nothing to enter and no approval would help. A worktree whose work is merged is removed by itself. \`git worktree list\` shows the ones there are. Its branch may be gone too: to go on, make a new worktree with \`EnterWorktree\` and a \`name\`.`,
     );
   }
   const state = readAway(paths.stateDir);
   if (!state.unavailable || isStateCommand(input)) return SILENT;
   return permissionDeny(
-    `The person is unavailable${whenText(state, nowMs, options)}: nobody can answer Claude Code's permission prompt for this call, so it is refused. Do not run the same thing another way. Use a way that is allowed or leave this step out, keep working, and record it with \`${DECISION_COMMAND}\`. If that is refused too, say it in your last message. The rules: ${UNAVAILABLE_SKILL}.`,
+    `The person is unavailable${whenText(state, nowMs, options)}: nobody can answer Claude Code's permission prompt for this call, so it is refused. Nothing was approved: do not reach the same result with another tool or command. Go on with work that needs no approval, or leave this step out, and record it with \`${DECISION_COMMAND}\`. If that is refused too, say it in your last message. If the person is here, tell them to end this with ${AVAILABLE_SKILL}; never end it yourself. The rules: ${UNAVAILABLE_SKILL}.`,
   );
 }
 
@@ -257,7 +258,7 @@ async function noteAnswer(
   if (isPersonsPrompt(input)) {
     const waiting =
       count === 0
-        ? "Nothing is recorded yet."
+        ? `Nothing is recorded yet. ${AVAILABLE_SKILL} ends it.`
         : `${plural(count, "item waits", "items wait")} for ${AVAILABLE_SKILL}.`;
     return addContext(
       "UserPromptSubmit",
