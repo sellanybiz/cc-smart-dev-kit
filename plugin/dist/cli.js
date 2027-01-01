@@ -40,7 +40,7 @@ var MIN_BUN = "1.4.3";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.6.3",
+  version: "7.6.4",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -25160,7 +25160,7 @@ function checkedCacheProblem(paths, exists = existsSync30) {
     return `cannot be written${code === undefined ? "" : ` (${code})`}`;
   }
 }
-var PARSER_FINGERPRINT = "98e9516098824afd7c02e82964255313eb5b848933336f24d8aabd9d3a33b9e7", CHECKED_DIR = "checked", CHECKED_CACHE_LIMIT = 64, CHECKED_FILE_MAX_BYTES, CHECKED_TEMP_MAX_AGE_MS = 60000, ENTRY_FORMAT = 1, TEMP_NAME, PARSE;
+var PARSER_FINGERPRINT = "65d82d23dc5fc4bc4f84f0206366452c14f38c7224f7202710ee09528ab7eedb", CHECKED_DIR = "checked", CHECKED_CACHE_LIMIT = 64, CHECKED_FILE_MAX_BYTES, CHECKED_TEMP_MAX_AGE_MS = 60000, ENTRY_FORMAT = 1, TEMP_NAME, PARSE;
 var init_checked_config = __esm(() => {
   init_build_info();
   init_locate();
@@ -32476,7 +32476,7 @@ Use ${AVAILABLE_SKILL} when the person is back: it goes through the list with th
 });
 
 // src/worktrees/in-progress.ts
-import { existsSync as existsSync65, readFileSync as readFileSync64, statSync as statSync24 } from "fs";
+import { existsSync as existsSync65, readFileSync as readFileSync64, statSync as statSync25 } from "fs";
 import { resolve as resolve14 } from "path";
 function readInProgress(worktree, env, timeoutMs) {
   if (!existsSync65(worktree))
@@ -32497,7 +32497,7 @@ function readInProgress(worktree, env, timeoutMs) {
     let text = "";
     try {
       if (operation.kind === "folder")
-        statSync24(marker);
+        statSync25(marker);
       else
         text = readFileSync64(marker, "utf8");
     } catch (error) {
@@ -32708,7 +32708,7 @@ var init_local_files = __esm(() => {
 });
 
 // src/hooks/worktree-leftovers.ts
-import { closeSync as closeSync10, existsSync as existsSync66, fstatSync as fstatSync2, openSync as openSync10, readSync as readSync5, statSync as statSync25 } from "fs";
+import { closeSync as closeSync10, existsSync as existsSync66, fstatSync as fstatSync2, openSync as openSync10, readSync as readSync5, statSync as statSync26 } from "fs";
 import { basename as basename13, join as join70, resolve as resolve15 } from "path";
 function lastReflogTime(file, now) {
   try {
@@ -32743,7 +32743,7 @@ function idleMinutesOrNull(worktree, now) {
   let last = lastReflogTime(join70(admin, "logs", "HEAD"), now) ?? 0;
   for (const file of ["index", "HEAD"]) {
     try {
-      last = Math.max(last, statSync25(join70(admin, file)).mtimeMs);
+      last = Math.max(last, statSync26(join70(admin, file)).mtimeMs);
     } catch {}
   }
   return last === 0 ? null : (now - last) / 60000;
@@ -32757,7 +32757,7 @@ function quickVerdict(listed, sessions) {
   if (listed.prunable)
     return "gone";
   try {
-    statSync25(listed.path);
+    statSync26(listed.path);
   } catch {
     return "gone";
   }
@@ -35293,7 +35293,7 @@ import {
   openSync as openSync11,
   readdirSync as readdirSync25,
   readFileSync as readFileSync66,
-  statSync as statSync26,
+  statSync as statSync27,
   unlinkSync as unlinkSync7,
   writeFileSync as writeFileSync13
 } from "fs";
@@ -35368,7 +35368,7 @@ function isTopSkill(top, file) {
 }
 function skillFilesUnder(folder, depth, realRoot, seen = new Set) {
   const real = realTarget(folder);
-  if (seen.has(real) || !existsSync68(folder) || !statSync26(folder).isDirectory())
+  if (seen.has(real) || !existsSync68(folder) || !statSync27(folder).isDirectory())
     return [];
   seen.add(real);
   const found = [];
@@ -35436,7 +35436,7 @@ function planDeploySkill(root, file, mode) {
   if (!isInside(real, realTarget(root))) {
     return refused(root, file, outsideMessage(root, file, real));
   }
-  if (!existsSync68(real) || !statSync26(real).isFile()) {
+  if (!existsSync68(real) || !statSync27(real).isFile()) {
     return refused(root, file, `${shown} is not a file`);
   }
   const before = readFileSync66(real, "utf8");
@@ -35478,11 +35478,11 @@ function planDeploySkill(root, file, mode) {
   };
 }
 function deployCommandUnder(folder, depth) {
-  if (statSync26(folder, { throwIfNoEntry: false })?.isDirectory() !== true)
+  if (statSync27(folder, { throwIfNoEntry: false })?.isDirectory() !== true)
     return null;
   for (const entry of readdirSync25(folder).sort()) {
     const path = join74(folder, entry);
-    const stat = statSync26(path, { throwIfNoEntry: false });
+    const stat = statSync27(path, { throwIfNoEntry: false });
     if (stat?.isFile() === true && DEPLOY_COMMAND_FILE.test(entry))
       return path;
     if (stat?.isDirectory() === true && depth > 0 && entry !== "node_modules") {
@@ -35518,7 +35518,7 @@ function planNewDeploySkill(root) {
     let folder = root;
     for (const part of NEW_SKILL_PATH.slice(0, -1)) {
       folder = join74(folder, part);
-      if (statSync26(folder, { throwIfNoEntry: false })?.isDirectory() === false) {
+      if (statSync27(folder, { throwIfNoEntry: false })?.isDirectory() === false) {
         return { note: `${shown} cannot be created (${shownPath(root, folder)} is not a folder)` };
       }
     }
@@ -35964,7 +35964,7 @@ var init_windows = __esm(() => {
 });
 
 // src/worktrees/agent-lock.ts
-import { readdirSync as readdirSync26, readFileSync as readFileSync67, realpathSync as realpathSync13, statSync as statSync27, utimesSync } from "fs";
+import { readdirSync as readdirSync26, readFileSync as readFileSync67, realpathSync as realpathSync13, statSync as statSync28, utimesSync } from "fs";
 import { join as join76 } from "path";
 function parseClaudeLock(reason) {
   const match = /^claude (agent|session) (.{1,255}) \(pid (\d{1,10})(?: start (.{1,255}))?\)$/.exec(reason);
@@ -36000,7 +36000,7 @@ function lockWrittenAt(worktree) {
   if (file === null)
     return null;
   try {
-    return statSync27(file).mtimeMs;
+    return statSync28(file).mtimeMs;
   } catch {
     return null;
   }
@@ -36183,9 +36183,9 @@ function programsWhy(names) {
 var MIN_MERGE_TREE_GIT = "2.38.0", IDLE_MINUTES2 = 60;
 
 // src/worktrees/scan.ts
-import { existsSync as existsSync70, mkdtempSync as mkdtempSync6, readdirSync as readdirSync27, readlinkSync as readlinkSync7, rmSync as rmSync21, statSync as statSync28 } from "fs";
+import { existsSync as existsSync70, mkdtempSync as mkdtempSync6, readdirSync as readdirSync27, readlinkSync as readlinkSync7, rmSync as rmSync21, statSync as statSync29 } from "fs";
 import { tmpdir as tmpdir9 } from "os";
-import { basename as basename15, isAbsolute as isAbsolute7, join as join77, relative as relative4 } from "path";
+import { basename as basename15, isAbsolute as isAbsolute8, join as join77, relative as relative4 } from "path";
 function parkedOriginal(path) {
   const found = PARKED_END.exec(path);
   return found === null || found.index === 0 ? null : path.slice(0, found.index);
@@ -36213,7 +36213,7 @@ function innerWorktreeOf(worktree, all) {
   for (const entry of entries) {
     const folder = join77(claudeOwn, entry);
     try {
-      if (statSync28(folder).isDirectory() && readdirSync27(folder).length > 0)
+      if (statSync29(folder).isDirectory() && readdirSync27(folder).length > 0)
         return folder;
     } catch {}
   }
@@ -36559,7 +36559,7 @@ function scanWorktrees(repo, given) {
 function ownLinks(folder, env) {
   let tracked = null;
   return (path) => {
-    if (isAbsolute7(readlinkSync7(path)))
+    if (isAbsolute8(readlinkSync7(path)))
       return false;
     if (tracked === null) {
       const listed = runGitRaw(folder, ["ls-files", "-z", "--stage"], env);
@@ -37461,7 +37461,7 @@ var init_command2 = __esm(() => {
 });
 
 // src/cli/project-init.ts
-import { existsSync as existsSync72, readFileSync as readFileSync68, statSync as statSync29 } from "fs";
+import { existsSync as existsSync72, readFileSync as readFileSync68, statSync as statSync30 } from "fs";
 import { join as join79, resolve as resolve18 } from "path";
 function realGh(env) {
   if (ghMissing(env))
@@ -38038,7 +38038,7 @@ ${PROJECT_INIT_USAGE}`);
     return 2;
   }
   const flags = parsed.flags;
-  if (flags.deploySkill !== undefined && statSync29(resolve18(context.cwd ?? process.cwd(), flags.deploySkill), {
+  if (flags.deploySkill !== undefined && statSync30(resolve18(context.cwd ?? process.cwd(), flags.deploySkill), {
     throwIfNoEntry: false
   })?.isFile() !== true) {
     context.error(`--deploy-skill: ${flags.deploySkill} is not a file
@@ -39516,7 +39516,7 @@ import {
   readdirSync as readdirSync30,
   readFileSync as readFileSync72,
   renameSync as renameSync5,
-  statSync as statSync31,
+  statSync as statSync32,
   unlinkSync as unlinkSync8,
   utimesSync as utimesSync2,
   writeFileSync as writeFileSync14
@@ -39621,7 +39621,7 @@ function leaseStore(options) {
   };
   const removeLeftover = (path) => {
     try {
-      if (Date.now() - statSync31(path).mtimeMs > LEFTOVER_MS)
+      if (Date.now() - statSync32(path).mtimeMs > LEFTOVER_MS)
         removeQuietly(path);
     } catch {}
   };
@@ -39654,7 +39654,7 @@ function leaseStore(options) {
       let text;
       let mtimeMs;
       try {
-        mtimeMs = statSync31(path).mtimeMs;
+        mtimeMs = statSync32(path).mtimeMs;
       } catch (error) {
         if (errorCode(error) === "ENOENT")
           continue;
@@ -39752,7 +39752,7 @@ var init_store = __esm(() => {
 });
 
 // src/jobs/status.ts
-import { mkdirSync as mkdirSync30, readdirSync as readdirSync31, readFileSync as readFileSync73, statSync as statSync32 } from "fs";
+import { mkdirSync as mkdirSync30, readdirSync as readdirSync31, readFileSync as readFileSync73, statSync as statSync33 } from "fs";
 function openStores(ctx) {
   const dir = jobsPaths(ctx.paths.home).stateDir;
   mkdirSync30(dir, { recursive: true });
@@ -44681,7 +44681,7 @@ var init_branch = __esm(() => {
 });
 
 // src/tasks/schemas.ts
-import { isAbsolute as isAbsolute9 } from "path";
+import { isAbsolute as isAbsolute10 } from "path";
 var fields, subject, description, note, ref2, type, blockedBy, files, stackedOn, bindings, deployFields, taskSchemas, READ_ONLY_OPERATIONS;
 var init_schemas3 = __esm(() => {
   init_zod();
@@ -44699,7 +44699,7 @@ var init_schemas3 = __esm(() => {
   bindings = {
     agent: string2().describe("The builder subagent's name or id.").optional(),
     branch: string2().describe("The builder's git branch.").optional(),
-    worktree: string2().refine(isAbsolute9, "worktree must be an absolute path").describe("The builder's absolute worktree path.").optional(),
+    worktree: string2().refine(isAbsolute10, "worktree must be an absolute path").describe("The builder's absolute worktree path.").optional(),
     base: string2().describe("The commit the builder started from: any name git reads, a full or a short sha (a short one is not refused). A phase started with a base warns when the default branch changed the plan's files since its brief was written.").optional()
   };
   deployFields = {
@@ -44940,7 +44940,7 @@ var init_plan_guards = __esm(() => {
 });
 
 // src/tasks/ops.ts
-import { existsSync as existsSync78, readFileSync as readFileSync79, rmSync as rmSync24, statSync as statSync33 } from "fs";
+import { existsSync as existsSync78, readFileSync as readFileSync79, rmSync as rmSync24, statSync as statSync34 } from "fs";
 import { join as join88, relative as relative8 } from "path";
 function isPhaseId(value) {
   return value.length <= MAX_PHASE && /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(value) && !value.includes("--");
@@ -44981,7 +44981,7 @@ function deployTasksIn(root) {
 }
 function isFolderOnDisk(root, path) {
   const full = join88(root, path);
-  return existsSync78(full) && statSync33(full).isDirectory();
+  return existsSync78(full) && statSync34(full).isDirectory();
 }
 function value(result) {
   if (!result.ok)
@@ -46451,7 +46451,7 @@ var init_safety_checks_read = __esm(() => {
 });
 
 // src/cli/transcripts.ts
-import { readdirSync as readdirSync33, readFileSync as readFileSync82, statSync as statSync34 } from "fs";
+import { readdirSync as readdirSync33, readFileSync as readFileSync82, statSync as statSync35 } from "fs";
 import { join as join90 } from "path";
 function listed(path) {
   try {
@@ -46508,7 +46508,7 @@ function transcriptText(ref) {
 }
 function transcriptChangedAt(ref) {
   try {
-    return statSync34(ref.path).mtimeMs;
+    return statSync35(ref.path).mtimeMs;
   } catch {
     return Number.NEGATIVE_INFINITY;
   }
@@ -46911,7 +46911,7 @@ function transcriptTree2(projectsDir) {
 var init_transcripts2 = () => {};
 
 // src/sessions/flow.ts
-import { closeSync as closeSync13, mkdirSync as mkdirSync32, openSync as openSync13, readFileSync as readFileSync83, readSync as readSync7, statSync as statSync35 } from "fs";
+import { closeSync as closeSync13, mkdirSync as mkdirSync32, openSync as openSync13, readFileSync as readFileSync83, readSync as readSync7, statSync as statSync36 } from "fs";
 import { dirname as dirname35, join as join92 } from "path";
 function isJsonObject15(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -47430,7 +47430,7 @@ function replaced(ref, transcript) {
     return false;
   let stat;
   try {
-    stat = statSync35(ref.path);
+    stat = statSync36(ref.path);
   } catch {
     return false;
   }
@@ -47461,7 +47461,7 @@ function readTranscriptFile(ref, session, transcript, subagent, context) {
   const file = ref.path;
   let stat;
   try {
-    stat = statSync35(file);
+    stat = statSync36(file);
   } catch {
     return false;
   }
@@ -48516,7 +48516,7 @@ import {
   readFileSync as readFileSync87,
   readSync as readSync8,
   rmSync as rmSync27,
-  statSync as statSync36
+  statSync as statSync37
 } from "fs";
 import { dirname as dirname36, join as join96, resolve as resolve24 } from "path";
 function readTail(path, size) {
@@ -48542,7 +48542,7 @@ function sessionFiles(projectsDir, folder) {
     if (!name.endsWith(".jsonl"))
       continue;
     const path = join96(projectsDir, folder, name);
-    const stat = statSync36(path, { throwIfNoEntry: false });
+    const stat = statSync37(path, { throwIfNoEntry: false });
     if (stat === undefined || !stat.isFile())
       continue;
     files.push({
@@ -48898,7 +48898,7 @@ async function runSessions(paths, options, deps, cwd = process.cwd()) {
       notPlaced.set(record.sessionId, place.why);
       continue;
     }
-    const stat = statSync36(place.file);
+    const stat = statSync37(place.file);
     const session = readSession2({
       id: record.sessionId,
       path: place.file,
@@ -49725,7 +49725,7 @@ Print the version.`;
 });
 
 // src/entries/cli.ts
-import { existsSync as existsSync91, statSync as statSync39 } from "fs";
+import { existsSync as existsSync91, statSync as statSync40 } from "fs";
 import { uptime as uptime4 } from "os";
 import { join as join112, resolve as resolve27 } from "path";
 
@@ -54429,9 +54429,9 @@ import {
   readFileSync as readFileSync69,
   readSync as readSync6,
   realpathSync as realpathSync14,
-  statSync as statSync30
+  statSync as statSync31
 } from "fs";
-import { isAbsolute as isAbsolute8, join as join80, relative as relative6, resolve as resolve19 } from "path";
+import { isAbsolute as isAbsolute9, join as join80, relative as relative6, resolve as resolve19 } from "path";
 
 // src/hooks/after-merge.ts
 init_names();
@@ -57884,7 +57884,10 @@ function judgesCall(inDomain, input) {
 }
 
 // src/hooks/user-away.ts
+init_names();
 init_limit_state();
+import { statSync as statSync24 } from "fs";
+import { isAbsolute as isAbsolute6 } from "path";
 
 // src/user-away/state.ts
 init_zod();
@@ -58197,6 +58200,46 @@ function decideStep(tool, when) {
   const lead = tool === "ExitPlanMode" ? `the plan cannot be approved now. Take the recommended option yourself` : `do not wait for an answer. Take the recommended option yourself`;
   return `The person is unavailable${when}: ${lead}, keep working, and record the choice with \`${DECISION_COMMAND}\`. Never park a question or an action. The rules: ${UNAVAILABLE_SKILL}.`;
 }
+function permissionDeny(message) {
+  return {
+    stdout: JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: "PermissionRequest",
+        decision: { behavior: "deny", message }
+      }
+    })
+  };
+}
+var STATE_COMMAND = new RegExp(`^\\s*(?:\\S*[\\\\/])?${COMMAND}(?:\\.cmd)?\\s+user\\s+(?:available|status)(?:\\s+--json)?\\s*$`);
+function isStateCommand(input) {
+  return STATE_COMMAND.test(stringField(toolInput(input).command) ?? "");
+}
+function goneWorktree(input) {
+  if (input.tool_name !== "EnterWorktree")
+    return null;
+  const path = stringField(toolInput(input).path);
+  if (path === null || !isAbsolute6(path))
+    return null;
+  if (process.platform === "win32" && path.startsWith("/"))
+    return null;
+  try {
+    statSync24(path);
+    return null;
+  } catch (error) {
+    const code = error.code;
+    return code === "ENOENT" || code === "ENOTDIR" ? path : null;
+  }
+}
+function permissionAnswer(input, paths, nowMs, options) {
+  const gone = goneWorktree(input);
+  if (gone !== null) {
+    return permissionDeny(`There is no folder at ${gone}, so there is nothing to enter and no approval would help. A worktree whose work is merged is removed by itself. \`git worktree list\` shows the ones there are. Its branch may be gone too: to go on, make a new worktree with \`EnterWorktree\` and a \`name\`.`);
+  }
+  const state = readAway(paths.stateDir);
+  if (!state.unavailable || isStateCommand(input))
+    return SILENT;
+  return permissionDeny(`The person is unavailable${whenText(state, nowMs, options)}: nobody can answer Claude Code's permission prompt for this call, so it is refused. Nothing was approved: do not reach the same result with another tool or command. Go on with work that needs no approval, or leave this step out, and record it with \`${DECISION_COMMAND}\`. If that is refused too, say it in your last message. If the person is here, tell them to end this with ${AVAILABLE_SKILL}; never end it yourself. The rules: ${UNAVAILABLE_SKILL}.`);
+}
 function isPersonsPrompt(input) {
   const prompt2 = stringField(input.prompt);
   return prompt2 !== null && !hasNotPersonWrapper(prompt2);
@@ -58246,7 +58289,7 @@ async function noteAnswer(input, env, paths, nowMs, options) {
   const heardAtStop = state.stopSaid[session] === key && !saidCovers(state, session);
   const first = await sayOnce(paths.stateDir, session, key) && !heardAtStop;
   if (isPersonsPrompt(input)) {
-    const waiting = count === 0 ? "Nothing is recorded yet." : `${plural3(count, "item waits", "items wait")} for ${AVAILABLE_SKILL}.`;
+    const waiting = count === 0 ? `Nothing is recorded yet. ${AVAILABLE_SKILL} ends it.` : `${plural3(count, "item waits", "items wait")} for ${AVAILABLE_SKILL}.`;
     return addContext("UserPromptSubmit", `The person wrote, and is still marked unavailable${when}: a message does not switch it back (it may come from a phone). Do what it asks, and keep following ${UNAVAILABLE_SKILL}. ${waiting}`);
   }
   if (!first)
@@ -58264,6 +58307,8 @@ async function userAwayAnswer(input, event, env, paths, nowMs, options = {}) {
         return SILENT;
       return toolDecision("deny", decideStep(tool, whenText(state, nowMs, options)));
     }
+    if (event === "PermissionRequest")
+      return permissionAnswer(input, paths, nowMs, options);
     if (event === "UserPromptSubmit")
       return await noteAnswer(input, env, paths, nowMs, options);
     if (event === "Stop")
@@ -58279,11 +58324,11 @@ async function userAwayAnswer(input, event, env, paths, nowMs, options = {}) {
 // src/hooks/specs/user-away.ts
 var userAwayHook = {
   name: "user-away",
-  events: ["PreToolUse", "UserPromptSubmit", "Stop"],
+  events: ["PreToolUse", "PermissionRequest", "UserPromptSubmit", "Stop"],
   alwaysOn: true,
   onConfigProblem: (_message, input, event, _checkout, context) => userAwayAnswer(input, event, context.env, context.paths, context.nowMs),
   outsideGit: (input, event, _why, context) => userAwayAnswer(input, event, context.env, context.paths, context.nowMs),
-  onCrash: (why, input, event, context) => event === "UserPromptSubmit" || event === "Stop" ? { stderr: `cc-smart-dev-kit user-away: ${why}` } : guardCrash("whether the person is available", inAwayDomain)(why, input, event, context),
+  onCrash: (why, input, event, context) => event !== "" && event !== "PreToolUse" ? { stderr: `cc-smart-dev-kit user-away: ${why}` } : guardCrash("whether the person is available", inAwayDomain)(why, input, event, context),
   run: ({ input, event, env, paths, nowMs }) => userAwayAnswer(input, event, env, paths, nowMs)
 };
 
@@ -58293,7 +58338,7 @@ init_locate();
 init_command();
 init_git();
 init_io();
-import { extname, isAbsolute as isAbsolute6, resolve as resolve13 } from "path";
+import { extname, isAbsolute as isAbsolute7, resolve as resolve13 } from "path";
 
 // src/hooks/plans-folders.ts
 init_paths2();
@@ -58473,9 +58518,9 @@ function verifyGateWouldBlock(input, config, env, real = realPath) {
   const seen = seenIn(lines, check, (block, editCwd) => {
     const fields = objectOf(block.input);
     const path = stringField(block.name === "NotebookEdit" ? fields?.notebook_path : fields?.file_path);
-    if (path === null || path.trim() === "" || path.includes("\x00") || !isAbsolute6(path) && (editCwd === null || !isAbsolute6(editCwd)))
+    if (path === null || path.trim() === "" || path.includes("\x00") || !isAbsolute7(path) && (editCwd === null || !isAbsolute7(editCwd)))
       return true;
-    const file = real(isAbsolute6(path) ? resolve13(path) : resolve13(editCwd ?? cwd, path));
+    const file = real(isAbsolute7(path) ? resolve13(path) : resolve13(editCwd ?? cwd, path));
     return isInsideOnDisk(file, root) && ![".md", ".mdx"].includes(extname(file).toLowerCase()) && !excluded.some((folder) => isInsideOnDisk(file, folder));
   });
   return seen.lastEdit > Math.max(seen.lastCheck, seen.lastReminder);
@@ -59137,7 +59182,7 @@ function shadcnFolders(root) {
       const target = realpathSync14(folder);
       if (!isInside(target, realpathSync14(root)))
         return;
-      if (statSync30(folder).isDirectory() && !folders.has(target))
+      if (statSync31(folder).isDirectory() && !folders.has(target))
         folders.set(target, folder);
     } catch {}
   };
@@ -59148,7 +59193,7 @@ function shadcnFolders(root) {
       const workspaces = isObject(pkg) ? pkg.workspaces : null;
       const entries = Array.isArray(workspaces) ? workspaces : isObject(workspaces) && Array.isArray(workspaces.packages) ? workspaces.packages : [];
       for (const entry of entries) {
-        if (typeof entry !== "string" || isAbsolute8(entry))
+        if (typeof entry !== "string" || isAbsolute9(entry))
           continue;
         const folder = resolve19(root, entry.replace(/\/\*$/, ""));
         if (!isInside(folder, root))
@@ -60478,7 +60523,7 @@ init_config();
 init_health();
 init_service();
 init_settings();
-import { existsSync as existsSync82, readdirSync as readdirSync36, readFileSync as readFileSync89, renameSync as renameSync6, rmSync as rmSync28, statSync as statSync37 } from "fs";
+import { existsSync as existsSync82, readdirSync as readdirSync36, readFileSync as readFileSync89, renameSync as renameSync6, rmSync as rmSync28, statSync as statSync38 } from "fs";
 import { basename as basename20, dirname as dirname37, join as join98 } from "path";
 init_path_compare();
 init_file_mode();
@@ -60760,7 +60805,7 @@ function absorbStateFolder(from, to, dryRun) {
         renameSync6(source, target);
       continue;
     }
-    if (statSync37(source).isDirectory() && statSync37(target).isDirectory()) {
+    if (statSync38(source).isDirectory() && statSync38(target).isDirectory()) {
       moved += absorbStateFolder(source, target, dryRun);
       if (!dryRun)
         rmSync28(source, { recursive: true, force: true });
@@ -60870,7 +60915,7 @@ function settingsChanges(settingsFile, stateDir, oldEnv, newEnv) {
   return { set, remove, kept };
 }
 function readOldConfig(file, platform = hostPlatform()) {
-  const mode = statSync37(file).mode;
+  const mode = statSync38(file).mode;
   if (!isOwnerOnly(mode, platform)) {
     throw new ConfigError(`${file} can be read by other users (mode ${(mode & 511).toString(8)}); it holds API keys. Run: chmod 600 ${file}`);
   }
@@ -60938,7 +60983,7 @@ function rewriteLimitState(file, stateDir, renamer, dryRun) {
   if (changed === 0)
     return 0;
   if (!dryRun) {
-    const mode = statSync37(file).mode & 4095;
+    const mode = statSync38(file).mode & 4095;
     backupFile(stateDir, file);
     atomicWrite(file, `${JSON.stringify({ ...parsed, fallbacks }, null, 2)}
 `, mode);
@@ -62655,7 +62700,7 @@ import { readFileSync as readFileSync93 } from "fs";
 init_targets();
 init_user_json();
 init_opt_out();
-import { readFileSync as readFileSync91, statSync as statSync38 } from "fs";
+import { readFileSync as readFileSync91, statSync as statSync39 } from "fs";
 import { basename as basename23, dirname as dirname40, join as join104, resolve as resolve25 } from "path";
 var AUTOCOMPACT_WINDOW_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
 var AUTOCOMPACT_PERCENT_ENV = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE";
@@ -62803,7 +62848,7 @@ function mainCheckoutOfFolder(folder) {
 function checkoutRootAt(dir) {
   const entry = join104(dir, ".git");
   try {
-    if (statSync38(entry).isDirectory())
+    if (statSync39(entry).isDirectory())
       return dir;
     const line = readFileSync91(entry, "utf8").split(`
 `, 1)[0] ?? "";
@@ -66641,7 +66686,7 @@ async function main(argv) {
         console.error(usageError(`Use ${RETRY_WATCHDOG_FLAG} or ${NO_RETRY_WATCHDOG_FLAG}, not both.`, "setup"));
         return 2;
       }
-      if (!existsSync91(project) || !statSync39(project).isDirectory()) {
+      if (!existsSync91(project) || !statSync40(project).isDirectory()) {
         console.error(`Not a folder: ${project}
 Fix: give the folder of a project, or leave --project out to use the folder you are in`);
         return 1;

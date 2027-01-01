@@ -21,7 +21,7 @@ paths:
 Since 6.0.0 (the owner: "the only guard our kit will support will be the heavy-job guard") the
 kit has **one guard, `job-route`**, the heavy-job queue's door, and it **never asks the person**:
 it queues a heavy command or refuses a heavy run mixed with other commands, and judges nothing
-else (no launch, push, merge or deploy). The six guard hooks, `user-away`'s blocking and its launch judge were retired
+else (no launch, push, merge or deploy). The six guard hooks, `user-away`'s parking and `job-route`'s launch judge were retired
 (`docs/design/hooks.md` § Retired in 6.0.0): never add a hook that asks the person, approves a
 permission dialog or blocks a call for a policy; a rule for Claude is an instruction in
 `plugin/`, not a hook. The hook frame and shell reader: `hooks.md`. Event contracts and
@@ -45,8 +45,10 @@ evidence: `docs/claude-code-contract.md`. Detailed behavior: `docs/design/hooks.
 ## While the person is away
 
 - `user-away` refuses `AskUserQuestion` and `ExitPlanMode`, saying: take the recommended option,
-  keep working, record it with `user park --kind decision`. It parks nothing and answers no
-  permission dialog: a hook never approves for the person.
+  keep working, record it with `user park --kind decision`. It denies Claude Code's own
+  permission dialog then too (`PermissionRequest`), and parks nothing. It never approves one.
+- `user available` and `user status` keep their dialog, so the person who is back can answer it:
+  the return starts with them. `EnterWorktree` into a folder that is gone is denied away or not.
 - The frame has no step that turns another hook's ask into a parked action.
 - An unreadable away state keeps the original answer and logs one stderr line. Its own crash
   is not converted.

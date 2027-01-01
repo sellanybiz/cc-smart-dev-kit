@@ -269,6 +269,7 @@ esac
     // a session ended decides whether it comes back).
     expect(Object.keys(hooksJson.hooks).sort()).toEqual([
       "CwdChanged",
+      "PermissionRequest",
       "PostModelSwitch",
       "PostToolUse",
       "PostToolUseFailure",
@@ -327,26 +328,25 @@ esac
     expect(matcher).toBe("Bash|PowerShell|Monitor");
   });
 
-  test("the user-away hook: the two tools that ask the person on PreToolUse, each prompt and each stop; no permission prompt", () => {
+  test("the user-away hook: the two tools that ask the person on PreToolUse, each permission dialog, each prompt and each stop", () => {
     const entries = wired.filter(({ handler }) => bundleOf(handler) === "user-away");
     // Written by hand, so a changed list is seen here and not only in the constant.
     expect(entries.map(({ event, matcher }) => [event, matcher])).toEqual([
       ["PreToolUse", "AskUserQuestion|ExitPlanMode"],
+      ["PermissionRequest", null],
       ["Stop", null],
       ["UserPromptSubmit", null],
     ]);
     expect(entries.map(({ event }) => event).sort()).toEqual([...userAwayHook.events].sort());
     expect(AWAY_ASK_TOOLS.join("|")).toBe("AskUserQuestion|ExitPlanMode");
-    // Only its PreToolUse entry fails closed; the other two never stop a prompt
-    // or a turn's end (`onFailure: block` never goes on a Stop entry).
+    // Only its PreToolUse entry fails closed; the others never stop a dialog, a
+    // prompt or a turn's end (`onFailure: block` never goes on a Stop entry).
     expect(entries.map(({ handler }) => handler.onFailure)).toEqual([
       "block",
       undefined,
       undefined,
+      undefined,
     ]);
-    // A hook never approves for the person, and no hook answers Claude Code's own permission
-    // prompt either: `PermissionRequest` is not wired at all.
-    expect(hooksJson.hooks).not.toHaveProperty("PermissionRequest");
   });
 
   test("the timeouts: short for a guard", () => {

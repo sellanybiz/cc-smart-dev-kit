@@ -86,7 +86,7 @@ bun is one stderr line and exit 1, because a command must never report success w
 
 The frame is general on purpose: later hooks are new specs in it. **No hook turns an ask into a
 parked action any more**: while the person is away, `user-away` refuses the two question tools
-and leaves every permission dialog to Claude Code (§ While the person is away).
+and every permission dialog, and parks nothing (§ While the person is away).
 
 ### What a hook bundle carries
 
@@ -338,7 +338,7 @@ that, so the plugin ships no worktree hook at all.
 | `herdr-resume` | SessionStart (every source), UserPromptSubmit, SubagentStart, SubagentStop, Stop, CwdChanged, SessionEnd | **machine-wide**; `ownHooks` (from 7.1.0) silences it | Keeps what a restart needs. **In a plain terminal** it keeps the open-session record and marks at SessionEnd how the session ended (`docs/design/sessions.md` § Which plain sessions are open). **In a Herdr terminal** it tells Herdr's core how to bring this Claude session back after a restart, and keeps the kit's resume record. When the terminal has an `OSC7577_TOKEN`, a terminal id and a core socket, and the session is attended (not `claude -p`), it writes the record (`<stateDir>/herdr/resume/`: session id, folder, running subagents' ids, how many other background tasks run, the permission mode last seen, the model the session started with, whether a turn has finished, on Windows also whether a turn runs and whether it was already continued once, and which command hc was last told; private, atomic), then one OSC 7577 report — `claude --resume <id>` through `env` (on Windows with `--settings` instead), with `--model <id>` for a lead until its first `Stop` (Claude Code restores the model only after a finished turn; the id is a plain token, from `SessionStart`'s `model`, none for a `/clear`; a `/model` in that turn, found in the transcript at a prompt, drops it) and with `--permission-mode <mode>` when the session's mode is one a resume gives back (Manual, which the hook input names `default`, goes as `manual`; never `bypassPermissions`) — in a single non-blocking `write()` to Claude's own terminal device, found from `CLAUDE_PID` (a hook cannot open `/dev/tty`); only when that pid has an interactive session record and a terminal. At a session start it also appends plain `export NAME=''` lines to `CLAUDE_ENV_FILE` that empty the token and the resume variables (`0` for `CLAUDE_CODE_RESUME_INTERRUPTED_TURN`), so a command Claude runs has no token and cannot report for the terminal; plain assignments, because the PowerShell tool gets the file's variables only when every line is one. A program of the same user that reads Claude's own environment can still report. Every session start reports again. Any other event reports when the record names another process of the same conversation (that process's start was cut off), and else only when the command it wants differs from what the record says hc was last told (so the session's work turning from none to some or back reports, and so does a change of permission mode, the first turn finishing and a send that failed earlier), or when the session's folder changed (`CwdChanged`: a removed worktree must not leave hc a gone folder); with no folder that exists it sends nothing but still keeps the session and the running agents in the record. Only a session start may change which session the record holds: a subagent or folder event of another session id than Claude's own record names does nothing. The session works while it has a running subagent or a running background task: `Stop` and `SubagentStop` list `background_tasks`, and each task whose `status` is `running` counts, whatever its type (a stopping subagent's own entry does not). The mode comes from the `permission_mode` of the session's own events (`UserPromptSubmit` and `Stop`, proved live; a session start names none, so the first prompt gives a new session its mode before its first turn can be cut; an event that names an agent is not read, since an agent may run in another mode). A prompt starts a turn, which is not background work: it leaves the agents and tasks as they were, adds no context and never blocks. `UserPromptSubmit` and `Stop` come every turn: with nothing changed the hook reads the record and ends, with no terminal lookup, lock, write or report (on Windows they change the record's turn, so they write it, with no report). There a resumed start that finds a turn or background work still running reports a command with no continue variables and no background note, until a `Stop` of the session itself or a new prompt the person typed (not one of the kit's resume notes, and not a program's message): a cut turn goes on once. A plain terminal's record keeps the sign-in run's mark through a resume and a compaction, and drops it by the same two events. A new process or session empties the agent list and the task count; a compaction keeps them (the work keeps running), and a `/clear` keeps the mode. It reads no project setting, so outside git or with a broken `cc-smart-dev-kit.json` it reports the same. The read, change, write and report happen under one lock on the record, because the hooks of one event run in parallel (the hook waits at most 2 s for it, inside its timeout: 30 s at a session start, 5 s at any other event); the report's time is read inside the lock, at the send. Never stdout; one stderr line when the record or the report fails or the lock is not had in time, exit 0. A record that cannot be written sends no report, and neither does a lock that cannot be had. `docs/design/herdr.md` § Coming back after a restart. |
 | `worktree-leftovers` | SessionStart (startup, resume) | `worktrees` | Names at most eight finished worktrees and eight missing folders, keeping each total; `+N more: git worktree list --porcelain` lists the rest. Finished worktrees have every commit on `origin/<base>`, nothing uncommitted, no session in them, an idle hour, and no ignored file that cannot come back; locked ones are kept by `worktrees --clean`. **A crowded start:** one attended start per repo looks for them, at most once in 10 minutes (`claimLook`, a mark under a lock nobody waits for), and the others leave it to that one; `claude -p` never looks. All the git calls of a run share one budget of 10 seconds (`LEFTOVERS_BUDGET_MS`, 2 of them kept for the answer). When it runs out, only what was judged is named, with a line that there may be more; when nothing was found by then, the hook stays silent. Missing folders need no git, so they are named even when the time runs out while the others are judged. The hook says once what the background clean removed, and starts that clean (at most once an hour per repo, never in `claude -p`). At an attended start it also adds up to three short lines about the main checkout — on another branch than `base`, behind `origin/<base>` as git already knows it, or in the middle of a merge, a rebase or a cherry-pick — read-only and with no fetch. With `worktrees.guardMainFolder` on, each such line names the command for the person to run in the main checkout, never a step for the session; a fast-forward is always `git merge --ff-only`. **With the setting on, a session that starts in the main checkout (not in a worktree) also gets one more line, the last of the main-checkout lines: it is in the main checkout, and its first change goes into a worktree** (`EnterWorktree`, or `claude -w <name>` from a terminal; `mainCheckoutNudge`). It is silent in `claude -p`, in a worktree and with the setting off, and makes no git call. It removes nothing itself (§ Finished worktrees clean themselves). |
 | `session-name` | SessionStart (startup, resume, compact, clear), UserPromptSubmit | `sessionNames` | Tells the session to name itself after its task (`cc-smart-dev-kit session-name`) at start and once per context at an unnamed prompt. A `.reminded` mark beside the temp name files suppresses repeat prompts; every SessionStart resets it, including compact and clear. Then sets that as its title at the next prompt (`sessionTitle`); a name the person gives with `/rename` stays until the session names itself again. |
-| `user-away` | PreToolUse (AskUserQuestion, ExitPlanMode), UserPromptSubmit, Stop | **machine-wide**, and `ownHooks` cannot switch it off; silent unless the person is marked unavailable | While the person cannot answer: refuses the two tools that ask them, with the step to take (the recommended option, recorded as a decision with `user park --kind decision`); one note per change at the prompt, and one **block** at the stop of a session that has not heard this away period. It parks nothing and never answers Claude Code's own permission dialog: that dialog is Claude Code's. § While the person is away. |
+| `user-away` | PreToolUse (AskUserQuestion, ExitPlanMode), PermissionRequest, UserPromptSubmit, Stop | **machine-wide**, and `ownHooks` cannot switch it off; silent unless the person is marked unavailable, or a session enters a worktree that is gone | While the person cannot answer: refuses the two tools that ask them, with the step to take (the recommended option, recorded as a decision with `user park --kind decision`); one note per change at the prompt, and one **block** at the stop of a session that has not heard this away period. It denies Claude Code's own permission dialog then too, and never approves one. It parks nothing. § While the person is away. |
 | `task-start` | SessionStart (every source) | **machine-wide** | One block of the project's open work tasks at a start, a resume, a clear and a compaction: at most eight lines, then `+n more`, with no descriptions; a task untouched for `tasks.staleDays` (default 30) is counted in one line instead; one line about the deploy tasks (open, unreadable, a repeated id or old files; `Deploy tasks open: …`); and one line to run setup while the task server is not registered. `tasks.md` § The hooks and pages that read it. |
 
 Without `cc-smart-dev-kit.json` every one of them is silent — except the machine-wide
@@ -351,7 +351,7 @@ project file at all. So a project that never opted in sees only Claude Code's ow
 and the one limit a session may not get around. `job-route` is `alwaysOn`: `ownHooks` cannot
 switch it off, because it limits what the session itself may launch. `user-away` is the second
 `alwaysOn` hook, for another reason: the switch is the person's (§ While the person is away).
-The former notification hooks are retired (§ The notifier), and so are six guard hooks, `user-away`'s blocking and `job-route`'s launch judge
+The former notification hooks are retired (§ The notifier), and so are six guard hooks, `user-away`'s parking and `job-route`'s launch judge
 (§ Retired in 6.0.0).
 
 **`job-route` is the kit's only guard.** Every other hook here informs Claude, records, or stops
@@ -558,9 +558,9 @@ unstarted. So while the person is away a session **decides**: it takes the recom
 records the choice as a decision, and goes on (`/cc-smart-dev-kit:user-unavailable`).
 Nothing is parked to wait for an answer, and no hook parks anything for it. `/cc-smart-dev-kit:user-available`
 shows the decisions when the person is back. Since 6.0.0 (the owner, 2026-11-21: "full auto")
-the hook only refuses the two question tools and says that the person is away; it never
-answers a permission dialog, and no guard's ask is turned into a parked action (§ Retired in
-6.0.0).
+no guard's ask is turned into a parked action (§ Retired in 6.0.0): the hook refuses the two
+question tools, and since 7.6.4 Claude Code's own permission dialog, and says that the person is
+away.
 
 **The state, one home** (`src/user-away/state.ts`). One file, `<stateDir>/user-away/state.json`
 (the kit's state folder: the machine's `~/.claude/cc-smart-dev-kit/` unless Claude Code runs on
@@ -600,17 +600,32 @@ left) is another project. `user available` and the hook's "available again" note
 way. The person's own terminal has no session, so only the running owners and its folder's
 project decide there.
 
-**Three answers, one hook (`src/hooks/user-away.ts`).** Each is a deny or a note, never an allow.
+**Four answers, one hook (`src/hooks/user-away.ts`).** Each is a deny or a note, never an allow.
 
 - **PreToolUse on `AskUserQuestion` and `ExitPlanMode`:** refused, with the step to take: "the
   person is away: take the recommended option yourself, keep working, and record it with
   `cc-smart-dev-kit user park --kind decision` ('Decision: …')". A plan waiting for approval is
   the same wait as a question.
-- **Claude Code's own permission dialog (`PermissionRequest`):** since 6.0.0 no kit hook is wired
-  to it, so Claude Code shows its dialog. A hook never approves for the person, and it no longer
-  denies and parks either. `docs/claude-code-contract.md` § Retired in 6.0.0 keeps the retired row. In Claude
-  Code's default permission mode a session's own `user park` call is such a dialog, so the
-  `user-unavailable` skill tells the person once to allow `Bash(cc-smart-dev-kit user park:*)`.
+- **Claude Code's own permission dialog (`PermissionRequest`):** denied while the person is away,
+  with the step to take: go on with work that needs no approval or leave the step out, and record it. Never
+  approved, and nothing is parked. 6.0.0 had left the dialog alone; the owner asked for this on
+  2027-01-01, after one dialog held a session for 6 hours 48 minutes of a night. It works for a
+  subagent's call too (`docs/claude-code-contract.md` § Hooks: what was proved in which mode).
+  - **The way back stays open:** `user available` and `user status`, alone on their line, keep
+    their dialog, so the person who is back can answer it (`isStateCommand`). The refusal and the
+    note at a prompt both name `/cc-smart-dev-kit:user-available`, for a person who forgot.
+  - **A worktree that is gone** (`goneWorktree`) is denied **away or not**: `EnterWorktree` with the
+    full path of a folder that does not exist (a relative path is not judged: its base is Claude
+    Code's to say). Claude Code cannot tell where a missing folder is, so it
+    asks as if it were outside `.claude/worktrees/`, and a yes only fails with `ENOENT`. The kit's own
+    clean removes finished worktrees, so a session that kept the path meets this. The answer says so.
+  - **The commands that ask anyway:** in Claude Code's default permission mode a session's own
+    `user park` call raises the dialog and is denied too, so the `user-unavailable` skill tells the
+    person once to allow `Bash(cc-smart-dev-kit user park:*)`.
+  - **Not covered:** a dialog that was already open when the person was marked away. The event comes
+    once, when Claude Code raises the dialog. A sandboxed command's network request raises a dialog
+    with no `PermissionRequest` at all (Claude Code's hooks docs). With `--permission-prompt-tool` or
+    the SDK's `canUseTool`, the hook and the host both answer, and the first one counts.
 - **`UserPromptSubmit`, the note:** one short line to Claude — "the person is unavailable since
   …: follow `/cc-smart-dev-kit:user-unavailable`", with the expected return and how many items
   there are — **said once per change** (`since|until|count`, per session, in `said`), never at
@@ -656,15 +671,15 @@ project decide there.
 state file and never the project's: a broken or too new `cc-smart-dev-kit.json`, and a folder
 outside git, are judged the same way. `ownHooks` cannot switch it off — the switch is the
 person's, and a project must not turn it off for a session — so it is not in `PLUGIN_HOOK_NAMES`
-and `.claude/cc-smart-dev-kit.json` needs no new field. On the other events (a prompt, a stop) a
-crash says one line on stderr and the session goes on.
+and `.claude/cc-smart-dev-kit.json` needs no new field. On the other events (a permission dialog, a
+prompt, a stop) a crash says one line on stderr and the session goes on as without the hook.
 
 **A state it cannot read changes nothing.** The hook says one line on stderr and the answer is
-what it would have been without this feature: the question goes to the person as it always did.
+what it would have been without this feature: the question or the dialog goes to the person as it always did.
 
 **What it cannot reach.** **An MCP server's elicitation dialog** is a dialog Claude Code owns:
 it has its own `Elicitation` hook event, and `user-away` wires none, so such a dialog waits for
-the person like any permission dialog. A session that started before the update carries an older
+the person. A session that started before the update carries an older
 plugin version (with the old parking guards) until it restarts, and `user unavailable` still
 succeeds for it. **It stops mistakes, not a session set on getting past it:** `user available`
 is the person's command, run through `/cc-smart-dev-kit:user-available`, and a session that runs
@@ -1021,8 +1036,8 @@ is in `RETIRED_HOOK_NAMES`, so an `ownHooks` that still lists one parses, silenc
 | `session-escape-guard` | Denied or asked on a session reaching the kit's own settings, state, portal port or review record | Same |
 | launch judge in `job-route` (`bash-judge.ts`, `launch-judge.ts`) | Asked or refused a raw `claude --bg`, a `claude -p` on `fable` or `opus` at `max`, `workflow propose` and the Herdr commands (raw `hc` writes, `--asked`, machine rules) | Same. `herdr` keeps its own refusals in the command; the rest is Claude's to run |
 
-`user-away` no longer turns another hook's ask into a parked action, and no longer answers
-Claude Code's own permission dialog (§ While the person is away). **The trade-off, written down at the owner's
+`user-away` no longer turns another hook's ask into a parked action. It no longer answered
+Claude Code's own permission dialog either, until 7.6.4 (§ While the person is away). **The trade-off, written down at the owner's
 ruling:** nothing now stops a mistaken `git reset --hard` in the main checkout, a force-push to `main`,
 an unreviewed merge, a deploy, a write in the main folder, or a Fable or Opus-at-`max` launch.
 Claude Code's own permission mode and the person's own `deny` rules are the stops left.

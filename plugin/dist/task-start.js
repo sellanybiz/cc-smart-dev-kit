@@ -728,7 +728,7 @@ import { dirname as dirname4, join as join6 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.6.3",
+  version: "7.6.4",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -745,7 +745,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "98e9516098824afd7c02e82964255313eb5b848933336f24d8aabd9d3a33b9e7";
+var PARSER_FINGERPRINT = "65d82d23dc5fc4bc4f84f0206366452c14f38c7224f7202710ee09528ab7eedb";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;

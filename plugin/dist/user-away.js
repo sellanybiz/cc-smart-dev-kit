@@ -891,7 +891,7 @@ import { dirname as dirname3, join as join7 } from "path";
 
 // src/build-info/index.ts
 var info = {
-  version: "7.6.3",
+  version: "7.6.4",
   repo: "sellanybiz/cc-smart-dev-kit",
   dependencies: [
     {
@@ -908,7 +908,7 @@ var PLUGIN_INSTALL_COMMAND = `claude plugin install ${PLUGIN_ID}`;
 var PLUGIN_UPDATE_COMMAND = `claude plugin update ${PLUGIN_ID}`;
 
 // src/hooks/checked-config.ts
-var PARSER_FINGERPRINT = "98e9516098824afd7c02e82964255313eb5b848933336f24d8aabd9d3a33b9e7";
+var PARSER_FINGERPRINT = "65d82d23dc5fc4bc4f84f0206366452c14f38c7224f7202710ee09528ab7eedb";
 var CHECKED_DIR = "checked";
 var CHECKED_CACHE_LIMIT = 64;
 var CHECKED_FILE_MAX_BYTES = 256 * 1024;
@@ -1038,6 +1038,10 @@ function parseHookInput(text) {
 }
 function stringField(value) {
   return typeof value === "string" && value !== "" ? value : null;
+}
+function toolInput(input) {
+  const value = input.tool_input;
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
 }
 function toolDecision(decision, reason) {
   return {
@@ -1216,6 +1220,10 @@ function judgesCall(inDomain, input) {
     return true;
   }
 }
+
+// src/hooks/user-away.ts
+import { statSync as statSync7 } from "fs";
+import { isAbsolute } from "path";
 
 // node_modules/zod/v4/core/util.js
 function getEnumValues(entries) {
@@ -9598,6 +9606,46 @@ function decideStep(tool, when) {
   const lead = tool === "ExitPlanMode" ? `the plan cannot be approved now. Take the recommended option yourself` : `do not wait for an answer. Take the recommended option yourself`;
   return `The person is unavailable${when}: ${lead}, keep working, and record the choice with \`${DECISION_COMMAND}\`. Never park a question or an action. The rules: ${UNAVAILABLE_SKILL}.`;
 }
+function permissionDeny(message) {
+  return {
+    stdout: JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: "PermissionRequest",
+        decision: { behavior: "deny", message }
+      }
+    })
+  };
+}
+var STATE_COMMAND = new RegExp(`^\\s*(?:\\S*[\\\\/])?${COMMAND}(?:\\.cmd)?\\s+user\\s+(?:available|status)(?:\\s+--json)?\\s*$`);
+function isStateCommand(input) {
+  return STATE_COMMAND.test(stringField(toolInput(input).command) ?? "");
+}
+function goneWorktree(input) {
+  if (input.tool_name !== "EnterWorktree")
+    return null;
+  const path = stringField(toolInput(input).path);
+  if (path === null || !isAbsolute(path))
+    return null;
+  if (process.platform === "win32" && path.startsWith("/"))
+    return null;
+  try {
+    statSync7(path);
+    return null;
+  } catch (error) {
+    const code = error.code;
+    return code === "ENOENT" || code === "ENOTDIR" ? path : null;
+  }
+}
+function permissionAnswer(input, paths, nowMs, options) {
+  const gone = goneWorktree(input);
+  if (gone !== null) {
+    return permissionDeny(`There is no folder at ${gone}, so there is nothing to enter and no approval would help. A worktree whose work is merged is removed by itself. \`git worktree list\` shows the ones there are. Its branch may be gone too: to go on, make a new worktree with \`EnterWorktree\` and a \`name\`.`);
+  }
+  const state = readAway(paths.stateDir);
+  if (!state.unavailable || isStateCommand(input))
+    return SILENT;
+  return permissionDeny(`The person is unavailable${whenText(state, nowMs, options)}: nobody can answer Claude Code's permission prompt for this call, so it is refused. Nothing was approved: do not reach the same result with another tool or command. Go on with work that needs no approval, or leave this step out, and record it with \`${DECISION_COMMAND}\`. If that is refused too, say it in your last message. If the person is here, tell them to end this with ${AVAILABLE_SKILL}; never end it yourself. The rules: ${UNAVAILABLE_SKILL}.`);
+}
 function isPersonsPrompt(input) {
   const prompt = stringField(input.prompt);
   return prompt !== null && !hasNotPersonWrapper(prompt);
@@ -9647,7 +9695,7 @@ async function noteAnswer(input, env, paths, nowMs, options) {
   const heardAtStop = state.stopSaid[session] === key && !saidCovers(state, session);
   const first = await sayOnce(paths.stateDir, session, key) && !heardAtStop;
   if (isPersonsPrompt(input)) {
-    const waiting = count === 0 ? "Nothing is recorded yet." : `${plural(count, "item waits", "items wait")} for ${AVAILABLE_SKILL}.`;
+    const waiting = count === 0 ? `Nothing is recorded yet. ${AVAILABLE_SKILL} ends it.` : `${plural(count, "item waits", "items wait")} for ${AVAILABLE_SKILL}.`;
     return addContext("UserPromptSubmit", `The person wrote, and is still marked unavailable${when}: a message does not switch it back (it may come from a phone). Do what it asks, and keep following ${UNAVAILABLE_SKILL}. ${waiting}`);
   }
   if (!first)
@@ -9665,6 +9713,8 @@ async function userAwayAnswer(input, event, env, paths, nowMs, options = {}) {
         return SILENT;
       return toolDecision("deny", decideStep(tool, whenText(state, nowMs, options)));
     }
+    if (event === "PermissionRequest")
+      return permissionAnswer(input, paths, nowMs, options);
     if (event === "UserPromptSubmit")
       return await noteAnswer(input, env, paths, nowMs, options);
     if (event === "Stop")
@@ -9680,11 +9730,11 @@ async function userAwayAnswer(input, event, env, paths, nowMs, options = {}) {
 // src/hooks/specs/user-away.ts
 var userAwayHook = {
   name: "user-away",
-  events: ["PreToolUse", "UserPromptSubmit", "Stop"],
+  events: ["PreToolUse", "PermissionRequest", "UserPromptSubmit", "Stop"],
   alwaysOn: true,
   onConfigProblem: (_message, input, event, _checkout, context) => userAwayAnswer(input, event, context.env, context.paths, context.nowMs),
   outsideGit: (input, event, _why, context) => userAwayAnswer(input, event, context.env, context.paths, context.nowMs),
-  onCrash: (why, input, event, context) => event === "UserPromptSubmit" || event === "Stop" ? { stderr: `cc-smart-dev-kit user-away: ${why}` } : guardCrash("whether the person is available", inAwayDomain)(why, input, event, context),
+  onCrash: (why, input, event, context) => event !== "" && event !== "PreToolUse" ? { stderr: `cc-smart-dev-kit user-away: ${why}` } : guardCrash("whether the person is available", inAwayDomain)(why, input, event, context),
   run: ({ input, event, env, paths, nowMs }) => userAwayAnswer(input, event, env, paths, nowMs)
 };
 

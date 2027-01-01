@@ -46,6 +46,8 @@ commands one at a time, and put a loop in a script file that runs no git
    nested in a multi-repo workspace. From inside a worktree, or from a pinned agent folder,
    switching requires a worktree under `.claude/worktrees/` of the same repo. Entering by
    path leaves the worktree on disk when you exit; use `ExitWorktree` with `action: "keep"`.
+   A path you remember may be gone, since finished worktrees are removed after their merge: check
+   `git worktree list` first.
 3. **Bring it up to date.** A worktree that already held the branch comes back as it was
    left. So after entering it: `git fetch origin <base>`, then
    `git rev-list --count HEAD..origin/<base>`, and merge `origin/<base>` when it is behind —
