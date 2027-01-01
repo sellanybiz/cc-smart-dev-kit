@@ -45,8 +45,10 @@ evidence: `docs/claude-code-contract.md`. Detailed behavior: `docs/design/hooks.
 ## While the person is away
 
 - `user-away` refuses `AskUserQuestion` and `ExitPlanMode`, saying: take the recommended option,
-  keep working, record it with `user park --kind decision`. It parks nothing and answers no
-  permission dialog: a hook never approves for the person.
+  keep working, record it with `user park --kind decision`. It denies Claude Code's own
+  permission dialog then too (`PermissionRequest`), and parks nothing. It never approves one.
+- `user available`, `user status` and `user list` keep their dialog: denied, nothing could end
+  the state. `EnterWorktree` into a folder that is gone is denied away or not.
 - The frame has no step that turns another hook's ask into a parked action.
 - An unreadable away state keeps the original answer and logs one stderr line. Its own crash
   is not converted.

@@ -5,11 +5,16 @@
  * option, keep working, and record the choice as a decision (`cc-smart-dev-kit user park --kind
  * decision`). **Nothing is parked** — no question, no action — and nothing waits for the person.
  *
- * Three answers, one state file, **never looser than before**: each is a deny or a note, never an
- * allow.
+ * Four answers, **never looser than before**: each is a deny or a note, never an allow.
  *
  * - **PreToolUse on `AskUserQuestion` and `ExitPlanMode`**: denied, with the step that decides and
  *   records. Nothing is parked here either: the session records its own decision.
+ * - **PermissionRequest**, Claude Code's own permission dialog: denied while the person is away,
+ *   with the step to go on another way, because an open dialog holds the session until they are
+ *   back. Two exceptions. The commands that read or end the away state keep their dialog: the
+ *   person who is back answers it (`isStateCommand`). And `EnterWorktree` into a folder that is
+ *   gone is denied always, away or not (`goneWorktree`): Claude Code cannot tell where a missing
+ *   folder is, so it asks, and a yes only fails.
  * - **UserPromptSubmit**: one short note to Claude, said once per change — the state, the
  *   expected return or the number of items on the list — and again, in its own words, at the
  *   person's own prompt, which never switches the state back by itself (it may be one line from a
@@ -19,19 +24,19 @@
  *   silent; heard at the stop, the next prompt does not say it again. Available, a stop is never
  *   blocked (`stopAnswer`; the decision, which `notify` asks too, in `user-away-stop.ts`).
  *
- * **Claude Code's own permission prompt is not answered here.** A hook never approves for the
- * person, and it no longer denies or parks the call either: the prompt shows as Claude Code
- * shows it (`PermissionRequest` is not wired).
- *
  * **A state it cannot read changes nothing.** A broken state file is one line on stderr and the
  * answer the hook would have given without this feature: the question goes to the person as it
  * always did.
  *
  * What it cannot reach: a project's own copy of this hook (`ownHooks`) — but `ownHooks` cannot
  * switch it off (`alwaysOn`) — and the shim's `--missing=ask` (no bun at all), which cannot read
- * any state.
+ * any state. And a dialog that was already open when the person went away: the event comes once,
+ * when Claude Code raises it.
  */
 
+import { statSync } from "node:fs";
+import { resolve } from "node:path";
+import { COMMAND } from "../build-info/names";
 import type { CliPaths } from "../cli/paths";
 import { formatClock } from "../gateway/limit-state";
 import {
@@ -54,6 +59,7 @@ import {
   SILENT,
   stringField,
   toolDecision,
+  toolInput,
 } from "./io";
 import { hasNotPersonWrapper } from "./prompt-source";
 import type { Env } from "./run";
@@ -99,6 +105,63 @@ function decideStep(tool: string, when: string): string {
       ? `the plan cannot be approved now. Take the recommended option yourself`
       : `do not wait for an answer. Take the recommended option yourself`;
   return `The person is unavailable${when}: ${lead}, keep working, and record the choice with \`${DECISION_COMMAND}\`. Never park a question or an action. The rules: ${UNAVAILABLE_SKILL}.`;
+}
+
+/** The deny of Claude Code's own permission dialog. The message reaches the model as the tool result. */
+function permissionDeny(message: string): HookResult {
+  return {
+    stdout: JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: "PermissionRequest",
+        decision: { behavior: "deny", message },
+      },
+    }),
+  };
+}
+
+/** One of the kit's own commands that read or end the away state, alone on its line. */
+const STATE_COMMAND = new RegExp(
+  `^\\s*(?:\\S*[\\\\/])?${COMMAND}(?:\\.cmd)?\\s+user\\s+(?:available|status|list)(?:\\s+--json)?\\s*$`,
+);
+
+/** True for a shell call that is nothing but such a command: denied, it would lock the state on. */
+function isStateCommand(input: HookInput): boolean {
+  return STATE_COMMAND.test(stringField(toolInput(input).command) ?? "");
+}
+
+/** The folder an `EnterWorktree` call names when that folder does not exist, else null. */
+function goneWorktree(input: HookInput): string | null {
+  if (input.tool_name !== "EnterWorktree") return null;
+  const path = stringField(toolInput(input).path);
+  // `~`, and on Windows a Git Bash path (`/c/…`), are not the disk's own spelling.
+  if (path === null || path.startsWith("~")) return null;
+  if (process.platform === "win32" && path.startsWith("/")) return null;
+  try {
+    statSync(resolve(stringField(input.cwd) ?? "", path));
+    return null;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? path : null;
+  }
+}
+
+function permissionAnswer(
+  input: HookInput,
+  paths: CliPaths,
+  nowMs: number,
+  options: AwayOptions,
+): HookResult {
+  const gone = goneWorktree(input);
+  if (gone !== null) {
+    return permissionDeny(
+      `There is no folder at ${gone}, so there is nothing to enter and no approval would help. A worktree whose work is merged is removed by itself. \`git worktree list\` shows the ones there are. To work on its branch again, make the worktree again with \`git worktree add\`.`,
+    );
+  }
+  const state = readAway(paths.stateDir);
+  if (!state.unavailable || isStateCommand(input)) return SILENT;
+  return permissionDeny(
+    `The person is unavailable${whenText(state, nowMs, options)}: nobody can answer Claude Code's permission prompt for this call, so it is refused. Do not run the same thing another way. Use a way that is allowed or leave this step out, keep working, and record it with \`${DECISION_COMMAND}\`. If that is refused too, say it in your last message. The rules: ${UNAVAILABLE_SKILL}.`,
+  );
 }
 
 /** True when the prompt is the person's own words: a bare prompt, with no wrapper of Claude Code's. */
@@ -225,6 +288,7 @@ export async function userAwayAnswer(
       if (!state.unavailable) return SILENT;
       return toolDecision("deny", decideStep(tool, whenText(state, nowMs, options)));
     }
+    if (event === "PermissionRequest") return permissionAnswer(input, paths, nowMs, options);
     if (event === "UserPromptSubmit") return await noteAnswer(input, env, paths, nowMs, options);
     if (event === "Stop") return await stopAnswer(input, paths, nowMs, options);
     return SILENT;

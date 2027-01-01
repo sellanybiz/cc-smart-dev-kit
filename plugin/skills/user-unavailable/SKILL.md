@@ -50,9 +50,9 @@ command that asks, and nobody is there to answer. Tell the person once, in one l
 - **Plan mode.** Never enter plan mode while away: it cannot be left without the person. A
   session already in it writes its plan file, records a `Decision:` (what it would build, why,
   and that it stopped there) and stops that work; it never keeps trying `ExitPlanMode`.
-- **Claude Code's own permission prompt** is not a hook's to answer: it waits for nobody. Prefer
-  tools that never prompt, and when a call is refused by the permission system, report it as a
-  decision and work on with what is allowed; never run it another way.
+- **Claude Code's own permission prompt** is refused by the hook too, since nobody can answer it.
+  Nothing was approved: never run the same thing another way. Work on with what is allowed, or
+  leave the step out, and record it as a decision.
 
 ## 2. Record each decision
 

@@ -19,7 +19,7 @@
  * | herdr-resume | SessionStart, UserPromptSubmit, SubagentStart, SubagentStop, Stop, CwdChanged, SessionEnd | machine-wide: it tells Herdr's core how to resume the session (`claude --resume <id>`) and keeps the resume record; for a session in a plain terminal it keeps the open-session record `sessions --open` reads, and marks at SessionEnd how it ended; it reads no project setting, so a broken file reports the same, and it says nothing but one stderr line when a record or the report fails (`herdr-resume.ts`) |
  * | worktree-leftovers | SessionStart (startup, resume) | one line |
  * | session-name | SessionStart, UserPromptSubmit | nothing but a line on stderr |
- * | user-away | PreToolUse (AskUserQuestion, ExitPlanMode), UserPromptSubmit, Stop | machine-wide, and `ownHooks` cannot switch it off: while the person cannot answer, a question is refused with the step to take the recommended option and record a decision, nothing is parked, and a note is said once per change — at the prompt, or by one block at the stop of a session that has not heard it (`user-away.ts`) |
+ * | user-away | PreToolUse (AskUserQuestion, ExitPlanMode), PermissionRequest, UserPromptSubmit, Stop | machine-wide, and `ownHooks` cannot switch it off: while the person cannot answer, a question is refused with the step to take the recommended option and record a decision, Claude Code's own permission dialog is denied, nothing is parked, and a note is said once per change — at the prompt, or by one block at the stop of a session that has not heard it (`user-away.ts`) |
  *
  * Two more bundles are in `hooks.json` without a spec here (`USER_HOOKS`): they need no
  * project file — `update-check` (the background self-update and instructions copy) and

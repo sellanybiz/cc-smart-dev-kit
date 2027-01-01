@@ -3,6 +3,20 @@
 What each release changed, newest first. A release's **What to run** steps are the ones to do
 in your own terminal after the update; the user guide is [README.md](README.md).
 
+## 7.6.4
+
+- **A session no longer waits on a yes/no box while you are away.** When you are marked unavailable,
+  the kit now refuses Claude Code's own permission question at once and tells the session to go on
+  another way, or to leave that step out and record it. Before, such a box could hold a session all
+  night. The kit never says yes for you. When you are available, the box shows as always, and the
+  commands that switch you back keep their box. A box that was already open when you were marked
+  away stays open.
+- **Entering a worktree that is gone fails at once, with the reason.** Claude Code asked for
+  permission there, and a yes only ended in an error.
+
+**What to run:** nothing. The background update installs it. Sessions that are open now get it once
+you close and reopen them.
+
 ## 7.6.3
 
 - **Sessions of one repository that start together check its worktrees once, not once each.** At a

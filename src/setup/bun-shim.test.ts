@@ -218,6 +218,7 @@ describe("the hooks' bun shim", () => {
     expect(events).toEqual(
       new Set([
         "PreToolUse",
+        "PermissionRequest",
         "PostToolUse",
         "PostToolUseFailure",
         "CwdChanged",
